@@ -853,6 +853,7 @@ export class SeamWindowSession {
     this._tmuxDrivenStage = false;
     this._lastAutoRezoomAt = 0;
     this._paneSummaries = new Map();
+    this._locateFlashTimers = new Map();
     this._pendingStageSplit = null;
     this._pendingStageNewPane = null;
     this._confirmedStageNewPanes = new Map();
@@ -1040,6 +1041,19 @@ export class SeamWindowSession {
     this._listen(doc, 'agent-status-changed', onSpatialSnapshotChanged);
     this._listen(doc, 'anymux:team-snapshot', onSpatialSnapshotChanged);
     this._listen(this.global, 'anymux:team-split-intent', onTeamSplitIntent);
+    this._listen(this.global, 'pane-git-updated', onSpatialSnapshotChanged);
+    this._listen(this.global, 'anymux-locate-pane', (event) => {
+      const detail = event?.detail || {};
+      if (detail.serverId && detail.serverId !== this.target.serverId) return;
+      if (detail.windowId && detail.windowId !== this.target.windowId) return;
+      this.flashLocatePane(detail.paneId);
+    });
+    this._listen(this.global, 'anymux-new-pane', (event) => {
+      const detail = event?.detail || {};
+      if (detail.serverId && detail.serverId !== this.target.serverId) return;
+      if (detail.windowId && detail.windowId !== this.target.windowId) return;
+      this._requestAddPane(detail.options || {});
+    });
 
     this._bindStageMenus();
 
@@ -3432,6 +3446,23 @@ export class SeamWindowSession {
     this._pendingStageNewPane = { mode, pos, sourcePaneId: this.activePaneId, until: Date.now() + 5000 };
   }
 
+  flashLocatePane(paneId) {
+    if (!paneId || this.disposed) return false;
+    const pane = this.panes.get(paneId);
+    if (!pane?.el?.isConnected) return false;
+    const prior = this._locateFlashTimers.get(paneId);
+    if (prior != null) this.global.clearTimeout(prior);
+    pane.el.classList.remove('is-locate-flash');
+    void pane.el.offsetWidth;
+    pane.el.classList.add('is-locate-flash');
+    const timer = this.global.setTimeout(() => {
+      pane.el.classList.remove('is-locate-flash');
+      this._locateFlashTimers.delete(paneId);
+    }, 520);
+    this._locateFlashTimers.set(paneId, timer);
+    return true;
+  }
+
   _requestAddPane({ mode = 'standalone', pos = null, kind = 'terminal' } = {}) {
     this._pendingStageSplit = null;
     this.recordStageNewPaneIntent({ mode, pos });
@@ -3685,21 +3716,6 @@ export class SeamWindowSession {
     const entriesByPaneId = new Map();
     const cardModels = new Map();
     const now = Date.now();
-    for (const entry of this.panes.values()) {
-      entriesByPaneId.set(entry.paneId, entry);
-      if (stageIdSet.has(entry.paneId)) continue;
-      const { agentInfo } = this._resolvePaneAgentVisual(entry);
-      const model = buildPaneCardModel(entry, {
-        global: this.global,
-        serverId: this.target.serverId,
-        status: getStatus(entry),
-        agentInfo,
-        serverSummary: this._paneSummaries.get(entry.paneId) || null,
-        now,
-      });
-      cardModels.set(entry.paneId, model);
-    }
-
     const { workers: activeWorkers, gates: activeGates, dock } = this._getActiveTeamSnapshot();
     const workersByParent = new Map();
     const workersByPaneId = new Map();
@@ -3709,9 +3725,36 @@ export class SeamWindowSession {
         list.push(w);
         workersByParent.set(w.parent_pane_id, list);
       }
-      if (w.pane_id && this.panes.has(w.pane_id)) {
-        workersByPaneId.set(w.pane_id, w);
-      }
+      if (w.pane_id && this.panes.has(w.pane_id)) workersByPaneId.set(w.pane_id, w);
+    }
+
+    const cwdNames = [...this.panes.values()].map((entry) => basenameOf(entry.meta?.cwd || '')).filter(Boolean);
+    const branchNames = [...this.panes.values()].map((entry) => {
+      const info = this.global?.Blocks?._paneGit?.get?.(entry.paneId) || null;
+      const repo = Array.isArray(info) ? info[0] : (Array.isArray(info?.repos) ? info.repos[0] : info);
+      return info?.branch || repo?.branch || entry.meta?.branch || '';
+    }).filter(Boolean);
+    const sharedCwd = cwdNames.length >= 2 && new Set(cwdNames).size === 1 ? cwdNames[0] : '';
+    const sharedBranch = branchNames.length >= 2 && new Set(branchNames).size === 1 ? branchNames[0] : '';
+    const windowContext = { sharedCwd, sharedBranch };
+    const ports = this.global?.__anymuxStatus?.ports || null;
+    for (const entry of this.panes.values()) {
+      entriesByPaneId.set(entry.paneId, entry);
+      const { agentInfo } = this._resolvePaneAgentVisual(entry);
+      const gitInfo = this.global?.Blocks?._paneGit?.get?.(entry.paneId) || null;
+      const model = buildPaneCardModel(entry, {
+        global: this.global,
+        serverId: this.target.serverId,
+        status: getStatus(entry),
+        agentInfo,
+        serverSummary: this._paneSummaries.get(entry.paneId) || null,
+        gitInfo,
+        ports,
+        teamWorker: workersByPaneId.get(entry.paneId) || null,
+        windowContext,
+        now,
+      });
+      cardModels.set(entry.paneId, model);
     }
 
     const teamInfo = this._resolveStageTeam(stageIds);
@@ -3801,6 +3844,9 @@ export class SeamWindowSession {
       renderStageNode: (node) => this._renderStageNode(node),
       getStatus: (entry) => cardModels.get(entry.paneId)?.status || getStatus(entry),
       getCardModel: (entry) => cardModels.get(entry.paneId),
+      gitInfo: (paneId) => this.global?.Blocks?._paneGit?.get?.(paneId) || null,
+      ports,
+      windowContext,
       onAddPane: (opts) => this._requestAddPane(opts),
       onSelect: (paneId) => { this.selectPane(paneId); },
       onSelectGroup: (groupId) => { this.selectStageGroup(groupId); },
@@ -3928,6 +3974,10 @@ export class SeamWindowSession {
       this.global.clearTimeout(this._deferredCardRefreshTimer);
       this._deferredCardRefreshTimer = null;
     }
+    for (const timer of this._locateFlashTimers.values()) {
+      this.global.clearTimeout(timer);
+    }
+    this._locateFlashTimers.clear();
     this._dirtySpatialCardsWhileParked = false;
     const activeEntry = (this.activePaneId && this.panes.get(this.activePaneId)) || this.panes.values().next().value;
     if (!activeEntry) return false;
@@ -5360,7 +5410,7 @@ export class SeamWindowSession {
           if (useDeck) {
             renderDeckView(renderOpts);
           } else {
-            renderCockpitView(renderOpts);
+            renderCockpitView({ ...renderOpts, _skipWingFlip: Boolean(shouldAnimate) });
           }
           if (shouldAnimate) {
             this._spatialFlipUntil = Date.now() + 280;
@@ -5465,7 +5515,10 @@ export class SeamWindowSession {
 
       if (!this._isMobileSinglePane() && this.stageMode === 'workplane' && this.panes.size > 0) {
         this._clearJunctions();
+        const targetEntry = activeEntry || this.panes.values().next().value;
+        const spatialOpts = this._buildSpatialRenderOpts({ targetEntry, getStatus });
         renderWorkplaneView({
+          ...spatialOpts,
           doc, host, entries: [...this.panes.values()], activePaneId: this.activePaneId,
           workplaneState: this.workplaneState, getStatus,
           onAddPane: (opts) => this._requestAddPane(opts),
@@ -8123,6 +8176,10 @@ export class SeamWindowSession {
       this.global.clearTimeout(this._deferredCardRefreshTimer);
       this._deferredCardRefreshTimer = null;
     }
+    for (const timer of this._locateFlashTimers.values()) {
+      this.global.clearTimeout(timer);
+    }
+    this._locateFlashTimers.clear();
     this._clearNativeFlipRestBoxes({ cancelAnimations: false });
     flushStageGhosts(this.treeHost);
     this.resizeObserver?.disconnect();

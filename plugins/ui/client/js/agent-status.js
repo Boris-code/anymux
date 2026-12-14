@@ -829,7 +829,7 @@
     refreshRelativeTimes: function () {
       if (!global.document || typeof global.document.querySelectorAll !== 'function') return;
       var now = Date.now();
-      var nodes = global.document.querySelectorAll('.tree-agent-row .agent-row-time[data-ts]');
+      var nodes = global.document.querySelectorAll('[data-ts].agent-row-time, [data-ts].sb-live-time, [data-ts].seam-wing-time, [data-ts].crumb-option-time');
       for (var i = 0; i < nodes.length; i += 1) {
         var el = nodes[i];
         var ts = Number(el.getAttribute('data-ts') || 0);

@@ -794,4 +794,70 @@ describe('native workbench UI', () => {
     f.close();
   });
 
+  it('dispatches anymux-locate-pane on data-locate="1" and anymux-new-pane on new-pane action', async () => {
+    const f = fixture();
+    const v1 = await f.api.create({ serverId: 'dev', instanceId: '42:123', sessionId: '$1', windowId: '@1', paneId: '%1' });
+    const workspace = {
+      instanceId: '42:123',
+      sessions: [{ id: '$1', name: 'main', windows: [{ id: '@1', name: 'Main', active: true, panes: [{ id: '%1', index: 0 }, { id: '%2', index: 1 }] }] }],
+    };
+    const pane2El = f.win.document.createElement('div');
+    f.win.document.body.appendChild(pane2El);
+    f.api.focusedSession = () => ({
+      target: { serverId: 'dev', windowId: '@1' },
+      panes: new Map([['%2', { el: pane2El }]]),
+    });
+    const registered = [];
+    f.win.PanelSlots = {
+      hasPlugin: () => true,
+      terminalViews: { register: (entry) => { registered.push(entry); return () => {}; } },
+    };
+    f.win.AppShell = {
+      escape: (s) => String(s),
+      health: () => ({ capabilities: { windowStream: { available: true, protocol: 1 } } }),
+      workspace: () => workspace,
+      _findSession: (ws, sid) => ws.sessions.find((s) => s.id === sid),
+      _findWindow: (sess, wid) => sess.windows.find((w) => w.id === wid),
+      setTerminalHeader: vi.fn(),
+      setHeader: vi.fn(),
+      noteRecent: vi.fn(),
+      render: vi.fn(),
+    };
+    f.win.MsApp = { refreshWorkspace: vi.fn(async () => workspace) };
+    f.win.TerminalTarget = { set: vi.fn() };
+    f.win.Router = { current: () => ({ name: 'workbench', params: { serverId: 'dev', viewId: v1.id } }), go: vi.fn(), isSame: () => false };
+
+    const { registerWorkbenchShell } = await import('../../plugins/workbench/client/shell.js');
+    const disposeShell = registerWorkbenchShell(f.win, f.api);
+
+    const located = [];
+    const createdPanes = [];
+    f.win.addEventListener('anymux-locate-pane', (e) => located.push(e.detail));
+    f.win.addEventListener('anymux-new-pane', (e) => createdPanes.push(e.detail));
+
+    const entry = registered[0];
+    const row = f.win.document.createElement('div');
+    row.dataset.session = '$1';
+    row.dataset.window = '@1';
+    row.dataset.pane = '%2';
+    const node = f.win.document.createElement('button');
+    node.dataset.session = '$1';
+    node.dataset.window = '@1';
+    node.dataset.pane = '%2';
+    node.dataset.locate = '1';
+
+    await entry.actions['open-workbench']({ serverId: 'dev', node, row, isCurrent: () => true });
+    expect(located).toEqual([{ serverId: 'dev', windowId: '@1', paneId: '%2' }]);
+
+    await entry.actions['new-pane']({ serverId: 'dev', node: row, row, isCurrent: () => true });
+    expect(createdPanes).toEqual([{
+      serverId: 'dev',
+      windowId: '@1',
+      options: { mode: 'standalone', kind: 'terminal' },
+    }]);
+
+    disposeShell();
+    f.close();
+  });
+
 });

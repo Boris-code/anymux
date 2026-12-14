@@ -542,6 +542,13 @@ describe('native window transparency', () => {
     expect(workbenchCss).toContain('.seam-pane.is-active:not(.is-locate-flash)::after');
     expect(workbenchCss).toContain(':is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet)::after');
     expect(workbenchCss).toContain('.seam-pane.is-locate-flash::after');
+    expect(workbenchCss).toContain('transform-origin: right center');
+    expect(workbenchCss).toContain('rotateY(-8deg)');
+    expect(workbenchCss).toContain('rotateY(8deg)');
+    expect(workbenchCss).toContain(':is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet)[data-status]:not(.is-group-inner)::before');
+    expect(workbenchCss).toContain('html:is([data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet)');
+    expect(workbenchCss).toContain('html[data-backdrop-active] .seam-deck-back:not(:hover, :focus-within) .seam-deck-body {\n  opacity: 0.62;');
+    expect(workbenchCss).toContain('#lp-view-popover:not([hidden])');
 
     const Theme = loadTheme('tokyo-night');
     const root = dom.window.document.documentElement;

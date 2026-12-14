@@ -1008,5 +1008,86 @@ describe('StatusMonitor', () => {
       }));
       m.stop();
     });
+
+    it('broadcasts agent-status when semantic fields (toolName, reason, interactivePrompt, progress, contextPct, lastMessage) change', async () => {
+      let nowMs = 1_700_000_300_000;
+      vi.setSystemTime(nowMs);
+      const eventsSvc = new AgentEventService({ now: () => nowMs });
+      let currentScreen = '• Working (10s • esc to interrupt)\n28% context left';
+      const m = new StatusMonitor({
+        agentEvents: eventsSvc,
+        scanProcesses: async () => new Map([
+          [701, { pid: 701, ppid: 700, stat: 'S+', foreground: true, command: 'codex', basename: 'codex' }],
+        ]),
+        capturePaneTails: async () => new Map([['%50', currentScreen]]),
+        snapshotServerState: async () => ({
+          serverInstance: '100:1700000000',
+          sessions: [{ id: '$0', name: 'main', windows: 1, attached: true, lastActivity: '1' }],
+          windowsBySession: new Map([['$0', [{ id: '@5', index: 0, name: 'codex', active: true, width: 120, height: 40, bell: false, activity: 1 }]]]),
+          paneCommandsBySession: new Map([['$0', [{ windowIndex: 0, paneId: '%50', command: 'codex', title: 'codex', path: '/repo', pid: 700 }]]]),
+        }),
+      });
+      const ws = createMockWs();
+      m.subscribe(ws);
+
+      eventsSvc.ingest({
+        agent: 'codex',
+        event: 'PreToolUse',
+        paneId: '%50',
+        windowId: '@5',
+        tool_name: 'Read',
+        progress: 10,
+      });
+      await m.poll();
+      const agentMsgs = () => ws.send.mock.calls.map((c) => JSON.parse(c[0])).filter((msg) => msg.type === 'agent-status');
+      expect(agentMsgs()).toHaveLength(1);
+      expect(agentMsgs()[0].data.panes['%50']).toMatchObject({
+        toolName: 'Read',
+        progress: 10,
+        contextPct: 72,
+      });
+
+      // Same status ('working') and prompt, only toolName & progress & contextPct change
+      ws.send.mockClear();
+      nowMs += 1_000;
+      eventsSvc.ingest({
+        agent: 'codex',
+        event: 'PreToolUse',
+        paneId: '%50',
+        windowId: '@5',
+        tool_name: 'Bash',
+        progress: 55,
+      });
+      currentScreen = '• Working (11s • esc to interrupt)\n20% context left';
+      await m.poll();
+      expect(agentMsgs()).toHaveLength(1);
+      expect(agentMsgs()[0].data.panes['%50']).toMatchObject({
+        toolName: 'Bash',
+        progress: 55,
+        contextPct: 80,
+      });
+
+      // Transition to permission and update interactivePrompt / reason / lastMessage
+      ws.send.mockClear();
+      nowMs += 1_000;
+      eventsSvc.ingest({
+        agent: 'codex',
+        event: 'PermissionRequest',
+        paneId: '%50',
+        windowId: '@5',
+        reason: 'Approve Bash',
+        interactivePrompt: 'Allow npm test?',
+        last_assistant_message: 'Need permission to run tests',
+      });
+      await m.poll();
+      expect(agentMsgs()).toHaveLength(1);
+      expect(agentMsgs()[0].data.panes['%50']).toMatchObject({
+        status: 'permission',
+        reason: 'Approve Bash',
+        interactivePrompt: 'Allow npm test?',
+        lastMessage: 'Need permission to run tests',
+      });
+      m.stop();
+    });
   });
 });

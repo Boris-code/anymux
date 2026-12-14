@@ -1468,7 +1468,7 @@ describe('native-bridge spatial obstructions', () => {
     overlay.getBoundingClientRect = () => ({ x: 500, y: 40, width: 420, height: 320 });
     const panes = new Map([['%1', { paneId: '%1', nativePlaceholder: paneEl }]]);
 
-    for (const cls of ['lp-view-popover', 'seam-edge-drawer is-open']) {
+    for (const cls of ['lp-view-popover', 'seam-edge-drawer is-open', 'rail-radar-popover']) {
       overlay.id = 'overlay';
       overlay.className = cls;
       overlay.hidden = false;
@@ -2888,7 +2888,7 @@ describe('collapsed pane close actions across spatial views', () => {
       expect(geoMessages).toHaveLength(1);
       expect(geoMessages[0].focusedPaneId).toBe('%2');
       expect(geoMessages[0].transition).toMatchObject({
-        durationMs: 360,
+        durationMs: 270,
         stageClip: { x: 8, y: 8, width: 700, height: 660 },
         incoming: [expect.objectContaining({ paneId: '%2', scale: 0.86, opacity: 0.15 })],
         outgoing: [expect.objectContaining({ paneId: '%1', scale: 0.88, opacity: 0 })],
@@ -3847,5 +3847,109 @@ describe('collapsed pane close actions across spatial views', () => {
       session.dispose();
       f.close();
     }
+  });
+
+  it('renders 3-tier wing/deck/workplane semantic cards, preserves inward 3D FLIP transformOrigin, and animates Y-axis wing reorders', () => {
+    const dom = new JSDOM('<div id="host"></div>');
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('host');
+    const now = Date.now();
+    const activeEntry = makeMockEntry(doc, '%1', 0, 'main');
+    const e2 = makeMockEntry(doc, '%2', 1, 'claude');
+    const e3 = makeMockEntry(doc, '%3', 2, 'codex');
+
+    const getCardModel = (entry) => {
+      if (entry.paneId === '%2') {
+        return {
+          paneId: '%2', index: 1, title: 'claude', status: 'working', compact: false, staleDone: false,
+          unread: false, iconSvg: '', actionVerb: '编辑', primaryText: 'Updating stage view',
+          primaryTone: 'default', metaItems: ['opus', '±2'], contextPct: 86, contextLevel: 'danger',
+          updatedAt: now - 120_000, spineSnippet: 'Updating stage view',
+        };
+      }
+      return {
+        paneId: '%3', index: 2, title: 'codex', status: 'done', compact: false, staleDone: false,
+        unread: true, iconSvg: '', actionVerb: '', primaryText: 'Tests green',
+        primaryTone: 'success', metaItems: ['gpt-5'], contextPct: 45, contextLevel: null,
+        updatedAt: now - 60_000, spineSnippet: 'Tests green',
+      };
+    };
+
+    const animCalls = [];
+    win.HTMLElement.prototype.animate = function mockAnimate(keyframes, timing) {
+      animCalls.push({ el: this, keyframes, timing });
+      return { onfinish: null, oncancel: null, cancel() {} };
+    };
+    win.HTMLElement.prototype.getAnimations = () => [];
+    const origGetComputedStyle = win.getComputedStyle;
+    win.getComputedStyle = (el) => ({
+      transform: el.dataset?.flipRole === 'wing' ? 'matrix3d(0.99, 0, 0.13, 0, 0, 1, 0, 0, -0.13, 0, 0.99, 0, 0, 0, 0, 1)' : 'none',
+      transformOrigin: el.dataset?.flipRole === 'wing' ? '220px 44px' : 'center center',
+    });
+
+    // Initial cockpit mount triggers 18ms staggered fade-slide on wing cards
+    renderCockpitView({
+      doc, host, activeEntry, bgEntries: [e2, e3], cockpitLayout: 'right', edgeOpen: false,
+      getStatus: (e) => (e.paneId === '%2' ? 'working' : 'done'), getCardModel, onSelect: vi.fn(),
+    });
+    expect(animCalls.some((c) => c.timing?.delay === 18 && c.timing?.duration === 180)).toBe(true);
+    const card2 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    const card3 = host.querySelector('.seam-wing-card[data-pane-id="%3"]');
+    expect(card2.querySelector('.seam-wing-verb')?.textContent).toBe('编辑');
+    expect(card2.querySelector('.seam-wing-meta-left')?.textContent).toBe('opus · ±2');
+    expect(card2.querySelector('.seam-ctx-chip.is-danger')?.textContent).toBe('86%');
+    expect(card2.querySelector('.seam-wing-time')?.dataset.ts).toBe(String(now - 120_000));
+    expect(card3.classList.contains('is-unread')).toBe(true);
+
+    // Reorder Y positions and refresh wing container -> Y-axis reorder FLIP preserves transformOrigin
+    animCalls.length = 0;
+    card2.getBoundingClientRect = () => ({ left: 730, top: 20, width: 220, height: 80 });
+    card3.getBoundingClientRect = () => ({ left: 730, top: 110, width: 220, height: 80 });
+    const origProtoRect = win.HTMLElement.prototype.getBoundingClientRect;
+    win.HTMLElement.prototype.getBoundingClientRect = function mockRect() {
+      if (this.dataset?.paneId === '%3') return { left: 730, top: 20, width: 220, height: 80 };
+      if (this.dataset?.paneId === '%2') return { left: 730, top: 110, width: 220, height: 80 };
+      return { left: 0, top: 0, width: 100, height: 100 };
+    };
+    refreshWingContainer(host, { bgEntries: [e3, e2] });
+    win.HTMLElement.prototype.getBoundingClientRect = origProtoRect;
+    const reorderCall = animCalls.find((c) => c.timing?.duration === 200);
+    expect(reorderCall).toBeTruthy();
+    expect(reorderCall.keyframes[0].transformOrigin).toBe('220px 44px');
+
+    // playFlip preserves computed transformOrigin ('220px 44px') instead of overwriting with 'center center'
+    animCalls.length = 0;
+    const flippedWing = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    flippedWing.getBoundingClientRect = () => ({ left: 730, top: 180, width: 220, height: 80 });
+    const beforeMap = new Map([['seam-pane-%2', { role: 'wing', left: 730, top: 40, width: 220, height: 80 }]]);
+    playFlip(host, beforeMap, { activePaneId: '%1' });
+    const flipCall = animCalls.find((c) => c.el === flippedWing && c.timing?.duration === 220);
+    expect(flipCall.keyframes[0].transformOrigin).toBe('220px 44px');
+    expect(flipCall.keyframes[1].transformOrigin).toBe('220px 44px');
+    win.getComputedStyle = origGetComputedStyle;
+
+    // Deck parity: .is-unread + .seam-wing-verb inside .seam-deck-body
+    renderDeckView({
+      doc, host, activeEntry, bgEntries: [e2, e3], viewportWidth: 900,
+      getStatus: (e) => (e.paneId === '%2' ? 'working' : 'done'), getCardModel, onSelect: vi.fn(),
+    });
+    expect(host.querySelector('.seam-deck-back[data-pane-id="%2"] .seam-deck-body .seam-wing-verb')?.textContent).toBe('编辑');
+    expect(host.querySelector('.seam-deck-back[data-pane-id="%3"]')?.classList.contains('is-unread')).toBe(true);
+
+    // Workplane parity: getCardModel, dataset.status, .is-unread, .seam-wing-verb, .seam-wing-meta-left
+    renderWorkplaneView({
+      doc, host, entries: [activeEntry, e2, e3], activePaneId: '%1',
+      workplaneState: { panX: 0, panY: 0, zoom: 1, positions: new Map() },
+      getStatus: (e) => (e.paneId === '%2' ? 'working' : e.paneId === '%3' ? 'done' : 'idle'),
+      getCardModel, onZoomPane: vi.fn(),
+    });
+    const wpSheet2 = host.querySelector('.seam-wp-sheet[data-pane-id="%2"]');
+    const wpSheet3 = host.querySelector('.seam-wp-sheet[data-pane-id="%3"]');
+    expect(wpSheet2.dataset.status).toBe('working');
+    expect(wpSheet2.querySelector('.seam-wp-tail .seam-wing-verb')?.textContent).toBe('编辑');
+    expect(wpSheet2.querySelector('.seam-wp-tail .seam-wing-meta-left')?.textContent).toBe('opus · ±2');
+    expect(wpSheet3.classList.contains('is-unread')).toBe(true);
+    dom.window.close();
   });
 });

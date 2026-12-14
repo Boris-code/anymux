@@ -162,3 +162,113 @@ describe('stable card order', () => {
     expect(order([a, b], 5002)).toEqual([b, a]);
   });
 });
+
+describe('semantic card enhancements, chrome stripping, context & dedup', () => {
+  it('joins soft-wrapped xterm buffer lines cleanly via line.isWrapped', () => {
+    const wrappedEntry = {
+      paneId: '%9',
+      meta: { index: 1, command: 'codex', cwd: '/work/anymux' },
+      term: {
+        buffer: {
+          active: {
+            length: 3,
+            getLine: (i) => [
+              { translateToString: () => 'Refactoring ', isWrapped: false },
+              { translateToString: () => 'stage-card-model.js cleanly', isWrapped: true },
+              { translateToString: () => '❯', isWrapped: false },
+            ][i],
+          },
+        },
+      },
+    };
+    const model = buildPaneCardModel(wrappedEntry, {
+      status: 'working',
+      agentInfo: { agentType: 'codex', status: 'working' },
+    });
+    expect(model.primaryText).toBe('Refactoring stage-card-model.js cleanly');
+  });
+
+  it('strips Antigravity, Codex, and Claude TUI chrome lines while keeping real output', () => {
+    const lines = [
+      'Updated navigation layout',
+      'ctx ████░░ 42.5%',
+      'opus-4.6 · Orchestrator · fast',
+      '5h 82% · 2d',
+      'esc to cancel',
+      'Press up to edit queued messages',
+      '34% context left · tab to queue',
+      'accept edits on (shift+tab)',
+      'plan mode on',
+      'auto-compact enabled',
+      '❯ Try "refactor the auth module"',
+    ];
+    expect(cleanTerminalLines(lines, 4)).toEqual(['Updated navigation layout']);
+  });
+
+  it('extracts contextPct thresholds (<70 hidden, 70-84 warn, >=85 danger) and % context left', () => {
+    const low = buildPaneCardModel(withTerminal(['Running tests', 'ctx 69%']), { status: 'working' });
+    expect(low.contextPct).toBe(69);
+    expect(low.contextLevel).toBeNull();
+
+    const warn = buildPaneCardModel(withTerminal(['Running tests', 'ctx ██ 72.4%']), { status: 'working' });
+    expect(warn.contextPct).toBe(72.4);
+    expect(warn.contextLevel).toBe('warn');
+
+    const danger = buildPaneCardModel(withTerminal(['Implementing', '12% context left']), { status: 'working' });
+    expect(danger.contextPct).toBe(88);
+    expect(danger.contextLevel).toBe('danger');
+  });
+
+  it('uses agent_idle scenario without repeating CLI binary name in metaItems', () => {
+    const idleWithMsg = buildPaneCardModel(entry({ command: 'agy', branch: 'main' }), {
+      status: 'idle',
+      agentInfo: { agentType: 'antigravity', shortModel: 'opus-4.6', lastMessage: 'Finished reviewing PR' },
+    });
+    expect(idleWithMsg).toMatchObject({
+      scenario: 'agent_idle',
+      compact: false,
+      primaryText: 'Finished reviewing PR',
+      metaItems: ['opus-4.6', 'main'],
+    });
+    expect(idleWithMsg.metaItems).not.toContain('agy');
+
+    const idleEmpty = buildPaneCardModel(entry({ command: 'claude' }), {
+      status: 'idle',
+      agentInfo: { agentType: 'claude', shortModel: 'sonnet-4.5' },
+    });
+    expect(idleEmpty).toMatchObject({ scenario: 'agent_idle', compact: true, primaryText: '' });
+  });
+
+  it('computes actionVerb, dirtyCount (±N), unread/timestamps, and deduplicates shared windowContext', () => {
+    const working = buildPaneCardModel(entry({ command: 'claude', cwd: '/work/anymux' }), {
+      status: 'working',
+      agentInfo: { agentType: 'claude', toolName: 'edit_file', shortModel: 'opus', lastMessage: 'Editing CSS', updatedAt: 1000 },
+      gitInfo: [{ branch: 'master', dirtyCount: 3 }],
+      windowContext: { sharedCwd: 'anymux', sharedBranch: 'master' },
+    });
+    expect(working).toMatchObject({
+      actionVerb: '编辑',
+      metaItems: ['opus', 'master', '±3'],
+      metaLeft: ['opus', 'master', '±3'],
+      updatedAt: 1000,
+    });
+
+    const cleanShared = buildPaneCardModel(entry({ command: 'zsh', cwd: '/work/anymux' }), {
+      status: 'done',
+      agentInfo: { unread: true, lastMessage: 'All green', updatedAt: 2000 },
+      gitInfo: { branch: 'master', dirtyCount: 0 },
+      windowContext: { sharedCwd: 'anymux', sharedBranch: 'master' },
+    });
+    expect(cleanShared).toMatchObject({
+      unread: true,
+      metaItems: [],
+      metaLeft: [],
+    });
+
+    const needsYou = buildPaneCardModel(entry({ command: 'codex' }), {
+      status: 'needs_you',
+      agentInfo: { agentType: 'codex', interactivePrompt: '确认执行测试' },
+    });
+    expect(needsYou.actionVerb).toBe('确认执行测试');
+  });
+});

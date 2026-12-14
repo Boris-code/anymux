@@ -35,6 +35,7 @@ describe('pane summaries', () => {
       lines: ['已完成索引构建', 'Running integration tests'],
       kindHint: 'output',
       url: null,
+      contextPct: 42,
     });
   });
 
@@ -45,18 +46,18 @@ describe('pane summaries', () => {
     ['Open (https://[::1]:8443/health)', 'https://[::1]:8443/health'],
   ])('extracts a local URL from %s', (line, url) => {
     expect(cleanPaneExcerpt(`${line}\nCompiled successfully`, { maxLines: 1 })).toEqual({
-      text: 'Compiled successfully', lines: ['Compiled successfully'], kindHint: 'server', url,
+      text: 'Compiled successfully', lines: ['Compiled successfully'], kindHint: 'server', url, contextPct: null,
     });
   });
 
   it('prefers an error hint even when the error falls outside the selected lines', () => {
     expect(cleanPaneExcerpt('Command ended with exit code 2\nListening on :3000\nRestart scheduled', { maxLines: 1 }))
-      .toEqual({ text: 'Restart scheduled', lines: ['Restart scheduled'], kindHint: 'error', url: 'http://localhost:3000' });
+      .toEqual({ text: 'Restart scheduled', lines: ['Restart scheduled'], kindHint: 'error', url: 'http://localhost:3000', contextPct: null });
   });
 
   it('returns an empty summary when only chrome and prompts remain', () => {
     expect(cleanPaneExcerpt('  \r\n ━━━\n⠇\n● READY [AUTO]\n❯')).toEqual({
-      text: '', lines: [], kindHint: 'empty', url: null,
+      text: '', lines: [], kindHint: 'empty', url: null, contextPct: null,
     });
   });
 
@@ -65,7 +66,52 @@ describe('pane summaries', () => {
     const raw = ['Fatal error', ...Array(39).fill('────'), '', longLine].join('\n');
 
     expect(cleanPaneExcerpt(raw)).toEqual({
-      text: `${'进'.repeat(139)}…`, lines: [`${'进'.repeat(139)}…`], kindHint: 'output', url: null,
+      text: `${'进'.repeat(139)}…`, lines: [`${'进'.repeat(139)}…`], kindHint: 'output', url: null, contextPct: null,
+    });
+  });
+
+  it('filters Antigravity, Codex, and Claude TUI footer chrome and extracts contextPct', () => {
+    expect(cleanPaneExcerpt([
+      'Applied patch to server.js',
+      'ctx ██▓··· 18.2% · 5h 97%',
+      'agy · Orchestrator · gemini-4-neon · high',
+      'esc to cancel',
+      'Press up to edit queued messages',
+    ])).toEqual({
+      text: 'Applied patch to server.js',
+      lines: ['Applied patch to server.js'],
+      kindHint: 'output',
+      url: null,
+      contextPct: 18,
+    });
+
+    expect(cleanPaneExcerpt([
+      '28% context left',
+      'Refactored status store',
+      'GPT-6.2-Sol xhigh · 28% context left',
+      'tab to queue',
+    ])).toEqual({
+      text: 'Refactored status store',
+      lines: ['Refactored status store'],
+      kindHint: 'output',
+      url: null,
+      contextPct: 72,
+    });
+
+    expect(cleanPaneExcerpt([
+      'Context: 12%',
+      'Updated unit tests',
+      'accept edits on',
+      'plan mode on',
+      'auto-compact enabled',
+      '❯ Try "refactor auth"',
+      'Context: 42.6%',
+    ])).toEqual({
+      text: 'Updated unit tests',
+      lines: ['Updated unit tests'],
+      kindHint: 'output',
+      url: null,
+      contextPct: 43,
     });
   });
 });

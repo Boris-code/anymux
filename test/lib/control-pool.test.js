@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, it, expect } from 'vitest';
 import { ControlPool } from '../../lib/terminal/control-pool.js';
+import { tmuxLayoutChecksum } from '../../lib/terminal/tmux-layout.js';
 
 class Control extends EventEmitter {
   constructor() { super(); this.commands = []; this.child = { pid: 999 }; }
@@ -152,6 +153,101 @@ describe('shared pane streams', () => {
     const afterResize = controls[0].commands.length;
     await second.resize(100, 30);
     expect(controls[0].commands).toHaveLength(afterResize); // unattainable grids cannot clear/redraw forever
+    pool.dispose();
+  });
+
+  it('captures hidden panes with -J and re-emits pane-summary when contextPct changes', async () => {
+    const SEP = '=:=';
+    const layoutBody = '160x48,0,0{80x48,0,0,3,79x48,81,0,4}';
+    const layout = `${tmuxLayoutChecksum(layoutBody)},${layoutBody}`;
+    const listOutput = [
+      ['P', '99:100', '$1', '@2', '0', '160', '48', '0', layout, '%3', '0', '0', '0', '80', '48', '1', 'zsh', 'left'].join(SEP),
+      ['P', '99:100', '$1', '@2', '0', '160', '48', '0', layout, '%4', '1', '81', '0', '79', '48', '0', 'codex', 'right'].join(SEP),
+      ['D', '%3', '/repo/a'].join(SEP),
+      ['D', '%4', '/repo/b'].join(SEP),
+    ].join('\n') + '\n';
+
+    let hiddenScreen = 'Running tests\n28% context left';
+    const controls = [];
+    const pool = new ControlPool({
+      tmux: {
+        run: async argv => {
+          if (argv[0] === 'list-panes') return listOutput;
+          if (argv[0] === 'display-message') return '2|1|1';
+          if (argv[0] === 'list-clients') return '$1|441\n';
+          throw new Error(`unexpected: ${argv.join(' ')}`);
+        },
+      },
+      workspace: { invalidate() {} },
+      paneSummaryIntervalMs: 60_000,
+      createControl: () => {
+        const ctrl = new (class extends EventEmitter {
+          constructor() { super(); this.commands = []; this.child = { pid: 991 }; }
+          async command(text, { onResult } = {}) {
+            this.commands.push(text);
+            if (text.includes('#{client_pid}')) {
+              const b = Buffer.from('99:100|$1|441');
+              onResult?.(b);
+              return b;
+            }
+            if (text.startsWith('capture-pane -p -J -t %4')) {
+              return [Buffer.from(hiddenScreen)];
+            }
+            if (text.includes('capture-pane -Q -p -t ')) {
+              const snap = Buffer.from(JSON.stringify({
+                version: 1,
+                instanceId: '99:100',
+                windowId: '@2',
+                paneId: '%3',
+                cols: 80,
+                rows: 48,
+                dataBase64: Buffer.from('\x1bc').toString('base64'),
+              }));
+              onResult?.(snap);
+              return snap;
+            }
+            return Buffer.alloc(0);
+          }
+          dispose() { this.disposed = true; }
+        })();
+        controls.push(ctrl);
+        return ctrl;
+      },
+    });
+
+    const frames = [];
+    const lease = await pool.subscribeWindow(
+      { instanceId: '99:100', sessionId: '$1', windowId: '@2', visiblePaneIds: ['%3'] },
+      frame => frames.push(frame),
+    );
+    const entry = [...pool.entries.values()][0];
+    const ws = entry.windowSources.get('@2');
+
+    await pool._pollBackgroundPaneSummaries(entry, ws);
+    expect(controls[0].commands).toContain('capture-pane -p -J -t %4 -S -25');
+    const summaryFrames = () => frames.filter(f => f && f.type === 'pane-summary');
+    expect(summaryFrames()).toHaveLength(1);
+    expect(summaryFrames()[0].summaries['%4']).toMatchObject({
+      text: 'Running tests',
+      kindHint: 'output',
+      url: null,
+      contextPct: 72,
+    });
+
+    // Identical screen does not re-emit
+    await pool._pollBackgroundPaneSummaries(entry, ws);
+    expect(summaryFrames()).toHaveLength(1);
+
+    // Changing only contextPct triggers a fresh pane-summary update
+    hiddenScreen = 'Running tests\n20% context left';
+    await pool._pollBackgroundPaneSummaries(entry, ws);
+    expect(summaryFrames()).toHaveLength(2);
+    expect(summaryFrames()[1].summaries['%4']).toMatchObject({
+      text: 'Running tests',
+      contextPct: 80,
+    });
+
+    lease.close();
     pool.dispose();
   });
 });

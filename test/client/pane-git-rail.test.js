@@ -342,4 +342,40 @@ describe('per-pane Git rail & worktree-aware Git preview', () => {
     await flush();
     expect(slot2.querySelector('.pane-rail-git-chip').textContent).toContain('legacy-2');
   });
+
+  it('exposes Blocks._paneGit.get(paneId) and dispatches pane-git-updated only when repo info changes', async () => {
+    let reposPayload = {
+      panes: {
+        '%1': { cwd: '/Users/me/proj/app-main', repos: [{ root: '/Users/me/proj/app-main', repoName: 'app-main', branch: 'main', dirtyCount: 1, source: 'cwd' }] },
+        '%2': { cwd: '/Users/me/proj', repos: [] },
+      },
+    };
+    const { win } = setupEnv({ paneReposAnswer: () => reposPayload });
+    const events = [];
+    win.addEventListener('pane-git-updated', (e) => events.push(e.detail));
+
+    expect(win.Blocks._paneGit.get('%1')).toBeNull();
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+
+    expect(win.Blocks._paneGit.get('%1')).toEqual([{ root: '/Users/me/proj/app-main', repoName: 'app-main', branch: 'main', dirtyCount: 1, source: 'cwd' }]);
+    expect(win.Blocks._paneGit.get('%2')).toEqual([]);
+    expect(events).toEqual([{ paneIds: ['%1', '%2'] }]);
+
+    // Refreshing with identical payload must not re-emit pane-git-updated
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    expect(events).toHaveLength(1);
+
+    // Changing dirtyCount on %1 emits pane-git-updated only for %1
+    reposPayload = {
+      panes: {
+        '%1': { cwd: '/Users/me/proj/app-main', repos: [{ root: '/Users/me/proj/app-main', repoName: 'app-main', branch: 'main', dirtyCount: 4, source: 'cwd' }] },
+        '%2': { cwd: '/Users/me/proj', repos: [] },
+      },
+    };
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    expect(events).toEqual([{ paneIds: ['%1', '%2'] }, { paneIds: ['%1'] }]);
+  });
 });

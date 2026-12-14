@@ -1917,4 +1917,187 @@ describe('native titlebar drag regions', () => {
     expect(ctx.Shell._findSession(ctx.Shell.workspace('local'), '$99')?.name).toBe('_anymux-internal');
     ctx.win.close();
   });
+
+  it('includes #ms-sidebar, #ms-rail-radar, and #ms-rail-radar-popover in index.html and covers titlebar drag when radar/context overlays open', async () => {
+    const html = readFileSync('plugins/ui/client/index.html', 'utf8');
+    expect(html).toContain('<aside class="ms-sidebar" id="ms-sidebar">');
+    expect(html).toContain('<div class="rail-radar" id="ms-rail-radar"');
+    expect(html).toContain('<div class="rail-radar-popover" id="ms-rail-radar-popover" hidden></div>');
+
+    const dom = new JSDOM(
+      '<header class="workspace-chrome"><button id="sb-btn">侧栏</button></header>'
+      + '<aside class="ms-sidebar" id="ms-sidebar"><div id="ms-server-context"></div></aside>'
+      + '<div class="rail-radar-popover" id="ms-rail-radar-popover" hidden></div>'
+      + '<div class="context-menu ms-sidebar-context-menu" id="ms-sidebar-context-menu" hidden></div>',
+      { url: 'http://localhost/', runScripts: 'outside-only' },
+    );
+    const win = dom.window;
+    win.document.querySelector('header').getBoundingClientRect = () => ({ height: 40, top: 0 });
+    win.document.getElementById('sb-btn').getBoundingClientRect = () => ({ left: 10, top: 5, width: 28, height: 28 });
+    const messages = [];
+    win.webkit = { messageHandlers: { anymuxAction: { postMessage: (msg) => messages.push(msg) } } };
+    win.requestAnimationFrame = (cb) => { cb(); return 1; };
+    win.eval(SHELL);
+
+    const baseCount = messages.length;
+    expect(messages.at(-1).height).toBe(40);
+
+    // Mutations inside #ms-sidebar are ignored and do not thrash titlebarDragRegions
+    win.document.getElementById('ms-server-context').innerHTML = '<div class="subnav">updated</div>';
+    await Promise.resolve();
+    expect(messages).toHaveLength(baseCount);
+
+    // Opening #ms-rail-radar-popover covers titlebar (height: 0)
+    const radarPopover = win.document.getElementById('ms-rail-radar-popover');
+    radarPopover.hidden = false;
+    await Promise.resolve();
+    expect(messages.at(-1).height).toBe(0);
+    radarPopover.hidden = true;
+    await Promise.resolve();
+    expect(messages.at(-1).height).toBe(40);
+
+    // Opening #ms-sidebar-context-menu covers titlebar (height: 0)
+    const ctxMenu = win.document.getElementById('ms-sidebar-context-menu');
+    ctxMenu.hidden = false;
+    await Promise.resolve();
+    expect(messages.at(-1).height).toBe(0);
+    dom.window.close();
+  });
+
+  it('renders 2-level Scheme A sidebar with SVG chevron, .sb-active-bar, and worktree grouping parity', () => {
+    const ctx = loadShell();
+    seedLocalTmux(ctx.Store, {
+      sessions: [
+        {
+          id: '$0',
+          name: 'DataAnt',
+          active: true,
+          windows: [
+            { id: '@0', index: 0, name: 'Windows', active: true, panes: [{ id: '%1', command: 'codex', cwd: '/repo/app' }, { id: '%2', command: 'zsh', cwd: '/repo/app' }] },
+            { id: '@1', index: 1, name: 'docs', active: false, panes: [{ id: '%3', command: 'fish', cwd: '/repo/docs' }] },
+          ],
+        },
+      ],
+    });
+    ctx.win.PanelSlots.terminalViews.register({
+      id: 'workbench',
+      mount: vi.fn(),
+      unmount: vi.fn(),
+      windowAction: () => 'open-workbench',
+    });
+    ctx.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@0' } });
+    ctx.Shell.render();
+
+    const sidebar = ctx.document.getElementById('ms-server-context');
+    expect(sidebar.querySelector('.tree-agent-list')).toBeNull();
+    expect(sidebar.querySelector('.tree-session-row .tree-chev svg')).not.toBeNull();
+    const activeBtn = sidebar.querySelector('.tree-window-row > .tree-item.active');
+    expect(activeBtn).not.toBeNull();
+    expect(activeBtn.querySelector('.sb-active-bar')).not.toBeNull();
+
+    // Worktree grouping parity keeps full .tree-window-row structure, action, and mobile filter compatibility
+    ctx.Shell.setWorktreeGrouping(true);
+    const wtRows = sidebar.querySelectorAll('.tree-window-row[data-sidebar-entity="window"]');
+    expect(wtRows).toHaveLength(2);
+    expect(wtRows[0].dataset.window).toBe('@0');
+    expect(wtRows[0].querySelector('.tree-item')?.dataset.action).toBe('open-workbench');
+    expect(wtRows[0].querySelector('.tree-menu-button')).not.toBeNull();
+
+    // Mobile filter works identically on worktree-grouped markup
+    const mobileTree = ctx.document.createElement('div');
+    mobileTree.id = 'ms-mobile-workspace-tree';
+    mobileTree.innerHTML = ctx.Shell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@0' } }, true);
+    ctx.document.body.appendChild(mobileTree);
+    ctx.Shell._applyMobileWorkspaceFilter('docs');
+    const groups = mobileTree.querySelectorAll('.tree-session-group');
+    expect(groups[0].hidden).toBe(true);
+    expect(groups[1].hidden).toBe(false);
+    ctx.win.close();
+  });
+
+  it('renders 4th-level pane-switcher in #ms-page-title, opens showPanePicker with + 新建窗格, and renders 54px rail radar', () => {
+    const dom = new JSDOM(
+      SHELL_DOM.replace(
+        '<div id="ms-server-popover" hidden></div>',
+        '<div id="ms-rail-radar"></div><div id="ms-server-popover" hidden></div><div id="ms-rail-radar-popover" hidden></div>',
+      ),
+      { url: 'http://localhost/', runScripts: 'outside-only' },
+    );
+    const win = dom.window;
+    loadSlots(win);
+    win.eval(ROUTER);
+    win.eval(STORE);
+    win.eval(SHELL);
+
+    seedLocalTmux(win.Store, {
+      sessions: [
+        {
+          id: '$0',
+          name: 'DataAnt',
+          active: true,
+          windows: [
+            {
+              id: '@0',
+              index: 0,
+              name: 'Windows',
+              active: true,
+              panes: [
+                { id: '%81', index: 0, command: 'claude', label: '主力窗格', active: true },
+                { id: '%152', index: 1, command: 'zsh', active: false },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    win.PanelSlots.terminalViews.register({
+      id: 'workbench',
+      mount: vi.fn(),
+      unmount: vi.fn(),
+      windowAction: () => 'open-workbench',
+    });
+    const workspace = win.Store.getState().entities.workspaceByServerId.local;
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@0', paneId: '%81' } });
+    win.AppShell.render();
+    win.AppShell.setTerminalHeader('local', workspace, { sessionId: '$0', windowId: '@0', paneId: '%81' });
+
+    const topbar = win.document.getElementById('ms-topbar');
+    const pageTitle = win.document.getElementById('ms-page-title');
+    expect(topbar.classList.contains('has-pane-crumb')).toBe(true);
+    const paneBtn = pageTitle.querySelector('.crumb-pane.crumb-trigger[data-action="pane-switcher"]');
+    expect(paneBtn).not.toBeNull();
+    expect(pageTitle.textContent).toBe('主力窗格');
+
+    win.AppShell.showPanePicker(paneBtn, 'local', '$0', '@0', '%81');
+    const popover = win.document.getElementById('ms-server-popover');
+    expect(popover.hidden).toBe(false);
+    expect(popover.dataset.pickerKind).toBe('pane');
+    expect(paneBtn.getAttribute('aria-expanded')).toBe('true');
+    const opts = [...popover.querySelectorAll('.crumb-option')];
+    expect(opts).toHaveLength(2);
+    expect(opts[0].classList.contains('is-current')).toBe(true);
+    expect(opts[0].dataset.action).toBe('open-workbench');
+    expect(opts[0].dataset.pane).toBe('%81');
+    expect(opts[0].textContent).toContain('#1 主力窗格');
+    expect(opts[1].textContent).toContain('#2 zsh');
+    expect(popover.querySelector('.crumb-popover-action[data-action="new-pane"]')?.dataset.window).toBe('@0');
+
+    // Refreshing header keeps pane-switcher rebound & expanded
+    win.AppShell.setTerminalHeader('local', workspace, { sessionId: '$0', windowId: '@0', paneId: '%81' });
+    expect(win.document.querySelector('#ms-page-title [data-action="pane-switcher"]')?.getAttribute('aria-expanded')).toBe('true');
+
+    // 54px rail radar populates current window and popover displays window + panes
+    const radarDot = win.document.querySelector('#ms-rail-radar .radar-dot-btn');
+    expect(radarDot).not.toBeNull();
+    expect(radarDot.classList.contains('is-current')).toBe(true);
+    expect(radarDot.dataset.locate).toBe('1');
+    win.AppShell.showRailRadarPopover(radarDot, 'local', '$0', '@0');
+    const radarPop = win.document.getElementById('ms-rail-radar-popover');
+    expect(radarPop.hidden).toBe(false);
+    expect(radarPop.textContent).toContain('Windows');
+    expect(radarPop.textContent).toContain('主力窗格');
+    win.AppShell.hideRailRadarPopover();
+    expect(radarPop.hidden).toBe(true);
+    win.close();
+  });
 });

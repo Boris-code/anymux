@@ -3861,12 +3861,18 @@
     }).then(function (data) {
       if (asked !== railAsked) return;
       var paneMap = (data && data.panes) || {};
+      var updatedPaneIds = [];
       panes.forEach(function (pane) {
         var info = paneMap[pane.paneId];
         var repos = (info && info.repos) || [];
+        var previous = railLastByPane.get(pane.paneId);
+        if (JSON.stringify(previous == null ? null : previous) !== JSON.stringify(repos)) updatedPaneIds.push(pane.paneId);
         railLastByPane.set(pane.paneId, repos);
         renderPaneSlot(pane, repos, serverId);
       });
+      if (updatedPaneIds.length) {
+        window.dispatchEvent(new CustomEvent('pane-git-updated', { detail: { paneIds: updatedPaneIds } }));
+      }
     }).catch(function () {
       // Transient failure keeps last known rail chips instead of flickering empty.
     }).finally(function () {
@@ -3923,7 +3929,12 @@
 
   PanelSlots.commands.register({ id: 'git', order: 20, group: 'block', title: 'Git', icon: 'git', keys: 'Alt+Shift+G', code: 'KeyG', run: function () { return openGit(); }, keywords: 'git diff stage commit branch push pull 提交 暂存 分支 历史' });
   Blocks.openGit = openGit;
-  Blocks._paneGit = { refresh: refreshPaneRail, schedule: schedulePaneRail, closePopover: closePopover };
+  Blocks._paneGit = {
+    get: function (paneId) { return railLastByPane.get(paneId) || null; },
+    refresh: refreshPaneRail,
+    schedule: schedulePaneRail,
+    closePopover: closePopover,
+  };
 
   function openCommitNotice(notice) {
     var target = notice.target;

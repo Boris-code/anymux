@@ -169,6 +169,7 @@
   .ms-mobile-workspace-tree .tree-window-list { display:grid; gap:4px; margin-left:12px; padding-left:8px; border-left:1px solid var(--workspace-line); }
   .ms-mobile-workspace-tree .tree-window-row { display:flex; align-items:center; min-width:0; }
   .ms-mobile-workspace-tree .tree-window-row .tree-item { display:flex; justify-content:space-between; gap:8px; }
+  .ms-mobile-workspace-tree .sb-live-item { min-height:44px; }
   .ms-mobile-workspace-tree .tree-window-row .tree-item.active {
     color:var(--workspace-text); background:color-mix(in srgb,var(--workspace-accent) 16%,var(--workspace-panel));
     border:1px solid color-mix(in srgb,var(--workspace-accent) 42%,transparent); box-shadow:none; font-weight:600;

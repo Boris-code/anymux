@@ -3017,4 +3017,72 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     session.dispose();
     f.close();
   });
+
+  it('handles anymux-locate-pane, anymux-new-pane, and pane-git-updated events', async () => {
+    const f = fixture();
+    let dirtyCount = 2;
+    f.win.AgentStatus = {
+      getPane: (_srv, paneId) => (paneId === '%2'
+        ? { agentType: 'claude', status: 'working', shortModel: 'opus', lastMessage: 'Editing CSS' }
+        : null),
+    };
+    f.win.Blocks = {
+      _paneGit: {
+        get: (paneId) => (paneId === '%2' ? [{ branch: 'feat/x', dirtyCount }] : null),
+      },
+    };
+    const actions = [];
+    const session = new SeamWindowSession(f.win, {
+      container: f.host,
+      target,
+      onAction: (action, detail) => actions.push({ action, detail }),
+    });
+    await session.ready;
+    const socket = f.sockets[0];
+    socket.readyState = 1;
+    socket.onopen?.();
+    socket.onmessage({ data: JSON.stringify({
+      type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+      windowCols: 120, windowRows: 36, zoomed: false, sizeLease: 'owner', inputAllowed: true, foreignClient: false, soloClient: true,
+    }) });
+    sendLayout(socket, {
+      windowCols: 120,
+      windowRows: 36,
+      zoomed: false,
+      activePaneId: '%1',
+      panes: [
+        { id: '%1', index: 0, active: true, width: 60, height: 36, title: 'One', command: 'zsh', cwd: '/repo' },
+        { id: '%2', index: 1, active: false, width: 60, height: 36, title: 'Two', command: 'claude', cwd: '/repo' },
+      ],
+      tree: {
+        type: 'split',
+        dir: 'row',
+        width: 120,
+        height: 36,
+        children: [{ type: 'pane', paneId: '%1', width: 60, height: 36 }, { type: 'pane', paneId: '%2', width: 60, height: 36 }],
+      },
+    });
+    session.setStageMode('cockpit');
+    expect(f.host.querySelector('.seam-wing-card[data-pane-id="%2"] .seam-wing-meta-left')?.textContent).toContain('±2');
+
+    // pane-git-updated refreshes card models in place
+    dirtyCount = 5;
+    f.win.dispatchEvent(new f.win.CustomEvent('pane-git-updated', { detail: { paneIds: ['%2'] } }));
+    expect(f.host.querySelector('.seam-wing-card[data-pane-id="%2"] .seam-wing-meta-left')?.textContent).toContain('±5');
+
+    // anymux-locate-pane flashes .is-locate-flash on the active connected pane
+    f.win.dispatchEvent(new f.win.CustomEvent('anymux-locate-pane', {
+      detail: { serverId: target.serverId, windowId: target.windowId, paneId: '%1' },
+    }));
+    expect(session.panes.get('%1').el.classList.contains('is-locate-flash')).toBe(true);
+
+    // anymux-new-pane invokes standalone add-pane request
+    f.win.dispatchEvent(new f.win.CustomEvent('anymux-new-pane', {
+      detail: { serverId: target.serverId, windowId: target.windowId, options: { mode: 'standalone', kind: 'terminal' } },
+    }));
+    expect(actions.some((a) => a.action === 'add-pane' && a.detail?.kind === 'terminal')).toBe(true);
+
+    session.dispose();
+    f.close();
+  });
 });

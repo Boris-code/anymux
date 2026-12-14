@@ -514,8 +514,9 @@ describe('agent-status core detection and fusion', () => {
     ].join('\n');
     expect(detectAgentFromScreen(queuedScreen, 'codex')).toEqual({
       status: 'permission',
-      model: '',
+      model: 'GPT-6.2-Sol xhigh',
       source: 'screen',
+      contextPct: null,
     });
 
     const queuedEnterScreen = [
@@ -528,6 +529,7 @@ describe('agent-status core detection and fusion', () => {
       status: 'permission',
       model: '',
       source: 'screen',
+      contextPct: null,
     });
 
     // Multi-line working block without queued questions keeps status=working within 10 lines
@@ -542,8 +544,9 @@ describe('agent-status core detection and fusion', () => {
     ].join('\n');
     expect(detectAgentFromScreen(workingScreen, 'codex')).toEqual({
       status: 'working',
-      model: '',
+      model: 'GPT-6.2-Sol xhigh',
       source: 'screen',
+      contextPct: null,
     });
 
     const now = 50_000;
@@ -566,9 +569,9 @@ describe('agent-status core detection and fusion', () => {
 
   it('recognizes modern agy READY/WORK status bars and recovers stale permission when screen is idle', () => {
     expect(detectAgentFromScreen('>\n● READY [AUTO] ╱ Orchestrator (Neon) ╱ windows  │  ctx 27%', 'antigravity'))
-      .toEqual({ status: 'idle', model: '', source: 'screen' });
+      .toEqual({ status: 'idle', model: '', source: 'screen', contextPct: 27 });
     expect(detectAgentFromScreen('⠹ Working\n>\n◆ WORK [AUTO] ╱ Orchestrator (Neon) ╱ windows  │  ctx 35%', 'antigravity'))
-      .toEqual({ status: 'working', model: '', source: 'screen' });
+      .toEqual({ status: 'working', model: '', source: 'screen', contextPct: 35 });
     expect(detectAgentFromScreen('Sign in required\nPress Enter to continue\n● READY [AUTO] ╱ Orchestrator (Neon) ╱ windows', 'antigravity'))
       .toBeNull();
 
@@ -601,5 +604,123 @@ describe('agent-status core detection and fusion', () => {
       hookState: { status: 'permission', agentType: 'antigravity', updatedAt: now - 20_000 },
       now,
     })).toMatchObject({ status: 'permission', unread: true, source: 'hook' });
+  });
+
+  it('extracts contextPct from Antigravity, Codex, and Claude screens and forwards semantic fields through fusion', () => {
+    expect(detectAgentFromScreen([
+      'ctx 5%',
+      'Working on patch',
+      'ctx ██▓··· 18.2% · 5h 97%',
+      '● READY [AUTO] ╱ Orchestrator (Neon) ╱ windows',
+    ].join('\n'), 'antigravity')).toMatchObject({
+      status: 'idle',
+      contextPct: 18,
+    });
+
+    expect(detectAgentFromScreen([
+      '• Working (12s • esc to interrupt)',
+      'GPT-6.2-Sol xhigh · 28% context left',
+    ].join('\n'), 'codex')).toMatchObject({
+      status: 'working',
+      model: 'GPT-6.2-Sol xhigh',
+      contextPct: 72,
+    });
+
+    expect(detectAgentFromScreen([
+      'Running tool (esc to interrupt)',
+      'Context: 42.6%',
+    ].join('\n'), 'claude')).toMatchObject({
+      status: 'working',
+      contextPct: 43,
+    });
+
+    const now = 200_000;
+    const perm = fusePaneAgentStatus({
+      pane: { id: '%77', command: 'codex', title: '', path: '/repo/app', windowId: '@7' },
+      processMatch: { agentType: 'codex', pid: 700, command: 'codex' },
+      hookState: {
+        status: 'permission',
+        agentType: 'codex',
+        toolName: 'Bash',
+        interactivePrompt: 'Allow rm -rf build/?',
+        reason: 'Needs shell approval',
+        progress: 40,
+        blockKind: 'permission',
+        updatedAt: now - 500,
+      },
+      screenMatch: { status: 'permission', model: '', source: 'screen', contextPct: 64 },
+      now,
+    });
+    expect(perm).toMatchObject({
+      toolName: 'Bash',
+      interactivePrompt: 'Allow rm -rf build/?',
+      reason: 'Needs shell approval',
+      progress: 40,
+      blockKind: 'permission',
+      contextPct: 64,
+      interrupted: false,
+      cwd: '/repo/app',
+    });
+
+    // Fresh working clears interactivePrompt/reason and preserves prior progress when hook omits it
+    const working = fusePaneAgentStatus({
+      pane: { id: '%77', command: 'codex', title: '', path: '/repo/app', windowId: '@7' },
+      processMatch: { agentType: 'codex', pid: 700, command: 'codex' },
+      hookState: {
+        status: 'working',
+        agentType: 'codex',
+        toolName: 'Edit',
+        progress: '',
+        updatedAt: now,
+      },
+      screenMatch: null,
+      prevStatus: perm,
+      now,
+    });
+    expect(working).toMatchObject({
+      status: 'working',
+      toolName: 'Edit',
+      interactivePrompt: '',
+      reason: '',
+      progress: 40,
+      blockKind: '',
+      contextPct: 64,
+      interrupted: false,
+      cwd: '/repo/app',
+    });
+
+    // Empty progress '' does not coerce to 0 when prevStatus has null progress
+    const freshWorking = fusePaneAgentStatus({
+      pane: { id: '%77', command: 'codex', title: '', path: '/repo/app', windowId: '@7' },
+      processMatch: { agentType: 'codex', pid: 700, command: 'codex' },
+      hookState: {
+        status: 'working',
+        agentType: 'codex',
+        toolName: 'Read',
+        progress: '',
+        updatedAt: now + 50,
+      },
+      screenMatch: null,
+      prevStatus: null,
+      now: now + 50,
+    });
+    expect(freshWorking.progress).toBeNull();
+
+    const interrupted = fusePaneAgentStatus({
+      pane: { id: '%77', command: 'codex', title: '', path: '/repo/app', windowId: '@7' },
+      processMatch: { agentType: 'codex', pid: 700, command: 'codex' },
+      hookState: { status: 'interrupted', agentType: 'codex', reason: 'Canceled by user', updatedAt: now + 100 },
+      prevStatus: working,
+      now: now + 100,
+    });
+    expect(interrupted).toMatchObject({
+      status: 'interrupted',
+      toolName: '',
+      interactivePrompt: '',
+      reason: 'Canceled by user',
+      progress: null,
+      interrupted: true,
+      contextPct: 64,
+    });
   });
 });

@@ -125,9 +125,61 @@ export function registerWorkbenchShell(global, api) {
     const win = (session.windows || []).find(item => item.id === windowId)
       || (!windowId && ((session.windows || []).find(item => item.active) || session.windows?.[0]));
     if (windowId && !win) throw new Error('此窗口已不存在，请刷新会话列表');
-    await openOrCreate({
+    const paneId = node.dataset.pane || row?.dataset.pane || null;
+    const opened = await openOrCreate({
       serverId, instanceId: workspace.instanceId, session, win,
-      paneId: node.dataset.pane || row?.dataset.pane || null, isCurrent,
+      paneId, isCurrent,
+    });
+    const result = { view: opened, serverId, windowId: win?.id || null, paneId };
+    const locate = node?.dataset?.locate === '1' || row?.dataset?.locate === '1';
+    if (locate && paneId && win?.id) {
+      await dispatchToWorkbench('anymux-locate-pane', { serverId, windowId: win.id, paneId });
+    }
+    return result;
+  }
+  function dispatchToWorkbench(name, detail) {
+    const CustomEv = global.CustomEvent || CustomEvent;
+    if (typeof api.focusedSession !== 'function') {
+      global.dispatchEvent?.(new CustomEv(name, { detail }));
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let retryTimer = null;
+      const cleanup = () => {
+        global.removeEventListener('terminal-context-changed', check);
+        global.clearTimeout(timeout);
+        if (retryTimer != null) global.clearTimeout(retryTimer);
+      };
+      const finish = (sent) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(sent);
+      };
+      const check = () => {
+        const session = api.focusedSession?.();
+        const target = session?.target;
+        const paneReady = !detail.paneId || !session?.panes || Boolean(session.panes.get(detail.paneId)?.el?.isConnected);
+        if (target?.serverId === detail.serverId && target?.windowId === detail.windowId && paneReady) {
+          global.dispatchEvent(new CustomEv(name, { detail }));
+          finish(true);
+          return;
+        }
+        retryTimer = global.setTimeout(check, 24);
+      };
+      const timeout = global.setTimeout(() => finish(false), 5000);
+      global.addEventListener('terminal-context-changed', check);
+      check();
+    });
+  }
+  async function addPaneFromWindow(options) {
+    const opened = await openWindow(options);
+    if (!opened.windowId) throw new Error('请先选择工作台窗口');
+    await dispatchToWorkbench('anymux-new-pane', {
+      serverId: opened.serverId,
+      windowId: opened.windowId,
+      options: { mode: 'standalone', kind: 'terminal' },
     });
   }
   const entry = {
@@ -192,7 +244,7 @@ export function registerWorkbenchShell(global, api) {
     windowAction: serverId => available(serverId) ? 'open-workbench' : null,
     openTarget,
     title: route => api.get?.(route.params.viewId)?.title || '工作台',
-    actions: { 'new-workbench': openWindow, 'open-workbench': openWindow },
+    actions: { 'new-workbench': openWindow, 'open-workbench': openWindow, 'new-pane': addPaneFromWindow },
   };
   const unregister = slots.terminalViews.register(entry);
   const focus = event => sync(event.detail);

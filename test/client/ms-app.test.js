@@ -2386,4 +2386,101 @@ describe('MsApp closing active Seam workbench windows and sessions', () => {
     expect(opened).toEqual([{ session: '$1', window: '@2' }]);
     ctx.win.close();
   });
+
+  it('dispatches pane-switcher and new-pane fallback, manages rail radar hover/grace-close, and freezes live strip on hover', async () => {
+    vi.useFakeTimers();
+    try {
+      const dom = new JSDOM(
+        STATUS_DOM
+          .replace('<div class="server-context" id="ms-server-context"></div>', '<div class="server-context" id="ms-server-context"></div><div class="rail-radar" id="ms-rail-radar"></div>')
+          .replace('<div id="ms-server-popover" hidden></div>', '<div id="ms-server-popover" hidden></div><div id="ms-rail-radar-popover" hidden></div>'),
+        { url: 'http://localhost/', runScripts: 'outside-only' },
+      );
+      const win = dom.window;
+      loadSlots(win);
+      win.eval(ROUTER_SRC);
+      win.eval(STORE_SRC);
+      win.eval(SHELL_SRC);
+      win.eval(SERVERS_SRC);
+      win.eval(MS_APP);
+      win.eval(API_SRC);
+      win.eval(TARGET_SRC);
+      win.Api.get = async () => ({});
+      win.Api.post = vi.fn(async () => ({ paneId: '%3' }));
+      win.Api.patch = async () => ({});
+      win.Api.del = async () => ({});
+
+      win.Store.setServers([{ id: 'local', name: 'local', kind: 'local' }]);
+      win.Store.setHealth('local', { state: 'online', latencyMs: 2, capabilities: {} });
+      win.Store.setWorkspace('local', {
+        provider: 'tmux',
+        instanceId: 'inst-1',
+        actions: { createSession: true, createWindow: true },
+        sessions: [
+          {
+            id: '$1',
+            name: 'Work',
+            active: true,
+            windows: [
+              { id: '@1', index: 0, name: 'Editor', active: true, panes: [{ id: '%1', command: 'agy', active: true }, { id: '%2', command: 'zsh', active: false }] },
+            ],
+          },
+        ],
+      });
+      win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@1', paneId: '%1' } });
+      win.AppShell.render();
+      const workspace = win.Store.getState().entities.workspaceByServerId.local;
+      win.AppShell.setTerminalHeader('local', workspace, { sessionId: '$1', windowId: '@1', paneId: '%1' });
+      win.MsApp.refreshWorkspace = vi.fn(async () => workspace);
+      win.MsApp._bindEvents();
+
+      // Clicking pane-switcher opens pane picker; clicking + 新建窗格 calls /api/tmux/split fallback
+      const paneBtn = win.document.querySelector('#ms-page-title [data-action="pane-switcher"]');
+      expect(paneBtn).not.toBeNull();
+      paneBtn.click();
+      const popover = win.document.getElementById('ms-server-popover');
+      expect(popover.hidden).toBe(false);
+      expect(popover.dataset.pickerKind).toBe('pane');
+      const newPaneBtn = popover.querySelector('[data-action="new-pane"]');
+      expect(newPaneBtn).not.toBeNull();
+      newPaneBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(win.Api.post).toHaveBeenCalledWith(
+        '/api/tmux/split',
+        expect.objectContaining({ session: 'Work', windowIndex: 0, paneId: '%1' }),
+      );
+
+      // Hovering radar dot opens #ms-rail-radar-popover; leaving closes after 120ms grace timer; Escape closes immediately
+      const radarDot = win.document.querySelector('#ms-rail-radar .radar-dot-btn');
+      const radarPop = win.document.getElementById('ms-rail-radar-popover');
+      expect(radarDot).not.toBeNull();
+      radarDot.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true }));
+      expect(radarPop.hidden).toBe(false);
+      win.document.getElementById('ms-rail-radar').dispatchEvent(new win.MouseEvent('mouseleave', { bubbles: false }));
+      vi.advanceTimersByTime(119);
+      expect(radarPop.hidden).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(radarPop.hidden).toBe(true);
+
+      radarDot.dispatchEvent(new win.FocusEvent('focusin', { bubbles: true }));
+      expect(radarPop.hidden).toBe(false);
+      win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(radarPop.hidden).toBe(true);
+
+      // Hovering .sb-live-strip freezes and unfreezes cross-window activity strip
+      const freezeSpy = vi.spyOn(win.AppShell, 'setCrossWindowActivityFrozen').mockImplementation(() => {});
+      const ctxEl = win.document.getElementById('ms-server-context');
+      const strip = win.document.createElement('div');
+      strip.className = 'sb-live-strip';
+      ctxEl.appendChild(strip);
+      strip.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true }));
+      expect(freezeSpy).toHaveBeenCalledWith('local', true);
+      strip.dispatchEvent(new win.MouseEvent('mouseout', { bubbles: true }));
+      expect(freezeSpy).toHaveBeenCalledWith('local', false);
+      win.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

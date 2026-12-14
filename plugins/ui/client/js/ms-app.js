@@ -1068,7 +1068,95 @@
           this._onRoute(route);
         }
       });
+      let radarCloseTimer = null;
+      const cancelRadarClose = () => {
+        if (radarCloseTimer) {
+          global.clearTimeout(radarCloseTimer);
+          radarCloseTimer = null;
+        }
+      };
+      const scheduleRadarClose = () => {
+        cancelRadarClose();
+        radarCloseTimer = global.setTimeout(() => {
+          radarCloseTimer = null;
+          global.AppShell?.hideRailRadarPopover?.();
+        }, 120);
+      };
+      const radar = global.document.getElementById('ms-rail-radar');
+      const radarPopover = global.document.getElementById('ms-rail-radar-popover');
+      if (radar) {
+        radar.addEventListener('mouseover', (event) => {
+          const btn = event.target.closest('.radar-dot-btn');
+          if (!btn) return;
+          cancelRadarClose();
+          if (typeof global.AppShell?.showRailRadarPopover === 'function') {
+            global.AppShell.showRailRadarPopover(
+              btn,
+              btn.dataset.serverId || global.AppShell.activeServerId(),
+              btn.dataset.session || '',
+              btn.dataset.window || '',
+            );
+          }
+        });
+        radar.addEventListener('focusin', (event) => {
+          const btn = event.target.closest('.radar-dot-btn');
+          if (!btn) return;
+          cancelRadarClose();
+          if (typeof global.AppShell?.showRailRadarPopover === 'function') {
+            global.AppShell.showRailRadarPopover(
+              btn,
+              btn.dataset.serverId || global.AppShell.activeServerId(),
+              btn.dataset.session || '',
+              btn.dataset.window || '',
+            );
+          }
+        });
+        radar.addEventListener('mouseleave', () => scheduleRadarClose());
+        radar.addEventListener('focusout', (event) => {
+          const next = event.relatedTarget;
+          if (next && (radar.contains(next) || (radarPopover && radarPopover.contains(next)))) return;
+          scheduleRadarClose();
+        });
+      }
+      if (radarPopover) {
+        radarPopover.addEventListener('mouseenter', () => cancelRadarClose());
+        radarPopover.addEventListener('mouseleave', () => scheduleRadarClose());
+      }
+      const sidebarContext = global.document.getElementById('ms-server-context');
+      if (sidebarContext) {
+        sidebarContext.addEventListener('mouseover', (event) => {
+          const strip = event.target.closest('.sb-live-strip');
+          if (!strip || (event.relatedTarget && strip.contains(event.relatedTarget))) return;
+          if (typeof global.AppShell.setCrossWindowActivityFrozen === 'function') {
+            global.AppShell.setCrossWindowActivityFrozen(global.AppShell.activeServerId(), true);
+          }
+        });
+        sidebarContext.addEventListener('mouseout', (event) => {
+          const strip = event.target.closest('.sb-live-strip');
+          if (!strip || (event.relatedTarget && strip.contains(event.relatedTarget))) return;
+          if (typeof global.AppShell.setCrossWindowActivityFrozen === 'function') {
+            global.AppShell.setCrossWindowActivityFrozen(global.AppShell.activeServerId(), false);
+          }
+        });
+        sidebarContext.addEventListener('focusin', (event) => {
+          if (!event.target.closest('.sb-live-strip')) return;
+          if (typeof global.AppShell.setCrossWindowActivityFrozen === 'function') {
+            global.AppShell.setCrossWindowActivityFrozen(global.AppShell.activeServerId(), true);
+          }
+        });
+        sidebarContext.addEventListener('focusout', (event) => {
+          const strip = event.target.closest('.sb-live-strip');
+          if (!strip || (event.relatedTarget && strip.contains(event.relatedTarget))) return;
+          if (typeof global.AppShell.setCrossWindowActivityFrozen === 'function') {
+            global.AppShell.setCrossWindowActivityFrozen(global.AppShell.activeServerId(), false);
+          }
+        });
+      }
       global.document.addEventListener('click', (event) => {
+        if (!event.target.closest('#ms-rail-radar-popover')) {
+          cancelRadarClose();
+          global.AppShell?.hideRailRadarPopover?.();
+        }
         for (const more of global.document.querySelectorAll('.workspace-terminal-more[open], .workspace-pane-picker[open]')) {
           if (!more.contains(event.target)) more.open = false;
         }
@@ -1144,6 +1232,8 @@
 
       global.document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
+        cancelRadarClose();
+        global.AppShell?.hideRailRadarPopover?.();
         const popover = global.document.getElementById('ms-server-popover');
         if (popover && !popover.hidden) {
           event.preventDefault();
@@ -1156,9 +1246,15 @@
         event.preventDefault();
         this._hideSidebarContextMenu({ restoreFocus: true });
       });
-      global.document.addEventListener('scroll', () => this._hideSidebarContextMenu(), true);
+      global.document.addEventListener('scroll', () => {
+        this._hideSidebarContextMenu();
+        cancelRadarClose();
+        global.AppShell?.hideRailRadarPopover?.();
+      }, true);
       global.addEventListener('resize', () => {
         this._hideSidebarContextMenu();
+        cancelRadarClose();
+        global.AppShell?.hideRailRadarPopover?.();
         global.AppShell.hideServerPicker();
         if (!(global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768)) global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
       });
@@ -1256,6 +1352,46 @@
       }
       if (action === 'window-switcher') {
         global.AppShell.showWindowPicker(node, serverId, node.dataset.session || null, node.dataset.window || null);
+        return;
+      }
+      if (action === 'pane-switcher') {
+        global.AppShell.showPanePicker(
+          node,
+          serverId,
+          node.dataset.session || null,
+          node.dataset.window || null,
+          node.dataset.pane || null,
+        );
+        return;
+      }
+      if (action === 'new-pane') {
+        const sessionId = node.dataset.session || null;
+        const windowId = node.dataset.window || null;
+        const workspace = global.AppShell.workspace(serverId);
+        const session = global.AppShell._findSession(workspace, sessionId);
+        const win = global.AppShell._findWindow(session, windowId);
+        const activePane = (win && global.AppShell._findPane(win, node.dataset.pane || null)) || null;
+        if (session && win && global.Api && typeof global.Api.post === 'function') {
+          const created = await global.Api.post(global.Api.nodeUrl(serverId, '/api/tmux/split'), {
+            session: session.name,
+            windowIndex: win.index,
+            paneId: activePane ? activePane.id : undefined,
+            direction: 'horizontal',
+          });
+          await this.refreshWorkspace(serverId);
+          const nextPaneId = (created && (created.paneId || created.id)) || undefined;
+          if (nextPaneId) {
+            global.Router.go({
+              name: 'terminal',
+              params: { serverId, sessionId: session.id, windowId: win.id, paneId: nextPaneId },
+            });
+            return;
+          }
+          await this._onRoute(global.Router.current());
+          return;
+        }
+        const splitBtn = global.document.querySelector('.terminal-split-btn');
+        if (splitBtn && typeof splitBtn.click === 'function') splitBtn.click();
         return;
       }
       if (action === 'mobile-search') {

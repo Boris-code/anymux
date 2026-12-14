@@ -11,7 +11,7 @@ const STATUS_ALIASES = {
   error: 'failed', running: 'working', busy: 'working', completed: 'done',
 };
 const STATUS_RANK = { needs_you: 0, failed: 1, working: 2, done: 3, idle: 4 };
-const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|^\s*[◆●•]\s*(?:WORK|READY)\b|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+%/i;
+const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|^\s*[◆●•]\s*(?:WORK|READY)\b|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+%|^\s*ctx\b[\s█▓░▒·]*\d+(?:\.\d+)?%|·\s*Orchestrator\s*·|\b5h\s+\d+%\s*·|\besc\s+to\s+cancel\b|\bPress\s+up\s+to\s+edit(?:\s+queued\s+messages)?\b|\b\d+(?:\.\d+)?%\s*context\s+left\b|\btab\s+to\s+queue\b|\baccept\s+edits\s+on\b|\bplan\s+mode\s+on\b|\bauto-compact\b|^\s*❯\s*Try\s+"/i;
 const LEADING_DECORATION = /^[\s\u2800-\u28ff◐◓◑◒◴◵◶◷◆●•·✓✔✅✗✘❌✳✶✻✽✦✧›>]+/u;
 const BARE_PROMPT = /^[~\/\w.:\\\-()@\s]*[❯$%#]$/u;
 const SERVER_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?![\d\w])(?:[/?#][^\s'"<>\])│]*)?/i;
@@ -58,14 +58,55 @@ export function cleanTerminalLines(rawOrLines, maxLines = 2) {
   return excerptText(cleanLines(rawOrLines, Math.floor(maxLines)));
 }
 
-function terminalLines(entry) {
+function terminalRawLines(entry) {
   const buffer = entry?.term?.buffer?.active;
   if (!Number.isInteger(buffer?.length) || typeof buffer.getLine !== 'function') return [];
   const lines = [];
   for (let index = Math.max(0, buffer.length - SCAN_LINES); index < buffer.length; index += 1) {
-    lines.push(buffer.getLine(index)?.translateToString?.(true));
+    const line = buffer.getLine(index);
+    const text = line?.translateToString?.(true);
+    if (typeof text !== 'string') continue;
+    if (line?.isWrapped === true && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
   }
-  return cleanLines(lines, SCAN_LINES);
+  return lines;
+}
+
+function contextPercentage(rawLines) {
+  const lines = typeof rawLines === 'string' ? rawLines.split(/\r?\n/) : rawLines;
+  if (!Array.isArray(lines)) return null;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = stripAnsi(String(lines[index] ?? ''));
+    let match = line.match(/^\s*ctx\b[\s█▓░▒·]*(\d+(?:\.\d+)?)%/i)
+      || line.match(/\bcontext\s*:\s*(\d+(?:\.\d+)?)\s*%/i);
+    if (match) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value) && value >= 0 && value <= 100) return value;
+    }
+    match = line.match(/\b(\d+(?:\.\d+)?)%\s*context\s+left\b/i);
+    if (match) {
+      const value = 100 - Number(match[1]);
+      if (Number.isFinite(value) && value >= 0 && value <= 100) return value;
+    }
+  }
+  return null;
+}
+
+function actionVerbFor(info, status) {
+  if (status === 'needs_you') {
+    return typeof info?.interactivePrompt === 'string' && info.interactivePrompt.trim()
+      ? info.interactivePrompt.trim() : '待确认';
+  }
+  if (status !== 'working' || !info?.toolName) return '';
+  const tool = String(info.toolName).trim();
+  const normalized = tool.toLowerCase().replace(/[\s-]+/g, '_');
+  const verbs = {
+    edit: '编辑', edit_file: '编辑', write: '编辑', write_file: '编辑',
+    bash: '执行', run_command: '执行', terminal: '执行',
+    read: '读取', read_file: '读取',
+    search: '检索', grep: '检索', rg: '检索', find: '检索',
+  };
+  return verbs[normalized] || tool;
 }
 
 function basename(path) {
@@ -150,19 +191,36 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const title = String(entry?.titleEl?.textContent?.trim() || meta.label || meta.title || info?.label || command || paneId);
   const iconSvg = icons?.appIcon?.(kind, `stage-${paneId}`) || icons?.get?.(kind) || '';
   const shortCwd = basename(meta.cwd || info?.cwd);
-  const branch = ctx.gitInfo?.branch || meta.branch
+  const gitInfo = ctx.gitInfo;
+  const repo = Array.isArray(gitInfo) ? gitInfo[0] : (Array.isArray(gitInfo?.repos) ? gitInfo.repos[0] : gitInfo);
+  const branch = gitInfo?.branch || repo?.branch || meta.branch
     || entry?.el?.querySelector?.('.prg-branch')?.textContent?.trim()
     || entry?.el?.querySelector?.('.pane-rail-git-chip')?.textContent?.trim();
+  const rawDirtyCount = gitInfo?.dirtyCount ?? repo?.dirtyCount ?? 0;
+  const dirtyCount = Number.isFinite(Number(rawDirtyCount)) && Number(rawDirtyCount) > 0 ? Number(rawDirtyCount) : 0;
   const shortModel = info?.shortModel || icons?.formatShortModel?.(info?.model) || basename(info?.model);
   const subagents = info?.subagentCount > 0 ? `+${info.subagentCount}` : '';
   const summary = ctx.serverSummary;
   const summaryLines = cleanLines(summary?.text ?? summary?.lines ?? summary, SCAN_LINES);
   const summaryText = excerptText(summaryLines.slice(-2)).join('\n');
-  const terminal = terminalLines(entry);
+  const rawTerminal = terminalRawLines(entry);
+  const terminal = cleanLines(rawTerminal, SCAN_LINES);
   const terminalText = excerptText(terminal.slice(-2)).join('\n');
   const lastMessage = cleanTerminalLines(info?.lastMessage, SCAN_LINES).join('\n');
   const prompt = cleanTerminalLines(info?.prompt, SCAN_LINES).join('\n');
+  const isAgent = Boolean(info?.agentType || meta.agentType || icons?.isAgentKind?.(kind));
   const agentMeta = [shortModel, subagents, branch || shortCwd];
+  const actionVerb = actionVerbFor(info, status);
+  const rawContextPct = info?.contextPct ?? summary?.contextPct;
+  const parsedContextPct = (rawContextPct != null
+    ? rawContextPct
+    : (contextPercentage(ctx.rawLines) ?? contextPercentage(summary?.text ?? summary?.lines ?? summary) ?? contextPercentage(rawTerminal)));
+  const normalizedContextPct = parsedContextPct == null ? null : Number(String(parsedContextPct).replace(/%$/, ''));
+  const contextPct = Number.isFinite(normalizedContextPct) && normalizedContextPct >= 0 && normalizedContextPct <= 100
+    ? normalizedContextPct : null;
+  const contextLevel = contextPct >= 85 ? 'danger' : (contextPct >= 70 ? 'warn' : null);
+  const updatedAt = Number(info?.updatedAt ?? summary?.updatedAt ?? 0) || null;
+  const startedAt = Number(info?.startedAt ?? 0) || null;
 
   let scenario = 'shell_or_tool';
   let compact = false;
@@ -205,8 +263,12 @@ export function buildPaneCardModel(entry, ctx = {}) {
     compact = !primaryText;
     if (!compact && !staleDone) primaryTone = 'success';
     metaItems = [shortModel, branch || shortCwd];
+  } else if (isAgent) {
+    scenario = 'agent_idle';
+    primaryText = lastMessage || prompt || summaryText || terminalText;
+    compact = !primaryText;
+    metaItems = [shortModel, subagents, branch || shortCwd];
   } else {
-    const isAgent = Boolean(info?.agentType || meta.agentType || icons?.isAgentKind?.(kind));
     const output = [...(terminal.length ? terminal : summaryLines)].reverse();
     const detectedUrl = !isAgent && (httpUrl(summary?.url) || output.map(announcedUrl).find(Boolean)
       || portListUrl(ctx.ports ?? meta.ports, paneId));
@@ -227,9 +289,24 @@ export function buildPaneCardModel(entry, ctx = {}) {
     }
   }
 
+  if (ctx.windowContext?.sharedCwd && shortCwd === ctx.windowContext.sharedCwd) {
+    metaItems = metaItems.filter((item) => item !== shortCwd);
+  }
+  if (ctx.windowContext?.sharedBranch && branch === ctx.windowContext.sharedBranch && !(dirtyCount > 0)) {
+    metaItems = metaItems.filter((item) => item !== branch);
+  }
+  if (dirtyCount > 0) metaItems.push(`±${dirtyCount}`);
   metaItems = metaItems.filter(Boolean);
   const [spineSnippet] = excerptText([primaryText.replace(/\s+/g, ' ').trim() || metaItems.join(' · ') || shortCwd]);
-  return { paneId, index, title, status, scenario, compact, staleDone, iconSvg, primaryText, primaryTone, progress, metaItems, spineSnippet, openUrl };
+  const metaRight = [
+    ...(contextLevel ? [{ kind: 'context', value: contextPct, level: contextLevel }] : []),
+    ...((updatedAt || startedAt) ? [{ kind: 'time', value: updatedAt || startedAt }] : []),
+  ];
+  return {
+    paneId, index, title, status, scenario, compact, staleDone, unread: Boolean(info?.unread), iconSvg,
+    actionVerb, primaryText, primaryTone, progress, metaItems, metaLeft: [...metaItems], metaRight,
+    contextPct, contextLevel, updatedAt, startedAt, spineSnippet, openUrl,
+  };
 }
 
 function defaultWorkerStatus(worker) {

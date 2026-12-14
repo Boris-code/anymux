@@ -3662,7 +3662,8 @@ textarea:focus-visible {
   box-shadow: var(--ms-shadow);
 }
 
-.ms-popover[hidden] {
+.ms-popover[hidden],
+.rail-radar-popover[hidden] {
   display: none;
 }
 

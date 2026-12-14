@@ -70,6 +70,11 @@
     _lastTerminalServerId: null,
     _sidebarScrollByServer: {},
     _lastSidebarServerId: null,
+    _crossWindowActivityByServer: {},
+    _crossWindowActivityTimers: {},
+    _crumbRollTimer: null,
+    _lastAnimatedWindowId: null,
+    _lastAnimatedWindowIndex: null,
 
     icon: icon,
     escape: esc,
@@ -224,6 +229,10 @@
       if (!context) return;
       var mode = this.mode(route);
       var first = context.firstElementChild;
+      if (mode !== 'terminal') {
+        this._renderCollapsedRadar(null, null);
+        this.hideRailRadarPopover();
+      }
       if (mode !== 'terminal' && context._sidebarMode === 'terminal' && first && first.classList.contains('subnav')) {
         this._sidebarScrollByServer[this._lastSidebarServerId || 'local'] = first.scrollTop;
       }
@@ -234,6 +243,7 @@
         html = this._renderSettingsNav();
       } else {
         var serverId = this.activeServerId();
+        this._renderCollapsedRadar(serverId, route);
         var treeHtml = this._renderTree(serverId, route);
         this._syncHeaderHost(serverId);
         if (context._sidebarMode === 'terminal' && first && first.classList.contains('subnav')) {
@@ -244,9 +254,13 @@
           var nextScrollTop = switchedServer ? (this._sidebarScrollByServer[serverId] || 0) : first.scrollTop;
           this._lastSidebarServerId = serverId;
           if (first._lastTreeHtml !== treeHtml) {
+            var previousBar = context.querySelector('.sb-active-bar');
+            var previousTop = previousBar && previousBar.getBoundingClientRect
+              ? previousBar.getBoundingClientRect().top : null;
             first._lastTreeHtml = treeHtml;
             first.innerHTML = treeHtml;
             first.scrollTop = nextScrollTop;
+            this._animateActiveBar(previousTop, context);
             if (global.AgentIcons && typeof global.AgentIcons.syncSpinnerPhases === 'function') {
               global.AgentIcons.syncSpinnerPhases(first);
             }
@@ -438,7 +452,8 @@
         return entry.renderNavigation ? entry.renderNavigation(serverId, route, workspace) : '';
       }).join('');
       var params = (route && route.params) || {};
-      var head = localViews + '<div class="tree-section-head"><span>会话</span>'
+      var activityHtml = this._renderCrossWindowActivityStrip(serverId, sessions, params);
+      var head = activityHtml + localViews + '<div class="tree-section-head"><span>会话</span>'
         + providerBadge(workspace)
         + (actions.createSession
           ? '<button class="tree-view-toggle" data-action="toggle-worktree-grouping"'
@@ -484,7 +499,7 @@
           + ' data-rail-label="' + esc(String(session.name || '?').charAt(0)) + '"'
           + ' title="' + esc(session.name) + '"'
           + ' aria-expanded="' + (expanded ? 'true' : 'false') + '">'
-          + '<span>' + (expanded ? '▾' : '▸') + '</span>'
+          + '<span class="tree-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5 8 6 4 9.5"/></svg></span>'
           + '<span>' + esc(session.name) + '</span>'
           + (sessionStatusHtml ? '<span class="tree-session-status">' + sessionStatusHtml + '</span>' : '')
           + '<span class="cmd">' + (session.windows || []).length + ' 个窗口</span>'
@@ -507,6 +522,237 @@
       return head + '<div class="tree">' + tree + '</div>';
     },
 
+    _renderCrossWindowActivityStrip: function (serverId, sessions, params) {
+      if (!global.AgentStatus || typeof global.AgentStatus.getWindowAgentPanes !== 'function' || !global.AgentIcons) return '';
+      var focused = global.Blocks?.ui?.selectedContext?.();
+      var currentWindowId = params.windowId
+        || (focused && focused.onTerminal && focused.serverId === serverId ? focused.windowId : null);
+      var items = [];
+      var ranks = { permission: 0, needs_you: 0, failed: 1, working: 2, done: 3 };
+      (sessions || []).forEach(function (session) {
+        (session.windows || []).forEach(function (win) {
+          if (win.id === currentWindowId) return;
+          global.AgentStatus.getWindowAgentPanes(serverId, win).forEach(function (entry) {
+            var info = entry.info || {};
+            var status = info.status === 'needs_you' ? 'permission' : info.status;
+            if (!['permission', 'failed', 'working'].includes(status) && !(status === 'done' && info.unread === true)) return;
+            items.push({
+              key: [win.id, entry.pane.id].join('\u0000'), session: session, win: win,
+              pane: entry.pane, info: info, status: status,
+            });
+          });
+        });
+      });
+      items.sort(function (a, b) {
+        return (ranks[a.status] - ranks[b.status])
+          || (Number(b.info.updatedAt || 0) - Number(a.info.updatedAt || 0))
+          || String(a.key).localeCompare(String(b.key));
+      });
+
+      var state = this._crossWindowActivityByServer[serverId]
+        || (this._crossWindowActivityByServer[serverId] = { order: [], statuses: {}, html: '', frozen: false, pending: '', pendingAt: 0 });
+      if (state.frozen && state.html) return state.html;
+      var byKey = Object.create(null);
+      items.forEach(function (item) { byKey[item.key] = item; });
+      var rawOrder = items.map(function (item) { return item.key; });
+      var rawSignature = rawOrder.join('\u0001');
+      var oldSignature = state.order.join('\u0001');
+      var urgent = items.some(function (item) {
+        var previous = state.statuses[item.key];
+        return (item.status === 'permission' || item.status === 'failed')
+          && (!previous || previous !== item.status);
+      });
+      var now = Date.now();
+      var displayOrder;
+      if (!state.order.length || rawSignature === oldSignature || urgent) {
+        displayOrder = rawOrder;
+        state.pending = '';
+        state.pendingAt = 0;
+        global.clearTimeout(this._crossWindowActivityTimers[serverId]);
+        delete this._crossWindowActivityTimers[serverId];
+      } else {
+        if (state.pending !== rawSignature) {
+          state.pending = rawSignature;
+          state.pendingAt = now;
+        }
+        if (now - state.pendingAt >= 3000) {
+          displayOrder = rawOrder;
+          state.pending = '';
+          state.pendingAt = 0;
+          global.clearTimeout(this._crossWindowActivityTimers[serverId]);
+          delete this._crossWindowActivityTimers[serverId];
+        } else {
+          displayOrder = state.order.filter(function (key) { return Boolean(byKey[key]); });
+          rawOrder.forEach(function (key) { if (displayOrder.indexOf(key) < 0) displayOrder.push(key); });
+          if (!this._crossWindowActivityTimers[serverId]) {
+            var self = this;
+            this._crossWindowActivityTimers[serverId] = global.setTimeout(function () {
+              delete self._crossWindowActivityTimers[serverId];
+              if (global.Router && typeof global.Router.current === 'function') self.render(global.Router.current());
+            }, Math.max(0, 3000 - (now - state.pendingAt)));
+          }
+        }
+      }
+
+      var windowAction = terminalViews().map(function (entry) {
+        return entry.windowAction && entry.windowAction(serverId);
+      }).find(Boolean);
+      var inner = displayOrder.map(function (key) {
+        var item = byKey[key];
+        if (!item) return '';
+        var pane = item.pane;
+        var info = item.info;
+        var cue = item.status === 'permission' ? '需确认'
+          : item.status === 'failed' ? '失败'
+            : item.status === 'done' ? '已完成' : '处理中';
+        var paneTitle = (pane.label && String(pane.label).trim()) || info.prompt || info.reason
+          || info.lastMessage || info.label || info.toolName || pane.command || '';
+        paneTitle = String(paneTitle).replace(/\s+/g, ' ').trim();
+        var target = { name: 'terminal', params: {
+          serverId: serverId, sessionId: item.session.id, windowId: item.win.id, paneId: pane.id,
+        } };
+        var navAttrs = windowAction
+          ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '"'
+            + ' data-session="' + esc(item.session.id) + '" data-window="' + esc(item.win.id) + '" data-pane="' + esc(pane.id) + '"'
+          : ' data-route="' + esc(global.Router.serialize(target)) + '"';
+        var appKind = info.appKind || info.agentType || global.AgentIcons.resolveKind(pane.command || pane.name, pane.agentType);
+        var iconHtml = global.AgentIcons.appIcon(appKind || 'shell', 'live-' + pane.id);
+        var statusHtml = global.AgentIcons.statusIcon(item.status, info.unread, { surface: 'pane', updatedAt: info.updatedAt });
+        var tsBucket = info.updatedAt ? Math.floor(Number(info.updatedAt) / 15000) * 15000 : 0;
+        var relTime = tsBucket ? global.AgentIcons.formatRelativeTime(tsBucket) : '';
+        return '<button type="button" class="sb-live-item is-' + esc(item.status === 'permission' ? 'attention' : item.status === 'done' ? 'done-unread' : item.status) + '"'
+          + navAttrs + ' data-locate="1" title="' + esc(item.win.name + (paneTitle ? ' · ' + paneTitle : '')) + '">'
+          + statusHtml + iconHtml + '<span class="sb-live-title"><strong>' + esc(item.win.name) + '</strong>'
+          + (paneTitle ? '<span> · ' + esc(paneTitle) + '</span>' : '') + '</span>'
+          + '<span class="sb-live-cue">' + cue + '</span>'
+          + (relTime ? '<span class="sb-live-time" data-ts="' + esc(String(tsBucket)) + '">' + esc(relTime) + '</span>' : '')
+          + '</button>';
+      }).join('');
+      state.order = displayOrder;
+      state.statuses = Object.create(null);
+      items.forEach(function (item) { state.statuses[item.key] = item.status; });
+      state.html = '<div class="sb-live-collapse' + (items.length ? ' is-open' : '') + '"><div class="sb-live-inner">'
+        + '<div class="sb-live-strip" role="region" aria-label="跨窗口动态">' + inner + '</div></div></div>';
+      return state.html;
+    },
+
+    setCrossWindowActivityFrozen: function (serverId, frozen) {
+      var state = this._crossWindowActivityByServer[serverId];
+      if (!state || state.frozen === Boolean(frozen)) return;
+      state.frozen = Boolean(frozen);
+      if (!state.frozen && global.Router && typeof global.Router.current === 'function') this.render(global.Router.current());
+    },
+
+    _renderCollapsedRadar: function (serverId, route) {
+      var radar = el('ms-rail-radar');
+      if (!radar) return;
+      if (!serverId) {
+        radar.innerHTML = '';
+        radar._lastHtml = '';
+        return;
+      }
+      var workspace = this.workspace(serverId);
+      var sessions = this._visibleSessions(workspace);
+      var params = (route && route.params) || {};
+      var focused = global.Blocks?.ui?.selectedContext?.();
+      var currentWindowId = params.windowId
+        || (focused && focused.onTerminal && focused.serverId === serverId ? focused.windowId : null);
+      var currentPaneId = params.paneId
+        || (focused && focused.onTerminal && focused.serverId === serverId ? focused.paneId : null);
+      var rank = { permission: 0, needs_you: 0, failed: 1, working: 2, done: 3 };
+      var hasAgentPanes = Boolean(global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function');
+      var windows = [];
+      sessions.forEach(function (session) {
+        (session.windows || []).forEach(function (win) {
+          var paneEntries = hasAgentPanes ? global.AgentStatus.getWindowAgentPanes(serverId, win) : [];
+          var primary = paneEntries.find(function (entry) {
+            var status = entry.info && entry.info.status;
+            return status === 'permission' || status === 'needs_you' || status === 'failed' || status === 'working'
+              || (status === 'done' && entry.info.unread === true);
+          }) || paneEntries[0] || null;
+          var isCurrent = win.id === currentWindowId;
+          if (!isCurrent && !primary) return;
+          var status = primary && primary.info.status === 'needs_you' ? 'permission'
+            : primary && primary.info.status || (isCurrent ? 'current' : '');
+          var pane = (currentPaneId && isCurrent && (win.panes || []).find(function (item) { return item.id === currentPaneId; }))
+            || (primary && primary.pane)
+            || (win.panes || []).find(function (item) { return item.active; }) || (win.panes || [])[0] || null;
+          windows.push({ session: session, win: win, pane: pane, info: primary && primary.info, status: status, current: isCurrent });
+        });
+      });
+      windows.sort(function (a, b) {
+        if (a.current !== b.current) return a.current ? -1 : 1;
+        return (rank[a.status] == null ? 9 : rank[a.status]) - (rank[b.status] == null ? 9 : rank[b.status])
+          || Number(a.win.index || 0) - Number(b.win.index || 0);
+      });
+      var windowAction = terminalViews().map(function (entry) {
+        return entry.windowAction && entry.windowAction(serverId);
+      }).find(Boolean);
+      var html = windows.slice(0, 6).map(function (entry) {
+        var paneId = entry.pane && entry.pane.id || '';
+        var target = { name: 'terminal', params: {
+          serverId: serverId, sessionId: entry.session.id, windowId: entry.win.id, paneId: paneId || undefined,
+        } };
+        var navAttrs = windowAction
+          ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '"'
+            + ' data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"'
+            + (paneId ? ' data-pane="' + esc(paneId) + '"' : '')
+          : ' data-route="' + esc(global.Router.serialize(target)) + '"';
+        var appKind = (entry.info && (entry.info.appKind || entry.info.agentType))
+          || (global.AgentIcons && entry.pane ? global.AgentIcons.resolveKind(entry.pane.command || entry.pane.name, entry.pane.agentType) : '');
+        var iconHtml = appKind && global.AgentIcons ? global.AgentIcons.appIcon(appKind, 'radar-' + entry.win.id) : '';
+        var badge = String(entry.win.name || entry.win.id || '?').trim().slice(0, 2);
+        return '<button type="button" class="radar-dot-btn' + (entry.current ? ' is-current' : '') + '"'
+          + navAttrs + (windowAction ? '' : ' data-server-id="' + esc(serverId) + '"') + ' data-locate="1"'
+          + ' data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"'
+          + ' data-pane="' + esc(paneId) + '" data-status="' + esc(entry.status) + '"'
+          + ' aria-label="' + esc(entry.win.name + ' · ' + entry.session.name) + '"'
+          + ' title="' + esc(entry.win.name + ' · ' + entry.session.name) + '">'
+          + (iconHtml || '<span class="radar-window-badge">' + esc(badge) + '</span>')
+          + '<span class="radar-status-dot is-' + esc(entry.status || 'current') + '" aria-hidden="true"></span></button>';
+      }).join('');
+      if (radar._lastHtml !== html) {
+        radar._lastHtml = html;
+        radar.innerHTML = html;
+      }
+    },
+
+    showRailRadarPopover: function (anchor, serverId, sessionId, windowId) {
+      var popover = el('ms-rail-radar-popover');
+      if (!popover || !anchor) return;
+      var workspace = this.workspace(serverId);
+      var session = this._findSession(workspace, sessionId);
+      var win = this._findWindow(session, windowId);
+      if (!session || !win) return;
+      var paneEntries = (global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function')
+        ? global.AgentStatus.getWindowAgentPanes(serverId, win).slice(0, 4)
+        : (win.panes || []).slice(0, 4).map(function (pane) { return { pane: pane, info: {} }; });
+      var rows = paneEntries.map(function (entry) {
+        var info = entry.info || {};
+        var status = info.status === 'needs_you' ? 'permission' : info.status;
+        var title = entry.pane.label || info.prompt || info.reason || info.lastMessage || info.label || entry.pane.command || '';
+        return '<div class="rail-radar-row">'
+          + (global.AgentIcons ? global.AgentIcons.statusIcon(status, info.unread, { surface: 'pane', updatedAt: info.updatedAt }) : '')
+          + '<span>' + esc(String(title).replace(/\s+/g, ' ').trim()) + '</span></div>';
+      }).join('');
+      popover.innerHTML = '<strong>' + esc(win.name || win.id) + '</strong><small>' + esc(session.name) + '</small>'
+        + (rows ? '<div class="rail-radar-rows">' + rows + '</div>' : '');
+      popover.setAttribute('role', 'tooltip');
+      popover.hidden = false;
+      var anchorRect = anchor.getBoundingClientRect();
+      var rail = el('ms-rail-radar');
+      var railRect = rail && rail.getBoundingClientRect ? rail.getBoundingClientRect() : anchorRect;
+      var width = popover.getBoundingClientRect().width || 248;
+      var height = popover.getBoundingClientRect().height || 64;
+      popover.style.left = Math.max(8, Math.min(railRect.right + 8, global.innerWidth - width - 8)) + 'px';
+      popover.style.top = Math.max(8, Math.min(anchorRect.top, global.innerHeight - height - 8)) + 'px';
+    },
+
+    hideRailRadarPopover: function () {
+      var popover = el('ms-rail-radar-popover');
+      if (popover) popover.hidden = true;
+    },
+
     _renderWorktreeGroupedTree: function (serverId, sessions, params) {
       var groups = Object.create(null);
       var order = [];
@@ -527,21 +773,16 @@
           groups[key].items.push({ session: session, win: win });
         }
       }
-      var activeWinId = (params && params.windowId) || '';
+      var self = this;
       return order.map(function (key) {
         var grp = groups[key];
         var rows = grp.items.map(function (entry) {
-          var route = global.Router.serialize({
-            name: 'terminal',
-            params: { serverId: serverId, sessionId: entry.session.id, windowId: entry.win.id },
-          });
-          var isAct = activeWinId && activeWinId === entry.win.id;
-          return '<button class="tree-item tree-window-item' + (isAct ? ' active' : '') + '" data-route="' + esc(route) + '" title="' + esc(grp.cwd || entry.win.name) + '">'
-            + '<span>' + esc(entry.win.name || entry.win.id) + '</span>'
-            + '<span class="cmd">' + esc(entry.session.name) + '</span>'
-            + '</button>';
+          return self._renderWindowRow(serverId, entry.session, entry.win, params);
         }).join('');
-        return '<div class="tree-session-group"><div class="tree-session-row"><span class="tree-item" title="' + esc(grp.cwd) + '"><strong>' + esc(grp.label) + '</strong><span class="cmd">' + grp.items.length + '</span></span></div>' + rows + '</div>';
+        return '<div class="tree-session-group"><div class="tree-session-row" data-entity-name="' + esc(grp.label) + '">'
+          + '<span class="tree-item" title="' + esc(grp.cwd || grp.label) + '"><strong>' + esc(grp.label) + '</strong>'
+          + '<span class="cmd">' + grp.items.length + '</span></span></div>'
+          + '<div class="tree-window-list">' + rows + '</div></div>';
       }).join('');
     },
 
@@ -659,20 +900,35 @@
       command = command.replace(/\.exe$/i, '');
       if (command === win.name) command = '';
 
-      var childAgentRows = this._renderAgentRows(serverId, session, win, params, windowAction);
       var winAgent = global.AgentStatus && typeof global.AgentStatus.getWindow === 'function'
         ? global.AgentStatus.getWindow(serverId, win)
         : null;
+      var agentPanes = global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function'
+        ? global.AgentStatus.getWindowAgentPanes(serverId, win) : [];
+      var counts = { attention: 0, failed: 0, working: 0, doneUnread: 0 };
+      agentPanes.forEach(function (entry) {
+        var status = entry.info && entry.info.status;
+        if (status === 'permission' || status === 'needs_you') counts.attention += 1;
+        else if (status === 'failed') counts.failed += 1;
+        else if (status === 'working') counts.working += 1;
+        else if (status === 'done' && entry.info.unread) counts.doneUnread += 1;
+      });
+      var winPills = '';
+      if (counts.attention) winPills += '<span class="sb-win-pill is-attention" title="需要处理 ' + counts.attention + '">!' + counts.attention + '</span>';
+      if (counts.failed) winPills += '<span class="sb-win-pill is-failed" title="失败 ' + counts.failed + '">×' + counts.failed + '</span>';
+      if (counts.working) winPills += '<span class="sb-win-pill is-working" title="处理中 ' + counts.working + '">●' + counts.working + '</span>';
+      if (counts.doneUnread) winPills += '<span class="sb-win-pill is-done-unread" title="未读完成 ' + counts.doneUnread + '">✓' + counts.doneUnread + '</span>';
+      var winPillsHtml = winPills ? '<span class="sb-win-pills">' + winPills + '</span>' : '';
       var winStatusHtml = winAgent && global.AgentIcons
         ? global.AgentIcons.statusIcon(winAgent.status, winAgent.unread, {
             surface: 'window',
             updatedAt: winAgent.updatedAt,
-            showIdleDot: Boolean(childAgentRows),
+            showIdleDot: false,
           })
         : '';
       var appKind = (winAgent && winAgent.appKind)
         || (global.AgentIcons && displayPane ? global.AgentIcons.resolveKind(displayPane.command || displayPane.name, displayPane.agentType) : '');
-      var winAppHtml = (!childAgentRows && appKind && global.AgentIcons) ? global.AgentIcons.appIcon(appKind, 'win-' + win.id) : '';
+      var winAppHtml = (appKind && global.AgentIcons) ? global.AgentIcons.appIcon(appKind, 'win-' + win.id) : '';
       var stateCls = winAgent && winAgent.status === 'permission'
         ? ' is-attention'
         : (winAgent && winAgent.status === 'failed'
@@ -688,15 +944,15 @@
         + (windowAction ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '" data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"' : ' data-route="' + esc(global.Router.serialize(target)) + '"')
         + ' title="' + esc(win.name) + '"'
         + (active ? ' aria-current="page"' : '')
-        + '>' + winStatusHtml + winAppHtml + '<span class="tree-item-name">' + esc(win.name) + '</span>'
-        + (command ? '<span class="cmd">' + esc(command) + '</span>' : '') + '</button>'
+        + '>' + (active ? '<span class="sb-active-bar" aria-hidden="true"></span>' : '')
+        + winStatusHtml + winAppHtml + '<span class="tree-item-name">' + esc(win.name) + '</span>'
+        + (command ? '<span class="cmd">' + esc(command) + '</span>' : '') + winPillsHtml + '</button>'
         + ((windowAction || actions.renameWindow || actions.closeWindow)
           ? '<button type="button" class="tree-add-button tree-menu-button" data-action="workspace-entity-menu"'
             + ' aria-label="' + esc(win.name) + ' 的窗口操作" aria-haspopup="menu" aria-expanded="false"'
             + ' aria-controls="ms-sidebar-context-menu">⋯</button>'
           : '')
-        + '</div>'
-        + childAgentRows;
+        + '</div>';
     },
 
     _renderWindows: function (serverId, session, params, mobile) {
@@ -1052,7 +1308,9 @@
         return item && String(item.text || '');
       });
       var popover = el('ms-server-popover');
-      var prevAction = (popover && !popover.hidden && this._serverPickerAnchor && crumbEl.contains(this._serverPickerAnchor))
+      var pageTitle = el('ms-page-title');
+      var prevAction = (popover && !popover.hidden && this._serverPickerAnchor
+        && (crumbEl.contains(this._serverPickerAnchor) || (pageTitle && pageTitle.contains(this._serverPickerAnchor))))
         ? this._serverPickerAnchor.getAttribute('data-action')
         : null;
       crumbEl.textContent = '';
@@ -1095,6 +1353,7 @@
           trigger.setAttribute('aria-haspopup', 'menu');
           trigger.setAttribute('aria-controls', 'ms-server-popover');
           trigger.setAttribute('aria-label', (isWindow ? '切换窗口，当前 ' : '切换会话，当前 ') + String(items[i].text));
+          trigger.title = String(items[i].text);
           var labelSpan = doc.createElement('span');
           labelSpan.className = 'crumb-trigger-name';
           labelSpan.textContent = String(items[i].text);
@@ -1133,11 +1392,52 @@
       if (win && paneName && (!win.panes || win.panes.length <= 1) && paneName === win.name) {
         paneName = '';
       }
+      var previousTitle = pageTitle.textContent;
+      var titleText = (win && paneName) ? paneName : (win ? win.name : (session ? session.name : '终端工作台'));
+      var popover = el('ms-server-popover');
+      var previousAction = popover && !popover.hidden && this._serverPickerAnchor
+        && pageTitle.contains(this._serverPickerAnchor)
+        ? this._serverPickerAnchor.getAttribute('data-action') : null;
       var parts = [hostMeta];
       if (session) parts.push({ text: session.name, kind: 'session', serverId: serverId, sessionId: session.id });
       if (win && paneName) parts.push({ text: win.name, kind: 'window', serverId: serverId, sessionId: session.id, windowId: win.id });
       this._renderCrumb(crumb, parts);
-      pageTitle.textContent = (win && paneName) ? paneName : (win ? win.name : (session ? session.name : '终端工作台'));
+      if (win && (win.panes || []).length > 0) {
+        var trigger = global.document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'crumb-seg crumb-pane crumb-trigger';
+        trigger.dataset.action = 'pane-switcher';
+        trigger.dataset.serverId = serverId;
+        trigger.dataset.session = session ? session.id : '';
+        trigger.dataset.window = win.id;
+        trigger.dataset.pane = pane ? pane.id : '';
+        trigger.setAttribute('aria-haspopup', 'menu');
+        trigger.setAttribute('aria-controls', 'ms-server-popover');
+        trigger.setAttribute('aria-expanded', previousAction === 'pane-switcher' ? 'true' : 'false');
+        trigger.setAttribute('aria-label', '切换窗格，当前 ' + titleText);
+        trigger.title = titleText;
+        var titleName = global.document.createElement('span');
+        titleName.className = 'crumb-trigger-name';
+        titleName.textContent = titleText;
+        trigger.append(titleName, this._createCrumbChevron(global.document, 'crumb-trigger-chev'));
+        pageTitle.replaceChildren(trigger);
+        if (previousAction === 'pane-switcher') this._serverPickerAnchor = trigger;
+      } else {
+        pageTitle.textContent = titleText;
+      }
+      topbar.classList.toggle('has-pane-crumb', Boolean(win && paneName));
+      if (previousTitle && previousTitle !== titleText) {
+        pageTitle.classList.remove('is-crumb-rolling');
+        global.clearTimeout(this._crumbRollTimer);
+        void pageTitle.offsetWidth;
+        pageTitle.classList.add('is-crumb-rolling');
+        var self = this;
+        this._crumbRollTimer = global.setTimeout(function () {
+          pageTitle.classList.remove('is-crumb-rolling');
+          self._crumbRollTimer = null;
+        }, 200);
+      }
+      this._animateTerminalWindowChange(workspace, session, win);
       this._setHeaderCopy(
         session && win
           ? (paneName ? [hostMeta.text, session.name, win.name, paneName].join(' / ') : [hostMeta.text, session.name, win.name].join(' / '))
@@ -1617,6 +1917,117 @@
       this._positionPopover(popover, anchor, 248);
     },
 
+    showPanePicker: function (anchor, serverId, sessionId, windowId, activePaneId) {
+      var popover = this._beginCrumbPopover(anchor);
+      if (!popover) return;
+      var sid = serverId || this.activeServerId();
+      var workspace = this.workspace(sid);
+      var session = this._findSession(workspace, sessionId);
+      var win = this._findWindow(session, windowId);
+      var panes = (win && win.panes) || [];
+      var self = this;
+      var windowAction = terminalViews().map(function (entry) {
+        return entry.windowAction && entry.windowAction(sid);
+      }).find(Boolean);
+      popover.classList.add('is-crumb-menu');
+      popover.dataset.pickerKind = 'pane';
+      popover.setAttribute('role', 'menu');
+      popover.setAttribute('aria-label', '切换窗格');
+      var listHtml = panes.length
+        ? panes.map(function (pane, idx) {
+          var paneInfo = global.AgentStatus && typeof global.AgentStatus.getPane === 'function'
+            ? global.AgentStatus.getPane(sid, pane.id)
+            : null;
+          var isCurrent = Boolean(activePaneId ? pane.id === activePaneId : pane.active);
+          var paneTitle = self._paneDisplayTitle(sid, pane) || pane.id || ('窗格 ' + (idx + 1));
+          var rawCue = (paneInfo && (paneInfo.interactivePrompt || paneInfo.reason || paneInfo.toolName
+            || paneInfo.lastMessage || paneInfo.prompt)) || pane.command || '';
+          var cue = String(rawCue).replace(/\s+/g, ' ').trim();
+          if (cue === paneTitle) cue = '';
+          var target = {
+            name: 'terminal',
+            params: { serverId: sid, sessionId: session.id, windowId: win.id, paneId: pane.id },
+          };
+          var navAttrs = windowAction
+            ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(sid) + '"'
+              + ' data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '" data-pane="' + esc(pane.id) + '"'
+            : ' data-route="' + esc(global.Router.serialize(target)) + '"';
+          return '<button type="button" class="crumb-option' + (isCurrent ? ' is-current' : '') + '" role="menuitemradio" aria-checked="' + (isCurrent ? 'true' : 'false') + '"'
+            + navAttrs + '>'
+            + self._crumbOptionStatusHtml(paneInfo, isCurrent)
+            + '<span class="crumb-option-main"><span class="crumb-option-name">#' + esc(String(idx + 1)) + ' ' + esc(paneTitle) + '</span>'
+            + (cue ? '<span class="crumb-option-cue">' + esc(cue) + '</span>' : '')
+            + '</span></button>';
+        }).join('')
+        : '<div class="crumb-popover-empty">暂无窗格</div>';
+      var footerHtml = session && win && (!workspace || workspace.provider !== 'ssh')
+        ? '<div class="crumb-popover-footer"><button type="button" class="crumb-popover-action" data-action="new-pane"'
+          + ' data-server-id="' + esc(sid) + '"'
+          + ' data-session="' + esc(session.id) + '"'
+          + ' data-window="' + esc(win.id) + '">+ 新建窗格</button></div>'
+        : '';
+      popover.innerHTML = listHtml + footerHtml;
+      this._positionPopover(popover, anchor, 268);
+    },
+
+    _animateActiveBar: function (previousTop, context) {
+      if (previousTop === null || previousTop === undefined || !context) return;
+      if (global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      var nextBar = context.querySelector('.sb-active-bar');
+      if (!nextBar || typeof nextBar.getBoundingClientRect !== 'function' || typeof nextBar.animate !== 'function') return;
+      var nextTop = nextBar.getBoundingClientRect().top;
+      var dy = previousTop - nextTop;
+      if (!Number.isFinite(dy) || Math.abs(dy) < 1 || Math.abs(dy) > 600) return;
+      try {
+        nextBar.animate(
+          [{ transform: 'translateY(' + dy + 'px)' }, { transform: 'translateY(0)' }],
+          { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
+      } catch (_e) { /* animation optional in headless/jsdom */ }
+    },
+
+    _animateTerminalWindowChange: function (workspace, _session, win) {
+      if (!win) {
+        this._lastAnimatedWindowId = null;
+        this._lastAnimatedWindowIndex = null;
+        return;
+      }
+      var sessions = this._visibleSessions(workspace);
+      var flatIndex = null;
+      var cursor = 0;
+      for (var i = 0; i < sessions.length; i += 1) {
+        var wins = sessions[i].windows || [];
+        for (var j = 0; j < wins.length; j += 1) {
+          if (wins[j].id === win.id) {
+            flatIndex = cursor;
+            break;
+          }
+          cursor += 1;
+        }
+        if (flatIndex !== null) break;
+      }
+      var prevId = this._lastAnimatedWindowId;
+      var prevIndex = this._lastAnimatedWindowIndex;
+      this._lastAnimatedWindowId = win.id;
+      this._lastAnimatedWindowIndex = flatIndex;
+      if (!prevId || prevId === win.id) return;
+      if (global.document && global.document.querySelector && global.document.querySelector('.seam-native-terminal')) return;
+      if (global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      var view = el('ms-view');
+      if (!view || typeof view.animate !== 'function') return;
+      var dir = (prevIndex !== null && flatIndex !== null && flatIndex < prevIndex) ? -1 : 1;
+      var offset = dir * 16;
+      try {
+        view.animate(
+          [
+            { opacity: 0.92, transform: 'translateY(' + offset + 'px) scale(0.985)' },
+            { opacity: 1, transform: 'translateY(0) scale(1)' },
+          ],
+          { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
+      } catch (_e) { /* animation optional in headless/jsdom */ }
+    },
+
     hideServerPicker: function (opts) {
       var popover = el('ms-server-popover');
       var prev = this._serverPickerAnchor;
@@ -1635,11 +2046,28 @@
     _applySidebarCollapsedDom: function (collapsed) {
       var app = global.document.querySelector('.ms-app');
       if (!app) return;
-      app.classList.toggle('sidebar-collapsed', Boolean(collapsed));
+      var wasCollapsed = app.classList.contains('sidebar-collapsed');
+      var next = Boolean(collapsed);
+      app.classList.toggle('sidebar-collapsed', next);
+      if (wasCollapsed !== next) {
+        var target = next
+          ? global.document.querySelector('.ms-sidebar .rail-radar')
+          : global.document.querySelector('.ms-sidebar .subnav');
+        if (target) {
+          target.classList.remove('is-sb-fading');
+          void target.offsetWidth;
+          target.classList.add('is-sb-fading');
+          global.clearTimeout(target._sbFadeTimer);
+          target._sbFadeTimer = global.setTimeout(function () {
+            target.classList.remove('is-sb-fading');
+            target._sbFadeTimer = null;
+          }, 160);
+        }
+      }
       var toggle = global.document.querySelector('.sidebar-toggle');
       if (toggle) {
-        var label = collapsed ? '展开侧边栏' : '收起侧边栏';
-        toggle.setAttribute('aria-expanded', String(!collapsed));
+        var label = next ? '展开侧边栏' : '收起侧边栏';
+        toggle.setAttribute('aria-expanded', String(!next));
         toggle.setAttribute('aria-label', label);
         toggle.title = label;
       }
@@ -1718,7 +2146,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#lp-view-popover:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),#lp-view-popover:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -1757,7 +2185,7 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#lp-view-popover,dialog';
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,#lp-view-popover,dialog';
     var IGNORED_MUTATION_SUBTREE = '.seam-stage, .xterm, .wb-stage, #ms-sidebar';
     var nodeTouchesOverlay = function (list) {
       for (var j = 0; j < (list ? list.length : 0); j++) {
@@ -1769,6 +2197,7 @@
       return false;
     };
     var isTitlebarRelevantMutation = function (mutations) {
+      if (!global.document || !global.document.body) return false;
       for (var i = 0; i < mutations.length; i++) {
         var m = mutations[i];
         var t = m.target;

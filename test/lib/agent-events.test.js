@@ -63,6 +63,26 @@ describe('agent event normalization', () => {
     });
   });
 
+  it('normalizes bounded progress and block kind aliases', () => {
+    expect(normalizeAgentEvent({
+      agent: 'codex',
+      event: 'PreToolUse',
+      reason: 'Running a command',
+      progress: '18.6',
+      block_kind: 'tool',
+    })).toMatchObject({
+      reason: 'Running a command',
+      progress: 19,
+      blockKind: 'tool',
+    });
+    expect(normalizeAgentEvent({ agent: 'codex', event: 'PreToolUse', progress: 0 }).progress).toBe(0);
+    expect(normalizeAgentEvent({ agent: 'codex', event: 'PreToolUse', progress: null }).progress).toBeNull();
+    expect(normalizeAgentEvent({ agent: 'codex', event: 'PreToolUse', progress: '' }).progress).toBeNull();
+    expect(normalizeAgentEvent({ agent: 'codex', event: 'PreToolUse', progress: false }).progress).toBeNull();
+    expect(normalizeAgentEvent({ agent: 'codex', event: 'PreToolUse', progress: 101 }).progress).toBeNull();
+    expect(normalizeAgentEvent({ agent: 'codex', event: 'PreToolUse' }).progress).toBeNull();
+  });
+
   it('dedupes stop hook and tmux bell for the same window', () => {
     let now = 1_000;
     const store = makeStore();
@@ -163,6 +183,58 @@ describe('agent event normalization', () => {
       prompt: 'Add sidebar icons',
       lastMessage: 'Completed icons',
       subagentCount: 0,
+    });
+  });
+
+  it('serializes reason, progress, and block kind and clears stale signals on clean transitions', () => {
+    const service = new AgentEventService({ now: () => 5000 });
+    service.ingest({
+      agent: 'codex',
+      event: 'Notification',
+      paneId: '%14',
+      reason: 'Waiting for approval',
+      progress: 37.4,
+      block_kind: 'permission',
+      asyncAttention: true,
+    });
+    expect(service.getPaneState('%14')).toMatchObject({
+      status: 'permission',
+      reason: 'Waiting for approval',
+      progress: 37,
+      blockKind: 'permission',
+    });
+
+    // Background activity keeps an asynchronous permission and its details intact.
+    service.ingest({ agent: 'codex', event: 'PreToolUse', paneId: '%14', tool_name: 'Bash', reason: 'bg tool', progress: 99, blockKind: 'tool' });
+    expect(service.getPaneState('%14')).toMatchObject({
+      status: 'permission',
+      reason: 'Waiting for approval',
+      progress: 37,
+      blockKind: 'permission',
+    });
+
+    // A user turn clears the queued attention and its stale details.
+    service.ingest({ agent: 'codex', event: 'UserPromptSubmit', paneId: '%14' });
+    expect(service.getPaneState('%14')).toMatchObject({
+      status: 'working',
+      reason: '',
+      progress: null,
+      blockKind: '',
+    });
+
+    service.ingest({
+      agent: 'codex',
+      event: 'PreToolUse',
+      paneId: '%15',
+      reason: 'Current operation',
+      progress: 22,
+      blockKind: 'tool',
+    });
+    expect(service.getPaneState('%15')).toMatchObject({
+      status: 'working',
+      reason: 'Current operation',
+      progress: 22,
+      blockKind: 'tool',
     });
   });
 
