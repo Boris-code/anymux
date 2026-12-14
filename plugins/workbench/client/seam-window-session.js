@@ -3609,7 +3609,7 @@ export class SeamWindowSession {
     const { isRich, agentInfo, resolvedKind } = this._resolvePaneAgentVisual(entry);
     const kind = resolvedKind;
 
-    const numText = String(idx);
+    const numText = String(Number.isInteger(entry.meta.index) ? entry.meta.index + 1 : (Number(entry.paneId.slice(1)) || 1));
     if (entry.num.textContent !== numText) entry.num.textContent = numText;
     const icoClass = 'pane-proc-ico is-' + kind;
     if (entry.ico.className !== icoClass) entry.ico.className = icoClass;
@@ -5316,7 +5316,7 @@ export class SeamWindowSession {
     const activeEntry = sorted[activeIdx] || sorted[0];
     const agentIcons = this.global.AgentIcons;
 
-    const formatNum = (entry) => String(Number.isInteger(entry.meta?.index) ? entry.meta.index : Number(entry.paneId.slice(1)) || 0);
+    const formatNum = (entry) => String(Number.isInteger(entry.meta?.index) ? entry.meta.index + 1 : (Number(entry.paneId.slice(1)) || 1));
     const buildIconNode = (entry) => {
       const { isRich, agentInfo, resolvedKind } = this._resolvePaneAgentVisual(entry);
       if (!isRich && agentIcons?.appIcon) {

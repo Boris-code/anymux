@@ -2052,6 +2052,9 @@ var FilePreview = (function () {
       return _restorePromise.then(function () { return openDocked(filePath, paneId, opts); });
     }
     if (typeof filePath !== 'string' || filePath.charAt(0) !== '/' || !_canDockRight()) return Promise.resolve('unavailable');
+    if (window.NotificationPanel && typeof window.NotificationPanel.close === 'function') {
+      try { window.NotificationPanel.close(); } catch (_) {}
+    }
     if (_overlay && _placement !== 'side') return Promise.resolve('busy');
     var activate = opts.activate !== false;
     var replaced = opts.replaces ? _findFileTab(opts.replaces) : null;

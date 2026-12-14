@@ -28,12 +28,37 @@
 .ms-mobile-workspace-tree .preview-window-view,
 .ms-mobile-workspace-tree .preview-window-dismiss { min-height: 44px; min-width: 44px; }
 
+.notification-panel:focus {
+  outline: none;
+}
+
 .notification-panel-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
+}
+
+.notification-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notification-panel-title .notification-bell-count {
+  position: static;
+  top: auto;
+  right: auto;
+  transform: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 2px;
+  box-shadow: none;
 }
 
 .notification-clear-btn {

@@ -619,4 +619,49 @@ describe('notification viewport layout', () => {
     expect(win.showConfirm).toHaveBeenCalledTimes(2);
     expect(win.NotificationPanel.unreadCount()).toBe(0);
   });
+
+  it('captures Escape before terminal handlers, falls back from zero-rect anchors, and closes on hashchange', () => {
+    const dom = new JSDOM(
+      '<!doctype html><body><textarea class="xterm-helper-textarea"></textarea><button id="hidden-bell" data-action="notifications"></button><button id="visible-bell" class="workspace-notification" data-action="notifications"></button></body>',
+      { url: 'http://127.0.0.1:7681/#/terminal/local/%240/%400', runScripts: 'dangerously' },
+    );
+    const win = dom.window;
+    Object.defineProperty(win, 'innerWidth', { value: 1440, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 900, configurable: true });
+    const hiddenBell = win.document.getElementById('hidden-bell');
+    const visibleBell = win.document.getElementById('visible-bell');
+    hiddenBell.getBoundingClientRect = () => ({ top: 0, right: 0, bottom: 0, left: 0, width: 0, height: 0 });
+    hiddenBell.getClientRects = () => [];
+    visibleBell.getBoundingClientRect = () => ({ top: 8, right: 1426, bottom: 36, left: 1398, width: 28, height: 28 });
+    visibleBell.getClientRects = () => [{}];
+
+    win.api = { get: vi.fn(async () => ({ success: true, data: [] })), post: vi.fn(async () => ({})), delete: vi.fn(async () => ({})) };
+    win.Api = win.api;
+    win.eval(source);
+
+    const xtermInput = win.document.querySelector('.xterm-helper-textarea');
+    xtermInput.focus();
+    const xtermSawEscape = vi.fn();
+    xtermInput.addEventListener('keydown', (e) => { if (e.key === 'Escape') xtermSawEscape(); });
+
+    // Opening with zero-rect hidden anchor falls back to visible bell right-alignment
+    win.NotificationPanel.render({ stopPropagation() {} }, hiddenBell);
+    const panel = win.document.getElementById('notification-panel');
+    expect(panel).not.toBeNull();
+    expect(parseFloat(panel.style.left)).toBeGreaterThan(900);
+    expect(win.document.activeElement).toBe(panel);
+
+    // Escape closes panel in capture phase before xterm can swallow it
+    const escEvent = new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    xtermInput.dispatchEvent(escEvent);
+    expect(win.document.getElementById('notification-panel')).toBeNull();
+    expect(escEvent.defaultPrevented).toBe(true);
+    expect(xtermSawEscape).not.toHaveBeenCalled();
+
+    // Hash navigation closes open panel
+    win.NotificationPanel.render({ stopPropagation() {} }, visibleBell);
+    expect(win.document.getElementById('notification-panel')).not.toBeNull();
+    win.dispatchEvent(new win.HashChangeEvent('hashchange'));
+    expect(win.document.getElementById('notification-panel')).toBeNull();
+  });
 });

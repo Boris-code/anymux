@@ -361,13 +361,16 @@ var NotificationPanel = (function () {
     clearTimeout(_closeTimer);
     if (_closeHandler) document.removeEventListener('click', _closeHandler);
     _closeHandler = null;
-    document.removeEventListener('keydown', _onKeydown);
+    document.removeEventListener('keydown', _onKeydown, true);
     window.removeEventListener('resize', _closePanel);
+    window.removeEventListener('hashchange', _closePanel);
   }
 
   function _onKeydown(event) {
     if (event.key !== 'Escape') return;
     if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+    event.preventDefault();
+    event.stopPropagation();
     var anchor = _anchor;
     _closePanel();
     if (anchor && anchor.isConnected) anchor.focus({ preventScroll: true });
@@ -478,7 +481,10 @@ var NotificationPanel = (function () {
       _isOpen = true;
 
       overlay.addEventListener('click', _closePanel);
-      document.addEventListener('keydown', _onKeydown);
+      document.addEventListener('keydown', _onKeydown, true);
+      window.addEventListener('hashchange', _closePanel);
+      panel.tabIndex = -1;
+      try { panel.focus({ preventScroll: true }); } catch (_) {}
     } else {
       // Toggle: if already open, close it
       var existing = document.getElementById('notification-panel');
@@ -492,17 +498,31 @@ var NotificationPanel = (function () {
       panel.className = 'notification-panel';
       panel.setAttribute('role', 'dialog');
       panel.setAttribute('aria-label', '通知');
+      panel.tabIndex = -1;
       _renderInto(panel, false);
       document.body.appendChild(panel);
 
       // Position below the bell icon that was clicked
       var bell = anchor || (event && event.currentTarget);
-      if (!bell || typeof bell.getBoundingClientRect !== 'function') {
-        bell = Array.from(document.querySelectorAll('.workspace-notification,.notification-bell,[data-action="notifications"]'))
+      var rect = null;
+      var findVisibleBell = function () {
+        return Array.from(document.querySelectorAll('#ms-needs-you-pill:not([hidden]),.workspace-notification,.notification-bell,[data-action="notifications"]'))
           .find(function (button) { return button.getClientRects().length > 0; });
+      };
+      if (!bell || typeof bell.getBoundingClientRect !== 'function') {
+        bell = findVisibleBell();
+      } else {
+        rect = bell.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0 && rect.right === 0 && rect.bottom === 0) {
+          var fallbackBell = findVisibleBell();
+          if (fallbackBell && fallbackBell !== bell) {
+            bell = fallbackBell;
+            rect = null;
+          }
+        }
       }
       if (bell) {
-        var rect = bell.getBoundingClientRect();
+        if (!rect) rect = bell.getBoundingClientRect();
         var size = panel.getBoundingClientRect();
         var panelW = panel.offsetWidth || size.width || Math.min(360, window.innerWidth - 24);
         var height = panel.offsetHeight || size.height;
@@ -519,6 +539,7 @@ var NotificationPanel = (function () {
       }
 
       _isOpen = true;
+      try { panel.focus({ preventScroll: true }); } catch (_) {}
 
       // Close on outside click (delay to avoid catching current click)
       _closeHandler = function (e) {
@@ -528,8 +549,9 @@ var NotificationPanel = (function () {
       _closeTimer = setTimeout(function () {
         document.addEventListener('click', _closeHandler);
       }, 10);
-      document.addEventListener('keydown', _onKeydown);
+      document.addEventListener('keydown', _onKeydown, true);
       window.addEventListener('resize', _closePanel);
+      window.addEventListener('hashchange', _closePanel);
     }
   }
 

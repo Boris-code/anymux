@@ -1099,7 +1099,7 @@ function renderTerminal(container, known) {
     _terminalToolIcon('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/><path d="M16.5 9v6"/><path d="M13.5 12h6"/>') + '</button>' +
     '<button type="button" class="btn terminal-tool-btn terminal-label-btn" title="设置当前窗格标签" aria-label="设置当前窗格标签">' +
     _terminalToolIcon('<path d="M20.59 13.41 11 3.83V3H4v7h.83l9.58 9.59a2 2 0 0 0 2.82 0l3.36-3.36a2 2 0 0 0 0-2.82Z"/><circle cx="7.5" cy="6.5" r="1"/>') + '</button>' +
-    '<button type="button" class="btn terminal-tool-btn terminal-open-buf-btn" title="从 tmux 缓冲区打开文件 (Ctrl+Shift+O)" aria-label="从 tmux 缓冲区打开文件">' +
+    '<button type="button" class="btn terminal-tool-btn terminal-open-buf-btn" title="从 tmux 缓冲区打开文件 (' + (/(Mac|iPhone|iPad|iPod)/i.test((navigator && (navigator.platform || navigator.userAgent)) || '') ? '⌘⇧O' : 'Ctrl+Shift+O') + ')" aria-label="从 tmux 缓冲区打开文件">' +
     _terminalToolIcon('<path d="M3 6h6l2 2h10v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/>') + '</button>' +
     '<button type="button" class="btn terminal-tool-btn terminal-popout-btn" title="在新窗口打开" aria-label="在新窗口打开">' +
     _terminalToolIcon('<path d="M15 3h6v6"/><path d="m10 14 11-11"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>') + '</button>' +
