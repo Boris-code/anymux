@@ -124,4 +124,63 @@ describe('GitGraphLayout', () => {
     expect(contain.releasesCount).toBe(1);
     expect(contain.tags).toEqual(['v2']);
   });
+
+  it('summarizes co-located local/remote branches, absorbs <remote>/HEAD, and preserves detached HEAD', () => {
+    const merged = GitGraphLayout.summarizeRefs(
+      ['origin/master', 'HEAD -> master', 'origin/HEAD'],
+      { remotes: ['origin'], upstream: 'origin/master' },
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      kind: 'local',
+      name: 'master',
+      isHead: true,
+      isDetached: false,
+      syncedRemotes: ['origin'],
+      absorbedRemoteHeads: ['origin/HEAD'],
+    });
+
+    const detached = GitGraphLayout.summarizeRefs(
+      ['origin/master', 'master', 'HEAD', 'origin/HEAD', 'tag: v1.0'],
+      { remotes: ['origin'] },
+    );
+    expect(detached.map((e) => [e.kind, e.name, e.isHead, e.syncedRemotes])).toEqual([
+      ['detached-head', 'HEAD', true, []],
+      ['local', 'master', false, ['origin']],
+      ['tag', 'v1.0', false, []],
+    ]);
+    expect(detached[1].absorbedRemoteHeads).toEqual(['origin/HEAD']);
+
+    const slashBranch = GitGraphLayout.summarizeRefs(
+      ['feat/ui', 'origin/feat/ui'],
+      { remotes: ['origin'] },
+    );
+    expect(slashBranch).toHaveLength(1);
+    expect(slashBranch[0]).toMatchObject({
+      kind: 'local',
+      name: 'feat/ui',
+      syncedRemotes: ['origin'],
+    });
+
+    const localSlashOnly = GitGraphLayout.summarizeRefs(['feat/ui'], { remotes: ['origin'] });
+    expect(localSlashOnly).toHaveLength(1);
+    expect(localSlashOnly[0]).toMatchObject({ kind: 'local', name: 'feat/ui', syncedRemotes: [] });
+
+    const remoteHeadOnly = GitGraphLayout.summarizeRefs(['origin/HEAD'], { remotes: ['origin'] });
+    expect(remoteHeadOnly).toHaveLength(1);
+    expect(remoteHeadOnly[0]).toMatchObject({ kind: 'remote', name: 'origin/HEAD', remote: 'origin', branch: 'HEAD' });
+  });
+
+  it('falls back to options.headHash for mainline coloring when refs lack HEAD', () => {
+    const commits = [
+      c('feature', ['main']),
+      c('main', ['root']),
+      c('root', []),
+      c('unrelated', []),
+    ];
+    const layout = GitGraphLayout.computeGraph(commits, { mode: 'compact', headHash: 'main' });
+    expect(layout.rows[0].color).not.toBe(0);
+    expect(layout.rows[1].color).toBe(0);
+    expect(layout.rows[2].color).toBe(0);
+  });
 });

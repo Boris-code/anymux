@@ -127,6 +127,9 @@ var Blocks = (function () {
     diffUnified: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h10"/>',
     diffSplit: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M6 9h3M6 13h3M15 9h3M15 13h3"/>',
     conflict: '<path d="m12 3.5 9 16H3z"/><path d="M12 9.5v4.5M12 17h.01"/>',
+    locate: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+    headPin: '<circle cx="12" cy="12" r="7.5" stroke-width="2.2"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>',
+    remote: '<path d="M6.5 18.5h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 8.8 3.5 3.5 0 0 0 6.5 18.5Z"/>',
   };
 
   function icon(name) {

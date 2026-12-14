@@ -539,15 +539,17 @@ describe('Git history presentation', () => {
     expect(rows[3].querySelectorAll('.git-graph-edge')).toHaveLength(0);
   });
 
-  it('keeps titles first, folds refs, and lets keyboard users adjust the saved split', async () => {
+  it('keeps titles first, merges matching remote refs, folds extra refs, and lets keyboard users adjust the saved split', async () => {
     const context = setup({ '/api/git/log': () => ({ rows: [commit('tip', [], ['github/main', 'HEAD -> main', 'tag: v1'])] }) });
     await settled(); context.press('历史'); await settled();
     const frame = context.frame();
     const row = frame.querySelector('.git-log-row');
     expect(row.querySelector('.git-subject').textContent).toBe('Commit tip');
-    expect(row.querySelector('.git-log-labels > .git-ref').textContent).toBe('main');
-    expect(row.querySelector('.git-ref-more').textContent).toBe('+2');
-    expect(row.querySelectorAll('.git-ref-menu .git-ref')).toHaveLength(3);
+    const firstBadge = row.querySelector('.git-log-labels > .git-ref');
+    expect(firstBadge.textContent).toBe('main');
+    expect(firstBadge.classList.contains('is-synced')).toBe(true);
+    expect(row.querySelector('.git-ref-more').textContent).toBe('+1');
+    expect(row.querySelectorAll('.git-ref-menu .git-ref')).toHaveLength(2);
     const grip = frame.querySelector('.git-history-resizer');
     grip.dispatchEvent(new context.win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     expect(grip.getAttribute('aria-valuenow')).toBe('40');
@@ -561,8 +563,8 @@ describe('Git history presentation', () => {
     expect(CSS).not.toContain(':not(:popover-open)');
 
     const context = setup({ '/api/git/log': () => ({ rows: [
-      commit('first', [], ['HEAD -> main', 'origin/main', 'origin/HEAD']),
-      commit('second', ['first'], ['origin/feat/x', 'feat/x']),
+      commit('first', [], ['HEAD -> main', 'feat/other', 'tag: v1']),
+      commit('second', ['first'], ['origin/feat/x', 'feat/y']),
     ] }) });
     await settled(); context.press('历史'); await settled();
     const frame = context.frame();
@@ -621,7 +623,7 @@ describe('Git history presentation', () => {
     expect(btn1.getAttribute('aria-expanded')).toBe('false');
 
     // When showPopover/hidePopover exist on HTMLElement, uses popover="manual" alongside hidden
-    const popCtx = setup({ '/api/git/log': () => ({ rows: [commit('tip', [], ['HEAD -> main', 'origin/main'])] }) });
+    const popCtx = setup({ '/api/git/log': () => ({ rows: [commit('tip', [], ['HEAD -> main', 'tag: v1'])] }) });
     const showPopover = vi.fn();
     const hidePopover = vi.fn();
     popCtx.win.HTMLElement.prototype.showPopover = showPopover;
@@ -1612,5 +1614,194 @@ describe('Git workbench extensions (modes, filters, split diff, conflicts, stash
       expect(r.classList.contains('is-traced')).toBe(false);
       expect(r.classList.contains('is-dimmed')).toBe(false);
     });
+  });
+
+  it('renders icon-style HEAD badge, double-ring dot, row highlight, detail badge, and merges co-located master + origin/master + origin/HEAD', async () => {
+    const HEAD_HASH = 'aaaaaaaaaaaaaaaa';
+    const context = setup({
+      '/api/git/status': () => ({
+        root: '/repo', branch: 'master', upstream: 'origin/master', ahead: 0, behind: 0, detached: false,
+        remotes: ['origin'],
+        head: { hash: 'aaaaaaa', fullHash: HEAD_HASH, subject: 'Head commit' },
+        files: [],
+      }),
+      '/api/git/log': () => ({
+        rows: [
+          mk('bbbbbbbb', [HEAD_HASH], ['feat/side'], 'Other branch commit'),
+          mk(HEAD_HASH, [], ['HEAD -> master', 'origin/master', 'origin/HEAD'], 'Head commit'),
+        ],
+      }),
+      '/api/git/show': () => ({
+        diff: HEAD_HASH + '\nT <t@e>\nnow\n\nHead commit\n',
+        files: [],
+      }),
+    });
+    await settled();
+    context.press('历史');
+    await settled();
+
+    const frame = context.frame();
+    const rows = [...frame.querySelectorAll('.git-log-row.has-commit')];
+    const [otherRow, headRow] = rows;
+
+    expect(otherRow.classList.contains('is-head')).toBe(false);
+    expect(headRow.classList.contains('is-head')).toBe(true);
+    expect(headRow.dataset.head).toBe('true');
+    expect(headRow.querySelector('.git-graph-dot').classList.contains('is-head')).toBe(true);
+
+    // master + origin/master + origin/HEAD merged into one synced HEAD badge without +N menu
+    expect(headRow.querySelector('.git-ref-more')).toBeNull();
+    const badge = headRow.querySelector('.git-log-labels > .git-ref');
+    expect(badge.classList.contains('is-head')).toBe(true);
+    expect(badge.classList.contains('is-synced')).toBe(true);
+    expect(badge.querySelector('.git-ref-icon.is-head-icon svg')).not.toBeNull();
+    expect(badge.querySelector('.git-ref-icon.is-sync-icon svg')).not.toBeNull();
+    expect(badge.textContent).toBe('master');
+    expect(badge.title).toContain('origin/master');
+    expect(badge.title).toContain('origin/HEAD');
+
+    // Detail card shows HEAD badge
+    headRow.click();
+    await settled();
+    const detailBadge = frame.querySelector('.git-commit-card [data-head-badge="true"]');
+    expect(detailBadge).not.toBeNull();
+    expect(detailBadge.textContent).toBe('master');
+  });
+
+  it('highlights detached HEAD in yellow and shows short hash in topbar', async () => {
+    const HEAD_HASH = 'dddddddddddddddd';
+    const context = setup({
+      '/api/git/status': () => ({
+        root: '/repo', branch: null, upstream: null, ahead: 0, behind: 0, detached: true,
+        remotes: ['origin'],
+        head: { hash: 'ddddddd', fullHash: HEAD_HASH, subject: 'Detached commit' },
+        files: [],
+      }),
+      '/api/git/log': () => ({
+        rows: [
+          mk(HEAD_HASH, [], ['origin/main', 'main', 'HEAD', 'origin/HEAD'], 'Detached commit'),
+        ],
+      }),
+    });
+    await settled();
+    const frame = context.frame();
+    expect(frame.querySelector('.git-branch-btn .blk-btn-label').textContent).toBe('分离 HEAD · ddddddd');
+
+    context.press('历史');
+    await settled();
+    const row = frame.querySelector('.git-log-row.has-commit');
+    expect(row.classList.contains('is-head')).toBe(true);
+    expect(row.classList.contains('is-head-detached')).toBe(true);
+    expect(row.querySelector('.git-graph-dot.is-head.is-detached')).not.toBeNull();
+    const firstBadge = row.querySelector('.git-log-labels > .git-ref');
+    expect(firstBadge.classList.contains('is-head')).toBe(true);
+    expect(firstBadge.classList.contains('is-detached')).toBe(true);
+    expect(firstBadge.textContent).toBe('HEAD');
+    expect(row.querySelector('.git-ref-more').textContent).toBe('+1');
+    const menuRefs = [...row.querySelectorAll('.git-ref-menu .git-ref')];
+    expect(menuRefs).toHaveLength(2);
+    expect(menuRefs[1].querySelector('.git-ref-sync-meta').textContent).toBe('origin');
+  });
+
+  it('shows edge floating ↑ HEAD / ↓ HEAD pill when scrolled off-screen and jumps back via pill, toolbar button, or shortcut h', async () => {
+    const HEAD_HASH = '1111111111111111';
+    const rowsData = [];
+    for (let i = 0; i < 20; i += 1) {
+      const h = String(i).padStart(16, 'a');
+      if (i === 10) rowsData.push(mk(HEAD_HASH, [String(i + 1).padStart(16, 'a')], ['HEAD -> main'], 'HEAD target'));
+      else rowsData.push(mk(h, i < 19 ? [String(i + 1).padStart(16, 'a')] : [], [], 'Commit ' + i));
+    }
+    const context = setup({
+      '/api/git/status': () => ({
+        root: '/repo', branch: 'main', upstream: null, ahead: 0, behind: 0, detached: false,
+        remotes: [],
+        head: { hash: '1111111', fullHash: HEAD_HASH, subject: 'HEAD target' },
+        files: [],
+      }),
+      '/api/git/log': () => ({ rows: rowsData }),
+    });
+    await settled();
+    context.press('历史');
+    await settled();
+
+    const frame = context.frame();
+    const log = frame.querySelector('.git-log');
+    const pill = frame.querySelector('.git-head-jump');
+    const jumpBtn = frame.querySelector('.git-head-jump-btn');
+    const allRows = [...frame.querySelectorAll('.git-log-row.has-commit')];
+
+    // Mock geometry in jsdom so scrollTop/offsetTop comparisons run
+    Object.defineProperty(log, 'clientHeight', { value: 160, configurable: true });
+    allRows.forEach((r, idx) => {
+      Object.defineProperty(r, 'offsetTop', { value: idx * 32, configurable: true });
+      Object.defineProperty(r, 'offsetHeight', { value: 32, configurable: true });
+    });
+
+    // 1. At top (scrollTop = 0), HEAD at y = 320 is below viewport -> ↓ HEAD
+    context.win.requestAnimationFrame = () => 1;
+    log.scrollTop = 0;
+    log.dispatchEvent(new context.win.Event('scroll'));
+    expect(pill.hidden).toBe(false);
+    expect(pill.dataset.direction).toBe('down');
+    expect(pill.textContent).toContain('↓');
+    expect(pill.textContent).toContain('HEAD');
+    expect(jumpBtn.classList.contains('has-badge')).toBe(true);
+
+    // 2. Scroll past HEAD (scrollTop = 420), HEAD at y = 320..352 is above viewport -> ↑ HEAD
+    log.scrollTop = 420;
+    log.dispatchEvent(new context.win.Event('scroll'));
+    expect(pill.hidden).toBe(false);
+    expect(pill.dataset.direction).toBe('up');
+    expect(pill.textContent).toContain('↑');
+
+    // 3. Click floating pill -> scrolls HEAD back into view and hides pill
+    pill.click();
+    expect(pill.hidden).toBe(true);
+    expect(jumpBtn.classList.contains('has-badge')).toBe(false);
+    expect(allRows[10].classList.contains('is-head-pulse')).toBe(true);
+
+    // 4. Scroll off-screen again and press shortcut `h`
+    log.scrollTop = 0;
+    log.dispatchEvent(new context.win.Event('scroll'));
+    expect(pill.hidden).toBe(false);
+    log.dispatchEvent(new context.win.KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+    expect(pill.hidden).toBe(true);
+  });
+
+  it('clears search/branch filter and reloads to locate HEAD when HEAD was filtered out', async () => {
+    const HEAD_HASH = 'aaaaaaaaaaaaaaaa';
+    let lastQuery = null;
+    const context = setup({
+      '/api/git/status': () => ({
+        root: '/repo', branch: 'main', upstream: null, ahead: 0, behind: 0, detached: false,
+        remotes: [],
+        head: { hash: 'aaaaaaa', fullHash: HEAD_HASH, subject: 'Head commit' },
+        files: [],
+      }),
+      '/api/git/log': (query) => {
+        lastQuery = query;
+        if (query.search === 'nope') return { rows: [] };
+        return { rows: [mk(HEAD_HASH, [], ['HEAD -> main'], 'Head commit')] };
+      },
+    });
+    await settled();
+    context.press('历史');
+    await settled();
+
+    const frame = context.frame();
+    frame.querySelector('.git-search-toggle').click();
+    const searchInput = frame.querySelector('.git-log-search-input');
+    searchInput.value = 'nope';
+    searchInput.dispatchEvent(new context.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await settled();
+    expect(lastQuery.search).toBe('nope');
+    expect(frame.querySelectorAll('.git-log-row.has-commit')).toHaveLength(0);
+
+    frame.querySelector('.git-head-jump-btn').click();
+    await settled();
+    expect(lastQuery.search).toBeUndefined();
+    const headRow = frame.querySelector('.git-log-row.is-head');
+    expect(headRow).not.toBeNull();
+    expect(headRow.dataset.hash).toBe(HEAD_HASH);
   });
 });

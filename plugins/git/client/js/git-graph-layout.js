@@ -17,7 +17,7 @@
     return /^origin\/releases\//.test(String(ref || '').replace(/^HEAD -> /, ''));
   }
 
-  function buildCommitMaps(commits) {
+  function buildCommitMaps(commits, headHash) {
     var list = Array.isArray(commits) ? commits : [];
     var byHash = new Map();
     var childrenByHash = new Map();
@@ -37,6 +37,9 @@
     var head = list.find(function (c) {
       return Array.isArray(c.refs) && c.refs.some(isHeadRef);
     });
+    if (!head && headHash) {
+      head = list.find(function (c) { return c.hash === headHash; });
+    }
     var cursor = head && head.hash;
     while (cursor && !main.has(cursor)) {
       main.add(cursor);
@@ -53,8 +56,8 @@
    * - Reserves color 0 strictly for HEAD and its first-parent spine.
    * - Guarantees row i bottom X coordinates (`y2=100`) match row i+1 top X (`y1=0`).
    */
-  function computeCompactGraph(commits) {
-    var maps = buildCommitMaps(commits);
+  function computeCompactGraph(commits, options) {
+    var maps = buildCommitMaps(commits, options && options.headHash);
     var list = maps.list;
     var byHash = maps.byHash;
     var main = maps.main;
@@ -248,7 +251,8 @@
     options = options || {};
     var expandedIds = options.expandedIds || new Set();
     var keepHashes = options.keepHashes || new Set();
-    var maps = buildCommitMaps(commits);
+    var headHash = options.headHash || null;
+    var maps = buildCommitMaps(commits, headHash);
     var list = maps.list;
     var byHash = maps.byHash;
     var childrenByHash = maps.childrenByHash;
@@ -257,6 +261,7 @@
       var parents = Array.isArray(c.parents) ? c.parents : [];
       var children = childrenByHash.get(c.hash) || [];
       if (Array.isArray(c.refs) && c.refs.length > 0) return true;
+      if (headHash && c.hash === headHash) return true;
       if (parents.length !== 1 || children.length !== 1) return true;
       if (!byHash.has(parents[0])) return true;
       if (keepHashes.has(c.hash)) return true;
@@ -339,7 +344,7 @@
       }
     });
 
-    var baseLayout = computeCompactGraph(syntheticCommits);
+    var baseLayout = computeCompactGraph(syntheticCommits, options);
     baseLayout.rows.forEach(function (row, idx) {
       if (items[idx] && items[idx].kind === 'collapsed') {
         row.collapsed = true;
@@ -363,7 +368,8 @@
     options = options || {};
     var expandedMerges = options.expandedMerges || new Set();
     var baseRef = options.baseRef || null;
-    var maps = buildCommitMaps(commits);
+    var headHash = options.headHash || null;
+    var maps = buildCommitMaps(commits, headHash);
     var list = maps.list;
     var byHash = maps.byHash;
 
@@ -375,7 +381,9 @@
         }));
       });
     }
-    if (!start) start = list.find(function (c) { return Array.isArray(c.refs) && c.refs.some(isHeadRef); }) || list[0];
+    if (!start) start = list.find(function (c) { return Array.isArray(c.refs) && c.refs.some(isHeadRef); });
+    if (!start && headHash) start = list.find(function (c) { return c.hash === headHash; });
+    if (!start) start = list[0];
 
     var mainline = [];
     var mainlineSet = new Set();
@@ -497,8 +505,9 @@
    * Assigns commits to stable columns keyed by core branch names and groups
    * bulk CI branches (`origin/releases/*`) into one shared right-hand lane.
    */
-  function computeSemanticLanes(commits) {
-    var maps = buildCommitMaps(commits);
+  function computeSemanticLanes(commits, options) {
+    var headHash = options && options.headHash || null;
+    var maps = buildCommitMaps(commits, headHash);
     var list = maps.list;
     var byHash = maps.byHash;
     var main = maps.main;
@@ -510,6 +519,7 @@
 
     // 1. Pin HEAD branch first at col 0.
     var headCommit = list.find(function (c) { return Array.isArray(c.refs) && c.refs.some(isHeadRef); });
+    if (!headCommit && headHash) headCommit = list.find(function (c) { return c.hash === headHash; });
     var headLabel = 'HEAD';
     if (headCommit) {
       var headBranchRef = headCommit.refs.find(function (r) { return r.indexOf('HEAD -> ') === 0; });
@@ -786,15 +796,202 @@
     return result;
   }
 
+  /**
+   * Summarizes raw `git log %D` ref strings on a single commit:
+   * - Recognizes both `HEAD -> <branch>` and detached `HEAD`.
+   * - Merges a local branch with matching remote-tracking refs (e.g. `master` + `origin/master`).
+   * - Absorbs `<remote>/HEAD` symbolic pointers into the matching ref rather than adding clutter.
+   */
+  function summarizeRefs(rawRefs, options) {
+    var list = Array.isArray(rawRefs) ? rawRefs : [];
+    options = options || {};
+    var remoteSet = new Set(['origin', 'upstream', 'github', 'gitlab']);
+    if (Array.isArray(options.remotes)) {
+      options.remotes.forEach(function (r) {
+        var name = String(r || '').trim();
+        if (name) remoteSet.add(name);
+      });
+    }
+    if (typeof options.upstream === 'string') {
+      var upSlash = options.upstream.indexOf('/');
+      if (upSlash > 0) remoteSet.add(options.upstream.slice(0, upSlash));
+    }
+    list.forEach(function (ref) {
+      var match = /^([^/]+)\/HEAD$/.exec(String(ref || '').trim());
+      if (match) remoteSet.add(match[1]);
+    });
+
+    var seenRaw = new Set();
+    var detachedEntry = null;
+    var localEntries = [];
+    var localByName = new Map();
+    var remoteRefs = [];
+    var remoteHeads = [];
+    var tagEntries = [];
+
+    list.forEach(function (raw) {
+      var ref = String(raw || '').trim();
+      if (!ref || seenRaw.has(ref)) return;
+      seenRaw.add(ref);
+      if (ref === 'HEAD') {
+        detachedEntry = {
+          kind: 'detached-head',
+          name: 'HEAD',
+          isHead: true,
+          isDetached: true,
+          syncedRemotes: [],
+          absorbedRemoteHeads: [],
+          rawRefs: [ref],
+        };
+        return;
+      }
+      if (ref.indexOf('HEAD -> ') === 0) {
+        var headBranch = ref.slice(8);
+        if (!headBranch) return;
+        var existingHead = localByName.get(headBranch);
+        if (existingHead) {
+          existingHead.isHead = true;
+          existingHead.rawRefs.push(ref);
+        } else {
+          var headEntry = {
+            kind: 'local',
+            name: headBranch,
+            isHead: true,
+            isDetached: false,
+            syncedRemotes: [],
+            absorbedRemoteHeads: [],
+            rawRefs: [ref],
+          };
+          localEntries.push(headEntry);
+          localByName.set(headBranch, headEntry);
+        }
+        return;
+      }
+      if (ref.indexOf('tag: ') === 0) {
+        var tagName = ref.slice(5);
+        if (!tagName) return;
+        tagEntries.push({
+          kind: 'tag',
+          name: tagName,
+          isHead: false,
+          isDetached: false,
+          syncedRemotes: [],
+          absorbedRemoteHeads: [],
+          rawRefs: [ref],
+        });
+        return;
+      }
+      var rhMatch = /^([^/]+)\/HEAD$/.exec(ref);
+      if (rhMatch) {
+        remoteHeads.push({ remote: rhMatch[1], raw: ref });
+        return;
+      }
+      var slash = ref.indexOf('/');
+      if (slash > 0 && remoteSet.has(ref.slice(0, slash))) {
+        remoteRefs.push({
+          remote: ref.slice(0, slash),
+          branch: ref.slice(slash + 1),
+          raw: ref,
+        });
+        return;
+      }
+      if (localByName.has(ref)) {
+        localByName.get(ref).rawRefs.push(ref);
+      } else {
+        var localEntry = {
+          kind: 'local',
+          name: ref,
+          isHead: false,
+          isDetached: false,
+          syncedRemotes: [],
+          absorbedRemoteHeads: [],
+          rawRefs: [ref],
+        };
+        localEntries.push(localEntry);
+        localByName.set(ref, localEntry);
+      }
+    });
+
+    var remoteEntries = [];
+    remoteRefs.forEach(function (r) {
+      var localMatch = localByName.get(r.branch);
+      if (localMatch) {
+        if (localMatch.syncedRemotes.indexOf(r.remote) === -1) {
+          localMatch.syncedRemotes.push(r.remote);
+        }
+        localMatch.rawRefs.push(r.raw);
+      } else {
+        remoteEntries.push({
+          kind: 'remote',
+          name: r.raw,
+          remote: r.remote,
+          branch: r.branch,
+          isHead: false,
+          isDetached: false,
+          syncedRemotes: [],
+          absorbedRemoteHeads: [],
+          rawRefs: [r.raw],
+        });
+      }
+    });
+
+    var entries = [];
+    if (detachedEntry) entries.push(detachedEntry);
+    entries = entries.concat(localEntries, remoteEntries, tagEntries);
+
+    if (entries.length > 0) {
+      remoteHeads.forEach(function (rh) {
+        var target = localEntries.find(function (e) { return e.isHead && e.syncedRemotes.indexOf(rh.remote) !== -1; })
+          || localEntries.find(function (e) { return e.syncedRemotes.indexOf(rh.remote) !== -1; })
+          || remoteEntries.find(function (e) { return e.remote === rh.remote; })
+          || entries[0];
+        target.absorbedRemoteHeads.push(rh.raw);
+        target.rawRefs.push(rh.raw);
+      });
+    } else {
+      remoteHeads.forEach(function (rh) {
+        entries.push({
+          kind: 'remote',
+          name: rh.raw,
+          remote: rh.remote,
+          branch: 'HEAD',
+          isHead: false,
+          isDetached: false,
+          syncedRemotes: [],
+          absorbedRemoteHeads: [],
+          rawRefs: [rh.raw],
+        });
+      });
+    }
+
+    function rank(entry) {
+      if (entry.isHead) return 0;
+      if (entry.kind === 'local') return 1;
+      if (entry.kind === 'remote') return 2;
+      return 3;
+    }
+
+    return entries.map(function (entry, idx) {
+      return { entry: entry, idx: idx };
+    }).sort(function (a, b) {
+      var diff = rank(a.entry) - rank(b.entry);
+      return diff !== 0 ? diff : a.idx - b.idx;
+    }).map(function (item) {
+      return item.entry;
+    });
+  }
+
   function computeGraph(commits, options) {
     var mode = (options && options.mode) || 'compact';
     if (mode === 'smartlog') return computeSmartlog(commits, options);
     if (mode === 'first-parent') return computeFirstParent(commits, options);
-    if (mode === 'lanes') return computeSemanticLanes(commits);
-    return computeCompactGraph(commits);
+    if (mode === 'lanes') return computeSemanticLanes(commits, options);
+    return computeCompactGraph(commits, options);
   }
 
   return {
+    isHeadRef: isHeadRef,
+    summarizeRefs: summarizeRefs,
     computeGraph: computeGraph,
     computeCompactGraph: computeCompactGraph,
     computeSmartlog: computeSmartlog,

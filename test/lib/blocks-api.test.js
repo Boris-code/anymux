@@ -198,6 +198,9 @@ describe('git block API', () => {
     await writeFile(join(repo, 'a.txt'), 'one\nTWO\nthree\nfour\n');
     let res = await request(app).get('/api/git/status').query({ path });
     expect(res.body.data.files).toMatchObject([{ path: 'a.txt', staged: false, unstaged: true }]);
+    expect(res.body.data.head).toMatchObject({ subject: 'first' });
+    expect(res.body.data.head.fullHash).toMatch(/^[0-9a-f]{40}$/);
+    expect(Array.isArray(res.body.data.remotes)).toBe(true);
 
     res = await request(app).get('/api/git/diff').query({ path, file: 'a.txt' });
     const diff = res.body.data.diff;

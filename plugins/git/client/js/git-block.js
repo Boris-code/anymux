@@ -94,11 +94,16 @@
 
   // Pending parents keep their lane and color until reached. Empty lanes can be
   // reused, but live lanes never jump sideways when another branch ends.
-  function commitGraph(commits) {
+  function commitGraph(commits, headHash) {
     var lanes = [], colors = 0, width = 1;
     var byHash = new Map(commits.map(function (commit) { return [commit.hash, commit]; }));
     var main = new Set();
-    var head = commits.find(function (commit) { return commit.refs.some(function (ref) { return ref === 'HEAD' || ref.indexOf('HEAD -> ') === 0; }); });
+    var head = commits.find(function (commit) {
+      return Array.isArray(commit.refs) && commit.refs.some(function (ref) { return ref === 'HEAD' || ref.indexOf('HEAD -> ') === 0; });
+    });
+    if (!head && headHash) {
+      head = commits.find(function (commit) { return commit.hash === headHash; });
+    }
     var mainHash = head && head.hash;
     while (mainHash && !main.has(mainHash)) {
       main.add(mainHash);
@@ -294,7 +299,8 @@
     searchToggleBtn.setAttribute('aria-pressed', 'false');
     var compareToggleBtn = iconButton('compare', '对比提交 A..B', function () { toggleCompareMode(); }, 'blk-btn-small git-compare-toggle');
     compareToggleBtn.setAttribute('aria-pressed', 'false');
-    historyTools.append(modeBtn, filterBtn, searchToggleBtn, compareToggleBtn);
+    var headJumpBtn = iconButton('locate', '定位到 HEAD (h)', function () { jumpToHead(); }, 'blk-btn-small git-head-jump-btn');
+    historyTools.append(modeBtn, filterBtn, searchToggleBtn, compareToggleBtn, headJumpBtn);
 
     var pullBtn = button('拉取', function () { sync('pull', pullBtn); }, { icon: 'down', className: 'blk-btn-ghost git-sync-btn', title: '拉取（pull --ff-only）' });
     var pushBtn = button('推送', function () { sync('push', pushBtn); }, { icon: 'up', className: 'blk-btn-ghost git-sync-btn', title: '推送（push）' });
@@ -855,8 +861,18 @@
 
     function renderBar() {
       var label = branchBtn.querySelector('.blk-btn-label');
-      if (label) label.textContent = status.detached ? '分离 HEAD' : (status.branch || '—');
-      branchBtn.title = status.upstream ? status.branch + ' → ' + status.upstream : '没有上游分支';
+      if (label) {
+        label.textContent = status.detached
+          ? ('分离 HEAD' + (status.head && status.head.hash ? ' · ' + status.head.hash : ''))
+          : (status.branch || '—');
+      }
+      if (status.detached) {
+        branchBtn.title = '分离 HEAD' + (status.head && status.head.hash ? ' @ ' + status.head.hash : '');
+      } else {
+        var shortTip = status.head && status.head.hash ? ' @ ' + status.head.hash : '';
+        branchBtn.title = (status.branch || 'HEAD') + shortTip
+          + (status.upstream ? ' → ' + status.upstream : '（没有上游分支）');
+      }
       trackBox.replaceChildren();
       if (status.ahead) trackBox.appendChild(el('span', 'blk-pill is-ahead', '↑' + status.ahead));
       if (status.behind) trackBox.appendChild(el('span', 'blk-pill is-behind', '↓' + status.behind));
@@ -881,6 +897,8 @@
       searchToggleBtn.classList.toggle('is-active', historySearchOpen);
       compareToggleBtn.setAttribute('aria-pressed', String(compareMode));
       compareToggleBtn.classList.toggle('is-active', compareMode);
+      headJumpBtn.disabled = !(status && status.head);
+      if (activeTab !== 'history') headJumpBtn.classList.remove('has-badge');
     }
 
     function renderConflictBanner() {
@@ -1566,6 +1584,50 @@
     var lastLogData = null;
     var lastLogLimit = 300;
     var branchesLoaded = false;
+    var pendingJumpToHead = false;
+    var scrollToVisibleHead = null;
+    var headPulseTimer = null;
+
+    function isHeadRef(ref) {
+      return ref === 'HEAD' || String(ref || '').indexOf('HEAD -> ') === 0;
+    }
+
+    function isHeadCommit(commit) {
+      if (!commit) return false;
+      if (Array.isArray(commit.refs) && commit.refs.some(isHeadRef)) return true;
+      return !!(status && status.head && status.head.fullHash && commit.hash === status.head.fullHash);
+    }
+
+    function isDetachedHeadCommit(commit) {
+      if (!commit) return false;
+      if (Array.isArray(commit.refs)) {
+        if (commit.refs.some(function (r) { return r.indexOf('HEAD -> ') === 0; })) return false;
+        if (commit.refs.indexOf('HEAD') !== -1) return true;
+      }
+      return isHeadCommit(commit) && !!(status && status.detached);
+    }
+
+    function jumpToHead() {
+      if (disposed || activeTab !== 'history') return;
+      if (scrollToVisibleHead && scrollToVisibleHead()) return;
+      if (!(status && status.head)) return;
+      var needsReload = !!historyServerSearch || !!logRef || !!historyAnchor || (status.detached && logScope === 'local');
+      var hadClientFilter = !!historyFilterText;
+      historyFilterText = '';
+      historyServerSearch = '';
+      logRef = null;
+      historyAnchor = null;
+      if (status.detached && logScope === 'local') logScope = 'all';
+      api.setParams({ logRef: null, logScope: logScope });
+      pendingJumpToHead = true;
+      syncHistoryTools();
+      if (!needsReload && hadClientFilter && lastLogData) {
+        rerenderCurrentHistory();
+        return;
+      }
+      historyJson = '';
+      loadHistory();
+    }
 
     function closeToolMenu() {
       if (!activeToolMenu) return;
@@ -2064,7 +2126,7 @@
 
     // --- history ---
     var GRAPH_COLORS = 8;
-    function graphNode(graph, layout, width) {
+    function graphNode(graph, layout, width, nodeFlags) {
       var node = el('span', 'git-graph');
       node.setAttribute('aria-hidden', 'true');
       if (layout) {
@@ -2091,7 +2153,8 @@
           svg.appendChild(path);
         });
         if (!layout.collapsed) {
-          var dot = el('span', 'git-graph-dot git-g' + layout.color + (layout.merge ? ' is-merge' : ''));
+          var headCls = nodeFlags && nodeFlags.isHead ? (' is-head' + (nodeFlags.isDetached ? ' is-detached' : '')) : '';
+          var dot = el('span', 'git-graph-dot git-g' + layout.color + (layout.merge ? ' is-merge' : '') + headCls);
           dot.style.left = (layout.column * 14 + 8) + 'px';
           node.append(svg, dot);
         } else {
@@ -2117,14 +2180,16 @@
 
     function computeLayoutWithFallback(commits) {
       if (!commits.every(function (commit) { return Array.isArray(commit.parents); })) return null;
+      var headHash = status && status.head && status.head.fullHash ? status.head.fullHash : null;
       if (window.GitGraphLayout && GitGraphLayout.computeGraph) {
         return GitGraphLayout.computeGraph(commits, {
           mode: graphMode,
+          headHash: headHash,
           expandedIds: expandedSmartlogIds,
           expandedMerges: expandedFirstParentMerges,
         });
       }
-      return commitGraph(commits);
+      return commitGraph(commits, headHash);
     }
 
     function rerenderCurrentHistory() {
@@ -2135,10 +2200,16 @@
     function renderHistoryData(data, limit) {
       lastLogData = data;
       lastLogLimit = limit;
+      var logPane = el('div', 'git-log-pane');
       var log = el('div', 'git-log');
       log.setAttribute('role', 'listbox');
       log.setAttribute('aria-label', '提交历史');
       log.tabIndex = 0;
+      var headJumpPill = el('button', 'git-head-jump');
+      headJumpPill.type = 'button';
+      headJumpPill.hidden = true;
+      headJumpPill.addEventListener('click', function () { jumpToHead(); });
+      logPane.append(log, headJumpPill);
 
       if (historyAnchor) {
         var anchorBar = el('div', 'git-log-anchor');
@@ -2309,6 +2380,98 @@
         });
       }
 
+      function findVisibleHeadRow() {
+        return commitRows.find(function (r) { return r.dataset.head === 'true' && !r.hidden; }) || null;
+      }
+
+      function setHeadPillContent(arrowText, detached) {
+        headJumpPill.replaceChildren();
+        headJumpPill.appendChild(el('span', 'git-head-jump-arrow', arrowText));
+        var pin = el('span', 'git-head-jump-icon');
+        pin.setAttribute('aria-hidden', 'true');
+        pin.innerHTML = icon('headPin');
+        headJumpPill.appendChild(pin);
+        headJumpPill.appendChild(el('span', 'git-head-jump-text', 'HEAD'));
+        headJumpPill.classList.toggle('is-detached', !!detached);
+      }
+
+      function updateHeadJumpUI() {
+        var headRow = findVisibleHeadRow();
+        if (!headRow || log.clientHeight <= 0) {
+          headJumpPill.hidden = true;
+          headJumpPill.classList.remove('is-top', 'is-bottom', 'is-detached');
+          delete headJumpPill.dataset.direction;
+          headJumpBtn.classList.remove('has-badge');
+          return;
+        }
+        var topInset = 0;
+        var searchBarEl = log.querySelector('.git-log-search');
+        if (searchBarEl) topInset += searchBarEl.offsetHeight || 0;
+        var laneHeadEl = log.querySelector('.git-lane-headers');
+        if (laneHeadEl) topInset += laneHeadEl.offsetHeight || 0;
+
+        var viewTop = log.scrollTop + topInset;
+        var viewBottom = log.scrollTop + log.clientHeight;
+        var rowTop = headRow.offsetTop;
+        var rowBottom = rowTop + (headRow.offsetHeight || 32);
+        var detached = headRow.dataset.headDetached === 'true';
+
+        if (rowBottom <= viewTop + 2) {
+          setHeadPillContent('↑', detached);
+          headJumpPill.classList.add('is-top');
+          headJumpPill.classList.remove('is-bottom');
+          headJumpPill.style.top = (topInset + 8) + 'px';
+          headJumpPill.style.bottom = '';
+          headJumpPill.dataset.direction = 'up';
+          headJumpPill.setAttribute('aria-label', '向上定位到 HEAD');
+          headJumpPill.title = '向上定位到 HEAD (h)';
+          headJumpPill.hidden = false;
+          headJumpBtn.classList.add('has-badge');
+        } else if (rowTop >= viewBottom - 2) {
+          setHeadPillContent('↓', detached);
+          headJumpPill.classList.add('is-bottom');
+          headJumpPill.classList.remove('is-top');
+          headJumpPill.style.top = '';
+          headJumpPill.style.bottom = '10px';
+          headJumpPill.dataset.direction = 'down';
+          headJumpPill.setAttribute('aria-label', '向下定位到 HEAD');
+          headJumpPill.title = '向下定位到 HEAD (h)';
+          headJumpPill.hidden = false;
+          headJumpBtn.classList.add('has-badge');
+        } else {
+          headJumpPill.hidden = true;
+          headJumpPill.classList.remove('is-top', 'is-bottom', 'is-detached');
+          delete headJumpPill.dataset.direction;
+          headJumpBtn.classList.remove('has-badge');
+        }
+      }
+
+      scrollToVisibleHead = function () {
+        var headRow = findVisibleHeadRow();
+        if (!headRow) return false;
+        var isNativeScroll = typeof headRow.scrollIntoView === 'function'
+          && String(headRow.scrollIntoView).indexOf('[native code]') !== -1;
+        if (typeof headRow.scrollIntoView === 'function') {
+          headRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+        if (!isNativeScroll && log.clientHeight > 0) {
+          log.scrollTop = Math.max(0, headRow.offsetTop - Math.max(0, (log.clientHeight - (headRow.offsetHeight || 32)) / 2));
+        }
+        commitRows.forEach(function (r) { r.classList.remove('is-head-pulse'); });
+        headRow.classList.add('is-head-pulse');
+        clearTimeout(headPulseTimer);
+        headPulseTimer = setTimeout(function () {
+          headRow.classList.remove('is-head-pulse');
+        }, 650);
+        updateHeadJumpUI();
+        fitGraphGutter();
+        if (!compareMode && !detail.__openCommit) {
+          var targetRow = findCommitRow(data.rows, headRow.dataset.hash);
+          if (targetRow && targetRow.commit) openCommit(targetRow.commit, headRow);
+        }
+        return true;
+      };
+
       function applyClientSearchFilter() {
         var q = String(historyFilterText || '').trim().toLowerCase();
         var markQ = String(historyFilterText || historyServerSearch || '').trim();
@@ -2324,6 +2487,7 @@
             setHighlightedText(rowEl.querySelector('.git-hash'), markQ);
           }
         });
+        updateHeadJumpUI();
       }
 
       if (graph && Array.isArray(graph.items)) {
@@ -2367,9 +2531,13 @@
 
       function buildCommitRowElement(commit, asciiGraph, layout, graphWidth, metaItem, rowIndex) {
         var isSub = metaItem && metaItem.kind === 'subcommit';
-        var line = el('div', 'git-log-row has-commit' + (isSub ? ' is-subcommit' : ''));
+        var isHead = isHeadCommit(commit);
+        var isDetached = isDetachedHeadCommit(commit);
+        var line = el('div', 'git-log-row has-commit' + (isSub ? ' is-subcommit' : '') + (isHead ? ' is-head' : '') + (isDetached ? ' is-head-detached' : ''));
         line.dataset.hash = commit.hash;
-        line.appendChild(graphNode(asciiGraph, layout, graphWidth));
+        if (isHead) line.dataset.head = 'true';
+        if (isDetached) line.dataset.headDetached = 'true';
+        line.appendChild(graphNode(asciiGraph, layout, graphWidth, { isHead: isHead, isDetached: isDetached }));
         line.__graphWidth = layout && layout.width;
         commitRows.push(line);
         var isSelected = compareMode
@@ -2381,37 +2549,109 @@
         line.setAttribute('role', 'option');
         line.id = api.id + '-commit-' + commit.hash;
         line.setAttribute('aria-selected', String(isSelected));
-        line.setAttribute('aria-label', commit.subject + '，' + commit.author + '，' + commit.date + (commit.parents && commit.parents.length > 1 ? '，合并提交' : ''));
+        line.setAttribute('aria-label', commit.subject + '，' + commit.author + '，' + commit.date
+          + (isHead ? (isDetached ? '，当前分离 HEAD' : '，当前 HEAD') : '')
+          + (commit.parents && commit.parents.length > 1 ? '，合并提交' : ''));
         line.title = commit.subject;
         line.dataset.searchText = [commit.subject, commit.author, commit.short, commit.hash].concat(commit.refs || []).join(' ');
 
         var subject = el('span', 'git-subject', commit.subject);
         var labels = el('span', 'git-log-labels');
-        var refs = (commit.refs || []).slice().sort(function (a, b) {
-          function rank(ref) { return ref.indexOf('HEAD -> ') === 0 ? 0 : ref.indexOf('/') === -1 ? 1 : 2; }
-          return rank(a) - rank(b);
-        });
-        function refBadge(ref) {
-          var head = ref.indexOf('HEAD -> ') === 0;
-          var kind = head ? ' is-head' : ref.indexOf('tag: ') === 0 ? ' is-tag' : ref.indexOf('/') !== -1 ? ' is-remote' : '';
-          var badge = el('span', 'git-ref' + kind, ref.replace(/^HEAD -> /, '').replace(/^tag: /, ''));
-          badge.title = ref;
+        var summarizeOpts = { remotes: status && status.remotes, upstream: status && status.upstream };
+        var entries = (window.GitGraphLayout && GitGraphLayout.summarizeRefs)
+          ? GitGraphLayout.summarizeRefs(commit.refs || [], summarizeOpts)
+          : (commit.refs || []).map(function (ref) {
+            var head = ref === 'HEAD' || ref.indexOf('HEAD -> ') === 0;
+            var detached = ref === 'HEAD';
+            return {
+              kind: detached ? 'detached-head' : ref.indexOf('tag: ') === 0 ? 'tag' : ref.indexOf('/') !== -1 ? 'remote' : 'local',
+              name: detached ? 'HEAD' : ref.replace(/^HEAD -> /, '').replace(/^tag: /, ''),
+              isHead: head,
+              isDetached: detached,
+              syncedRemotes: [],
+              absorbedRemoteHeads: [],
+              rawRefs: [ref],
+            };
+          });
+        if (isHead && !entries.some(function (e) { return e.isHead; })) {
+          entries.unshift({
+            kind: isDetached ? 'detached-head' : 'local',
+            name: isDetached ? 'HEAD' : ((status && status.branch) || 'HEAD'),
+            isHead: true,
+            isDetached: isDetached,
+            syncedRemotes: [],
+            absorbedRemoteHeads: [],
+            rawRefs: ['HEAD'],
+          });
+        }
+
+        function renderRefBadge(entry, inMenu) {
+          var cls = 'git-ref';
+          if (entry.isHead) cls += ' is-head';
+          if (entry.isDetached) cls += ' is-detached';
+          if (entry.kind === 'tag') cls += ' is-tag';
+          else if (entry.kind === 'remote') cls += ' is-remote';
+          if (entry.syncedRemotes && entry.syncedRemotes.length) cls += ' is-synced';
+          var badge = el('span', cls);
+          if (entry.isHead) {
+            var hIcon = el('span', 'git-ref-icon is-head-icon');
+            hIcon.setAttribute('aria-hidden', 'true');
+            hIcon.innerHTML = icon('headPin');
+            badge.appendChild(hIcon);
+          } else if (entry.kind === 'remote') {
+            var rIcon = el('span', 'git-ref-icon is-remote-icon');
+            rIcon.setAttribute('aria-hidden', 'true');
+            rIcon.innerHTML = icon('remote');
+            badge.appendChild(rIcon);
+          }
+          badge.appendChild(el('span', 'git-ref-label', entry.name));
+          if (!inMenu && entry.syncedRemotes && entry.syncedRemotes.length) {
+            var sIcon = el('span', 'git-ref-icon is-sync-icon');
+            sIcon.setAttribute('aria-hidden', 'true');
+            sIcon.innerHTML = icon('remote');
+            badge.appendChild(sIcon);
+          }
+          if (inMenu && entry.syncedRemotes && entry.syncedRemotes.length) {
+            var sMeta = el('span', 'git-ref-sync-meta');
+            sMeta.innerHTML = icon('remote');
+            sMeta.appendChild(el('span', '', entry.syncedRemotes.join(', ')));
+            badge.appendChild(sMeta);
+          }
+          var tipParts = [];
+          if (entry.isDetached) tipParts.push('HEAD (分离头指针)');
+          else if (entry.isHead) tipParts.push('HEAD -> ' + entry.name);
+          else if (entry.kind === 'tag') tipParts.push('tag: ' + entry.name);
+          else tipParts.push(entry.name);
+          if (entry.syncedRemotes && entry.syncedRemotes.length) {
+            tipParts.push('已同步远端：' + entry.syncedRemotes.map(function (r) { return r + '/' + entry.name; }).join(', '));
+          }
+          if (entry.absorbedRemoteHeads && entry.absorbedRemoteHeads.length) {
+            tipParts.push('远端默认分支：' + entry.absorbedRemoteHeads.join(', '));
+          }
+          var tipText = tipParts.join(' · ');
+          badge.title = tipText;
+          badge.setAttribute('aria-label', tipText);
           return badge;
         }
-        if (refs.length) labels.appendChild(refBadge(refs[0]));
-        if (refs.length > 1) {
+
+        if (entries.length) labels.appendChild(renderRefBadge(entries[0], false));
+        if (entries.length > 1) {
           var refMenu = el('div', 'blk-menu git-ref-menu');
           refMenu.id = api.id + '-refs-' + rowIndex;
           refMenu.hidden = true;
           if (typeof refMenu.showPopover === 'function') refMenu.setAttribute('popover', 'manual');
           refMenu.addEventListener('click', function (e) { e.stopPropagation(); });
-          refs.forEach(function (ref) { refMenu.appendChild(refBadge(ref)); });
-          var moreRefs = button('+' + (refs.length - 1), function (e) {
+          entries.forEach(function (entry) { refMenu.appendChild(renderRefBadge(entry, true)); });
+          var allRawRefs = [];
+          entries.forEach(function (entry) {
+            (entry.rawRefs || []).forEach(function (r) { allRawRefs.push(r); });
+          });
+          var moreRefs = button('+' + (entries.length - 1), function (e) {
             e.stopPropagation();
             if (openRefMenu === refMenu) { closeRefMenu(); return; }
             openRefMenuFor(refMenu, moreRefs);
-          }, { className: 'blk-btn-ghost blk-btn-small git-ref-more', title: refs.join('\n') });
-          moreRefs.setAttribute('aria-label', '查看全部 ' + refs.length + ' 个引用');
+          }, { className: 'blk-btn-ghost blk-btn-small git-ref-more', title: (allRawRefs.length ? allRawRefs : (commit.refs || [])).join('\n') });
+          moreRefs.setAttribute('aria-label', '查看全部 ' + entries.length + ' 个引用');
           moreRefs.setAttribute('aria-controls', refMenu.id);
           moreRefs.setAttribute('aria-haspopup', 'true');
           moreRefs.setAttribute('aria-expanded', 'false');
@@ -2461,10 +2701,17 @@
         log.appendChild(button('加载更多', function () { loadHistory(limit + 500); }, { className: 'blk-btn-ghost blk-btn-small git-more' }));
       }
       log.addEventListener('keydown', function (e) {
-        if (e.key === '/' && document.activeElement !== log.querySelector('.git-log-search-input')) {
-          e.preventDefault();
-          if (!historySearchOpen) toggleLogSearch();
-          return;
+        if (document.activeElement !== log.querySelector('.git-log-search-input') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (e.key === '/') {
+            e.preventDefault();
+            if (!historySearchOpen) toggleLogSearch();
+            return;
+          }
+          if (e.key === 'h' || e.key === 'H') {
+            e.preventDefault();
+            jumpToHead();
+            return;
+          }
         }
         var index = commitRows.findIndex(function (r) { return r.classList.contains('is-active'); });
         var next = null;
@@ -2475,7 +2722,7 @@
       log.addEventListener('mouseleave', function () { traceGraph(detail.__openCommit); });
       log.addEventListener('focus', function () { traceGraph(detail.__openCommit); });
       closeRefMenu();
-      historyView.replaceChildren(log, historyGrip, detail);
+      historyView.replaceChildren(logPane, historyGrip, detail);
       applyClientSearchFilter();
       traceGraph(openHash);
       if (openHash) log.setAttribute('aria-activedescendant', api.id + '-commit-' + openHash);
@@ -2486,6 +2733,7 @@
       // Only visible tracks reserve space beside the text. A complicated merge
       // hundreds of rows below must not indent the entire commit list.
       fitGraphGutter = function () {
+        updateHeadJumpUI();
         if (!graph || !log.clientHeight) return;
         if (graph.mode === 'lanes') {
           log.style.setProperty('--git-graph-width', graph.width + 'px');
@@ -2502,11 +2750,13 @@
       };
       log.addEventListener('scroll', function () {
         closeRefMenu();
-        if (graphFrame !== null) return;
+        updateHeadJumpUI();
+        if (graphFrame !== null || typeof requestAnimationFrame !== 'function') return;
         graphFrame = requestAnimationFrame(function () { graphFrame = null; fitGraphGutter(); });
       }, { passive: true });
       if (historyResize) historyResize.observe(log);
       fitGraphGutter();
+      updateHeadJumpUI();
 
       if (pendingCommit) {
         var requested = findCommitRow(data.rows, pendingCommit);
@@ -2515,6 +2765,10 @@
           pendingCommit = null;
           if (requestedLine) { openCommit(requested.commit, requestedLine); requestedLine.scrollIntoView({ block: 'nearest' }); }
         }
+      }
+      if (pendingJumpToHead) {
+        pendingJumpToHead = false;
+        scrollToVisibleHead();
       }
 
       function renderDetailFileBrowser(card, res, scopeKey, loadFileDiffFn, versionBuilder) {
@@ -2814,7 +3068,24 @@
           var actTrigger = iconButton('more', '针对此提交的操作', function () {
             openCommitContextMenu(commit, actTrigger);
           }, 'blk-btn-small git-commit-more-btn');
-          metaRow.append(hash, actTrigger);
+          metaRow.append(hash);
+          if (isHeadCommit(commit)) {
+            var headDetached = isDetachedHeadCommit(commit);
+            var headRefStr = Array.isArray(commit.refs)
+              ? commit.refs.find(function (r) { return r.indexOf('HEAD -> ') === 0; })
+              : null;
+            var hbLabelText = headDetached ? 'HEAD' : (headRefStr ? headRefStr.slice(8) : ((status && status.branch) || 'HEAD'));
+            var headBadge = el('span', 'git-ref is-head' + (headDetached ? ' is-detached' : ''));
+            headBadge.dataset.headBadge = 'true';
+            var hbIcon = el('span', 'git-ref-icon is-head-icon');
+            hbIcon.setAttribute('aria-hidden', 'true');
+            hbIcon.innerHTML = icon('headPin');
+            headBadge.append(hbIcon, el('span', 'git-ref-label', hbLabelText));
+            headBadge.title = headDetached ? '当前检出（分离 HEAD）' : ('当前 HEAD -> ' + hbLabelText);
+            headBadge.setAttribute('aria-label', headBadge.title);
+            metaRow.appendChild(headBadge);
+          }
+          metaRow.appendChild(actTrigger);
           card.appendChild(metaRow);
 
           if (window.GitGraphLayout && GitGraphLayout.computeContainment) {
@@ -2931,7 +3202,9 @@
         refreshFailedFor('history', null);
         historyAnchor = resolved.activeAnchor;
         var data = resolved.data;
-        var json = limit + '\u0000' + (historyAnchor || '') + '\u0000' + queryKey + '\u0000' + JSON.stringify(data.rows);
+        var headKey = (status && status.head && status.head.fullHash) || '';
+        var remotesKey = (status && Array.isArray(status.remotes) ? status.remotes.join(',') : '');
+        var json = limit + '\u0000' + (historyAnchor || '') + '\u0000' + queryKey + '\u0000' + headKey + '\u0000' + remotesKey + '\u0000' + JSON.stringify(data.rows);
         if (!pendingCommit && json === historyJson && historyView.querySelector('.git-log')) return;
         historyJson = json;
         renderHistoryData(data, limit);
@@ -3215,6 +3488,7 @@
         historyLoading = null;
         clearInterval(pollTimer);
         clearTimeout(firstLoad);
+        clearTimeout(headPulseTimer);
         if (graphFrame !== null) cancelAnimationFrame(graphFrame);
         if (historyResize) historyResize.disconnect();
         window.removeEventListener('focus', onFocus);
