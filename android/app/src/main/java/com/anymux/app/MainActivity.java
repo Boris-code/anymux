@@ -494,7 +494,24 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         if (main != null && endpoint.contains(main.getUrl())) out.putString("lastUrl", main.getUrl());
     }
+    private void publishActivityState(String state, boolean immediate) {
+        if (main == null || endpoint == null || !endpoint.contains(main.getUrl())) return;
+        main.evaluateJavascript(
+            "document.dispatchEvent(new CustomEvent('anymux-native-activity',{detail:{state:"
+                + JSONObject.quote(state) + ",immediate:" + immediate + "}}))",
+            null
+        );
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        publishActivityState("active", true);
+    }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
+    @Override protected void onStop() {
+        super.onStop();
+        publishActivityState("hidden", true);
+    }
     @Override protected void onDestroy() {
         if (fileChooser != null) { fileChooser.onReceiveValue(null); fileChooser = null; }
         closeChildren(); if (main != null) main.destroy(); io.shutdown(); super.onDestroy();

@@ -973,4 +973,86 @@ describe('native workbench UI', () => {
     f.close();
   });
 
+  it('yields desktop activity to passive after 3.5s blur, honors native lifecycle events, and switches narrow add-pane splits to vertical', async () => {
+    const f = fixture();
+    let hidden = false;
+    let isMobile = false;
+    f.win.MobileUI = { isMobile: () => isMobile };
+    Object.defineProperty(f.win.document, 'hidden', { configurable: true, get: () => hidden });
+    const v1 = await f.api.create({ serverId: 'dev', ...remote });
+    await f.api.render('dev', v1.id, { container: f.host });
+    const session = f.sessions[0];
+    session.setVisible = vi.fn();
+    session.setActivity = vi.fn();
+    let paneMeta = { width: 14, height: 26 };
+    session.getPaneMeta = vi.fn(() => paneMeta);
+
+    vi.useFakeTimers();
+    try {
+      // 1. Desktop blur schedules passive yield after 3.5s
+      f.win.dispatchEvent(new f.win.Event('blur'));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(session.setActivity).not.toHaveBeenCalledWith('passive');
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(session.setActivity).toHaveBeenCalledWith('passive');
+
+      // 2. Focus / user interaction immediately restores active
+      session.setActivity.mockClear();
+      f.win.dispatchEvent(new f.win.Event('focus'));
+      expect(session.setActivity).toHaveBeenCalledWith('active');
+
+      // 3. Pointer interaction cancels pending blur passive timer
+      session.setActivity.mockClear();
+      f.win.dispatchEvent(new f.win.Event('blur'));
+      await vi.advanceTimersByTimeAsync(1500);
+      f.win.document.dispatchEvent(new f.win.Event('pointerdown'));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(session.setActivity).not.toHaveBeenCalledWith('passive');
+      expect(session.setActivity).toHaveBeenCalledWith('active');
+
+      // 4. Mobile blur does NOT enter passive mode
+      session.setActivity.mockClear();
+      isMobile = true;
+      f.win.dispatchEvent(new f.win.Event('blur'));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(session.setActivity).not.toHaveBeenCalledWith('passive');
+      isMobile = false;
+
+      // 5. Native lifecycle bridge (macOS sleep/lock/minimize or Android onStop)
+      session.setActivity.mockClear();
+      session.setVisible.mockClear();
+      f.win.document.dispatchEvent(new f.win.CustomEvent('anymux-native-activity', {
+        detail: { state: 'hidden', immediate: true },
+      }));
+      expect(session.setActivity).toHaveBeenCalledWith('passive');
+      expect(session.setVisible).toHaveBeenCalledWith(false);
+
+      session.setActivity.mockClear();
+      session.setVisible.mockClear();
+      f.win.document.dispatchEvent(new f.win.CustomEvent('anymux-native-activity', {
+        detail: { state: 'active', immediate: true },
+      }));
+      expect(session.setVisible).toHaveBeenCalledWith(true);
+      expect(session.setActivity).toHaveBeenCalledWith('active');
+
+      // 6. Narrow pane add-pane switches to vertical split; wide pane keeps horizontal split
+      const posts = [];
+      const origPost = f.win.Api.post;
+      f.win.Api.post = vi.fn(async (url, body) => {
+        posts.push({ url, body });
+        return { ok: true };
+      });
+      await session.options.onAction('add-pane', { paneId: '%1', kind: 'terminal', label: '' });
+      expect(posts.at(-1)?.body).toMatchObject({ paneId: '%1', direction: 'vertical' });
+
+      paneMeta = { width: 60, height: 26 };
+      await session.options.onAction('add-pane', { paneId: '%1', kind: 'terminal', label: '' });
+      expect(posts.at(-1)?.body).toMatchObject({ paneId: '%1', direction: 'horizontal' });
+      f.win.Api.post = origPost;
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
+
 });

@@ -20,6 +20,7 @@ swiftc \
   "$PACKAGE_DIR/Sources/Anymux/NativeAppearanceConfig.swift" \
   "$PACKAGE_DIR/Sources/Anymux/NativeBrowserLauncher.swift" \
   "$PACKAGE_DIR/Sources/Anymux/FullscreenEscapeGuard.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/NativeActivityState.swift" \
   "$PACKAGE_DIR/Tests/main.swift" \
   -o "$TEST_BINARY"
 

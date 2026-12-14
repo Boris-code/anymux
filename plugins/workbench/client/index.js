@@ -23,6 +23,9 @@ const LOCK_PREFIX = 'anymux_native_';
 const LEGACY_TAB_KEY = 'twp_native_tab';
 const LEGACY_LOCK_PREFIX = 'twp_native_';
 const VISIBILITY_HIDE_DELAY_MS = 10_000;
+const PASSIVE_BLUR_DELAY_MS = 3_500;
+const NARROW_SPLIT_COLS_THRESHOLD = 24;
+const NARROW_SPLIT_MIN_ROWS = 10;
 const PANE_LABEL_MAX_LEN = 32;
 
 function richPanePromptTitle(kind) {
@@ -656,9 +659,18 @@ export function createWorkbench(global, options = {}) {
         const run = async () => {
           if (action === 'add-pane') {
             const { kind, paneId, label } = detail;
-            if (kind === 'browser' || kind === 'doc') return api.splitRich({ direction: 'horizontal', paneId, kind, label });
-            if (kind === 'diff') return api.openGitPreview({ paneId, mode: 'split-right', label });
-            return api.split('horizontal', paneId, { label });
+            const targetId = paneId || context().paneId;
+            const meta = targetId ? owner.session?.getPaneMeta?.(targetId) : null;
+            const preferVertical = Boolean(
+              meta
+              && Number(meta.width) > 0
+              && Number(meta.width) < NARROW_SPLIT_COLS_THRESHOLD
+              && Number(meta.height) >= NARROW_SPLIT_MIN_ROWS,
+            );
+            const direction = preferVertical ? 'vertical' : 'horizontal';
+            if (kind === 'browser' || kind === 'doc') return api.splitRich({ direction, paneId, kind, label });
+            if (kind === 'diff') return api.openGitPreview({ paneId, mode: preferVertical ? 'split-down' : 'split-right', label });
+            return api.split(direction, paneId, { label });
           }
           if (action === 'split') {
             return api.split(detail.direction || 'horizontal', detail.paneId, {
@@ -789,18 +801,28 @@ export function createWorkbench(global, options = {}) {
     owner.eventsBound = true;
     doc.addEventListener('pointerdown', owner.dismissMenu, true);
     doc.addEventListener('keydown', owner.dismissMenu);
+    doc.addEventListener('pointerdown', owner.onInteraction, true);
+    doc.addEventListener('keydown', owner.onInteraction, true);
     global.addEventListener('resize', owner.resize);
     global.visualViewport?.addEventListener?.('resize', owner.resize);
+    global.addEventListener('blur', owner.onBlur);
+    global.addEventListener('focus', owner.onFocus);
     doc.addEventListener('visibilitychange', owner.visibility);
+    doc.addEventListener('anymux-native-activity', owner.onNativeActivity);
   }
   function unbindOwnerEvents(owner) {
     if (!owner.eventsBound) return;
     owner.eventsBound = false;
     doc.removeEventListener('pointerdown', owner.dismissMenu, true);
     doc.removeEventListener('keydown', owner.dismissMenu);
+    doc.removeEventListener('pointerdown', owner.onInteraction, true);
+    doc.removeEventListener('keydown', owner.onInteraction, true);
     global.removeEventListener('resize', owner.resize);
     global.visualViewport?.removeEventListener?.('resize', owner.resize);
+    global.removeEventListener('blur', owner.onBlur);
+    global.removeEventListener('focus', owner.onFocus);
     doc.removeEventListener('visibilitychange', owner.visibility);
+    doc.removeEventListener('anymux-native-activity', owner.onNativeActivity);
     if (owner.addedTerminalLayout) {
       doc.getElementById('ms-topbar')?.classList.remove('terminal-layout');
       owner.addedTerminalLayout = false;
@@ -825,6 +847,7 @@ export function createWorkbench(global, options = {}) {
     owner.toolsCleanup?.(); owner.uploadCleanup?.(); for (const reader of owner.histories.values()) reader.close();
     global.clearTimeout(owner.fitTimer);
     global.clearTimeout(owner.hideTimer);
+    global.clearTimeout(owner.passiveTimer);
     unbindOwnerEvents(owner);
     owner.session?.dispose(); owner.actions.remove(); owner.root.remove();
   }
@@ -846,6 +869,7 @@ export function createWorkbench(global, options = {}) {
     if (owner.menu) owner.menu.open = false;
     global.clearTimeout(owner.fitTimer); owner.fitTimer = null;
     global.clearTimeout(owner.hideTimer); owner.hideTimer = null;
+    global.clearTimeout(owner.passiveTimer); owner.passiveTimer = null;
     unbindOwnerEvents(owner);
     owner.actions.remove();
     if (exitTransition && owner.session?.nativeTerminal && owner.session?.nativeTransitions) {
@@ -962,6 +986,10 @@ export function createWorkbench(global, options = {}) {
           } else {
             cached.session.setParked?.(false);
           }
+          if (!doc.hidden) {
+            cached.session.setVisible?.(true);
+            cached.session.setActivity?.('active');
+          }
           if (pendingFocusPane && cached.session.selectPane?.(pendingFocusPane)) {
             pendingFocusPane = null;
           }
@@ -1036,19 +1064,93 @@ export function createWorkbench(global, options = {}) {
       owner.root.append(owner.toolbar, owner.notice, owner.terminal, owner.message); installTools(owner);
       clearNonStageChildren(container); container.append(owner.root); doc.body.classList.add('terminal-active'); placeToolbar(owner);
       owner.resize = () => { if (mounted === owner) { placeToolbar(owner); owner.session?.fit(); } };
+      const clearPassiveTimer = () => {
+        if (owner.passiveTimer != null) {
+          global.clearTimeout(owner.passiveTimer);
+          owner.passiveTimer = null;
+        }
+      };
+      const schedulePassive = (delayMs = PASSIVE_BLUR_DELAY_MS) => {
+        clearPassiveTimer();
+        if (delayMs <= 0) {
+          owner.session?.setActivity?.('passive');
+          return;
+        }
+        owner.passiveTimer = global.setTimeout(() => {
+          owner.passiveTimer = null;
+          if (mounted === owner) owner.session?.setActivity?.('passive');
+        }, delayMs);
+      };
+      const markActive = () => {
+        if (mounted !== owner || doc.hidden) return;
+        clearPassiveTimer();
+        if (owner.hideTimer != null) {
+          global.clearTimeout(owner.hideTimer);
+          owner.hideTimer = null;
+        }
+        owner.session?.setVisible?.(true);
+        owner.session?.setActivity?.('active');
+      };
+      owner.onFocus = () => markActive();
+      owner.onInteraction = () => markActive();
+      owner.onBlur = () => {
+        if (mounted !== owner || doc.hidden || mobile()) return;
+        schedulePassive(PASSIVE_BLUR_DELAY_MS);
+      };
       owner.visibility = () => {
         global.clearTimeout(owner.hideTimer);
         if (!doc.hidden) {
           owner.hideTimer = null;
-          owner.session?.setVisible(true);
+          clearPassiveTimer();
+          owner.session?.setVisible?.(true);
+          owner.session?.setActivity?.('active');
           return;
         }
+        // Yield size authority immediately when tab is hidden, while debouncing full
+        // stream suspension so brief tab switches keep warm rendering intact.
+        clearPassiveTimer();
+        owner.session?.setActivity?.('passive');
         owner.hideTimer = global.setTimeout(() => {
           owner.hideTimer = null;
           if (mounted === owner && doc.hidden) {
-            owner.session?.setVisible(false);
+            owner.session?.setVisible?.(false);
           }
         }, VISIBILITY_HIDE_DELAY_MS);
+      };
+      owner.onNativeActivity = (event) => {
+        if (mounted !== owner) return;
+        const detail = event?.detail || {};
+        const state = detail.state;
+        const immediate = Boolean(detail.immediate);
+        if (state === 'active') {
+          if (owner.hideTimer != null) {
+            global.clearTimeout(owner.hideTimer);
+            owner.hideTimer = null;
+          }
+          clearPassiveTimer();
+          owner.session?.setVisible?.(true);
+          owner.session?.setActivity?.('active');
+          return;
+        }
+        if (state === 'passive') {
+          if (mobile()) return;
+          schedulePassive(immediate ? 0 : PASSIVE_BLUR_DELAY_MS);
+          return;
+        }
+        if (state === 'hidden') {
+          clearPassiveTimer();
+          owner.session?.setActivity?.('passive');
+          global.clearTimeout(owner.hideTimer);
+          if (immediate) {
+            owner.hideTimer = null;
+            owner.session?.setVisible?.(false);
+          } else {
+            owner.hideTimer = global.setTimeout(() => {
+              owner.hideTimer = null;
+              if (mounted === owner) owner.session?.setVisible?.(false);
+            }, VISIBILITY_HIDE_DELAY_MS);
+          }
+        }
       };
       bindOwnerEvents(owner);
       try {
