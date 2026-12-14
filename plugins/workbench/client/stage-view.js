@@ -270,7 +270,7 @@ function resolveStageRoleVector(root, stageEl, prev, next, { nativeMode = false 
       scale: nativeMode ? 0.86 : 0.93,
       opacity: nativeMode ? 0.15 : 0.55,
       tilt: 0,
-      duration: nativeMode ? 270 : 240,
+      duration: nativeMode ? 340 : 240,
       kind: 'wing',
     };
   }
@@ -281,7 +281,7 @@ function resolveStageRoleVector(root, stageEl, prev, next, { nativeMode = false 
       scale: 0.92,
       opacity: 0.55,
       tilt: 0,
-      duration: 240,
+      duration: nativeMode ? 340 : 240,
       kind: 'deck-back',
     };
   }
@@ -310,7 +310,7 @@ function resolveStageRoleVector(root, stageEl, prev, next, { nativeMode = false 
 function resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode = false } = {}) {
   const isDeck = outgoingGhost.mode === 'deck' || Boolean(stageEl?.classList?.contains('seam-deck-front'));
   if (isDeck) {
-    return { tx: 0, ty: -72, scale: 0.92, opacity: 0, tilt: 0, duration: 200, isDeck: true };
+    return { tx: 0, ty: -72, scale: 0.92, opacity: 0, tilt: 0, duration: nativeMode ? 300 : 200, isDeck: true };
   }
   const destEl = outgoingGhost.primaryPaneId
     ? root.querySelector?.('[data-flip-id="seam-pane-' + outgoingGhost.primaryPaneId + '"]')
@@ -329,7 +329,7 @@ function resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode =
     scale: nativeMode ? 0.88 : 0.94,
     opacity: 0,
     tilt: 0,
-    duration: nativeMode ? 250 : 200,
+    duration: nativeMode ? 300 : 200,
     isDeck: false,
   };
 }
@@ -390,7 +390,7 @@ export function computeNativeStageTransition(root, beforeMap, { reducedMotion = 
 
   if (!incoming.length && !outgoing.length) return null;
   return {
-    durationMs: 270,
+    durationMs: 340,
     stageClip: { x: stageRect.left, y: stageRect.top, width: stageRect.width, height: stageRect.height },
     incoming,
     outgoing,
@@ -1591,7 +1591,7 @@ export function renderCockpitView(options) {
     existing.options = { ...options };
     existing.stage.replaceChildren();
     mountStageContent(existing.stage, options);
-    refreshWingContainer(host);
+    refreshWingContainer(host, { _skipWingFlip: Boolean(options._skipWingFlip) });
     if (existing.rightWing) existing.rightWing.scrollTop = rightScroll;
     if (existing.leftWing) existing.leftWing.scrollTop = leftScroll;
     return;
@@ -1610,18 +1610,21 @@ export function renderCockpitView(options) {
 }
 
 function captureWingCards(wing) {
-  const cards = new Map();
+  const order = [];
+  const positions = new Map();
   wing?.querySelectorAll?.('[data-flip-id][data-flip-role="wing"]').forEach((el) => {
-    const rect = el.getBoundingClientRect?.();
-    if (!rect) return;
+    const flipId = el.dataset.flipId;
+    if (!flipId) return;
+    order.push(flipId);
+    const offsetTop = Number(el.offsetTop);
     const style = wing.ownerDocument?.defaultView?.getComputedStyle?.(el);
-    cards.set(el.dataset.flipId, {
-      top: rect.top,
+    positions.set(flipId, {
+      offsetTop: Number.isFinite(offsetTop) ? offsetTop : 0,
       transform: style?.transform && style.transform !== 'none' ? style.transform : '',
       transformOrigin: style?.transformOrigin || 'center center',
     });
   });
-  return cards;
+  return { order, positions };
 }
 
 function animateWingCards({ wing, before, hadWing, hovered }, opts = {}) {
@@ -1630,13 +1633,16 @@ function animateWingCards({ wing, before, hadWing, hovered }, opts = {}) {
       || win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
   const cards = [...wing.querySelectorAll('[data-flip-id][data-flip-role="wing"]')];
   if (!hadWing) {
-    cards.slice(0, 6).forEach((el, index) => {
-      if (typeof el.animate !== 'function') return;
+    // Pass 1 (read-only): batch computed style reads before launching WAAPI animations.
+    const targets = [];
+    for (const el of cards.slice(0, 6)) {
+      if (typeof el.animate !== 'function') continue;
       const style = win?.getComputedStyle?.(el);
       const baseT = style?.transform && style.transform !== 'none' ? style.transform : '';
-      const suffix = baseT ? ' ' + baseT : '';
-      const endT = baseT || 'none';
-      const origin = style?.transformOrigin || 'center center';
+      targets.push({ el, suffix: baseT ? ' ' + baseT : '', endT: baseT || 'none', origin: style?.transformOrigin || 'center center' });
+    }
+    // Pass 2 (write-only): launch staggered entrance animations without interleaved reflows.
+    targets.forEach(({ el, suffix, endT, origin }, index) => {
       el.animate([
         { opacity: 0, transform: `translateY(6px)${suffix}`, transformOrigin: origin },
         { opacity: 1, transform: endT, transformOrigin: origin },
@@ -1644,17 +1650,33 @@ function animateWingCards({ wing, before, hadWing, hovered }, opts = {}) {
     });
     return;
   }
+  const prevOrder = before?.order || [];
+  const nextOrder = cards.map((el) => el.dataset.flipId).filter(Boolean);
+  if (nextOrder.length === prevOrder.length && nextOrder.every((id, idx) => id === prevOrder[idx])) {
+    return;
+  }
+  const positions = before?.positions;
+  if (!positions || !positions.size) return;
+  // Pass 1 (read-only): measure layout offsetTop and computed transform for reordered cards.
+  const moves = [];
   for (const el of cards) {
-    const prior = before.get(el.dataset.flipId);
+    const prior = positions.get(el.dataset.flipId);
     if (!prior || typeof el.animate !== 'function') continue;
-    const nextTop = el.getBoundingClientRect?.().top;
-    const delta = prior.top - nextTop;
-    if (!Number.isFinite(delta) || Math.abs(delta) < 2) continue;
+    const nextTop = Number(el.offsetTop);
+    const delta = prior.offsetTop - nextTop;
+    if (!Number.isFinite(delta) || Math.abs(delta) < 2 || Math.abs(delta) > 480) continue;
     const style = win?.getComputedStyle?.(el);
     const baseT = style?.transform && style.transform !== 'none' ? style.transform : '';
-    const suffix = baseT ? ' ' + baseT : '';
-    const endT = baseT || 'none';
-    const origin = style?.transformOrigin || prior.transformOrigin;
+    moves.push({
+      el,
+      delta,
+      suffix: baseT ? ' ' + baseT : '',
+      endT: baseT || 'none',
+      origin: style?.transformOrigin || prior.transformOrigin,
+    });
+  }
+  // Pass 2 (write-only): launch Y-axis FLIP animations.
+  for (const { el, delta, suffix, endT, origin } of moves) {
     el.animate([
       { transform: `translateY(${delta.toFixed(1)}px)${suffix}`, transformOrigin: origin },
       { transform: endT, transformOrigin: origin },
@@ -1667,7 +1689,9 @@ export function refreshWingContainer(host, opts = {}) {
   if (!view || view.layout.parentNode !== host) return false;
   const { layout, stage } = view;
   const focusedAdd = getFocusedAddButton(layout);
-  Object.assign(view.options, opts);
+  const { _skipWingFlip = false, ...persistOpts } = opts;
+  Object.assign(view.options, persistOpts);
+  const animOpts = { _skipWingFlip: Boolean(_skipWingFlip) };
   const { doc, cockpitLayout, onAddPane } = view.options;
   const team = resolveCardTeam(view.options);
   const items = resolveWingItems(view.options, team);
@@ -1726,11 +1750,11 @@ export function refreshWingContainer(host, opts = {}) {
   if (both) {
     const left = getWing('leftWing', ' is-compact wing-side-left', stage);
     renderWingItems(left.wing, items.slice(0, leftCount), { ...view.options, onTeamAction: team.onTeamAction });
-    animateWingCards({ ...left, hovered: Boolean(view.hovered) }, opts);
+    animateWingCards({ ...left, hovered: Boolean(view.hovered) }, animOpts);
   }
   const right = getWing('rightWing', both ? ' is-compact' : '', null);
   appendWingContents(right.wing, items.slice(leftCount), team, view.options);
-  animateWingCards({ ...right, hovered: Boolean(view.hovered) }, opts);
+  animateWingCards({ ...right, hovered: Boolean(view.hovered) }, animOpts);
   restoreAddButtonFocus(layout, focusedAdd);
   return true;
 }

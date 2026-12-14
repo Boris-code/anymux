@@ -918,6 +918,8 @@ export class SeamWindowSession {
     this._lastFocusSig = null;
     this._spatialFlipUntil = 0;
     this._deferredCardRefreshTimer = null;
+    this._windowSlideAnim = null;
+    this._windowSlideGen = 0;
     this._lastObservedHostSize = { width: 0, height: 0 };
 
     const doc = global.document;
@@ -1394,22 +1396,172 @@ export class SeamWindowSession {
     return lines.join('\n');
   }
 
-  _syncNativeGeometry({ transition = null } = {}) {
+  _buildWindowSlideTransition({ dir = 1, kind = 'enter' } = {}) {
+    const stageRect = this.viewport?.getBoundingClientRect?.();
+    if (!stageRect || !(stageRect.width > 0) || !(stageRect.height > 0)) return null;
+    const stageClip = { x: stageRect.left, y: stageRect.top, width: stageRect.width, height: stageRect.height };
+    const cx = stageRect.left + stageRect.width / 2;
+    const cy = stageRect.top + stageRect.height / 2;
+    const incoming = [];
+    const outgoing = [];
+    const restBoxes = [];
+    for (const pane of this.panes.values()) {
+      if (!pane.nativePlaceholder?.isConnected) continue;
+      const r = pane.nativePlaceholder.getBoundingClientRect?.();
+      if (!r || !(r.width > 0) || !(r.height > 0)) continue;
+      const pivotX = cx - r.left;
+      const pivotY = cy - r.top;
+      if (kind === 'exit') {
+        outgoing.push({
+          paneId: pane.paneId,
+          dx: 0,
+          dy: -dir * 18,
+          scale: 0.985,
+          opacity: 0,
+          pivotX,
+          pivotY,
+        });
+      } else {
+        incoming.push({
+          paneId: pane.paneId,
+          dx: 0,
+          dy: dir * 20,
+          scale: 0.985,
+          opacity: 0.18,
+          pivotX,
+          pivotY,
+        });
+        restBoxes.push({
+          pane,
+          box: { x: r.left, y: r.top, width: r.width, height: r.height },
+        });
+      }
+    }
+    if (!incoming.length && !outgoing.length) return null;
+    return {
+      transition: {
+        durationMs: kind === 'exit' ? 260 : 220,
+        stageClip,
+        incoming,
+        outgoing,
+      },
+      restBoxes,
+    };
+  }
+
+  _seedNativeRestBoxes(restBoxes, durationMs = 220) {
+    const until = Date.now() + durationMs + 80;
+    for (const item of restBoxes || []) {
+      if (item?.pane?.nativePlaceholder) {
+        item.pane.nativePlaceholder._flipRestBox = { box: item.box, until };
+      }
+    }
+  }
+
+  _playNativeWindowEnterAnimation(dir = 1, { durationMs = 220, restBoxes = [] } = {}) {
+    const gen = (this._windowSlideGen = (this._windowSlideGen || 0) + 1);
+    if (this._windowSlideAnim && typeof this._windowSlideAnim.cancel === 'function') {
+      this._windowSlideAnim.cancel();
+    }
+    this._windowSlideAnim = null;
+    this._seedNativeRestBoxes(restBoxes, durationMs);
+    const cleanup = () => {
+      if (this.disposed || this._windowSlideGen !== gen) return;
+      this._windowSlideAnim = null;
+      for (const item of restBoxes || []) {
+        if (item?.pane?.nativePlaceholder?._flipRestBox) {
+          delete item.pane.nativePlaceholder._flipRestBox;
+        }
+      }
+      if (this.nativeTerminal && !this.parked && this.visible) {
+        this._scheduleNativeGeometry();
+      }
+    };
+    if (typeof this.treeHost?.animate !== 'function') {
+      cleanup();
+      return;
+    }
+    const anim = this.treeHost.animate(
+      [
+        { opacity: 0.18, transformOrigin: 'center center', transform: `translate3d(0px, ${(dir * 20).toFixed(1)}px, 0) scale(0.985)` },
+        { opacity: 1, transformOrigin: 'center center', transform: 'translate3d(0px, 0px, 0) scale(1)' },
+      ],
+      { duration: durationMs, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' },
+    );
+    this._windowSlideAnim = anim;
+    let settled = false;
+    const onSettle = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+    };
+    anim.onfinish = onSettle;
+    anim.oncancel = onSettle;
+  }
+
+  _syncNativeGeometryOrPendingWindowEnter() {
+    if (!this.nativeTerminal || this.parked || !this.visible || !this.ws?.native || this.disposed) return;
+    const reducedMotion = Boolean(this.global.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    const pending = (!reducedMotion && this.nativeTransitions) ? this.global.__anymuxPendingWindowTransition : null;
+    if (pending && pending.until > Date.now() && (!pending.windowId || pending.windowId === this.target.windowId)) {
+      this.global.__anymuxPendingWindowTransition = null;
+      const enterSpec = this._buildWindowSlideTransition({ dir: pending.dir || 1, kind: 'enter' });
+      if (enterSpec) {
+        this._seedNativeRestBoxes(enterSpec.restBoxes, enterSpec.transition.durationMs);
+        this._syncNativeGeometry({ transition: enterSpec.transition });
+        this._playNativeWindowEnterAnimation(pending.dir || 1, {
+          durationMs: enterSpec.transition.durationMs,
+          restBoxes: enterSpec.restBoxes,
+        });
+        return;
+      }
+    }
+    this._syncNativeGeometry();
+  }
+
+  _syncNativeGeometry({ transition = null, forceExitPark = false } = {}) {
     if (!this.nativeTerminal || !this.ws?.native || this.disposed) return;
-    const geometry = readNativeTerminalGeometry(this.global, this.viewport, this.panes, (pane) => this._canSendPaneInput(pane), {
-      visible: this.visible && !this.parked,
-      dragging: this._draggingDivider,
-    });
+    const geometry = readNativeTerminalGeometry(
+      this.global,
+      this.viewport,
+      this.panes,
+      (pane) => (forceExitPark ? false : this._canSendPaneInput(pane)),
+      {
+        visible: forceExitPark ? true : (this.visible && !this.parked),
+        dragging: forceExitPark ? false : this._draggingDivider,
+      },
+    );
+    const effectiveGeometry = (forceExitPark && transition && !geometry.blocked && !geometry.obscured)
+      ? {
+        viewport: geometry.viewport,
+        blocked: false,
+        obscured: false,
+        panes: geometry.panes.map((p) => ({
+          paneId: p.paneId,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+          visible: false,
+          inputAllowed: false,
+          occlusions: [],
+        })),
+      }
+      : (forceExitPark ? { viewport: geometry.viewport, obscured: true, blocked: true, panes: geometry.panes.map((p) => ({ ...p, visible: false, inputAllowed: false, occlusions: [] })) } : geometry);
+    const effectiveTransition = (forceExitPark && (geometry.blocked || geometry.obscured)) ? null : transition;
     const activeElement = this.global.document.activeElement;
-    if (this.nativeBlocked && !geometry.blocked && !this.nativeFocusRequest && activeElement === this.global.document.body) {
+    if (!forceExitPark && this.nativeBlocked && !effectiveGeometry.blocked && !this.nativeFocusRequest && activeElement === this.global.document.body) {
       this.nativeFocusRequest = this.nativeKeyboardPane;
     }
-    this.nativeBlocked = geometry.blocked;
+    this.nativeBlocked = effectiveGeometry.blocked;
     const { Theme } = this.global;
     const colorScheme = Theme?.getColorScheme?.() || 'dark';
     const allowTransparency = Boolean(Theme?.isBackdropActive?.() || (Theme?.getTransparency?.() || 0) > 0);
     const args = {
-      ...geometry,
+      viewport: effectiveGeometry.viewport,
+      blocked: effectiveGeometry.blocked,
+      obscured: effectiveGeometry.obscured,
+      panes: effectiveGeometry.panes,
       focusedPaneId: this.activePaneId,
       theme: {
         ...(Theme?.getOpaqueTerminalTheme?.() || Theme?.getTerminalTheme?.()),
@@ -1423,12 +1575,12 @@ export class SeamWindowSession {
       typography: { fontFamily: FONT_FAMILY, fontSize: this.fontSize, lineHeight: this.lineHeight, cursorStyle: this.cursorStyle, cursorBlink: this.cursorBlink },
     };
     const signature = JSON.stringify(args);
-    if (transition || signature !== this.nativeGeometrySignature) {
+    if (effectiveTransition || signature !== this.nativeGeometrySignature) {
       this.nativeGeometrySignature = signature;
-      this.ws.native('geometry', transition ? { ...args, transition } : args);
+      this.ws.native('geometry', effectiveTransition ? { ...args, transition: effectiveTransition } : args);
     }
-    const paneId = this.nativeFocusRequest === true ? this.activePaneId : this.nativeFocusRequest;
-    if (paneId && !geometry.blocked && geometry.panes.some((pane) => pane.paneId === paneId && pane.visible)) {
+    const paneId = !forceExitPark && (this.nativeFocusRequest === true ? this.activePaneId : this.nativeFocusRequest);
+    if (paneId && !effectiveGeometry.blocked && effectiveGeometry.panes.some((pane) => pane.paneId === paneId && pane.visible)) {
       this.nativeFocusRequest = null;
       this.ws.native('focus', { paneId });
     }
@@ -5413,7 +5565,7 @@ export class SeamWindowSession {
             renderCockpitView({ ...renderOpts, _skipWingFlip: Boolean(shouldAnimate) });
           }
           if (shouldAnimate) {
-            this._spatialFlipUntil = Date.now() + 280;
+            this._spatialFlipUntil = Date.now() + (this.nativeTerminal && this.nativeTransitions ? 360 : 280);
           }
           const exitingPaneIds = (!this.nativeTerminal && outgoingGhost?.realStageNodes?.length)
             ? new Set(outgoingGhost.stagePaneIds)
@@ -5471,7 +5623,11 @@ export class SeamWindowSession {
                 if (this._webglAttachHandle != null) {
                   this._scheduleWebglAddons({ forceReschedule: true });
                 }
-                this._clearNativeFlipRestBoxes({ cancelAnimations: false });
+                if (this._windowSlideAnim && typeof this._windowSlideAnim.cancel === 'function') {
+      this._windowSlideAnim.cancel();
+      this._windowSlideAnim = null;
+    }
+    this._clearNativeFlipRestBoxes({ cancelAnimations: false });
                 if (this.nativeTerminal && !this.parked && this.visible) {
                   this._scheduleNativeGeometry();
                 } else if (!flipSync && !this.parked && this.visible) {
@@ -5489,7 +5645,7 @@ export class SeamWindowSession {
             this._spatialFlipUntil = 0;
             this._syncDisconnectedPaneWebgl();
           }
-          if (this.nativeTerminal && !this.parked && this.visible && !syncedNativeWithTransition) this._syncNativeGeometry();
+          if (this.nativeTerminal && !this.parked && this.visible && !syncedNativeWithTransition) this._syncNativeGeometryOrPendingWindowEnter();
           if (hadFocus && !targetEntry.isRich && doc.activeElement !== targetEntry.term?.textarea) targetEntry.term?.focus();
           return;
         }
@@ -5509,7 +5665,7 @@ export class SeamWindowSession {
         });
         this._treeTopologyKey = nextKey;
         if (beforeRects) playFlip(host, beforeRects, { reducedMotion, activePaneId: this.activePaneId, nativeMode: this.nativeTerminal, outgoingGhost });
-        if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometry();
+        if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometryOrPendingWindowEnter();
         return;
       }
 
@@ -5530,7 +5686,7 @@ export class SeamWindowSession {
         this._syncDisconnectedPaneWebgl();
         this._treeTopologyKey = nextKey;
         if (beforeRects) playFlip(host, beforeRects, { reducedMotion, activePaneId: this.activePaneId, nativeMode: this.nativeTerminal, outgoingGhost });
-        if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometry();
+        if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometryOrPendingWindowEnter();
         return;
       }
 
@@ -5552,7 +5708,7 @@ export class SeamWindowSession {
         this._ensurePaneRenderer(entry, entry.meta);
         this._restorePaneWebglIfRetained(entry);
         this._treeTopologyKey = nextKey;
-        if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometry();
+        if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometryOrPendingWindowEnter();
         if (hadFocus && !entry.isRich && doc.activeElement !== entry.term?.textarea) entry.term?.focus();
         return;
       }
@@ -5579,7 +5735,7 @@ export class SeamWindowSession {
       this._syncChromelessState();
       this._syncJunctions();
       if (beforeRects) playFlip(host, beforeRects, { reducedMotion, activePaneId: this.activePaneId, nativeMode: this.nativeTerminal, outgoingGhost });
-      if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometry();
+      if (this.nativeTerminal && !this.parked && this.visible) this._syncNativeGeometryOrPendingWindowEnter();
       if (hadFocus && this.activePaneId) {
         const activeEntry2 = this.panes.get(this.activePaneId);
         if (activeEntry2 && !activeEntry2.isRich && doc.activeElement !== activeEntry2.term?.textarea) activeEntry2.term?.focus();
@@ -7524,16 +7680,28 @@ export class SeamWindowSession {
     }
   }
 
-  setParked(parked) {
+  setParked(parked, { exitTransition = null, enterTransition = null } = {}) {
     const next = Boolean(parked);
     if (this.disposed || this.parked === next) return;
-    this.parked = next;
+    const reducedMotion = Boolean(this.global.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     this.nativeFocusRequest = null;
     this.nativeKeyboardPane = null;
-    if (!next) this._switchNativeRenderer(!this._isMobile() && nativeTerminalAvailable(this.global));
-    this._observeNativeGeometry();
-    this._syncNativeGeometry();
     if (next) {
+      if (this.nativeGeometryTimer != null) {
+        if (typeof this.global.cancelAnimationFrame === 'function') this.global.cancelAnimationFrame(this.nativeGeometryTimer);
+        else this.global.clearTimeout(this.nativeGeometryTimer);
+        this.nativeGeometryTimer = null;
+      }
+      if (this._windowSlideAnim && typeof this._windowSlideAnim.cancel === 'function') {
+        this._windowSlideAnim.cancel();
+        this._windowSlideAnim = null;
+      }
+      const exitSpec = (exitTransition && this.nativeTerminal && this.nativeTransitions && !reducedMotion)
+        ? this._buildWindowSlideTransition({ dir: exitTransition.dir || 1, kind: 'exit' })
+        : null;
+      this.parked = true;
+      this._observeNativeGeometry();
+      this._syncNativeGeometry(exitSpec ? { transition: exitSpec.transition, forceExitPark: true } : undefined);
       this._captureParkedScroll();
       this._flushDeferredFlipSnapshots();
       this._cancelResizeTimer();
@@ -7546,6 +7714,22 @@ export class SeamWindowSession {
         this._send({ type: 'visibility', visible: true, background: true });
       }
       return;
+    }
+    this.parked = false;
+    this._switchNativeRenderer(!this._isMobile() && nativeTerminalAvailable(this.global));
+    this._observeNativeGeometry();
+    const enterSpec = (enterTransition && this.nativeTerminal && this.nativeTransitions && !reducedMotion && this.visible)
+      ? this._buildWindowSlideTransition({ dir: enterTransition.dir || 1, kind: 'enter' })
+      : null;
+    if (enterSpec) {
+      this._seedNativeRestBoxes(enterSpec.restBoxes, enterSpec.transition.durationMs);
+      this._syncNativeGeometry({ transition: enterSpec.transition });
+      this._playNativeWindowEnterAnimation(enterTransition.dir || 1, {
+        durationMs: enterSpec.transition.durationMs,
+        restBoxes: enterSpec.restBoxes,
+      });
+    } else {
+      this._syncNativeGeometry();
     }
     this._cancelStableFit();
     if (this.ws?.readyState === 1 && this.visible) {
@@ -8180,6 +8364,10 @@ export class SeamWindowSession {
       this.global.clearTimeout(timer);
     }
     this._locateFlashTimers.clear();
+    if (this._windowSlideAnim && typeof this._windowSlideAnim.cancel === 'function') {
+      this._windowSlideAnim.cancel();
+      this._windowSlideAnim = null;
+    }
     this._clearNativeFlipRestBoxes({ cancelAnimations: false });
     flushStageGhosts(this.treeHost);
     this.resizeObserver?.disconnect();

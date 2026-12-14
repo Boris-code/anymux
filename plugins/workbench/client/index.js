@@ -821,7 +821,19 @@ export function createWorkbench(global, options = {}) {
     unbindOwnerEvents(owner);
     owner.session?.dispose(); owner.actions.remove(); owner.root.remove();
   }
-  function parkOwner(owner) {
+  function peekPendingWindowTransition(windowId) {
+    const entry = global.__anymuxPendingWindowTransition;
+    if (!entry || !(entry.until > Date.now())) return null;
+    if (windowId && entry.windowId && entry.windowId !== windowId) return null;
+    return entry;
+  }
+  function consumePendingWindowTransition(windowId) {
+    const entry = peekPendingWindowTransition(windowId);
+    if (!entry) return null;
+    global.__anymuxPendingWindowTransition = null;
+    return entry;
+  }
+  function parkOwner(owner, { exitTransition = null } = {}) {
     if (!owner) return;
     owner.closeDrawer?.();
     if (owner.menu) owner.menu.open = false;
@@ -829,7 +841,11 @@ export function createWorkbench(global, options = {}) {
     global.clearTimeout(owner.hideTimer); owner.hideTimer = null;
     unbindOwnerEvents(owner);
     owner.actions.remove();
-    owner.session?.setParked?.(true);
+    if (exitTransition && owner.session?.nativeTerminal && owner.session?.nativeTransitions) {
+      owner.session?.setParked?.(true, { exitTransition });
+    } else {
+      owner.session?.setParked?.(true);
+    }
     owner.root.classList.add('is-parked');
     owner.root.hidden = true;
     owner.root.inert = true;
@@ -885,6 +901,7 @@ export function createWorkbench(global, options = {}) {
         api.unmount();
         container.replaceChildren(element('div', 'wb-empty', '此浏览器没有保存这个原生工作台。旧版原型布局数据仍保留；请从会话中的现有窗口打开工作台。')); return;
       }
+      let switchedDir = null;
       if (mounted) {
         const prev = mounted;
         mounted = null;
@@ -898,8 +915,15 @@ export function createWorkbench(global, options = {}) {
           && !prev.session.disposed
           && prev.session.status === 'live'
           && !sameWindow;
-        if (canPark) parkOwner(prev);
-        else disposeOwner(prev);
+        if (!sameWindow && prev.viewId !== viewId) {
+          switchedDir = peekPendingWindowTransition(view.windowId)?.dir || 1;
+        }
+        if (canPark) {
+          const useNativeSlide = Boolean(prev.session?.nativeTerminal && prev.session?.nativeTransitions);
+          parkOwner(prev, useNativeSlide ? { exitTransition: { dir: switchedDir || 1 } } : undefined);
+        } else {
+          disposeOwner(prev);
+        }
       }
       const cached = warmCache.get(viewId);
       if (cached) {
@@ -923,7 +947,13 @@ export function createWorkbench(global, options = {}) {
           doc.body.classList.add('terminal-active');
           placeToolbar(cached);
           bindOwnerEvents(cached);
-          cached.session.setParked?.(false);
+          const enterTrans = consumePendingWindowTransition(view.windowId)
+            || (switchedDir != null ? { dir: switchedDir } : null);
+          if (enterTrans && cached.session?.nativeTerminal && cached.session?.nativeTransitions) {
+            cached.session.setParked?.(false, { enterTransition: { dir: enterTrans.dir || 1 } });
+          } else {
+            cached.session.setParked?.(false);
+          }
           if (pendingFocusPane && cached.session.selectPane?.(pendingFocusPane)) {
             pendingFocusPane = null;
           }

@@ -604,7 +604,7 @@
         var info = item.info;
         var cue = item.status === 'permission' ? '需确认'
           : item.status === 'failed' ? '失败'
-            : item.status === 'done' ? '已完成' : '处理中';
+            : item.status === 'done' ? '已完成' : '';
         var paneTitle = (pane.label && String(pane.label).trim()) || info.prompt || info.reason
           || info.lastMessage || info.label || info.toolName || pane.command || '';
         paneTitle = String(paneTitle).replace(/\s+/g, ' ').trim();
@@ -624,7 +624,7 @@
           + navAttrs + ' data-locate="1" title="' + esc(item.win.name + (paneTitle ? ' · ' + paneTitle : '')) + '">'
           + statusHtml + iconHtml + '<span class="sb-live-title"><strong>' + esc(item.win.name) + '</strong>'
           + (paneTitle ? '<span> · ' + esc(paneTitle) + '</span>' : '') + '</span>'
-          + '<span class="sb-live-cue">' + cue + '</span>'
+          + (cue ? '<span class="sb-live-cue">' + cue + '</span>' : '')
           + (relTime ? '<span class="sb-live-time" data-ts="' + esc(String(tsBucket)) + '">' + esc(relTime) + '</span>' : '')
           + '</button>';
       }).join('');
@@ -701,14 +701,16 @@
         var appKind = (entry.info && (entry.info.appKind || entry.info.agentType))
           || (global.AgentIcons && entry.pane ? global.AgentIcons.resolveKind(entry.pane.command || entry.pane.name, entry.pane.agentType) : '');
         var iconHtml = appKind && global.AgentIcons ? global.AgentIcons.appIcon(appKind, 'radar-' + entry.win.id) : '';
-        var badge = String(entry.win.name || entry.win.id || '?').trim().slice(0, 2);
+        var winNameStr = String(entry.win.name || entry.win.id || '?').trim();
+        var isAsciiWin = /^[A-Za-z0-9]/.test(winNameStr);
+        var badge = isAsciiWin ? winNameStr.slice(0, 2) : winNameStr.slice(0, 1);
         return '<button type="button" class="radar-dot-btn' + (entry.current ? ' is-current' : '') + '"'
           + navAttrs + (windowAction ? '' : ' data-server-id="' + esc(serverId) + '"') + ' data-locate="1"'
           + ' data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"'
           + ' data-pane="' + esc(paneId) + '" data-status="' + esc(entry.status) + '"'
           + ' aria-label="' + esc(entry.win.name + ' · ' + entry.session.name) + '"'
           + ' title="' + esc(entry.win.name + ' · ' + entry.session.name) + '">'
-          + (iconHtml || '<span class="radar-window-badge">' + esc(badge) + '</span>')
+          + '<span class="radar-window-badge">' + esc(badge) + '</span>'
           + '<span class="radar-status-dot is-' + esc(entry.status || 'current') + '" aria-hidden="true"></span></button>';
       }).join('');
       if (radar._lastHtml !== html) {
@@ -929,6 +931,9 @@
       var appKind = (winAgent && winAgent.appKind)
         || (global.AgentIcons && displayPane ? global.AgentIcons.resolveKind(displayPane.command || displayPane.name, displayPane.agentType) : '');
       var winAppHtml = (appKind && global.AgentIcons) ? global.AgentIcons.appIcon(appKind, 'win-' + win.id) : '';
+      if (winAppHtml && global.AgentIcons && typeof global.AgentIcons.isAgentKind === 'function' && global.AgentIcons.isAgentKind(appKind)) {
+        command = '';
+      }
       var stateCls = winAgent && winAgent.status === 'permission'
         ? ' is-attention'
         : (winAgent && winAgent.status === 'failed'
@@ -2011,19 +2016,31 @@
       this._lastAnimatedWindowId = win.id;
       this._lastAnimatedWindowIndex = flatIndex;
       if (!prevId || prevId === win.id) return;
-      if (global.document && global.document.querySelector && global.document.querySelector('.seam-native-terminal')) return;
-      if (global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      var reducedMotion = Boolean(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      if (reducedMotion) return;
+      var dir = (prevIndex !== null && flatIndex !== null && flatIndex < prevIndex) ? -1 : 1;
+      global.__anymuxPendingWindowTransition = {
+        serverId: (workspace && workspace.serverId) || this.activeServerId(),
+        windowId: win.id,
+        dir: dir,
+        until: Date.now() + 900,
+      };
+      var isNative = Boolean(global.__anymuxNativeTerminal === true
+        || (global.document && global.document.querySelector && global.document.querySelector('.seam-native-terminal')));
+      if (isNative) return;
       var view = el('ms-view');
       if (!view || typeof view.animate !== 'function') return;
-      var dir = (prevIndex !== null && flatIndex !== null && flatIndex < prevIndex) ? -1 : 1;
-      var offset = dir * 16;
+      var offset = dir * 18;
       try {
-        view.animate(
+        if (this._windowSwitchAnim && typeof this._windowSwitchAnim.cancel === 'function') {
+          this._windowSwitchAnim.cancel();
+        }
+        this._windowSwitchAnim = view.animate(
           [
-            { opacity: 0.92, transform: 'translateY(' + offset + 'px) scale(0.985)' },
+            { opacity: 0.86, transform: 'translateY(' + offset + 'px) scale(0.988)' },
             { opacity: 1, transform: 'translateY(0) scale(1)' },
           ],
-          { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+          { duration: 210, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
         );
       } catch (_e) { /* animation optional in headless/jsdom */ }
     },

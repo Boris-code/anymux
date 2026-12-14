@@ -2100,4 +2100,89 @@ describe('native titlebar drag regions', () => {
     expect(radarPop.hidden).toBe(true);
     win.close();
   });
+
+  it('records __anymuxPendingWindowTransition for native window switches, shows distinct radar monograms, and avoids redundant agent/working labels', () => {
+    const dom = new JSDOM(
+      SHELL_DOM.replace(
+        '<div id="ms-server-popover" hidden></div>',
+        '<div id="ms-rail-radar"></div><div id="ms-server-popover" hidden></div><div id="ms-rail-radar-popover" hidden></div>',
+      ),
+      { url: 'http://localhost/', runScripts: 'outside-only' },
+    );
+    const win = dom.window;
+    loadSlots(win);
+    win.eval(ROUTER);
+    win.eval(STORE);
+    win.eval(SHELL);
+
+    win.AgentIcons = {
+      isAgentKind: (k) => ['antigravity', 'claude', 'codex'].includes(k),
+      resolveKind: (info, cmd) => (info?.agentType || (cmd === 'agy' ? 'antigravity' : cmd || 'terminal')),
+      inferKind: (cmd) => (cmd === 'agy' ? 'antigravity' : cmd),
+      appIcon: (k) => '<svg data-app="' + k + '"></svg>',
+      paneIcon: (cmd) => '<svg data-kind="' + cmd + '"></svg>',
+      windowIcon: (cmd) => '<svg data-win="' + cmd + '"></svg>',
+      statusIcon: (s) => '<i data-status="' + s + '"></i>',
+      formatRelativeTime: () => '刚刚',
+    };
+    const paneStatus = (_sid, pid) => (pid === '%1'
+      ? { status: 'working', lastMessage: 'Working on task', updatedAt: Date.now() }
+      : pid === '%2' ? { status: 'done', unread: true, updatedAt: Date.now() } : null);
+    win.AgentStatus = {
+      getPane: paneStatus,
+      getWindowAgentPanes: (sid, w) => (w?.panes || [])
+        .map((p) => ({ pane: p, info: paneStatus(sid, p.id) }))
+        .filter((x) => x.info),
+      subscribe: () => () => {},
+    };
+
+    seedLocalTmux(win.Store, {
+      sessions: [
+        {
+          id: '$0',
+          name: 'DataAnt',
+          active: true,
+          windows: [
+            { id: '@0', index: 0, name: 'Windows', active: true, panes: [{ id: '%1', command: 'agy', active: true }] },
+            { id: '@1', index: 1, name: 'tmux panel', active: false, panes: [{ id: '%2', command: 'agy', active: true }] },
+          ],
+        },
+      ],
+    });
+    const workspace = win.Store.getState().entities.workspaceByServerId.local;
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@0' } });
+    win.AppShell.render();
+
+    // Collapsed radar displays recognizable window monograms instead of duplicated agent logos
+    const badges = [...win.document.querySelectorAll('#ms-rail-radar .radar-window-badge')].map((b) => b.textContent);
+    expect(badges).toEqual(['Wi', 'tm']);
+
+    // Agent window row omits redundant 'agy' command label
+    const firstWinCmd = win.document.querySelector('#ms-server-context .tree-window-item .cmd');
+    expect(firstWinCmd).toBeNull();
+
+    // Cross-window strip omits redundant '处理中' label for working panes
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1' } });
+    win.AppShell.render();
+    const liveCue = win.document.querySelector('#ms-server-context .sb-live-cue');
+    expect(liveCue).toBeNull();
+
+    // _animateTerminalWindowChange records pending native slide even when native terminal is active
+    win.__anymuxNativeTerminal = true;
+    const msView = win.document.getElementById('ms-view');
+    const viewAnimSpy = vi.fn(() => ({ cancel: vi.fn() }));
+    msView.animate = viewAnimSpy;
+
+    win.AppShell.setTerminalHeader('local', workspace, { sessionId: '$0', windowId: '@0' });
+    win.AppShell.setTerminalHeader('local', workspace, { sessionId: '$0', windowId: '@1' });
+    expect(win.__anymuxPendingWindowTransition).toMatchObject({ windowId: '@1', dir: 1 });
+    expect(viewAnimSpy).not.toHaveBeenCalled();
+
+    // Switching upward sets dir: -1, and Web mode animates #ms-view directly
+    win.__anymuxNativeTerminal = false;
+    win.AppShell.setTerminalHeader('local', workspace, { sessionId: '$0', windowId: '@0' });
+    expect(win.__anymuxPendingWindowTransition).toMatchObject({ windowId: '@0', dir: -1 });
+    expect(viewAnimSpy).toHaveBeenCalledTimes(1);
+    win.close();
+  });
 });

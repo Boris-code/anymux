@@ -114,4 +114,29 @@ describe('pane summaries', () => {
       contextPct: 43,
     });
   });
+
+  it('ignores 1-column squeezed pane captures and 1-2 character fragments', () => {
+    expect(cleanPaneExcerpt([
+      '─', '>', 'R', 'c', 't', 'x', '成', '步',
+    ])).toEqual({
+      text: '',
+      lines: [],
+      kindHint: 'empty',
+      url: null,
+      contextPct: null,
+    });
+
+    expect(cleanPaneExcerpt([
+      'R',
+      'ctx',
+      '）。',
+      '完成修复并验证通过',
+    ])).toEqual({
+      text: '完成修复并验证通过',
+      lines: ['完成修复并验证通过'],
+      kindHint: 'output',
+      url: null,
+      contextPct: null,
+    });
+  });
 });

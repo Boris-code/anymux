@@ -860,4 +860,30 @@ describe('native workbench UI', () => {
     f.close();
   });
 
+  it('forwards native Metal exitTransition and enterTransition directions across warm-cached window switches', async () => {
+    const f = fixture();
+    const prepNative = (s) => {
+      s.nativeTerminal = true;
+      s.nativeTransitions = true;
+      s.setParked = vi.fn();
+    };
+    const v1 = await f.api.create({ serverId: 'dev', instanceId: '42:123', sessionId: '$1', windowId: '@1', paneId: '%1' });
+    const v2 = await f.api.create({ serverId: 'dev', instanceId: '42:123', sessionId: '$1', windowId: '@2', paneId: '%2' });
+
+    await f.api.render('dev', v1.id, { container: f.host });
+    prepNative(f.sessions[0]);
+
+    f.win.__anymuxPendingWindowTransition = { serverId: 'dev', windowId: '@2', dir: 1, until: Date.now() + 900 };
+    await f.api.render('dev', v2.id, { container: f.host });
+    prepNative(f.sessions[1]);
+    expect(f.sessions[0].setParked).toHaveBeenCalledWith(true, { exitTransition: { dir: 1 } });
+
+    f.win.__anymuxPendingWindowTransition = { serverId: 'dev', windowId: '@1', dir: -1, until: Date.now() + 900 };
+    await f.api.render('dev', v1.id, { container: f.host });
+    expect(f.sessions[1].setParked).toHaveBeenCalledWith(true, { exitTransition: { dir: -1 } });
+    expect(f.sessions[0].setParked).toHaveBeenLastCalledWith(false, { enterTransition: { dir: -1 } });
+    expect(f.win.__anymuxPendingWindowTransition).toBeNull();
+    f.close();
+  });
+
 });

@@ -271,4 +271,17 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
     });
     expect(needsYou.actionVerb).toBe('确认执行测试');
   });
+
+  it('filters 1-column squeezed pane shards and orphaned closing punctuation from card excerpts', () => {
+    const squeezed = buildPaneCardModel(withTerminal([
+      '─', '>', 'R', 'ct', 'x', '成', '步',
+    ]), { status: 'idle' });
+    expect(squeezed.primaryText).toBe('');
+    expect(squeezed.compact).toBe(true);
+
+    const shardFallback = buildPaneCardModel(withTerminal([
+      'R', 'ctx', '）。', '已完成部署验证',
+    ]), { status: 'done' });
+    expect(shardFallback.primaryText).toBe('已完成部署验证');
+  });
 });

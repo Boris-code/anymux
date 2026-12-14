@@ -463,7 +463,7 @@ html[data-color-scheme="light"] .workspace-chrome .crumb:not(:empty)::after {
   border-color:color-mix(in srgb,var(--workspace-accent) 44%,transparent);
   color:var(--workspace-text);
 }
-.radar-window-badge { font-size:11px; font-weight:650; letter-spacing:-.02em; line-height:1; }
+.radar-window-badge { font-size:12px; font-weight:650; letter-spacing:-.02em; line-height:1; color:inherit; }
 .radar-status-dot {
   position:absolute; right:4px; bottom:4px; width:7px; height:7px;
   border-radius:50%; background:var(--workspace-accent);

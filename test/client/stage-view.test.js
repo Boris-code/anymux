@@ -2888,7 +2888,7 @@ describe('collapsed pane close actions across spatial views', () => {
       expect(geoMessages).toHaveLength(1);
       expect(geoMessages[0].focusedPaneId).toBe('%2');
       expect(geoMessages[0].transition).toMatchObject({
-        durationMs: 270,
+        durationMs: 340,
         stageClip: { x: 8, y: 8, width: 700, height: 660 },
         incoming: [expect.objectContaining({ paneId: '%2', scale: 0.86, opacity: 0.15 })],
         outgoing: [expect.objectContaining({ paneId: '%1', scale: 0.88, opacity: 0 })],
@@ -3902,18 +3902,29 @@ describe('collapsed pane close actions across spatial views', () => {
     expect(card2.querySelector('.seam-wing-time')?.dataset.ts).toBe(String(now - 120_000));
     expect(card3.classList.contains('is-unread')).toBe(true);
 
-    // Reorder Y positions and refresh wing container -> Y-axis reorder FLIP preserves transformOrigin
+    // Unchanged card order -> skips wing FLIP animation even when height changes
     animCalls.length = 0;
-    card2.getBoundingClientRect = () => ({ left: 730, top: 20, width: 220, height: 80 });
-    card3.getBoundingClientRect = () => ({ left: 730, top: 110, width: 220, height: 80 });
-    const origProtoRect = win.HTMLElement.prototype.getBoundingClientRect;
-    win.HTMLElement.prototype.getBoundingClientRect = function mockRect() {
-      if (this.dataset?.paneId === '%3') return { left: 730, top: 20, width: 220, height: 80 };
-      if (this.dataset?.paneId === '%2') return { left: 730, top: 110, width: 220, height: 80 };
-      return { left: 0, top: 0, width: 100, height: 100 };
-    };
+    const origOffsetDesc = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, 'offsetTop');
+    let extraHeight = false;
+    Object.defineProperty(win.HTMLElement.prototype, 'offsetTop', {
+      configurable: true,
+      get() {
+        const siblings = this.parentElement ? [...this.parentElement.querySelectorAll('.seam-wing-card')] : [];
+        const idx = siblings.indexOf(this);
+        if (idx < 0) return 0;
+        return 20 + idx * (extraHeight ? 110 : 90);
+      },
+    });
+    extraHeight = true;
+    refreshWingContainer(host, { bgEntries: [e2, e3] });
+    expect(animCalls.some((c) => c.timing?.duration === 200)).toBe(false);
+
+    // Reorder Y positions and refresh wing container -> Y-axis reorder FLIP uses offsetTop and preserves transformOrigin
+    animCalls.length = 0;
+    extraHeight = false;
     refreshWingContainer(host, { bgEntries: [e3, e2] });
-    win.HTMLElement.prototype.getBoundingClientRect = origProtoRect;
+    if (origOffsetDesc) Object.defineProperty(win.HTMLElement.prototype, 'offsetTop', origOffsetDesc);
+    else delete win.HTMLElement.prototype.offsetTop;
     const reorderCall = animCalls.find((c) => c.timing?.duration === 200);
     expect(reorderCall).toBeTruthy();
     expect(reorderCall.keyframes[0].transformOrigin).toBe('220px 44px');
@@ -3951,5 +3962,149 @@ describe('collapsed pane close actions across spatial views', () => {
     expect(wpSheet2.querySelector('.seam-wp-tail .seam-wing-meta-left')?.textContent).toBe('opus · ±2');
     expect(wpSheet3.classList.contains('is-unread')).toBe(true);
     dom.window.close();
+  });
+
+  it('forwards _skipWingFlip on existing cockpit layout without leaking it, and uses 340ms native transition in Deck mode', () => {
+    const dom = new JSDOM('<div id="host"></div>');
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('host');
+    const p1 = makeMockEntry(doc, '%1', 0, 'one');
+    const p2 = makeMockEntry(doc, '%2', 1, 'two');
+    const p3 = makeMockEntry(doc, '%3', 2, 'three');
+    const animCalls = [];
+    win.HTMLElement.prototype.animate = function mockAnimate(kf, opt) {
+      animCalls.push({ el: this, kf, opt });
+      return { onfinish: null, oncancel: null, cancel() {} };
+    };
+
+    renderCockpitView({ doc, host, activeEntry: p1, bgEntries: [p2, p3], cockpitLayout: 'right', getStatus: () => 'idle', _skipWingFlip: true });
+    expect(animCalls).toHaveLength(0);
+
+    // Existing layout with _skipWingFlip: true must skip animateWingCards
+    renderCockpitView({ doc, host, activeEntry: p2, bgEntries: [p1, p3], cockpitLayout: 'right', getStatus: () => 'idle', _skipWingFlip: true });
+    expect(animCalls).toHaveLength(0);
+
+    // Subsequent refreshWingContainer without _skipWingFlip sees reorder (was NOT leaked onto view.options)
+    const origOffsetDesc = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, 'offsetTop');
+    Object.defineProperty(win.HTMLElement.prototype, 'offsetTop', {
+      configurable: true,
+      get() {
+        const siblings = this.parentElement ? [...this.parentElement.querySelectorAll('.seam-wing-card')] : [];
+        const idx = siblings.indexOf(this);
+        return idx >= 0 ? 20 + idx * 90 : 0;
+      },
+    });
+    refreshWingContainer(host, { bgEntries: [p3, p1] }); // updates baseline order [p3, p1]
+    animCalls.length = 0;
+    refreshWingContainer(host, { bgEntries: [p1, p3] });
+    if (origOffsetDesc) Object.defineProperty(win.HTMLElement.prototype, 'offsetTop', origOffsetDesc);
+    else delete win.HTMLElement.prototype.offsetTop;
+    expect(animCalls.some((c) => c.opt?.duration === 200)).toBe(true);
+
+    // Deck mode native transition aligns to 340ms
+    renderDeckView({ doc, host, activeEntry: p1, bgEntries: [p2, p3], viewportWidth: 900, getStatus: () => 'idle' });
+    const stageEl = host.querySelector('.seam-deck-front');
+    stageEl.getBoundingClientRect = () => ({ left: 10, top: 40, width: 700, height: 500 });
+    p1.el.getBoundingClientRect = () => ({ left: 10, top: 40, width: 700, height: 500 });
+    const backCard2 = host.querySelector('.seam-deck-back[data-pane-id="%2"]');
+    backCard2.getBoundingClientRect = () => ({ left: 28, top: 16, width: 664, height: 480 });
+    const before = captureFlipRects(host);
+    const ghost = captureOutgoingStageGhost(host, { nativeMode: true, nativeTransitions: true });
+    renderDeckView({ doc, host, activeEntry: p2, bgEntries: [p1, p3], viewportWidth: 900, getStatus: () => 'idle' });
+    p2.el.getBoundingClientRect = () => ({ left: 10, top: 40, width: 700, height: 500 });
+    const nativeDeck = computeNativeStageTransition(host, before, { nativeTransitions: true, outgoingGhost: ghost });
+    expect(nativeDeck).toMatchObject({
+      durationMs: 340,
+      incoming: [expect.objectContaining({ paneId: '%2' })],
+      outgoing: [expect.objectContaining({ paneId: '%1', opacity: 0 })],
+    });
+    expect(nativeDeck.incoming[0].dy).toBeLessThan(0);
+    dom.window.close();
+  });
+
+  it('dispatches native Metal exit/enter window slide transitions across setParked(true/false)', async () => {
+    const f = createSessionFixture();
+    const posted = [];
+    f.win.__anymuxNativeTerminal = true;
+    f.win.__anymuxNativeTerminalTransitions = true;
+    f.win.webkit = {
+      messageHandlers: {
+        anymuxNativeTerminal: { postMessage: (msg) => posted.push(msg) },
+      },
+    };
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const openMsg = posted.find((m) => m.action === 'open');
+      f.win.__anymuxNativeTerminalEvent({ id: openMsg.id, type: 'open' });
+      const ws = session.ws;
+      ws.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 120, windowRows: 36, zoomed: true, sizeLease: 'owner', inputAllowed: true, foreignClient: false, soloClient: true,
+      }) });
+      emitLayout(ws, { zoomed: true, activePaneId: '%1' });
+
+      f.host.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width: 1000, height: 680 });
+      session.viewport.getBoundingClientRect = () => ({ x: 60, y: 40, left: 60, top: 40, width: 940, height: 640 });
+      const p1 = session.panes.get('%1');
+      p1.nativePlaceholder.getBoundingClientRect = () => ({ x: 68, y: 78, left: 68, top: 78, width: 700, height: 590 });
+
+      const animCalls = [];
+      const origAnimate = f.win.HTMLElement.prototype.animate;
+      let lastAnimHandle = null;
+      f.win.HTMLElement.prototype.animate = function mockAnimate(kf, opt) {
+        const handle = { onfinish: null, oncancel: null, cancel() {} };
+        lastAnimHandle = handle;
+        animCalls.push({ el: this, kf, opt, handle });
+        return handle;
+      };
+
+      // Parking with exitTransition dispatches non-blocked outgoing slide and clears queued timer
+      session._scheduleNativeGeometry();
+      expect(session.nativeGeometryTimer).not.toBeNull();
+      posted.length = 0;
+      session.setParked(true, { exitTransition: { dir: 1 } });
+      expect(session.nativeGeometryTimer).toBeNull();
+      const exitGeo = posted.filter((m) => m.action === 'geometry');
+      expect(exitGeo).toHaveLength(1);
+      expect(exitGeo[0]).toMatchObject({
+        blocked: false,
+        obscured: false,
+        transition: {
+          durationMs: 260,
+          stageClip: { x: 60, y: 40, width: 940, height: 640 },
+          incoming: [],
+          outgoing: [expect.objectContaining({ paneId: '%1', dx: 0, dy: -18, scale: 0.985, opacity: 0 })],
+        },
+      });
+      expect(exitGeo[0].panes.every((p) => p.visible === false)).toBe(true);
+
+      // Unparking with enterTransition seeds _flipRestBox, dispatches incoming slide, and animates treeHost
+      posted.length = 0;
+      animCalls.length = 0;
+      session.setParked(false, { enterTransition: { dir: -1 } });
+      const enterGeo = posted.filter((m) => m.action === 'geometry');
+      expect(enterGeo).toHaveLength(1);
+      expect(enterGeo[0]).toMatchObject({
+        blocked: false,
+        obscured: false,
+        transition: {
+          durationMs: 220,
+          stageClip: { x: 60, y: 40, width: 940, height: 640 },
+          incoming: [expect.objectContaining({ paneId: '%1', dx: 0, dy: -20, scale: 0.985, opacity: 0.18 })],
+          outgoing: [],
+        },
+      });
+      expect(p1.nativePlaceholder._flipRestBox).toBeDefined();
+      expect(animCalls.some((c) => c.el === session.treeHost && c.opt?.duration === 220)).toBe(true);
+
+      lastAnimHandle?.onfinish?.();
+      expect(p1.nativePlaceholder._flipRestBox).toBeUndefined();
+      f.win.HTMLElement.prototype.animate = origAnimate;
+    } finally {
+      session.dispose();
+      f.close();
+    }
   });
 });

@@ -11,7 +11,7 @@ const STATUS_ALIASES = {
   error: 'failed', running: 'working', busy: 'working', completed: 'done',
 };
 const STATUS_RANK = { needs_you: 0, failed: 1, working: 2, done: 3, idle: 4 };
-const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|^\s*[◆●•]\s*(?:WORK|READY)\b|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+%|^\s*ctx\b[\s█▓░▒·]*\d+(?:\.\d+)?%|·\s*Orchestrator\s*·|\b5h\s+\d+%\s*·|\besc\s+to\s+cancel\b|\bPress\s+up\s+to\s+edit(?:\s+queued\s+messages)?\b|\b\d+(?:\.\d+)?%\s*context\s+left\b|\btab\s+to\s+queue\b|\baccept\s+edits\s+on\b|\bplan\s+mode\s+on\b|\bauto-compact\b|^\s*❯\s*Try\s+"/i;
+const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|^\s*[◆●•]\s*(?:WORK|READY)\b|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+(?:\.\d+)?%|^\s*ctx\b[\s█▓░▒·]*\d+(?:\.\d+)?%|·\s*Orchestrator\s*·|\b5h\s+\d+%\s*·|\besc\s+to\s+cancel\b|\bPress\s+up\s+to\s+edit(?:\s+queued\s+messages)?\b|\b\d+(?:\.\d+)?%\s*context\s+left\b|\btab\s+to\s+queue\b|\baccept\s+edits\s+on\b|\bplan\s+mode\s+on\b|\bauto-compact\b|^\s*❯\s*Try\s+"|^(?:ctx?|ready|work|wk|bg|art|[RW])$/i;
 const LEADING_DECORATION = /^[\s\u2800-\u28ff◐◓◑◒◴◵◶◷◆●•·✓✔✅✗✘❌✳✶✻✽✦✧›>]+/u;
 const BARE_PROMPT = /^[~\/\w.:\\\-()@\s]*[❯$%#]$/u;
 const SERVER_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?![\d\w])(?:[/?#][^\s'"<>\])│]*)?/i;
@@ -32,17 +32,25 @@ function stripAnsi(line) {
 function cleanLines(rawOrLines, maxLines) {
   const lines = typeof rawOrLines === 'string' ? rawOrLines.split(/\r?\n/) : rawOrLines;
   if (!Array.isArray(lines)) return [];
-  const result = [];
   const first = Math.max(0, lines.length - SCAN_LINES);
+  const recentRaw = lines.slice(first).filter((l) => typeof l === 'string').map((l) => stripAnsi(l).trim()).filter(Boolean);
+  if (recentRaw.length >= 4) {
+    const widths = recentRaw.map((l) => [...l.replace(/\s+/gu, '')].length);
+    if (widths.filter((w) => w <= 3).length / recentRaw.length >= 0.85 && Math.max(...widths) <= 4) {
+      return [];
+    }
+  }
+  const result = [];
   for (let index = lines.length - 1; index >= first && result.length < maxLines; index -= 1) {
     const rawLine = lines[index];
     if (typeof rawLine !== 'string') continue;
     const overwrite = rawLine.split('\r').filter(Boolean).at(-1) ?? '';
     const line = stripAnsi(overwrite).trim().replace(/^[│┃║]\s*|\s*[│┃║]$/g, '');
     if (!line || TUI_FOOTER.test(line)) continue;
-    const excerpt = line.replace(LEADING_DECORATION, '').trim();
+    const excerpt = line.replace(LEADING_DECORATION, '').replace(/^[）)】\].,;:。，；：、\s]+/, '').trim();
     if (!excerpt || TUI_FOOTER.test(excerpt) || BARE_PROMPT.test(excerpt)) continue;
     const characters = [...excerpt.replace(/\s/gu, '')];
+    if (characters.length <= 2) continue;
     const symbols = characters.filter((char) => /[\p{P}\p{S}\u2800-\u28ff]/u.test(char)).length;
     if (symbols / characters.length >= 0.7) continue;
     result.push(excerpt);

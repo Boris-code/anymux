@@ -1122,6 +1122,12 @@
         radarPopover.addEventListener('mouseenter', () => cancelRadarClose());
         radarPopover.addEventListener('mouseleave', () => scheduleRadarClose());
       }
+      global.document.addEventListener('pointerdown', (event) => {
+        if (!event.target.closest('#ms-rail-radar-popover, #ms-rail-radar')) {
+          cancelRadarClose();
+          global.AppShell?.hideRailRadarPopover?.();
+        }
+      }, true);
       const sidebarContext = global.document.getElementById('ms-server-context');
       if (sidebarContext) {
         sidebarContext.addEventListener('mouseover', (event) => {
