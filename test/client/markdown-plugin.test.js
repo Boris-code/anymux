@@ -261,15 +261,24 @@ describe('Markdown plugin manifest and profile wiring', () => {
     expect(mdMatch.index).toBeGreaterThan(filesIdx);
   });
 
-  it('declares markdown-editorial.css and scripts in expected order in page.json', () => {
+  it('declares markdown-editorial.css after file-preview-workspace.css and scripts in expected order in page.json', () => {
     const pageJson = JSON.parse(readFileSync(resolve('plugins/markdown/client/page.json'), 'utf8'));
-    expect(pageJson.head.some((entry) => entry.style === '/css/markdown-editorial.css')).toBe(true);
+    const filesPageJson = JSON.parse(readFileSync(resolve('plugins/files/client/page.json'), 'utf8'));
+    const editorialEntry = pageJson.head.find((entry) => entry.style === '/css/markdown-editorial.css');
+    const workspaceEntry = filesPageJson.head.find((entry) => entry.style && entry.style.startsWith('/css/file-preview-workspace.css'));
+    const mobileEntry = filesPageJson.head.find((entry) => entry.style && entry.style.startsWith('/css/mobile-files.css'));
+    expect(editorialEntry).toBeTruthy();
+    expect(editorialEntry.order).toBeGreaterThan(workspaceEntry.order);
+    expect(editorialEntry.order).toBeGreaterThan(mobileEntry.order);
     expect(pageJson.body.map((entry) => entry.script)).toEqual([
       '/js/markdown-reconciler.js',
       '/js/markdown-enhance.js',
       '/js/markdown-review.js',
       '/js/markdown-editor.js',
     ]);
+    const css = readFileSync(resolve('plugins/markdown/client/css/markdown-editorial.css'), 'utf8');
+    expect(css).not.toContain('72ch');
+    expect(css).toContain('::highlight(fp-md-find)');
   });
 });
 

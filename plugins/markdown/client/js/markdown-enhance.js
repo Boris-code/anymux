@@ -16,9 +16,14 @@
 
   var PREFS_KEY = 'anymux_md_prefs_v1';
   var MEASURE_MAP = {
-    narrow: '62ch',
-    normal: '72ch',
-    wide: '88ch',
+    auto: '',
+    wide: '100%',
+    narrow: '780px',
+  };
+  var MEASURE_LABELS = {
+    auto: '自适应',
+    wide: '铺满全宽',
+    narrow: '专注窄栏',
   };
 
   var CALLOUT_ICONS = {
@@ -43,9 +48,12 @@
     quote: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4.2 6.5h2.6v3.2H4.2V6.5Zm5 0h2.6v3.2H9.2V6.5Z"/></svg>',
   };
 
-  var CARET_SVG = '<svg class="fp-callout-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.2 4.5 6 7.5l2.8-3"/></svg>';
+  var CARET_SVG = '<svg class="fp-callout-caret" width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3.2 4.5 6 7.5l2.8-3"/></svg>';
   var COPY_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
   var CHECK_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3.2 8.4 3.1 3.1 6.5-6.8"/></svg>';
+  var ICON_SEARCH_PATH = '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>';
+  var ICON_CODE_PATH = '<path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/>';
+  var ICON_EDIT_PATH = '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>';
 
   var _previewActionsRegistered = false;
   var _lightboxState = null;
@@ -53,14 +61,15 @@
   function loadPrefs() {
     try {
       var raw = window.localStorage.getItem(PREFS_KEY);
-      if (!raw) return { scale: 1, measure: 'normal' };
+      if (!raw) return { scale: 1, measure: 'auto' };
       var parsed = JSON.parse(raw);
+      var m = parsed && parsed.measure === 'normal' ? 'auto' : (parsed && parsed.measure);
       return {
         scale: (parsed && typeof parsed.scale === 'number' && parsed.scale >= 0.85 && parsed.scale <= 1.25) ? parsed.scale : 1,
-        measure: (parsed && MEASURE_MAP[parsed.measure]) ? parsed.measure : 'normal',
+        measure: (m && Object.prototype.hasOwnProperty.call(MEASURE_MAP, m)) ? m : 'auto',
       };
     } catch (_) {
-      return { scale: 1, measure: 'normal' };
+      return { scale: 1, measure: 'auto' };
     }
   }
 
@@ -72,8 +81,14 @@
 
   function applyPrefs(target, prefs) {
     if (!target) return;
+    var mode = (prefs && Object.prototype.hasOwnProperty.call(MEASURE_MAP, prefs.measure)) ? prefs.measure : 'auto';
     target.style.setProperty('--fp-md-scale', String(prefs.scale || 1));
-    target.style.setProperty('--fp-md-measure', MEASURE_MAP[prefs.measure] || '72ch');
+    target.setAttribute('data-md-measure', mode);
+    if (MEASURE_MAP[mode]) {
+      target.style.setProperty('--fp-md-measure', MEASURE_MAP[mode]);
+    } else {
+      target.style.removeProperty('--fp-md-measure');
+    }
   }
 
   function escHtml(s) {
@@ -835,6 +850,7 @@
       minimapEl.appendChild(barsBox);
       minimapEl.appendChild(flyout);
       shell.appendChild(minimapEl);
+      shell.classList.add('has-md-minimap');
 
       var syncMinimapActive = function () {
         var top = wrap.scrollTop + 48;
@@ -850,6 +866,7 @@
       syncMinimapActive();
       cleanups.push(function () {
         wrap.removeEventListener('scroll', syncMinimapActive);
+        shell.classList.remove('has-md-minimap');
         minimapEl.remove();
       });
     }
@@ -1070,16 +1087,98 @@
       return wantOpen;
     }
 
-    shell.__fpOpenMdFind = openFindBar;
-    shell.__fpToggleMdSource = toggleSourceView;
-    shell.__fpCyclePrefs = function () {
-      var order = ['normal', 'wide', 'narrow'];
-      var next = order[(order.indexOf(prefs.measure) + 1) % order.length];
-      prefs.measure = next;
+    function setMeasure(mode, notify) {
+      if (!Object.prototype.hasOwnProperty.call(MEASURE_MAP, mode)) mode = 'auto';
+      prefs.measure = mode;
       savePrefs(prefs);
       applyPrefs(wrap, prefs);
+      if (notify && window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.toast === 'function') {
+        window.Blocks.ui.toast('阅读版心：' + (MEASURE_LABELS[mode] || mode));
+      }
       return prefs;
+    }
+
+    function openMarkdownEditor() {
+      if (readOnly) return false;
+      var liveBody = (shell && shell.closest && shell.closest('.fp-body')) || (shell && shell.parentElement) || opts.body;
+      if (!liveBody) return false;
+      var baseFile = opts.file || {};
+      var editFile = {
+        absPath: baseFile.absPath || baseFile.path || filePath,
+        path: baseFile.path || baseFile.absPath || filePath,
+        filename: baseFile.filename || slugBase(filePath),
+        rawContent: typeof baseFile.rawContent === 'string' ? baseFile.rawContent : rawContent,
+        mtimeMs: baseFile.mtimeMs,
+        size: baseFile.size,
+        serverId: baseFile.serverId,
+        paneId: baseFile.paneId || paneId,
+        isMarkdown: true,
+      };
+      if (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.openEditor === 'function') {
+        window.AnymuxMarkdown.openEditor(liveBody, editFile, opts.refresh || function () {});
+        return true;
+      }
+      return false;
+    }
+
+    shell.__fpOpenMdFind = openFindBar;
+    shell.__fpToggleMdSource = toggleSourceView;
+    shell.__fpIsMdSourceOpen = function () { return !!(sourceViewEl && !sourceViewEl.hidden); };
+    shell.__fpSetMdMeasure = setMeasure;
+    shell.__fpGetMdMeasure = function () { return prefs.measure || 'auto'; };
+    shell.__fpOpenMdEditor = openMarkdownEditor;
+    shell.__fpCyclePrefs = function () {
+      var order = ['auto', 'wide', 'narrow'];
+      var next = order[(order.indexOf(prefs.measure) + 1) % order.length];
+      return setMeasure(next, true);
     };
+
+    // Direct lightweight header actions for Markdown (Find + Edit)
+    var headerQuickBtns = [];
+    var headerMountRaf = null;
+    function mountHeaderQuickActions() {
+      var modal = shell.closest ? shell.closest('.fp-modal') : null;
+      var actionsEl = modal ? modal.querySelector(':scope > .fp-header > .fp-actions') : null;
+      if (!actionsEl) return false;
+      actionsEl.querySelectorAll(':scope > .fp-md-hdr-btn').forEach(function (stale) { stale.remove(); });
+      var anchor = actionsEl.querySelector('.fp-btn-refresh') || actionsEl.firstChild;
+
+      function makeHdrBtn(cls, label, title, pathMarkup, onClick) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'fp-btn fp-btn-svg fp-md-hdr-btn ' + cls;
+        b.setAttribute('aria-label', label);
+        b.title = title;
+        b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + pathMarkup + '</svg>';
+        b.addEventListener('click', function (ev) { ev.stopPropagation(); onClick(); });
+        if (anchor && anchor.parentNode === actionsEl) actionsEl.insertBefore(b, anchor);
+        else actionsEl.insertBefore(b, actionsEl.firstChild);
+        headerQuickBtns.push(b);
+      }
+
+      var isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || '');
+      makeHdrBtn('fp-md-hdr-find', '文档内查找', '文档内查找 (' + (isMac ? '⌘F' : 'Ctrl+F') + ')', ICON_SEARCH_PATH, openFindBar);
+      if (!readOnly && window.AnymuxMarkdown && typeof window.AnymuxMarkdown.openEditor === 'function') {
+        makeHdrBtn('fp-md-hdr-edit', '编辑文档', '编辑文档（双击正文也可进入）', ICON_EDIT_PATH, openMarkdownEditor);
+      }
+      return true;
+    }
+    if (!mountHeaderQuickActions()) {
+      var sched = typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame : function (fn) { return setTimeout(fn, 16); };
+      headerMountRaf = sched(function () {
+        headerMountRaf = null;
+        if (shell.isConnected) mountHeaderQuickActions();
+      });
+    }
+    cleanups.push(function () {
+      if (headerMountRaf != null) {
+        if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(headerMountRaf);
+        clearTimeout(headerMountRaf);
+        headerMountRaf = null;
+      }
+      headerQuickBtns.forEach(function (b) { b.remove(); });
+      headerQuickBtns = [];
+    });
 
     // 3e. Capture-phase Mod+F and Escape handling scoped to topmost overlay
     function isTopmostShell() {
@@ -1114,15 +1213,7 @@
     if (!readOnly) {
       var onDblClick = function (e) {
         if (e.target.closest('a, button, input, textarea, select, summary, .fp-md-code-bar, .fp-md-find-bar, .fp-md-float-capsule, .fp-md-review-rail, .fp-md-minimap, .fp-fm-toggle, .fp-callout-title')) return;
-        var overlay = shell.closest('.fp-overlay') || document;
-        var editBtn = overlay.querySelector('[data-fp-action="edit"], .fp-edit-btn');
-        if (editBtn && typeof editBtn.click === 'function') {
-          editBtn.click();
-          return;
-        }
-        if (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.openEditor === 'function' && opts.file && opts.refresh) {
-          window.AnymuxMarkdown.openEditor(opts.body || shell.parentElement, opts.file, opts.refresh);
-        }
+        openMarkdownEditor();
       };
       wrap.addEventListener('dblclick', onDblClick);
       cleanups.push(function () { wrap.removeEventListener('dblclick', onDblClick); });
@@ -1150,22 +1241,29 @@
           var root = ctx && ctx.body ? ctx.body : document;
           var curShell = root && root.querySelector ? root.querySelector('.fp-md-shell') : null;
           if (!curShell) return [];
+          var isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || '');
+          var curMeasure = curShell.__fpGetMdMeasure ? curShell.__fpGetMdMeasure() : 'auto';
+          var sourceOpen = curShell.__fpIsMdSourceOpen ? curShell.__fpIsMdSourceOpen() : false;
           return [
             {
               label: '文档内查找',
-              hint: 'Ctrl/Cmd+F',
-              icon: 'search',
+              shortcut: isMac ? '⌘F' : 'Ctrl+F',
+              icon: ICON_SEARCH_PATH,
               run: function () { if (curShell.__fpOpenMdFind) curShell.__fpOpenMdFind(); },
             },
             {
-              label: '切换源码视图',
-              icon: 'code',
+              label: sourceOpen ? '返回排版视图' : '查看源码',
+              icon: ICON_CODE_PATH,
               run: function () { if (curShell.__fpToggleMdSource) curShell.__fpToggleMdSource(); },
             },
             {
-              label: '切换阅读版心',
-              icon: 'edit',
-              run: function () { if (curShell.__fpCyclePrefs) curShell.__fpCyclePrefs(); },
+              kind: 'segmented',
+              label: '版心',
+              options: [
+                { label: '自适应', active: curMeasure === 'auto', run: function () { if (curShell.__fpSetMdMeasure) curShell.__fpSetMdMeasure('auto', false); } },
+                { label: '全宽', active: curMeasure === 'wide', run: function () { if (curShell.__fpSetMdMeasure) curShell.__fpSetMdMeasure('wide', false); } },
+                { label: '窄栏', active: curMeasure === 'narrow', run: function () { if (curShell.__fpSetMdMeasure) curShell.__fpSetMdMeasure('narrow', false); } },
+              ],
             },
           ];
         },
@@ -1179,9 +1277,222 @@
       }
       delete shell.__fpOpenMdFind;
       delete shell.__fpToggleMdSource;
+      delete shell.__fpIsMdSourceOpen;
+      delete shell.__fpSetMdMeasure;
+      delete shell.__fpGetMdMeasure;
+      delete shell.__fpOpenMdEditor;
       delete shell.__fpCyclePrefs;
       void escHtml;
     };
+  }
+
+  // --- 4. Reusable Rich Markdown Renderer (for Kanban board cards & notes) --
+
+  var _richMdCache = null;
+
+  function _installInlineExtras(md) {
+    if (md.__anymuxBoardInlineInstalled) return;
+    md.__anymuxBoardInlineInstalled = true;
+    // ==highlight== -> <mark>
+    md.inline.ruler.before('emphasis', 'am_board_mark', function (state, silent) {
+      var s = state.src, p = state.pos;
+      if (s.charCodeAt(p) !== 0x3D || s.charCodeAt(p + 1) !== 0x3D) return false;
+      var hit = s.indexOf('==', p + 2);
+      if (hit < 0) return false;
+      var inner = s.slice(p + 2, hit);
+      if (!inner || inner.indexOf('\n') >= 0) return false;
+      if (!silent) {
+        var o = state.push('am_mark_open', 'mark', 1);
+        o.attrSet('class', 'fp-hl');
+        var t = state.push('text', '', 0);
+        t.content = inner;
+        state.push('am_mark_close', 'mark', -1);
+      }
+      state.pos = hit + 2;
+      return true;
+    });
+    // %%comment%% -> stripped
+    md.inline.ruler.before('emphasis', 'am_board_comment', function (state) {
+      var s = state.src, p = state.pos;
+      if (s.charCodeAt(p) !== 0x25 || s.charCodeAt(p + 1) !== 0x25) return false;
+      var hit = s.indexOf('%%', p + 2);
+      if (hit < 0) return false;
+      state.pos = hit + 2;
+      return true;
+    });
+    // [[wikilink]] -> clickable badge
+    md.inline.ruler.before('link', 'am_board_wikilink', function (state, silent) {
+      var s = state.src, p = state.pos;
+      if (s.charCodeAt(p) !== 0x5B || s.charCodeAt(p + 1) !== 0x5B) return false;
+      var end = s.indexOf(']]', p + 2);
+      if (end < 0) return false;
+      var inner = s.slice(p + 2, end);
+      if (!inner || inner.indexOf('\n') >= 0 || inner.indexOf('[[') >= 0) return false;
+      if (!silent) {
+        var parts = inner.split('|');
+        var target = parts[0].trim();
+        var label = (parts[1] != null ? parts[1] : parts[0]).trim();
+        var a = state.push('am_wl_open', 'a', 1);
+        a.attrSet('class', 'fp-wikilink');
+        a.attrSet('href', '#');
+        a.attrSet('data-fp-wikilink', target);
+        var txt = state.push('text', '', 0);
+        txt.content = label;
+        state.push('am_wl_close', 'a', -1);
+      }
+      state.pos = end + 2;
+      return true;
+    });
+    // #tag -> chip
+    var TAG_RE = /^#[A-Za-z0-9_\u4e00-\u9fff][\w/\-\u4e00-\u9fff]*/;
+    md.inline.ruler.push('am_board_tag', function (state, silent) {
+      var s = state.src, p = state.pos;
+      if (s.charCodeAt(p) !== 0x23) return false;
+      if (p > 0) {
+        var b = s.charCodeAt(p - 1);
+        if (b !== 0x20 && b !== 0x09 && b !== 0x0A && b !== 0x28) return false;
+      }
+      var m = TAG_RE.exec(s.slice(p));
+      if (!m || /^#[0-9]+$/.test(m[0])) return false;
+      if (!silent) {
+        var sp = state.push('am_tag_open', 'span', 1);
+        sp.attrSet('class', 'fp-tag');
+        var tx = state.push('text', '', 0);
+        tx.content = m[0];
+        state.push('am_tag_close', 'span', -1);
+      }
+      state.pos = p + m[0].length;
+      return true;
+    });
+  }
+
+  function _getRichMd() {
+    if (_richMdCache) return _richMdCache;
+    if (typeof window.markdownit !== 'function') return null;
+    var md = window.markdownit({
+      html: false,
+      linkify: true,
+      breaks: true,
+      highlight: function (str, lang) {
+        if (window.hljs && lang && window.hljs.getLanguage(lang)) {
+          try {
+            return window.hljs.highlight(str, { language: lang, ignoreIllegals: true }).value;
+          } catch (_) { /* fallback */ }
+        }
+        return '';
+      },
+    });
+    _installInlineExtras(md);
+    installMarkdownExtensions(md);
+    _richMdCache = md;
+    return md;
+  }
+
+  function _upgradeCalloutsInEl(root) {
+    root.querySelectorAll('blockquote').forEach(function (bq) {
+      if (bq.classList.contains('fp-callout')) return;
+      var first = bq.querySelector('p');
+      if (!first) return;
+      var m = /^\s*\[!([\w-]+)\]([+-]?)\s*([^\n]*)/.exec(first.textContent);
+      if (!m) return;
+      var type = m[1].toLowerCase();
+      var defTitle = type.charAt(0).toUpperCase() + type.slice(1);
+      bq.classList.add('fp-callout', 'fp-callout-' + type);
+      if (m[2]) bq.setAttribute('data-fp-callout-fold', m[2]);
+      var html = first.innerHTML;
+      var br = html.search(/<br\s*\/?>|\n/i);
+      var titleHtml = (br >= 0 ? html.slice(0, br) : html).replace(/^\s*\[![\w-]+\][+-]?\s*/, '').trim();
+      var restHtml = br >= 0 ? html.slice(br).replace(/^(?:<br\s*\/?>|\n)+/i, '') : '';
+      var titleEl = document.createElement('div');
+      titleEl.className = 'fp-callout-title';
+      titleEl.innerHTML = '<span class="fp-callout-icon">' + (CALLOUT_ICONS[type] || CALLOUT_ICONS.note) + '</span>'
+        + '<span class="fp-callout-titletext">' + (titleHtml || defTitle) + '</span>';
+      if (restHtml.trim()) first.innerHTML = restHtml;
+      else first.remove();
+      bq.insertBefore(titleEl, bq.firstChild);
+    });
+  }
+
+  function _renderMermaidBlocksInEl(root) {
+    var blocks = root.querySelectorAll('pre > code.language-mermaid');
+    if (!blocks.length) return;
+    if (!window.mermaid || typeof window.mermaid.render !== 'function') return;
+    var isDark = document.documentElement.getAttribute('data-theme-type') !== 'light'
+      && !(window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.isDark === 'function' && !window.Blocks.ui.isDark());
+    try {
+      window.mermaid.initialize({ startOnLoad: false, theme: isDark ? 'dark' : 'default', securityLevel: 'strict' });
+    } catch (_) { /* ignore */ }
+    blocks.forEach(function (codeEl, idx) {
+      var pre = codeEl.parentElement;
+      if (!pre || pre.dataset.fpBoardMermaid === '1') return;
+      pre.dataset.fpBoardMermaid = '1';
+      var src = (codeEl.textContent || '').trim();
+      if (!src) return;
+      var id = 'fp-bm-' + Date.now() + '-' + idx + '-' + Math.floor(Math.random() * 10000);
+      Promise.resolve(window.mermaid.render(id, src)).then(function (res) {
+        if (!res || !res.svg || !pre.isConnected) return;
+        var card = document.createElement('div');
+        card.className = 'fp-mermaid-embed blk-board-mermaid';
+        card.innerHTML = res.svg;
+        pre.replaceWith(card);
+      }).catch(function () { /* keep code block fallback */ });
+    });
+  }
+
+  function _bindBoardLinks(root, filePath, paneId) {
+    root.querySelectorAll('a[href]').forEach(function (a) {
+      if (a.dataset.fpBoardLinkBound === '1') return;
+      a.dataset.fpBoardLinkBound = '1';
+      var wl = a.getAttribute('data-fp-wikilink');
+      if (wl) {
+        a.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (window.FilePreview && filePath) {
+            var clean = wl.split('#')[0].trim();
+            if (!clean) return;
+            var dir = filePath.replace(/\/[^/]*$/, '');
+            var target = clean.charAt(0) === '/' ? clean : (dir + '/' + clean + (/\.md$/i.test(clean) ? '' : '.md'));
+            window.FilePreview.openFile(target, paneId);
+          }
+        });
+      } else {
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      }
+    });
+  }
+
+  function renderRichMarkdown(el, text, opts) {
+    if (!el) return false;
+    opts = opts || {};
+    var md = _getRichMd();
+    var src = String(text == null ? '' : text);
+    if (!md) {
+      el.textContent = src;
+      return false;
+    }
+    var env = {};
+    var reconciler = window.AnymuxMarkdownReconciler;
+    if (reconciler && typeof reconciler.preprocessCjkBold === 'function') {
+      src = reconciler.preprocessCjkBold(src);
+      env.anymuxCjkPreprocessed = true;
+    }
+    if (opts.inline) {
+      el.innerHTML = md.renderInline(src, env);
+      _bindBoardLinks(el, opts.filePath, opts.paneId);
+      return true;
+    }
+    if (reconciler && typeof reconciler.normalizeStreamingMarkdown === 'function') {
+      src = reconciler.normalizeStreamingMarkdown(src);
+    }
+    el.innerHTML = md.render(src, env);
+    _upgradeCalloutsInEl(el);
+    enhanceFragment(el, { filePath: opts.filePath, readOnly: true });
+    _renderMermaidBlocksInEl(el);
+    _bindBoardLinks(el, opts.filePath, opts.paneId);
+    return true;
   }
 
   var api = window.AnymuxMarkdown || {};
@@ -1189,6 +1500,7 @@
   api.installMarkdownExtensions = installMarkdownExtensions;
   api.enhanceFragment = enhanceFragment;
   api.mountShellEnhancements = mountShellEnhancements;
+  api.renderRichMarkdown = renderRichMarkdown;
   window.AnymuxMarkdown = api;
 
   if (typeof module !== 'undefined' && module.exports) {

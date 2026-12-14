@@ -3009,22 +3009,22 @@ var FilePreview = (function () {
       + '<path d="M14 11a5 5 0 0 0-7.54-.54l-2 2a5 5 0 0 0 7.07 7.07l1.14-1.14"/>');
     btnShare.className += ' fp-btn-file-only';
     var copyItems = [
-        { label: '带格式复制', hint: '渲染后的富文本，保留标题、表格与图片',
+        { label: '带格式复制',
           icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
             + '<path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
           run: _copyRendered },
-        { label: '不带格式复制', hint: '无样式的纯文本',
+        { label: '不带格式复制',
           icon: '<path d="M4 7V5a1 1 0 0 1 1-1h2"/><path d="M17 4h2a1 1 0 0 1 1 1v2"/>'
             + '<path d="M20 17v2a1 1 0 0 1-1 1h-2"/><path d="M7 20H5a1 1 0 0 1-1-1v-2"/>'
             + '<path d="M8 12h8"/>',
           run: _copyPlainText },
     ];
     var downloadItems = [
-        { label: '下载原文件', hint: '服务器上的原始文件',
+        { label: '下载原文件',
           icon: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
             + '<path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
           run: _download },
-        { label: '导出渲染后的 HTML', hint: '当前预览效果的自包含快照',
+        { label: '导出渲染后的 HTML',
           icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
             + '<path d="M14 2v6h6"/><path d="M12 11v7"/><path d="m9 15 3 3 3-3"/>',
           run: _exportHtml },
@@ -3039,13 +3039,18 @@ var FilePreview = (function () {
     }
     var btnMore = _menuBtn('更多文件操作', '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>', function () {
       var items = _isMobileReader() ? [] : [buttonAction(btnMaximize)];
+      var hasBlockItems = false;
       if (window.Blocks && _currentFile) {
         var blockBody = _overlay && _overlay.querySelector('.fp-body');
-        items = items.concat(window.Blocks.previewActions(_currentFile, {
+        var blockActions = window.Blocks.previewActions(_currentFile, {
           body: blockBody,
           paneId: _currentPaneId,
           refresh: function () { return _refreshCurrent(true); },
-        }));
+        });
+        if (blockActions && blockActions.length) {
+          hasBlockItems = true;
+          items = items.concat(blockActions);
+        }
       }
       if (_currentFile && !_currentFile.isDirectory) {
         var html = modal.querySelector('.fp-html-wrap');
@@ -3054,17 +3059,19 @@ var FilePreview = (function () {
           icon: '<path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/>',
           run: function () { html.__fpToggleSource(); },
         });
+        if (hasBlockItems) items.push({ divider: true });
         if (_nativeBrowserHandler()) {
           items.push({
             label: '在浏览器中打开',
-            hint: '在系统默认浏览器中打开当前预览',
             icon: btnNewTab.querySelector('svg').innerHTML,
             run: function () { _openNewTab(); },
           });
         } else {
           items.push(buttonAction(btnNewTab));
         }
-        items = items.concat(copyItems, [buttonAction(btnShare)], downloadItems);
+        items = items.concat(copyItems, [buttonAction(btnShare)]);
+        if (hasBlockItems) items.push({ divider: true });
+        items = items.concat(downloadItems);
       }
       if (_isMobileReader()) items.push(buttonAction(btnClose));
       return items;
@@ -3172,6 +3179,47 @@ var FilePreview = (function () {
     el.setAttribute('aria-label', anchor.getAttribute('aria-label') || '文件操作');
 
     items.forEach(function (item) {
+      if (!item) return;
+      if (item.divider) {
+        var sep = document.createElement('div');
+        sep.className = 'fp-menu-sep';
+        sep.setAttribute('role', 'separator');
+        el.appendChild(sep);
+        return;
+      }
+      if (item.kind === 'segmented' && Array.isArray(item.options)) {
+        var segRow = document.createElement('div');
+        segRow.className = 'fp-menu-seg-row';
+        if (item.label) {
+          var segLbl = document.createElement('span');
+          segLbl.className = 'fp-menu-seg-label';
+          segLbl.textContent = item.label;
+          segRow.appendChild(segLbl);
+        }
+        var segGrp = document.createElement('div');
+        segGrp.className = 'fp-menu-seg-group';
+        segGrp.setAttribute('role', 'group');
+        item.options.forEach(function (opt) {
+          var optBtn = document.createElement('button');
+          optBtn.type = 'button';
+          optBtn.className = 'fp-menu-seg-btn' + (opt.active ? ' is-active' : '');
+          optBtn.textContent = opt.label;
+          optBtn.setAttribute('aria-pressed', opt.active ? 'true' : 'false');
+          optBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            if (typeof opt.run === 'function') opt.run();
+            segGrp.querySelectorAll('.fp-menu-seg-btn').forEach(function (b) {
+              var active = b === optBtn;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-pressed', active ? 'true' : 'false');
+            });
+          });
+          segGrp.appendChild(optBtn);
+        });
+        segRow.appendChild(segGrp);
+        el.appendChild(segRow);
+        return;
+      }
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'fp-menu-item';
@@ -3198,6 +3246,12 @@ var FilePreview = (function () {
         text.appendChild(hint);
       }
       btn.appendChild(text);
+      if (item.shortcut) {
+        var kbd = document.createElement('kbd');
+        kbd.className = 'fp-menu-kbd';
+        kbd.textContent = item.shortcut;
+        btn.appendChild(kbd);
+      }
       if (item.disabled) {
         btn.disabled = true;
       } else {
