@@ -833,6 +833,21 @@
     }
   }
 
+  function prunePaneMaps(livePanes) {
+    [
+      state.activePendingIndexByPane,
+      state.composeTargetByPane,
+      state.composeDraftByPane,
+      _pillSigByPane,
+      _popSigByPane,
+      _slotSigByPane,
+    ].forEach(function (map) {
+      map.forEach(function (_value, paneId) {
+        if (!livePanes.has(paneId)) map.delete(paneId);
+      });
+    });
+  }
+
   function syncDom(root) {
     if (!doc || !Model) return;
     if (_syncing) return;
@@ -842,12 +857,19 @@
       var container = root || doc;
       var panes = container.querySelectorAll('.seam-pane[data-pane-id]');
       var seenPanes = new Set();
+      var connectedPanes = new Set();
       panes.forEach(function (paneEl) {
-        if (paneEl.closest('.am-roster-popover') || paneEl.closest('.seam-stage-ghost')) return;
+        if (paneEl.closest('.am-roster-popover, .seam-stage-ghost')) return;
         var paneId = paneEl.dataset.paneId;
+        if (!paneId) return;
+        if (paneEl.closest('.is-parked, [hidden]')) {
+          connectedPanes.add(paneId);
+          return;
+        }
         var railEl = paneEl.querySelector(':scope > .seam-rail');
-        if (!paneId || !railEl) return;
+        if (!railEl) return;
         seenPanes.add(paneId);
+        connectedPanes.add(paneId);
 
         var paneWorkers = workersForPane(paneId);
         var paneGates = gatesForPane(paneId, paneWorkers);
@@ -857,6 +879,9 @@
         renderRosterPopover(paneEl, railEl, paneWorkers, summary);
         renderFooterSlot(paneEl, summary);
       });
+      if (!root) {
+        prunePaneMaps(connectedPanes);
+      }
       // Clean up any portaled popover whose pane is gone or no longer active.
       doc.querySelectorAll('body > .am-roster-popover').forEach(function (pop) {
         var owner = pop.dataset.ownerPaneId;
@@ -987,7 +1012,7 @@
   function isIgnoredMutationTarget(target) {
     if (!target || target.nodeType !== 1 || !target.closest) return false;
     return Boolean(
-      target.closest('.pane-body, .xterm, .am-roster-popover, .am-footer-slot, .am-header-pill, .blk-dialog-overlay, .seam-stage-ghost, .fp-dock, .fp-overlay, .blk-frame, .perf-panel, #ms-sidebar, #ms-toast, #ms-modal')
+      target.closest('.pane-body, .xterm, .am-roster-popover, .am-footer-slot, .am-header-pill, .blk-dialog-overlay, .seam-stage-ghost, .is-parked, [hidden], .fp-dock, .fp-overlay, .blk-frame, .perf-panel, #ms-sidebar, #ms-toast, #ms-modal')
     );
   }
 
@@ -1012,11 +1037,13 @@
 
   function resolveObserveTarget() {
     if (!doc) return null;
-    var stages = doc.querySelectorAll('.seam-stage');
-    if (stages.length === 1) return { target: stages[0], subtree: true };
+    var activeStages = Array.prototype.filter.call(doc.querySelectorAll('.seam-stage'), function (st) {
+      return !st.hidden && !st.classList.contains('is-parked');
+    });
+    if (activeStages.length === 1) return { target: activeStages[0], subtree: true };
     var msView = doc.getElementById('ms-view');
     if (msView) return { target: msView, subtree: true };
-    if (stages.length > 1) return { target: stages[0].parentElement || doc.body, subtree: true };
+    if (activeStages.length > 1) return { target: activeStages[0].parentElement || doc.body, subtree: true };
     if (doc.body) return { target: doc.body, subtree: false };
     return null;
   }
@@ -1129,6 +1156,11 @@
       doc.removeEventListener('visibilitychange', onVisibilityChange);
       doc.querySelectorAll('body > .am-roster-popover').forEach(function (pop) { pop.remove(); });
     }
+    state.openPopoverPaneId = null;
+    state.frozenOrder = null;
+    state.activePendingIndexByPane.clear();
+    state.composeTargetByPane.clear();
+    state.composeDraftByPane.clear();
     _pillSigByPane.clear();
     _popSigByPane.clear();
     _slotSigByPane.clear();

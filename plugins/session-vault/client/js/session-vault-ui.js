@@ -34,7 +34,7 @@
       + '<div class="sv-summary" data-sv-summary>正在汇总用量…</div>'
       + '<div class="sv-controls">'
       + '<select class="ms-btn" data-sv-provider aria-label="筛选 Agent"><option value="">全部 Agent</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="opencode">OpenCode</option></select>'
-      + '<input type="search" class="sv-search" data-sv-query placeholder="搜索会话、路径或内容…">'
+      + '<input type="search" class="sv-search" data-sv-query placeholder="搜索会话、路径或内容…" aria-label="搜索会话、路径或内容">'
       + '<button type="button" class="ms-btn" data-sv-reindex>重建索引</button>'
       + '</div>'
       + '<div class="sv-typo-banner" data-sv-typo hidden></div>'
@@ -54,7 +54,7 @@
     }
 
     function onKeyDown(e) {
-      if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+      if (window.CommandPalette?.isOpen?.() || document.querySelector('.cmd-palette-overlay, .modal-overlay, .blk-dialog-overlay')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -99,12 +99,32 @@
     if (searchInput) searchInput.focus();
 
     var summaryEl = modal.querySelector('[data-sv-summary]');
-    client.get('/api/session-vault/summary').then(function (sum) {
-      summaryEl.innerHTML = '<span class="sv-chip">总会话 ' + (sum.totalSessions || 0) + '</span>'
-        + '<span class="sv-chip">输入 ' + Number(sum.totalInputTokens || 0).toLocaleString() + '</span>'
-        + '<span class="sv-chip">输出 ' + Number(sum.totalOutputTokens || 0).toLocaleString() + '</span>'
-        + '<span class="sv-chip">Claude ' + (sum.byProvider?.claude?.sessions || 0) + ' · Codex ' + (sum.byProvider?.codex?.sessions || 0) + ' · Gemini ' + (sum.byProvider?.gemini?.sessions || 0) + '</span>';
-    }).catch(function () { summaryEl.textContent = '用量读取失败'; });
+    function loadSummary() {
+      client.get('/api/session-vault/summary').then(function (sum) {
+        if (!backdrop.isConnected) return;
+        summaryEl.innerHTML = '<span class="sv-chip">总会话 ' + (sum.totalSessions || 0) + '</span>'
+          + '<span class="sv-chip">输入 ' + Number(sum.totalInputTokens || 0).toLocaleString() + '</span>'
+          + '<span class="sv-chip">输出 ' + Number(sum.totalOutputTokens || 0).toLocaleString() + '</span>'
+          + '<span class="sv-chip">Claude ' + (sum.byProvider?.claude?.sessions || 0)
+          + ' · Codex ' + (sum.byProvider?.codex?.sessions || 0)
+          + ' · Gemini ' + (sum.byProvider?.gemini?.sessions || 0)
+          + ' · OpenCode ' + (sum.byProvider?.opencode?.sessions || 0) + '</span>';
+      }).catch(function () {
+        if (!backdrop.isConnected) return;
+        summaryEl.replaceChildren();
+        var err = document.createElement('span');
+        err.setAttribute('role', 'alert');
+        err.textContent = '用量读取失败';
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'ms-btn';
+        retry.textContent = '重试';
+        retry.style.marginLeft = '8px';
+        retry.addEventListener('click', loadSummary);
+        summaryEl.append(err, retry);
+      });
+    }
+    loadSummary();
 
     function appendMarkedSnippet(el, snippet) {
       var text = String(snippet || '');
@@ -149,12 +169,15 @@
         handoffBtn.className = 'ms-btn';
         handoffBtn.textContent = '复制交接 Prompt';
         handoffBtn.addEventListener('click', function () {
+          if (handoffBtn.disabled) return;
+          handoffBtn.disabled = true;
           client.get('/api/session-vault/sessions/' + encodeURIComponent(session.provider) + '/' + encodeURIComponent(sessionId) + '/handoff')
             .then(function (res) {
               window._copyToClipboard?.(res.prompt || '');
               window.AppShell?.toast?.('已生成并复制跨 Agent 交接上下文');
             })
-            .catch(function (err) { window.AppShell?.toast?.('生成失败：' + (err.message || '')); });
+            .catch(function (err) { window.AppShell?.toast?.('生成失败：' + (err.message || '')); })
+            .finally(function () { if (handoffBtn.isConnected) handoffBtn.disabled = false; });
         });
         btns.append(copyBtn, handoffBtn);
         top.append(info, btns);
@@ -162,12 +185,24 @@
         (data.turns || []).forEach(function (turn) {
           var box = document.createElement('div');
           box.className = 'sv-turn ' + (turn.role === 'user' ? 'is-user' : '');
-          box.textContent = (turn.role === 'user' ? '[User] ' : '[Assistant] ') + turn.text;
+          box.textContent = (turn.role === 'user' ? '[用户] ' : '[助手] ') + turn.text;
           detail.appendChild(box);
         });
       }).catch(function (err) {
         if (seq !== detailSeq || !backdrop.isConnected) return;
-        detail.textContent = '读取失败：' + (err.message || '');
+        detail.replaceChildren();
+        var errBox = document.createElement('div');
+        errBox.setAttribute('role', 'alert');
+        var msg = document.createElement('span');
+        msg.textContent = '读取失败：' + (err.message || '');
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'ms-btn';
+        retry.textContent = '重试';
+        retry.style.marginLeft = '8px';
+        retry.addEventListener('click', function () { loadDetail(session); });
+        errBox.append(msg, retry);
+        detail.appendChild(errBox);
       });
     }
 
@@ -223,7 +258,19 @@
         });
       }).catch(function (err) {
         if (seq !== searchSeq || !backdrop.isConnected) return;
-        list.textContent = '加载失败：' + (err.message || '');
+        list.replaceChildren();
+        var errBox = document.createElement('div');
+        errBox.setAttribute('role', 'alert');
+        var msg = document.createElement('span');
+        msg.textContent = '加载失败：' + (err.message || '');
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'ms-btn';
+        retry.textContent = '重试';
+        retry.style.marginLeft = '8px';
+        retry.addEventListener('click', refreshList);
+        errBox.append(msg, retry);
+        list.appendChild(errBox);
       });
     }
 
@@ -243,11 +290,19 @@
         refreshList();
       }
     });
-    modal.querySelector('[data-sv-reindex]').addEventListener('click', function () {
+    var reindexBtn = modal.querySelector('[data-sv-reindex]');
+    reindexBtn.addEventListener('click', function () {
+      if (reindexBtn.disabled) return;
+      reindexBtn.disabled = true;
       client.post('/api/session-vault/index', {}).then(function (stats) {
         window.AppShell?.toast?.('索引已更新：' + (stats.indexed || 0) + ' 个会话');
+        loadSummary();
         refreshList();
-      }).catch(function (err) { window.AppShell?.toast?.('索引失败：' + (err.message || '')); });
+      }).catch(function (err) {
+        window.AppShell?.toast?.('索引失败：' + (err.message || ''));
+      }).finally(function () {
+        if (reindexBtn.isConnected) reindexBtn.disabled = false;
+      });
     });
     refreshList();
   }

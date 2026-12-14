@@ -76,6 +76,8 @@
     _lastAnimatedWindowId: null,
     _lastAnimatedWindowIndex: null,
     _recentCache: null,
+    _sidebarTreeDirty: false,
+    _wasMobileLayout: null,
     _worktreeGrouping: false,
     _collapsedWorktreeGroups: Object.create(null),
     WORKTREE_GROUPING_KEY: 'anymux_worktree_grouping_v1',
@@ -206,7 +208,9 @@
         });
         if (replacement) replacement.focus({ preventScroll: true });
       }
-      this._renderMobile(route);
+      if (mobileLayout() || this.isMobileWorkspaceOpen()) {
+        this._renderMobile(route);
+      }
       this._syncMobileWorkspaceSheet(route);
       this._syncNav(route);
       if (typeof global.NotificationPanel !== 'undefined' && global.NotificationPanel.syncAttention) {
@@ -249,8 +253,14 @@
       } else {
         var serverId = this.activeServerId();
         this._renderCollapsedRadar(serverId, route);
-        var treeHtml = this._renderTree(serverId, route);
         this._syncHeaderHost(serverId);
+        var appEl = global.document.querySelector('.ms-app');
+        if (appEl && appEl.classList.contains('sidebar-collapsed')) {
+          this._sidebarTreeDirty = true;
+          return;
+        }
+        this._sidebarTreeDirty = false;
+        var treeHtml = this._renderTree(serverId, route);
         if (context._sidebarMode === 'terminal' && first && first.classList.contains('subnav')) {
           var switchedServer = this._lastSidebarServerId && this._lastSidebarServerId !== serverId;
           if (switchedServer) {
@@ -2323,6 +2333,15 @@
       var wasCollapsed = app.classList.contains('sidebar-collapsed');
       var next = Boolean(collapsed);
       app.classList.toggle('sidebar-collapsed', next);
+      if (wasCollapsed && !next && this._sidebarTreeDirty) {
+        this._sidebarTreeDirty = false;
+        if (global.Store && typeof global.Store.getState === 'function') {
+          this._renderSidebar(global.Store.getState().route || {});
+          if (typeof global.NotificationPanel !== 'undefined' && global.NotificationPanel.syncAttention) {
+            global.NotificationPanel.syncAttention();
+          }
+        }
+      }
       if (wasCollapsed !== next) {
         var target = next
           ? global.document.querySelector('.ms-sidebar .rail-radar')
@@ -2452,7 +2471,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-table-filter-pop,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -2491,56 +2510,66 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,dialog';
-    var IGNORED_MUTATION_SUBTREE = '.seam-stage, .xterm, .wb-stage, #ms-sidebar';
-    var nodeTouchesOverlay = function (list) {
-      for (var j = 0; j < (list ? list.length : 0); j++) {
-        var nd = list[j];
-        if (nd && nd.nodeType === 1 && ((nd.matches && nd.matches(OVERLAY_MUTATION_SELECTOR)) || (nd.querySelector && nd.querySelector(OVERLAY_MUTATION_SELECTOR)))) {
-          return true;
-        }
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-table-filter-pop,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
+    var observedOverlays = typeof global.WeakSet === 'function' ? new global.WeakSet() : null;
+    var overlayAttrObserver = new global.MutationObserver(syncTitlebar);
+    var watchOverlayNode = function (node) {
+      if (!node || node.nodeType !== 1 || !node.matches || !node.matches(OVERLAY_MUTATION_SELECTOR)) return false;
+      if (observedOverlays) {
+        if (observedOverlays.has(node)) return true;
+        observedOverlays.add(node);
       }
-      return false;
+      overlayAttrObserver.observe(node, { attributes: true, attributeFilter: ['class', 'hidden', 'open'] });
+      return true;
     };
-    var isTitlebarRelevantMutation = function (mutations) {
-      if (!global.document || !global.document.body) return false;
-      for (var i = 0; i < mutations.length; i++) {
-        var m = mutations[i];
-        var t = m.target;
-        if (!t || t.nodeType !== 1) return true;
-        if (t === global.document.body) {
-          if (m.type === 'attributes') return true;
-          var nodes = [];
-          for (var a = 0; a < (m.addedNodes ? m.addedNodes.length : 0); a++) nodes.push(m.addedNodes[a]);
-          for (var r = 0; r < (m.removedNodes ? m.removedNodes.length : 0); r++) nodes.push(m.removedNodes[r]);
-          for (var n = 0; n < nodes.length; n++) {
-            var node = nodes[n];
-            if (node && node.nodeType === 1 && (!node.matches || !node.matches(IGNORED_MUTATION_SUBTREE) || node.matches(OVERLAY_MUTATION_SELECTOR))) {
-              return true;
-            }
-          }
-          continue;
-        }
-        if (t.closest && (t.closest('.workspace-chrome') || t.closest('.fp-dock') || t.closest(OVERLAY_MUTATION_SELECTOR))) {
-          return true;
-        }
-        if (t.closest && t.closest(IGNORED_MUTATION_SUBTREE)) {
-          if (m.type === 'childList' && (nodeTouchesOverlay(m.addedNodes) || nodeTouchesOverlay(m.removedNodes))) return true;
-          continue;
-        }
-        return true;
+    var observedDock = null;
+    var observedDockTabs = null;
+    var dockObserver = new global.MutationObserver(syncTitlebar);
+    var syncDockObserver = function () {
+      var dock = global.document ? global.document.querySelector('.fp-dock') : null;
+      var tabs = dock ? dock.querySelector('.fp-dock-tabs') : null;
+      if (dock === observedDock && tabs === observedDockTabs) return;
+      dockObserver.disconnect();
+      observedDock = dock;
+      observedDockTabs = tabs;
+      if (dock) {
+        dockObserver.observe(dock, { childList: true, attributes: true, attributeFilter: ['class', 'hidden'] });
       }
-      return false;
+      if (tabs) {
+        dockObserver.observe(tabs, { childList: true, subtree: true, attributes: true });
+      }
     };
     new global.MutationObserver(syncTitlebar).observe(chrome, { childList: true, subtree: true, attributes: true });
-    new global.MutationObserver(function (mutations) {
-      if (isTitlebarRelevantMutation(mutations)) syncTitlebar();
-    }).observe(global.document.body, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'open'],
-    });
+    if (global.document && global.document.body) {
+      Array.prototype.forEach.call(global.document.body.children || [], watchOverlayNode);
+      new global.MutationObserver(function (mutations) {
+        var relevant = false;
+        for (var i = 0; i < mutations.length; i += 1) {
+          var m = mutations[i];
+          for (var a = 0; m.addedNodes && a < m.addedNodes.length; a += 1) {
+            var an = m.addedNodes[a];
+            if (an && an.nodeType === 1) {
+              if (watchOverlayNode(an) || (an.matches && an.matches('.fp-dock'))) relevant = true;
+            }
+          }
+          for (var r = 0; m.removedNodes && r < m.removedNodes.length; r += 1) {
+            var rn = m.removedNodes[r];
+            if (rn && rn.nodeType === 1 && rn.matches && (rn.matches(OVERLAY_MUTATION_SELECTOR) || rn.matches('.fp-dock'))) {
+              relevant = true;
+            }
+          }
+        }
+        syncDockObserver();
+        if (relevant) syncTitlebar();
+      }).observe(global.document.body, { childList: true });
+    }
+    syncDockObserver();
     if (global.ResizeObserver) new global.ResizeObserver(syncTitlebar).observe(chrome);
     global.addEventListener('resize', syncTitlebar);
-    global.addEventListener('anymux-dock-layout', syncTitlebar);
+    global.addEventListener('anymux-dock-layout', function () {
+      syncDockObserver();
+      syncTitlebar();
+    });
     syncTitlebar();
   }
 
@@ -2551,7 +2580,13 @@
   });
 
   global.addEventListener('resize', function () {
+    var wasMobile = AppShell._wasMobileLayout;
+    var isMobile = mobileLayout();
+    AppShell._wasMobileLayout = isMobile;
     AppShell.syncResponsiveSidebar();
+    if (isMobile && wasMobile === false && global.Store && typeof global.Store.getState === 'function') {
+      AppShell._renderMobile(global.Store.getState().route || {});
+    }
   });
 
   global.addEventListener('storage', function (event) {

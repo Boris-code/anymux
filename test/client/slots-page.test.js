@@ -60,6 +60,16 @@ describe('PanelSlots on the composed page', () => {
     const head = html.slice(html.indexOf('<head>'), html.indexOf('</head>'));
     expect(head).not.toMatch(/<script\b[^>]*\bsrc=/);
 
+    // Classic body scripts are emitted with defer so HTML parsing is non-blocking while preserving exact load order.
+    const body = html.slice(html.indexOf('<body>'));
+    const bodyScriptTags = [...body.matchAll(/<script\b[^>]*\bsrc="[^"]+"[^>]*>/g)].map((m) => m[0]);
+    expect(bodyScriptTags.length).toBeGreaterThan(10);
+    for (const tag of bodyScriptTags) {
+      if (!tag.includes('type="module"')) {
+        expect(tag).toMatch(/\bdefer\b/);
+      }
+    }
+
     const xtermScripts = [
       '/vendor/xterm/xterm.js',
       '/vendor/xterm/addon-fit.js',

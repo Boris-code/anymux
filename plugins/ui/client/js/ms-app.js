@@ -25,6 +25,10 @@
     _modalKeydownHandler: null,
     _modalBackdropHandler: null,
     _modalReturnFocus: null,
+    _submittingServer: false,
+    _submittingEditServer: false,
+    _trustingHostKey: false,
+    _scanningHostKey: false,
     /** serverId -> latest install job status from the hub. */
     _installJobs: {},
     _installPolls: {},
@@ -80,12 +84,27 @@
         global.AppShell.render();
       });
 
-      await this.refreshServers();
+      const initialRoute = typeof global.Router.parse === 'function'
+        ? global.Router.parse((global.location && global.location.hash) || '')
+        : null;
+      const initialServerId = (initialRoute && initialRoute.params && initialRoute.params.serverId) || 'local';
+      const needsServerRecord = Boolean(initialRoute && (initialRoute.name === 'server' || initialRoute.name === 'servers'));
+
+      const serversPromise = this.refreshServers();
+      if (!initialRoute || initialRoute.name === 'terminal' || initialRoute.name === 'workbench' || initialRoute.name === 'server') {
+        this.refreshWorkspace(initialServerId, { shared: true });
+      }
       if (global.Theme && typeof global.Theme.syncFromServer === 'function') {
         global.Theme.syncFromServer();
       }
+      if (needsServerRecord) {
+        await serversPromise;
+      }
       global.Router.start();
       this._startPolling();
+      if (!needsServerRecord) {
+        await serversPromise;
+      }
     },
 
     /** Server list plus each server's last known health. A slow answer is not asked for twice. */
@@ -95,6 +114,26 @@
         try {
           const data = await global.Api.get('/api/servers');
           const servers = (data && data.servers) || [];
+          const currentState = global.Store && typeof global.Store.getState === 'function' ? global.Store.getState() : null;
+          const entities = currentState && currentState.entities;
+          let unchanged = Boolean(entities && Object.keys(entities.serversById || {}).length === servers.length);
+          if (unchanged) {
+            for (const server of servers) {
+              const prevServer = entities.serversById[server.id];
+              if (!prevServer || JSON.stringify(prevServer) !== JSON.stringify(server)) {
+                unchanged = false;
+                break;
+              }
+              if (server.status) {
+                const prevHealth = entities.healthByServerId[server.id];
+                if (!prevHealth || JSON.stringify(prevHealth) !== JSON.stringify(server.status)) {
+                  unchanged = false;
+                  break;
+                }
+              }
+            }
+          }
+          if (unchanged) return;
           const applyServers = () => {
             global.Store.setServers(servers);
             for (const server of servers) {
@@ -1103,26 +1142,31 @@
       if (first) first.focus();
     },
 
-    /** Single delegated listener for the whole shell. */
-    _bindEvents() {
-      const hasUnreadForServer = (serverId, windowId, paneId) => {
-        if (typeof global.AgentStatus.getSnapshot !== 'function') return true;
-        const snap = global.AgentStatus.getSnapshot(serverId);
-        if (!snap) return false;
+    _hasUnreadForServer(serverId, windowId, paneId) {
+      if (!global.AgentStatus || typeof global.AgentStatus.getSnapshot !== 'function') return true;
+      const snap = global.AgentStatus.getSnapshot(serverId);
+      if (!snap) return false;
+      if (paneId || windowId) {
         if (paneId && snap.panes && snap.panes[paneId]?.unread) return true;
         if (windowId && snap.windows && snap.windows[windowId]?.unread) return true;
-        if (snap.windows) {
-          for (const key in snap.windows) {
-            if (snap.windows[key] && snap.windows[key].unread) return true;
-          }
-        }
-        if (snap.panes) {
-          for (const key in snap.panes) {
-            if (snap.panes[key] && snap.panes[key].unread) return true;
-          }
-        }
         return false;
-      };
+      }
+      if (snap.windows) {
+        for (const key in snap.windows) {
+          if (snap.windows[key] && snap.windows[key].unread) return true;
+        }
+      }
+      if (snap.panes) {
+        for (const key in snap.panes) {
+          if (snap.panes[key] && snap.panes[key].unread) return true;
+        }
+      }
+      return false;
+    },
+
+    /** Single delegated listener for the whole shell. */
+    _bindEvents() {
+      const hasUnreadForServer = (serverId, windowId, paneId) => this._hasUnreadForServer(serverId, windowId, paneId);
       const acknowledgeCurrentTerminal = () => {
         if (global.document && global.document.visibilityState === 'hidden') return;
         if (!global.AgentStatus || typeof global.AgentStatus.acknowledge !== 'function') return;
@@ -1403,6 +1447,9 @@
 
         if (!actionTarget) {
           if (!event.target.closest('#ms-server-popover')) global.AppShell.hideServerPicker();
+          return;
+        }
+        if (actionTarget.tagName === 'BUTTON' && actionTarget.type === 'submit' && actionTarget.closest('form.ms-modal-form')) {
           return;
         }
         this._handleAction(actionTarget.dataset.action, actionTarget, event).catch((err) => {
@@ -1935,7 +1982,7 @@
     async _createSession(serverId) {
       const server = global.AppShell.server(serverId) || {};
       const name = await promptDialog({
-        title: '在 ' + (server.name || serverId) + ' 新建 Session',
+        title: '在 ' + (server.name || serverId) + ' 新建会话',
         placeholder: '会话名称',
         confirmText: '创建',
       });
@@ -2140,6 +2187,47 @@
       this._pollInstall(serverId);
     },
 
+    /** Patch install progress cards in place so polling preserves open logs and scroll. */
+    _patchInstallCards(serverId) {
+      const route = global.Router.current();
+      if (!route || route.name !== 'server' || !route.params || route.params.serverId !== serverId) return true;
+      const server = global.AppShell.server(serverId);
+      if (!server || !global.ServersPage) return false;
+      const health = global.AppShell.health(serverId);
+      let patched = false;
+      const patchCard = (selector, renderer) => {
+        const card = global.document.querySelector(selector);
+        if (!card || typeof renderer !== 'function') return;
+        const detailsOpen = Boolean(card.querySelector('details')?.open);
+        const prevLog = card.querySelector('.install-log');
+        const prevScrollTop = prevLog ? prevLog.scrollTop : 0;
+        const wasAtBottom = prevLog
+          ? (prevLog.scrollHeight - prevLog.clientHeight - prevLog.scrollTop <= 8)
+          : false;
+        const prevPrepare = card.querySelector('[data-prepare-mosh]');
+        const prepareChecked = prevPrepare ? prevPrepare.checked : null;
+        const next = global.document.createElement('div');
+        next.innerHTML = renderer.call(global.ServersPage, server, health);
+        const nextCard = next.querySelector(selector);
+        if (!nextCard) return;
+        const nextDetails = nextCard.querySelector('details');
+        if (nextDetails && detailsOpen) nextDetails.open = true;
+        const nextPrepare = nextCard.querySelector('[data-prepare-mosh]');
+        if (nextPrepare && prepareChecked !== null) nextPrepare.checked = prepareChecked;
+        if (card.outerHTML !== nextCard.outerHTML) {
+          card.replaceWith(nextCard);
+          const nextLog = nextCard.querySelector('.install-log');
+          if (nextLog) {
+            nextLog.scrollTop = wasAtBottom ? nextLog.scrollHeight : prevScrollTop;
+          }
+        }
+        patched = true;
+      };
+      patchCard('.install-node-card', global.ServersPage._installCard);
+      patchCard('.mosh-component-card', global.ServersPage._moshCard);
+      return patched;
+    },
+
     _pollInstall(serverId) {
       if (this._installPolls[serverId]) return;
       const tick = async () => {
@@ -2153,7 +2241,9 @@
         if (status) this._installJobs[serverId] = { ...status, operation: status.operation || previous?.operation || 'node',
           skipMosh: status.skipMosh === undefined ? Boolean(previous?.skipMosh) : status.skipMosh };
         else if (previous) previous.pollError = true;
-        this._rerenderServer(serverId);
+        if (!this._patchInstallCards(serverId)) {
+          this._rerenderServer(serverId);
+        }
         if ((status && status.state === 'running') || (!status && previous?.state === 'running')) {
           this._installPolls[serverId] = global.setTimeout(tick, 2000);
           return;
@@ -2181,29 +2271,48 @@
     },
 
     async _scanHostKey(serverId) {
-      const result = await global.Api.post(global.Api.serverPath(serverId, '/host-key/scan'));
-      const keys = (result && result.keys) || [];
-      if (keys.length === 0) {
-        global.AppShell.toast('未获取到主机密钥');
-        return;
+      if (this._scanningHostKey) return;
+      this._scanningHostKey = true;
+      const scanBtns = Array.from(global.document.querySelectorAll('[data-action="scan-host-key"]'));
+      scanBtns.forEach((b) => { b.disabled = true; });
+      try {
+        const result = await global.Api.post(global.Api.serverPath(serverId, '/host-key/scan'));
+        const keys = (result && result.keys) || [];
+        if (keys.length === 0) {
+          global.AppShell.toast('未获取到主机密钥');
+          return;
+        }
+        this.openModal('确认主机指纹',
+          '<p>请通过可信渠道核对指纹后再信任。面板不会自动信任或覆盖主机密钥。</p>'
+          + '<div class="ms-card detail-list">'
+          + keys.map((key) => '<div class="detail-row"><span>' + global.AppShell.escape(key.algorithm) + '</span>'
+            + '<strong class="mono">' + global.AppShell.escape(key.fingerprint) + '</strong></div>').join('')
+          + '</div>',
+          keys.map((key) => '<button type="button" class="ms-btn primary" data-action="trust-host-key" data-server-id="'
+            + global.AppShell.escape(serverId) + '" data-fingerprint="'
+            + global.AppShell.escape(key.fingerprint) + '">信任 ' + global.AppShell.escape(key.algorithm)
+            + ' 并检测</button>').join(''));
+      } finally {
+        this._scanningHostKey = false;
+        scanBtns.forEach((b) => { if (b.isConnected) b.disabled = false; });
       }
-      this.openModal('确认主机指纹',
-        '<p>请通过可信渠道核对指纹后再信任。面板不会自动信任或覆盖主机密钥。</p>'
-        + '<div class="ms-card detail-list">'
-        + keys.map((key) => '<div class="detail-row"><span>' + global.AppShell.escape(key.algorithm) + '</span>'
-          + '<strong class="mono">' + global.AppShell.escape(key.fingerprint) + '</strong></div>').join('')
-        + '</div>',
-        keys.map((key) => '<button type="button" class="ms-btn primary" data-action="trust-host-key" data-fingerprint="'
-          + global.AppShell.escape(key.fingerprint) + '">信任 ' + global.AppShell.escape(key.algorithm)
-          + ' 并检测</button>').join(''));
     },
 
     async _trustHostKey(serverId, fingerprint) {
-      await global.Api.post(global.Api.serverPath(serverId, '/host-key/trust'), { fingerprint });
-      this.closeModal();
-      global.AppShell.toast('已信任主机密钥，正在重新检测');
-      await this.refreshServers();
-      await this._onRoute(global.Router.current());
+      if (this._trustingHostKey) return;
+      this._trustingHostKey = true;
+      const trustBtns = Array.from(global.document.querySelectorAll('#ms-modal [data-action="trust-host-key"]'));
+      trustBtns.forEach((b) => { b.disabled = true; });
+      try {
+        await global.Api.post(global.Api.serverPath(serverId, '/host-key/trust'), { fingerprint });
+        this.closeModal();
+        global.AppShell.toast('已信任主机密钥，正在重新检测');
+        await this.refreshServers();
+        await this._onRoute(global.Router.current());
+      } finally {
+        this._trustingHostKey = false;
+        trustBtns.forEach((b) => { if (b.isConnected) b.disabled = false; });
+      }
     },
 
     async _deleteServer(serverId) {
@@ -2248,7 +2357,9 @@
         this.openModal('编辑本机',
           '<div class="form-grid"><div class="field full"><label for="ms-edit-name">显示名称</label>'
           + '<input id="ms-edit-name" value="' + global.AppShell.escape(server.name) + '"></div></div>',
-          '<button type="button" class="ms-btn primary" data-action="submit-edit-server">保存</button>');
+          '<button type="submit" class="ms-btn primary" data-action="submit-edit-server" data-server-id="'
+          + global.AppShell.escape(serverId) + '">保存</button>',
+          { submitAction: 'submit-edit-server' });
         return;
       }
 
@@ -2267,7 +2378,9 @@
         + this._sshAuthFields('ms-edit', ssh)
         + this._transportFields('ms-edit', server.transport || {})
         + '</div>',
-        '<button type="button" class="ms-btn primary" data-action="submit-edit-server">保存并检测</button>');
+        '<button type="submit" class="ms-btn primary" data-action="submit-edit-server" data-server-id="'
+        + global.AppShell.escape(serverId) + '">保存并检测</button>',
+        { submitAction: 'submit-edit-server' });
     },
 
     /** Which way terminals, and everything else, take to the node. SSH unless asked otherwise. */
@@ -2280,14 +2393,17 @@
       const direct = ['direct', '直连 HTTPS（实验）'];
       return select('transport-terminal', '终端通道', transport.terminal, [ssh, direct, ['mosh', 'Mosh（实验）']])
         + select('transport-api', '文件 / Git / 监控', transport.api, [ssh, direct])
-        + '<p class="field full muted">这些是新连接的首选通道，已有终端会保持当前连接。直连使用目标面板的 HTTPS 端口并校验证书。SSH 认证和 Node 配对在面板服务（Hub）完成，私钥和配对令牌不下发浏览器或移动端。'
-        + 'Mosh 需要 Hub 上有 mosh-client、目标机器有 mosh-server 且 UDP 可达；预测发生在 Hub，不能消除手机或浏览器到远端 Hub 的延迟。Windows Hub 目前不支持 Mosh 客户端。'
-        + '未安装目标面板服务或经跳板机连接时使用 SSH。Mosh 会在首次连接时验证，不通且确认已清理后回到 SSH；清理无法确认时中止连接，避免重复接管会话。</p>';
+        + '<p class="field full muted">仅对新连接生效，已有终端保持当前连接；Mosh / 直连不可用时回退 SSH。</p>';
     },
 
     async _submitEditServer(serverId) {
+      if (this._submittingEditServer) return;
       const server = global.AppShell.server(serverId);
       if (!server) return;
+      const focusField = (id) => {
+        const node = global.document.getElementById(id);
+        if (node && typeof node.focus === 'function') node.focus();
+      };
       const value = (id) => {
         const node = global.document.getElementById(id);
         return node ? node.value.trim() : '';
@@ -2296,13 +2412,24 @@
       const name = value('ms-edit-name');
       if (!name) {
         global.AppShell.toast('显示名称不能为空');
+        focusField('ms-edit-name');
         return;
       }
 
+      const submitBtn = global.document.querySelector('#ms-modal [data-action="submit-edit-server"]');
       if (server.immutable) {
-        await global.Api.patch(global.Api.serverPath(serverId), { name });
-        this.closeModal();
-        await this.refreshServers();
+        this._submittingEditServer = true;
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+          await global.Api.patch(global.Api.serverPath(serverId), { name });
+          this.closeModal();
+          await this.refreshServers();
+        } catch (err) {
+          global.AppShell.toast('保存失败：' + (err && err.message ? err.message : ''));
+        } finally {
+          this._submittingEditServer = false;
+          if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+        }
         return;
       }
 
@@ -2313,10 +2440,12 @@
       if (!ssh) return;
       if (!host) {
         global.AppShell.toast('主机地址不能为空');
+        focusField('ms-edit-host');
         return;
       }
       if (parsedPort.error) {
         global.AppShell.toast(parsedPort.error);
+        focusField('ms-edit-port');
         return;
       }
       const port = parsedPort.port;
@@ -2339,19 +2468,22 @@
         body.transport = transport;
       }
 
+      this._submittingEditServer = true;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await global.Api.patch(global.Api.serverPath(serverId), body);
+        this.closeModal();
+        global.AppShell.toast('已保存，正在重新检测…');
+        await this.refreshServers();
+        await this.refreshWorkspace(serverId);
+        await this._onRoute(global.Router.current());
       } catch (err) {
         const field = err && err.details && err.details.field ? '（' + err.details.field + '）' : '';
         global.AppShell.toast('保存失败' + field + '：' + (err.message || ''));
-        return;
+      } finally {
+        this._submittingEditServer = false;
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
       }
-
-      this.closeModal();
-      global.AppShell.toast('已保存，正在重新检测…');
-      await this.refreshServers();
-      await this.refreshWorkspace(serverId);
-      await this._onRoute(global.Router.current());
     },
 
     async _renameSession(serverId, sessionId, context = {}) {
@@ -2417,7 +2549,7 @@
       const workspace = global.AppShell.workspace(serverId);
       const label = context.name || '这个窗口';
       if (!await confirmDialog({
-        title: '关闭 Window',
+        title: '关闭窗口',
         message: '关闭“' + label + '”？其中的窗格都会结束。',
         confirmText: '关闭',
         danger: true,
@@ -2490,7 +2622,8 @@
         + '<div class="field full"><label for="ms-user">用户名</label><input id="ms-user" autocomplete="username" value=""></div>'
         + this._sshAuthFields('ms')
         + '</div>',
-        '<button type="button" class="ms-btn primary" data-action="submit-server">保存并检测</button>');
+        '<button type="submit" class="ms-btn primary" data-action="submit-server">保存并检测</button>',
+        { submitAction: 'submit-server' });
     },
 
     _sshAuthFields(prefix, ssh = {}) {
@@ -2500,9 +2633,11 @@
         + '<option value="password"' + (password ? ' selected' : '') + '>用户名密码</option></select></div>'
         + '<div class="field full" data-ssh-password' + (password ? '' : ' hidden') + '>'
         + '<label for="' + prefix + '-password">SSH 密码</label>'
+        + '<div class="field-password-row">'
         + '<input id="' + prefix + '-password" type="password" autocomplete="current-password" maxlength="1024" placeholder="'
         + (password ? '已保存，留空保持不变' : '输入 SSH 登录密码') + '">'
-        + '<button type="button" class="ms-btn ghost" data-show-ssh-password aria-pressed="false">显示密码</button></div>'
+        + '<button type="button" class="ms-btn ghost field-password-toggle" data-show-ssh-password aria-pressed="false">显示密码</button>'
+        + '</div></div>'
         + '<div class="field full" data-ssh-identity' + (password ? ' hidden' : '') + '>'
         + '<label for="' + prefix + '-identity">私钥路径（可选，仅保存路径）</label>'
         + '<input id="' + prefix + '-identity" placeholder="'
@@ -2527,6 +2662,11 @@
     },
 
     async _submitServer() {
+      if (this._submittingServer) return;
+      const focusField = (id) => {
+        const node = global.document.getElementById(id);
+        if (node && typeof node.focus === 'function') node.focus();
+      };
       const value = (id) => {
         const node = global.document.getElementById(id);
         return node ? node.value.trim() : '';
@@ -2534,11 +2674,13 @@
       const host = value('ms-host');
       if (!host) {
         global.AppShell.toast('主机地址不能为空');
+        focusField('ms-host');
         return;
       }
       const parsedPort = this._parsePort(value('ms-port'));
       if (parsedPort.error) {
         global.AppShell.toast(parsedPort.error);
+        focusField('ms-port');
         return;
       }
       const port = parsedPort.port;
@@ -2549,6 +2691,9 @@
         address: { host, port, user: value('ms-user') || undefined },
         ssh,
       };
+      const submitBtn = global.document.querySelector('#ms-modal [data-action="submit-server"]');
+      this._submittingServer = true;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         const created = await global.Api.post('/api/servers', body);
         this.closeModal();
@@ -2558,6 +2703,9 @@
       } catch (err) {
         const field = err && err.details && err.details.field ? '（' + err.details.field + '）' : '';
         global.AppShell.toast('保存失败' + field + '：' + (err.message || ''));
+      } finally {
+        this._submittingServer = false;
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
       }
     },
 
@@ -2582,7 +2730,7 @@
       this._modalBackdropHandler = null;
     },
 
-    openModal(title, bodyHtml, actionsHtml) {
+    openModal(title, bodyHtml, actionsHtml, options = {}) {
       const backdrop = global.document.getElementById('ms-modal');
       if (!backdrop) return;
       this._teardownModalListeners();
@@ -2590,12 +2738,26 @@
       if (active && (!backdrop.contains || !backdrop.contains(active))) {
         this._modalReturnFocus = active;
       }
-      backdrop.innerHTML = '<div class="ms-modal" role="dialog" aria-modal="true" aria-labelledby="ms-modal-title" tabindex="-1">'
-        + '<h3 id="ms-modal-title">' + global.AppShell.escape(title) + '</h3>' + bodyHtml
+      const submitAction = options && options.submitAction ? String(options.submitAction) : '';
+      const inner = bodyHtml
         + '<div class="ms-modal-actions"><button type="button" class="ms-btn ghost" data-action="close-modal">取消</button>'
-        + (actionsHtml || '') + '</div></div>';
+        + (actionsHtml || '') + '</div>';
+      backdrop.innerHTML = '<div class="ms-modal" role="dialog" aria-modal="true" aria-labelledby="ms-modal-title" tabindex="-1">'
+        + '<h3 id="ms-modal-title">' + global.AppShell.escape(title) + '</h3>'
+        + (submitAction ? '<form class="ms-modal-form" novalidate>' + inner + '</form>' : inner)
+        + '</div>';
       backdrop.hidden = false;
       const dialog = backdrop.querySelector('.ms-modal');
+      const form = backdrop.querySelector('form.ms-modal-form');
+      if (form && submitAction) {
+        form.addEventListener('submit', (event) => {
+          event.preventDefault();
+          const submitNode = form.querySelector('[data-action="' + submitAction + '"]') || form;
+          this._handleAction(submitAction, submitNode, event).catch((err) => {
+            global.AppShell.toast(err && err.message ? err.message : '操作失败');
+          });
+        });
+      }
       const auth = backdrop.querySelector('[data-ssh-auth]');
       if (auth) auth.addEventListener('change', () => {
         const password = auth.value === 'password';

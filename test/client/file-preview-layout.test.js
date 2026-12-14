@@ -2805,3 +2805,227 @@ describe('Wave 7F-5 directory diff, popover & highlight timer cleanup', () => {
     live.dom.window.close();
   });
 });
+
+describe('Wave M4-C Mermaid lightbox a11y, directory keyboard nav, share revoke guard & resizer perf', () => {
+  it('traps Tab/Shift+Tab inside Mermaid lightbox, handles +/-/0/Escape with stopPropagation, pins close outside tools, and restores opener focus', () => {
+    const { dom, preview } = createPreview();
+    const doc = dom.window.document;
+    const embed = doc.createElement('div');
+    embed.className = 'mermaid';
+    embed.innerHTML = '<svg viewBox="0 0 1200 600" width="100%"></svg>';
+    doc.body.appendChild(embed);
+    expect(preview._test.prepareMermaid(embed)).toBe(true);
+    preview._test.installMermaidInteractions(embed);
+
+    const openBtn = embed.querySelector('.fp-mermaid-open');
+    openBtn.focus();
+    openBtn.click();
+
+    const dialog = doc.querySelector('.fp-mermaid-dialog');
+    expect(dialog).not.toBeNull();
+    expect(doc.body.classList.contains('fp-mermaid-open')).toBe(true);
+
+    // Close button is pinned directly in header outside scrollable tools strip
+    const header = dialog.querySelector('.fp-mermaid-dialog-header');
+    const tools = dialog.querySelector('.fp-mermaid-dialog-tools');
+    const closeBtn = dialog.querySelector('.fp-mermaid-close');
+    expect(closeBtn.parentElement).toBe(header);
+    expect(tools.contains(closeBtn)).toBe(false);
+    expect(doc.activeElement).toBe(closeBtn);
+
+    // Tab wraps from last focusable (viewport) to first focusable (zoom-out button), and Shift+Tab wraps back
+    const viewport = dialog.querySelector('.fp-mermaid-dialog-viewport');
+    const zoomOut = dialog.querySelector('.fp-mermaid-zoom-out');
+    viewport.focus();
+    const tabFwd = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    doc.dispatchEvent(tabFwd);
+    expect(tabFwd.defaultPrevented).toBe(true);
+    expect(doc.activeElement).toBe(zoomOut);
+
+    const tabBack = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    doc.dispatchEvent(tabBack);
+    expect(tabBack.defaultPrevented).toBe(true);
+    expect(doc.activeElement).toBe(viewport);
+
+    // Keyboard +, -, 0 zoom/reset and stop propagation before reaching bubble listeners
+    const leaked = [];
+    const onLeak = (e) => leaked.push(e.key);
+    doc.body.addEventListener('keydown', onLeak);
+
+    const pct = dialog.querySelector('.fp-mermaid-percent');
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '0', bubbles: true, cancelable: true }));
+    expect(pct.textContent).toBe('100%');
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true }));
+    expect(pct.textContent).toBe('120%');
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '-', bubbles: true, cancelable: true }));
+    expect(pct.textContent).toBe('100%');
+
+    // Escape closes dialog, clears body.fp-mermaid-open, does not leak, and restores focus to opener
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    doc.body.removeEventListener('keydown', onLeak);
+    expect(leaked).toEqual([]);
+    expect(doc.querySelector('.fp-mermaid-dialog')).toBeNull();
+    expect(doc.body.classList.contains('fp-mermaid-open')).toBe(false);
+    expect(doc.activeElement).toBe(openBtn);
+    dom.window.close();
+  });
+
+  it('renders directory breadcrumbs as semantic <nav aria-current="page">, SVG up icon, and supports Arrow/Enter/Backspace keyboard navigation', async () => {
+    const live = createDirectoryPreview();
+    const doc = live.dom.window.document;
+    await live.preview.openFile('/root', '%1');
+
+    const nav = doc.querySelector('nav.fp-dir-crumb');
+    expect(nav).not.toBeNull();
+    expect(nav.getAttribute('aria-label')).toBe('目录路径');
+    const currentCrumb = nav.querySelector('[aria-current="page"]');
+    expect(currentCrumb).not.toBeNull();
+    expect(currentCrumb.textContent).toBe('root');
+
+    // Up-parent row uses inline SVG arrow instead of raw Unicode ↰
+    const upRow = doc.querySelector('.fp-dir-parent');
+    expect(upRow).not.toBeNull();
+    expect(upRow.querySelector('.fp-dir-icon svg')).not.toBeNull();
+    expect(upRow.textContent).not.toContain('↰');
+
+    // ArrowDown / ArrowUp move focus across directory rows; Enter enters child directory
+    const rows = [...doc.querySelectorAll('.fp-dir-row')];
+    expect(rows).toHaveLength(3); // .., child, note.txt
+    rows[0].focus();
+    rows[0].dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(doc.activeElement).toBe(rows[1]); // /root/child
+    rows[1].dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(doc.activeElement).toBe(rows[2]); // /root/note.txt
+    rows[2].dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+    expect(doc.activeElement).toBe(rows[1]); // /root/child
+
+    // Enter activates focused child directory
+    rows[1].dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(doc.querySelector('nav.fp-dir-crumb [aria-current="page"]').textContent).toBe('child');
+
+    // Backspace navigates back up to parent directory /root
+    const wrap = doc.querySelector('.fp-dir-wrap');
+    wrap.dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(doc.querySelector('nav.fp-dir-crumb [aria-current="page"]').textContent).toBe('root');
+
+    live.preview.close();
+    live.dom.window.close();
+  });
+
+  it('guards Share dialog Revoke button against double clicks and shows toast on failure, with modal-level z-index', async () => {
+    const dom = new JSDOM(
+      '<!doctype html><body><div class="ms-app mode-terminal"><main class="ms-main"><div class="terminal-view"></div></main></div></body>',
+      { url: 'https://panel.test/' }
+    );
+    const doc = dom.window.document;
+    const toasts = [];
+    dom.window.showToast = (msg, type) => toasts.push({ msg, type });
+    let rejectDelete;
+    let deleteCalls = 0;
+    const fetch = vi.fn((url, init = {}) => {
+      const parsed = new URL(String(url), 'https://panel.test/');
+      if (parsed.pathname === '/api/files/info') {
+        return Promise.resolve({ status: 200, json: () => Promise.resolve({ success: true, data: { absPath: '/tmp/a.txt', isText: true, size: 4, mtimeMs: 1 } }) });
+      }
+      if (parsed.pathname === '/api/files/content') {
+        return Promise.resolve({ status: 200, json: () => Promise.resolve({ success: true, data: { content: 'hi', language: null } }) });
+      }
+      if (parsed.pathname === '/api/share' && (!init.method || init.method === 'GET')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ success: true, data: { shares: [{ id: 's1', filename: 'a.txt', expiresAt: Date.now() + 3600000 }] } }),
+        });
+      }
+      if (parsed.pathname === '/api/share/s1' && init.method === 'DELETE') {
+        deleteCalls++;
+        return new Promise((_resolve, reject) => { rejectDelete = reject; });
+      }
+      if (parsed.pathname === '/api/share/lan-host') {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, data: {} }) });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ success: false, error: 'not found' }) });
+    });
+    new Function('window', 'document', 'fetch', source)(dom.window, doc, fetch);
+    await dom.window.FilePreview.openFile('/tmp/a.txt', '%1');
+
+    // Open share dialog via "更多" menu item
+    const moreBtn = doc.querySelector('.fp-btn-more');
+    moreBtn.click();
+    const shareItem = [...doc.querySelectorAll('.fp-menu-item')].find((el) => el.textContent.includes('分享'));
+    expect(shareItem).not.toBeNull();
+    shareItem.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const revokeBtn = doc.querySelector('.fp-share-overlay [data-act="revoke"]');
+    expect(revokeBtn).not.toBeNull();
+    revokeBtn.click();
+    revokeBtn.click(); // duplicate click while busy must be ignored
+    expect(deleteCalls).toBe(1);
+    expect(revokeBtn.disabled).toBe(true);
+
+    rejectDelete(new Error('network down'));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(revokeBtn.disabled).toBe(false);
+    expect(revokeBtn.textContent).toBe('回收');
+    expect(toasts.some((t) => t.msg.includes('回收失败'))).toBe(true);
+
+    // CSS contract: .fp-share-overlay sits at modal layer above mobile sheets
+    const filesCss = fs.readFileSync('plugins/files/client/css/files.css', 'utf8');
+    expect(filesCss).toContain('.fp-share-overlay { z-index: var(--z-modal, 13000); }');
+
+    dom.window.FilePreview.close();
+    dom.window.close();
+  });
+
+  it('coalesces dock resizer pointermove via rAF with cached container bounds and preserves light-theme HLJS & SVG lightbox CSS contracts', async () => {
+    const { dom, preview } = createPreview();
+    const doc = dom.window.document;
+    Object.defineProperty(dom.window, 'innerWidth', { value: 1440, writable: true, configurable: true });
+    const main = doc.querySelector('.ms-app.mode-terminal .ms-main');
+    let mainMeasures = 0;
+    main.getBoundingClientRect = () => { mainMeasures++; return { width: 1000 }; };
+    await preview.openFile('/tmp/one.md', '%1');
+    dockCurrent(dom);
+    const dock = doc.querySelector('.fp-dock');
+    const grip = dock.querySelector('.fp-side-resizer');
+    dock.getBoundingClientRect = () => ({ width: parseFloat(dock.style.width) });
+
+    const rafQueue = [];
+    dom.window.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+    dom.window.cancelAnimationFrame = () => {};
+
+    mainMeasures = 0;
+    grip.dispatchEvent(new dom.window.MouseEvent('pointerdown', { clientX: 600, bubbles: true }));
+    expect(mainMeasures).toBe(1); // cached once on pointerdown
+
+    // Rapid pointermove bursts coalesce into a single rAF with ZERO additional container layout reads
+    dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 550, bubbles: true }));
+    dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 500, bubbles: true }));
+    dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 460, bubbles: true }));
+    expect(rafQueue).toHaveLength(1);
+    expect(mainMeasures).toBe(1);
+    rafQueue.shift()();
+    expect(dock.style.width).toBe('500px');
+    expect(mainMeasures).toBe(1);
+
+    dom.window.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true }));
+    expect(dock.style.width).toBe('500px');
+    // At most one final bounds check on pointerup persist (zero during all pointermove frames)
+    expect(mainMeasures).toBeLessThanOrEqual(2);
+
+    // Light-theme HLJS tokens & SVG lightbox glass contracts
+    const wsCss = fs.readFileSync('plugins/files/client/css/file-preview-workspace.css', 'utf8');
+    expect(wsCss).not.toContain('body:has(> .fp-mermaid-dialog)');
+    expect(wsCss).toContain('html[data-native-transparency] body.fp-mermaid-open > :not(.fp-mermaid-dialog):not(.fp-svg-dialog)');
+    expect(wsCss).toContain('html[data-native-transparency] .fp-svg-dialog-panel');
+    for (const tok of ['.hljs-property', '.hljs-punctuation', '.hljs-tag', '.hljs-char', '.hljs-emphasis', '.hljs-strong', '.hljs-operator', '.hljs-attr', '.hljs-attribute', '.hljs-built_in', '.hljs-variable', '.hljs-symbol']) {
+      expect(wsCss).toContain(tok);
+    }
+
+    preview.closeDocked();
+    dom.window.close();
+  });
+});

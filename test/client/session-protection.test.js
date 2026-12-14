@@ -779,4 +779,37 @@ describe('session page', () => {
     expect(root.textContent).toContain('版本较旧');
     dom.window.close();
   });
+
+  it('isolates /snapshots failure to the snapshots card with retry while preserving the working role="switch" toggle', async () => {
+    const { win, root, dom } = page(managed);
+    let failSnapshots = true;
+    win.Api.get = vi.fn(async (path) => {
+      if (path.endsWith('/snapshots')) {
+        if (failSnapshots) throw new Error('disk busy');
+        return { snapshots: [{ id: 'snap-retry', at: '2026-10-27T09:50:00Z', sessions: 1, windows: 1, list: [{ name: 'ops', windows: ['sh'], panes: 1 }] }] };
+      }
+      return managed;
+    });
+    await win.SessionProtectionPage.mount(root, 'box');
+
+    // Protection switch card remains rendered and interactive with role="switch"
+    const toggle = root.querySelector('[data-sp="enabled"]');
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute('role')).toBe('switch');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    // Snapshots card shows isolated role="alert" error and retry button
+    const alert = root.querySelector('.sp-notice.error[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert.textContent).toContain('disk busy');
+    const retryBtn = root.querySelector('[data-sp="reload-snapshots"]');
+    expect(retryBtn).not.toBeNull();
+
+    // Clicking retry reloads only snapshots and renders them
+    failSnapshots = false;
+    retryBtn.click();
+    await vi.waitFor(() => expect(root.querySelector('.sp-notice.error[role="alert"]')).toBeNull());
+    expect(root.textContent).toContain('ops');
+    dom.window.close();
+  });
 });

@@ -26,7 +26,12 @@ export function apply(ctx) {
     },
   });
 
-  ctx.http.mount('/api/automations', createAutomationsRouter(service));
+  ctx.http.mount('/api/automations', createAutomationsRouter(service), {
+    json: {
+      limit: '100kb',
+      verify: (req, _res, buf) => { req.rawBody = buf.toString('utf8'); },
+    },
+  });
   ctx.effect(() => {
     service.start().catch(() => {});
     return () => service.dispose();

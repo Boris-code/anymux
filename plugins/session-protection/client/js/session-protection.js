@@ -6,7 +6,7 @@
 (function (global) {
   var esc = function (value) { return global.AppShell.escape(value); };
 
-  var state = { root: null, serverId: null, status: null, snapshots: null, busy: false, token: 0 };
+  var state = { root: null, serverId: null, status: null, snapshots: null, snapshotsError: null, busy: false, token: 0 };
 
   function api(path) {
     return global.Api.nodeUrl(state.serverId, '/api/session-protection' + (path || ''));
@@ -60,9 +60,11 @@
         ? '<p>已由 ~/.tmux.conf 中的 tmux-continuum 接管自动保存与恢复。</p>'
         : '<p>检测到 ~/.tmux.conf 加载了 tmux-resurrect，移除后可由面板自动托管。</p>';
     } else {
-      body += '<label class="sp-switch"><input type="checkbox" data-sp="enabled"' + (s.enabled ? ' checked' : '') + '>'
+      body += '<label class="monitor-page-toggle sp-switch">'
         + '<span><strong>自动保存与恢复会话</strong>'
-        + '<small>每 ' + esc(s.intervalMinutes) + ' 分钟保存一次快照，空会话时不覆盖。</small></span></label>';
+        + '<small>每 ' + esc(s.intervalMinutes) + ' 分钟保存一次快照，空会话时不覆盖。</small></span>'
+        + '<input type="checkbox" role="switch" aria-checked="' + (s.enabled ? 'true' : 'false') + '" data-sp="enabled"' + (s.enabled ? ' checked' : '') + '>'
+        + '<span class="monitor-page-toggle-track" aria-hidden="true"></span></label>';
     }
     if (s.autoRestore) {
       body += '<div class="sp-notice ok">tmux 在 ' + esc(clock(s.tmux.startedAt || s.autoRestore.at)) + ' 重启，面板已自动恢复 '
@@ -97,7 +99,10 @@
   function historyCard() {
     var list = state.snapshots;
     var body;
-    if (!list) {
+    if (state.snapshotsError) {
+      body = '<div class="sp-notice error" role="alert">快照列表读取失败：' + esc(state.snapshotsError) + '</div>'
+        + '<div class="sp-base-cta">' + button('重试', 'reload-snapshots') + '</div>';
+    } else if (!list) {
       body = '<p class="muted">正在读取保存记录…</p>';
     } else if (!list.length) {
       body = '<p class="muted">还没有保存记录。</p>';
@@ -158,18 +163,30 @@
 
   // --- data ---
 
+  function loadSnapshots(token) {
+    state.snapshotsError = null;
+    return global.Api.get(api('/snapshots')).then(function (data) {
+      if (token !== state.token) return;
+      state.snapshots = data.snapshots || [];
+      state.snapshotsError = null;
+      render();
+    }).catch(function (error) {
+      if (token !== state.token) return;
+      state.snapshots = null;
+      state.snapshotsError = (error && error.message) || '未知错误';
+      render();
+    });
+  }
+
   function load() {
     var token = ++state.token;
+    state.snapshotsError = null;
     return global.Api.get(api('')).then(function (status) {
       if (token !== state.token) return;
       state.status = status;
       render();
       if (status.mode === 'unavailable') return;
-      return global.Api.get(api('/snapshots')).then(function (data) {
-        if (token !== state.token) return;
-        state.snapshots = data.snapshots || [];
-        render();
-      });
+      return loadSnapshots(token);
     }).catch(function (error) {
       if (token === state.token) renderError(error);
     });
@@ -224,6 +241,13 @@
     if (!target || target.disabled || target.tagName === 'INPUT') return;
     var action = target.dataset.sp;
     if (action === 'reload') { load(); return; }
+    if (action === 'reload-snapshots') {
+      state.snapshotsError = null;
+      state.snapshots = null;
+      render();
+      loadSnapshots(state.token);
+      return;
+    }
     if (action === 'save') {
       run(target, function () {
         return global.Api.post(api('/save')).then(function (status) {
@@ -281,6 +305,7 @@
     state.serverId = serverId || 'local';
     state.status = null;
     state.snapshots = null;
+    state.snapshotsError = null;
     root.innerHTML = '<div class="ms-card sp-card"><p role="status">正在读取…</p></div>';
     root.addEventListener('change', onChange);
     root.addEventListener('click', onClick);

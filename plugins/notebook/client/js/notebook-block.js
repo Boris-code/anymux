@@ -18,8 +18,22 @@
 
   // --- notebook -----------------------------------------------------------------
 
-  var ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+  var ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
   function joinSource(src) { return Array.isArray(src) ? src.join('') : String(src || ''); }
+  function stripAnsi(text) { return String(text || '').replace(ANSI_RE, ''); }
+
+  function sanitizeMarkdownLinks(container) {
+    container.querySelectorAll('a[href]').forEach(function (link) {
+      var href = String(link.getAttribute('href') || '').trim();
+      if (!href || href.charAt(0) === '#') return;
+      if (/^(?:javascript|vbscript|data):/i.test(href)) {
+        link.removeAttribute('href');
+        return;
+      }
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+    });
+  }
 
   function notebookFits(cells) {
     if (!Array.isArray(cells) || cells.length > 200) return false;
@@ -40,11 +54,12 @@
       if (outputCount > 100) return false;
       for (var j = 0; j < outputs.length; j++) {
         var output = outputs[j], data = output.data || {};
-        if (!textFits(joinSource(output.text))
-          || !textFits((output.traceback || []).join('\n').replace(ANSI_RE, ''))) return false;
+        if (!textFits(stripAnsi(joinSource(output.text)))
+          || !textFits(stripAnsi((output.traceback || []).join('\n')))) return false;
         var types = ['text/plain', 'text/html', 'image/svg+xml'];
         for (var k = 0; k < types.length; k++) {
-          if (!textFits(joinSource(data[types[k]]))) return false;
+          var rawVal = joinSource(data[types[k]]);
+          if (!textFits(types[k] === 'text/plain' ? stripAnsi(rawVal) : rawVal)) return false;
         }
         if (!data['image/png'] && !data['image/jpeg'] && (data['text/html'] || data['image/svg+xml'])) richCount++;
         if (richCount > 20) return false;
@@ -100,7 +115,12 @@
         var box = el('div', 'blk-cell blk-cell-' + cell.cell_type);
         if (cell.cell_type === 'markdown') {
           var mdBox = el('div', 'blk-cell-md');
-          if (md) mdBox.innerHTML = md.render(source); else mdBox.textContent = source;
+          if (md) {
+            mdBox.innerHTML = md.render(source);
+            sanitizeMarkdownLinks(mdBox);
+          } else {
+            mdBox.textContent = source;
+          }
           box.appendChild(mdBox);
         } else if (cell.cell_type === 'code') {
           var prompt = el('div', 'blk-cell-prompt', cell.execution_count == null ? '[ ]' : '[' + cell.execution_count + ']');
@@ -125,11 +145,11 @@
   function renderOutput(output) {
     var box = el('div', 'blk-out');
     if (output.output_type === 'stream') {
-      box.appendChild(el('pre', 'blk-out-text' + (output.name === 'stderr' ? ' is-stderr' : ''), joinSource(output.text)));
+      box.appendChild(el('pre', 'blk-out-text' + (output.name === 'stderr' ? ' is-stderr' : ''), stripAnsi(joinSource(output.text))));
       return box;
     }
     if (output.output_type === 'error') {
-      box.appendChild(el('pre', 'blk-out-text is-stderr', (output.traceback || []).join('\n').replace(ANSI_RE, '')));
+      box.appendChild(el('pre', 'blk-out-text is-stderr', stripAnsi((output.traceback || []).join('\n'))));
       return box;
     }
     var data = output.data || {};
@@ -141,13 +161,26 @@
       box.appendChild(img);
     } else if (data['image/svg+xml'] || data['text/html']) {
       // Rich output runs in an opaque sandbox: no access to the panel or its token.
+      var frameWrap = el('div', 'blk-out-frame-wrap');
       var frame = el('iframe', 'blk-out-frame');
       frame.setAttribute('sandbox', '');
       frame.title = '富文本输出';
       frame.srcdoc = joinSource(data['text/html'] || data['image/svg+xml']);
-      box.appendChild(frame);
+      var expandBtn = button('展开', function () {
+        var expanded = frameWrap.classList.toggle('is-expanded');
+        frame.style.height = '';
+        var label = expanded ? '收起' : '展开';
+        var labelNode = expandBtn.querySelector('.blk-btn-label');
+        if (labelNode) labelNode.textContent = label;
+        else expandBtn.textContent = label;
+        expandBtn.setAttribute('aria-expanded', String(expanded));
+        expandBtn.title = expanded ? '收起输出高度' : '展开输出高度';
+      }, { className: 'blk-btn-small blk-out-expand', title: '展开输出高度' });
+      expandBtn.setAttribute('aria-expanded', 'false');
+      frameWrap.append(frame, expandBtn);
+      box.appendChild(frameWrap);
     } else if (data['text/plain']) {
-      box.appendChild(el('pre', 'blk-out-text', joinSource(data['text/plain'])));
+      box.appendChild(el('pre', 'blk-out-text', stripAnsi(joinSource(data['text/plain']))));
     }
     return box;
   }

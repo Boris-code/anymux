@@ -3304,4 +3304,75 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       f.close();
     }
   });
+
+  it('skips Theme.getOpaqueTerminalTheme on plain output, isolates per-pane UTF-8 decoders, defers parked syncAttention, and reuses _tileChromeMetrics in fit()', async () => {
+    const f = fixture();
+    const getOpaqueSpy = vi.fn(() => ({ foreground: '#c0caf5', background: '#1a1b26' }));
+    f.win.Theme = {
+      getTerminalTheme: () => ({ foreground: '#c0caf5', background: '#1a1b26' }),
+      getOpaqueTerminalTheme: getOpaqueSpy,
+      getColorScheme: () => 'dark',
+    };
+    let attention = [];
+    const needsYouSpy = vi.fn(() => attention);
+    f.win.NotificationPanel = { needsYou: needsYouSpy };
+
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      const p1 = session.panes.get('%1');
+      const p2 = session.panes.get('%2');
+
+      // Plain output must skip Theme.getOpaqueTerminalTheme completely.
+      getOpaqueSpy.mockClear();
+      socket.sent.length = 0;
+      session._observeLivePaneOutput(p1, new TextEncoder().encode('plain terminal output without osc\r\n'));
+      expect(getOpaqueSpy).not.toHaveBeenCalled();
+      expect(socket.sent).toEqual([]);
+
+      // OSC 11;? query hits Theme.getOpaqueTerminalTheme and replies with the terminal background.
+      session._observeLivePaneOutput(p1, new TextEncoder().encode('\x1b]11;?\x07'));
+      expect(getOpaqueSpy).toHaveBeenCalledTimes(1);
+      expect(socket.sent.some((m) => m.type === 'input' && m.paneId === '%1' && m.data.includes('\x1b]11;rgb:1a1a/1b1b/2626'))).toBe(true);
+
+      // Interleaved split UTF-8 CJK sequences across %1 and %2 must never corrupt each other,
+      // and a snapshot on %2 must not flush %1's pending streaming bytes.
+      const scanned1 = [];
+      const scanned2 = [];
+      p1.kittyTracker = { scan: (t) => scanned1.push(t), adoptSnapshot: vi.fn(), resetForSnapshot: vi.fn(), flags: 0, snapshot: () => ({ flags: 0, modifyOtherKeys: 0 }) };
+      p2.kittyTracker = { scan: (t) => scanned2.push(t), adoptSnapshot: vi.fn(), resetForSnapshot: vi.fn(), flags: 0, snapshot: () => ({ flags: 0, modifyOtherKeys: 0 }) };
+      const cjk1 = new TextEncoder().encode('你好'); // 6 bytes
+      const cjk2 = new TextEncoder().encode('世界'); // 6 bytes
+      session._observeLivePaneOutput(p1, cjk1.slice(0, 2)); // incomplete lead of '你'
+      session._observeLivePaneOutput(p2, cjk2.slice(0, 2)); // incomplete lead of '世'
+      // Snapshot on %2 must decode with its own one-shot decoder without corrupting %1.
+      session._applySnapshotFrame(p2, { seq: 10, cols: 60, rows: 36, historyLines: 0, historyTotal: 0, data: new TextEncoder().encode('snap') }, session.epoch);
+      session._observeLivePaneOutput(p1, cjk1.slice(2));
+      expect(scanned1.join('')).toBe('你好');
+      expect(p1._utf8Decoder).not.toBe(p2._utf8Decoder);
+
+      // syncAttention() skips parked sessions and refreshes on setParked(false).
+      needsYouSpy.mockClear();
+      session.setParked(true);
+      attention = [{ paneId: '%1', state: 'waiting' }];
+      f.win.dispatchEvent(new f.win.CustomEvent('notifications-changed'));
+      expect(needsYouSpy).not.toHaveBeenCalled();
+      expect(p1.el.classList.contains('is-needs-you')).toBe(false);
+
+      session.setParked(false);
+      expect(needsYouSpy).toHaveBeenCalled();
+      expect(p1.el.classList.contains('is-needs-you')).toBe(true);
+
+      // fit() calls _tileChromeMetrics() at most once per frame even when checking compressible padding.
+      const chromeSpy = vi.spyOn(session, '_tileChromeMetrics');
+      session._settledViewportEnv = null;
+      session.fit();
+      expect(chromeSpy.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
 });

@@ -668,6 +668,9 @@ final class PanelWKWebView: WKWebView {
         newWindow.isOpaque = false
         newWindow.backgroundColor = .clear
         if integratedTitlebar {
+            if newWindow.frameAutosaveName != "AnymuxMainWindow" {
+                newWindow.setFrameAutosaveName("AnymuxMainWindow")
+            }
             PanelTitlebarDragView.configureIntegratedTitlebar(for: newWindow)
             titlebarDragArea?.isHidden = newWindow.styleMask.contains(.fullScreen)
         }

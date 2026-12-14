@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
 
     private weak var webView: WKWebView?
+    var openPanelWindow: (() -> Void)?
     private var pendingNavigation: NativeNotificationPayload?
     nonisolated(unsafe) private var statusTimer: Timer?
     private var desktopObservation: AnyCancellable?
@@ -313,8 +314,22 @@ final class AppModel: ObservableObject {
     private func openNotification(_ payload: NativeNotificationPayload) {
         pendingNavigation = payload
         NSApp.activate(ignoringOtherApps: true)
-        (webView?.window ?? NSApp.windows.first(where: { $0.canBecomeKey }))?.makeKeyAndOrderFront(nil)
-        navigateIfNeeded()
+        if let window = webView?.window ?? NSApp.windows.first(where: { $0.canBecomeKey && !($0 is NSPanel) }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            navigateIfNeeded()
+        } else {
+            openPanelWindow?()
+            // When the reopened Window mounts PanelWebView and finishes loading,
+            // markReady() delivers pendingNavigation; also retry next runloop if already ready.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let window = self.webView?.window ?? NSApp.windows.first(where: { $0.canBecomeKey && !($0 is NSPanel) }) {
+                    window.makeKeyAndOrderFront(nil)
+                }
+                self.navigateIfNeeded()
+            }
+        }
     }
 
     static let notificationNavigationScript = """

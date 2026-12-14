@@ -131,6 +131,8 @@ final class PanelBackgroundView: NSView {
             name: NSApplication.didBecomeActiveNotification, object: nil)
         workspaceNotifications.addObserver(self, selector: #selector(updateBackground(_:)),
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        workspaceNotifications.addObserver(self, selector: #selector(updateBackground(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         updateBackground(nil)
     }
 
@@ -243,7 +245,9 @@ final class PanelBackgroundView: NSView {
         let hasWallpaper = wallpaperView.layer?.contents != nil
         let isFullscreen = window?.styleMask.contains(.fullScreen) == true
         let isDesktopMode = appearanceConfig.mode == "desktop"
-        let glassEnabled = isDesktopMode
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let glassEnabled = !reduceTransparency
+            && isDesktopMode
             && appearanceConfig.engine != .off
             && (appearanceConfig.engine == .system ? appearanceConfig.glassIntensity > 0.01 : true)
 
@@ -251,7 +255,7 @@ final class PanelBackgroundView: NSView {
             window.appearance = NSAppearance(named: appearanceConfig.isLight ? .aqua : .darkAqua)
         }
 
-        let useFullscreenWallpaper = isDesktopMode && hasWallpaper && isFullscreen
+        let useFullscreenWallpaper = glassEnabled && hasWallpaper && isFullscreen
         wallpaperView.isHidden = !useFullscreenWallpaper
 
         materialView.isHidden = true
@@ -259,7 +263,23 @@ final class PanelBackgroundView: NSView {
         materialWithinView.isHidden = true
         liquidGlassView?.isHidden = true
 
-        guard glassEnabled else { return }
+        guard glassEnabled else {
+            let solidColor: NSColor = appearanceConfig.tintHex != nil
+                ? appearanceConfig.parsedTintColor(alpha: 1.0)
+                : .windowBackgroundColor
+            layer?.backgroundColor = solidColor.cgColor
+            if let window {
+                window.isOpaque = true
+                window.backgroundColor = solidColor
+            }
+            return
+        }
+
+        layer?.backgroundColor = NSColor.clear.cgColor
+        if let window {
+            window.isOpaque = false
+            window.backgroundColor = .clear
+        }
 
         var resolvedEngine = appearanceConfig.engine
         if (resolvedEngine == .liquidRegular || resolvedEngine == .liquidClear) && liquidGlassView == nil {

@@ -664,4 +664,80 @@ describe('notification viewport layout', () => {
     win.dispatchEvent(new win.HashChangeEvent('hashchange'));
     expect(win.document.getElementById('notification-panel')).toBeNull();
   });
+
+  it('routes NotificationPanel.openNativeTarget to exact (serverId, sessionId, windowId, paneId) and marks notice read', async () => {
+    const dom = new JSDOM('<!doctype html><body><span class="notification-bell-count"></span></body>', {
+      url: 'http://127.0.0.1:7681/#/terminal/local/%240/%400',
+      runScripts: 'dangerously',
+    });
+    const win = dom.window;
+    win.api = { get: vi.fn(async () => ({ success: true, data: [] })), post: vi.fn(async () => ({ success: true })), delete: vi.fn(async () => ({})) };
+    win.Api = { activeServerId: () => 'local', nodeUrl: (sid, p) => (sid === 'local' ? p : `/n/${sid}${p}`), post: win.api.post };
+    win.Router = { go: vi.fn(), terminalHash: (s, sess, w, p) => `#/terminal/${s}/${sess}/${w}/${p}` };
+    win.Workbench = { selectPane: vi.fn() };
+    win.AppShell = {
+      workspace: vi.fn((sid) => (sid === 'gpu-2' ? {
+        sessions: [{
+          id: '$4',
+          name: 'train',
+          windows: [{ id: '@12', index: 3, name: 'eval', panes: [{ id: '%42' }] }],
+        }],
+      } : null)),
+    };
+    win.eval(source);
+
+    win.NotificationPanel.handleServerPush([{
+      id: 'n-remote-42',
+      serverId: 'gpu-2',
+      session: 'train',
+      sessionId: '$4',
+      windowIndex: 3,
+      windowId: '@12',
+      paneId: '%42',
+      command: 'eval done',
+    }]);
+    expect(win.NotificationPanel.unreadCount()).toBe(1);
+
+    const routed = await win.NotificationPanel.openNativeTarget({
+      id: 'n-remote-42',
+      serverId: 'gpu-2',
+      session: 'train',
+      sessionId: '$4',
+      windowIndex: '3',
+      windowId: '@12',
+      paneId: '%42',
+    });
+    expect(routed).toBe(true);
+    expect(win.Router.go).toHaveBeenCalledWith({
+      name: 'terminal',
+      params: { serverId: 'gpu-2', sessionId: '$4', windowId: '@12', paneId: '%42' },
+    });
+    expect(win.Workbench.selectPane).toHaveBeenCalledWith('%42');
+    expect(win.NotificationPanel.unreadCount()).toBe(0);
+
+    // Resolves omitted sessionId/windowId via MsApp.refreshWorkspace fallback
+    win.Router.go.mockClear();
+    win.AppShell.workspace = vi.fn(() => null);
+    win.MsApp = {
+      refreshWorkspace: vi.fn(async () => ({
+        sessions: [{
+          id: '$9',
+          name: 'ops',
+          windows: [{ id: '@19', index: 2, name: 'deploy', panes: [{ id: '%77' }] }],
+        }],
+      })),
+    };
+    const routed2 = await win.NotificationPanel.openNativeTarget({
+      serverId: 'srv-ops',
+      session: 'ops',
+      windowIndex: '2',
+    });
+    expect(routed2).toBe(true);
+    expect(win.MsApp.refreshWorkspace).toHaveBeenCalledWith('srv-ops', { shared: true });
+    expect(win.Router.go).toHaveBeenCalledWith({
+      name: 'terminal',
+      params: { serverId: 'srv-ops', sessionId: '$9', windowId: '@19' },
+    });
+    dom.window.close();
+  });
 });

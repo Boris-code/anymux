@@ -52,9 +52,13 @@ describe('macOS native notification bridge', () => {
     expect(postMessage).toHaveBeenCalledOnce();
     expect(postMessage).toHaveBeenCalledWith({
       id: 'notice-1',
+      serverId: 'local',
       session: 'work',
+      sessionId: '',
       windowIndex: '2',
+      windowId: '',
       windowName: 'build',
+      paneId: '',
       command: 'npm test',
     });
   });
@@ -116,10 +120,48 @@ describe('agent-event semantic bridge and pane read cleanup', () => {
     expect(postMessage).toHaveBeenCalledOnce();
     expect(postMessage).toHaveBeenCalledWith({
       id: 'notice-agent-1',
+      serverId: 'local',
       session: 'work',
+      sessionId: '',
       windowIndex: '2',
+      windowId: '',
       windowName: 'dev',
+      paneId: '%9',
       command: '等待交互 · claude · Allow bash?',
+    });
+  });
+
+  it('includes explicit serverId, sessionId, windowId, and paneId in native notification payload', () => {
+    const { postMessage, panel } = setup({
+      currentTab: 'windows',
+      currentSession: 'work',
+      currentWindow: '1',
+    });
+    dom.window.Api = { activeServerId: () => 'gpu-1' };
+
+    panel.handleServerPush([{
+      id: 'notice-remote-1',
+      serverId: 'gpu-2',
+      session: 'train',
+      sessionId: '$4',
+      windowIndex: 3,
+      windowId: '@12',
+      windowName: 'eval',
+      paneId: '%42',
+      command: 'python eval.py',
+    }]);
+
+    expect(postMessage).toHaveBeenCalledOnce();
+    expect(postMessage).toHaveBeenCalledWith({
+      id: 'notice-remote-1',
+      serverId: 'gpu-2',
+      session: 'train',
+      sessionId: '$4',
+      windowIndex: '3',
+      windowId: '@12',
+      windowName: 'eval',
+      paneId: '%42',
+      command: 'python eval.py',
     });
   });
 

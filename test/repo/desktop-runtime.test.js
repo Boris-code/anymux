@@ -58,7 +58,7 @@ async function fixture() {
 }
 
 describe('desktop settings and lifecycle', () => {
-  it('validates novice inputs and hashes passwords instead of storing plaintext', () => {
+  it('validates novice inputs and hashes passwords instead of storing plaintext', async () => {
     expect(() => validateSettings({})).toThrow('密码');
     expect(() => validateSettings({ password: 'short' })).toThrow('8');
     expect(() => validateSettings({ password: 'valid-password', port: 80 })).toThrow('端口');
@@ -68,7 +68,7 @@ describe('desktop settings and lifecycle', () => {
     expect(settings.prepareMosh).toBe(true);
     expect(validateSettings({ password: 'valid-password', prepareMosh: false }).prepareMosh).toBe(false);
     expect(() => validateSettings({ password: 'valid-password', prepareMosh: 'yes' })).toThrow('Mosh');
-    expect(verifyPassword('valid-password', settings.auth.salt, settings.auth.hash)).toBe(true);
+    expect(await verifyPassword('valid-password', settings.auth.salt, settings.auth.hash)).toBe(true);
     expect(JSON.stringify(settings)).not.toContain('valid-password');
     expect(validateSettings({ prepareMosh: false }, settings).prepareMosh).toBe(false);
     expect(settings.relay.domain).toBe('mybox');
@@ -127,7 +127,7 @@ describe('desktop settings and lifecycle', () => {
     expect(result.requiresRestart).toBe(false);
     const saved = JSON.parse(await readFile(manager.paths.configuration, 'utf8'));
     expect(saved.auth.username).toBe('新用户');
-    expect(verifyPassword('test-password-2026', saved.auth.salt, saved.auth.hash)).toBe(true);
+    expect(await verifyPassword('test-password-2026', saved.auth.salt, saved.auth.hash)).toBe(true);
     expect((await stat(manager.paths.configuration)).mode & 0o777).toBe(0o600);
     expect(saved.runtimePath).toContain('/runtime/unit-test');
     expect(calls.filter(([, args]) => args[0] === 'bootstrap')).toHaveLength(2);
@@ -332,7 +332,7 @@ describe('desktop settings and lifecycle', () => {
     expect(result.configuration.initialized).toBe(true);
     const saved = JSON.parse(await readFile(manager.paths.configuration, 'utf8'));
     expect(saved.auth.username).toBe('corrected');
-    expect(verifyPassword('corrected-password', saved.auth.salt, saved.auth.hash)).toBe(true);
+    expect(await verifyPassword('corrected-password', saved.auth.salt, saved.auth.hash)).toBe(true);
   }, 15000);
 
   it.skipIf(process.platform !== 'darwin')('reports a refused stop rather than claiming the service stopped', async () => {

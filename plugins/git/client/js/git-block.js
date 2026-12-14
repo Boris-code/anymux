@@ -2271,6 +2271,10 @@
     }
 
     function renderHistoryData(data, limit) {
+      if (graphFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(graphFrame);
+        graphFrame = null;
+      }
       lastLogData = data;
       lastLogLimit = limit;
       var logPane = el('div', 'git-log-pane');
@@ -2456,6 +2460,9 @@
         return commitRows.find(function (r) { return r.dataset.head === 'true' && !r.hidden; }) || null;
       }
 
+      var headJumpState = 'hidden'; // 'hidden' | 'up' | 'down' | 'up:detached' | 'down:detached'
+      var headJumpTopInset = -1;
+
       function setHeadPillContent(arrowText, detached) {
         headJumpPill.replaceChildren();
         headJumpPill.appendChild(el('span', 'git-head-jump-arrow', arrowText));
@@ -2467,13 +2474,20 @@
         headJumpPill.classList.toggle('is-detached', !!detached);
       }
 
+      function hideHeadJumpPill() {
+        if (headJumpState === 'hidden') return;
+        headJumpState = 'hidden';
+        headJumpTopInset = -1;
+        headJumpPill.hidden = true;
+        headJumpPill.classList.remove('is-top', 'is-bottom', 'is-detached');
+        delete headJumpPill.dataset.direction;
+        headJumpBtn.classList.remove('has-badge');
+      }
+
       function updateHeadJumpUI() {
         var headRow = findVisibleHeadRow();
         if (!headRow || log.clientHeight <= 0) {
-          headJumpPill.hidden = true;
-          headJumpPill.classList.remove('is-top', 'is-bottom', 'is-detached');
-          delete headJumpPill.dataset.direction;
-          headJumpBtn.classList.remove('has-badge');
+          hideHeadJumpPill();
           return;
         }
         var topInset = 0;
@@ -2489,32 +2503,41 @@
         var detached = headRow.dataset.headDetached === 'true';
 
         if (rowBottom <= viewTop + 2) {
-          setHeadPillContent('↑', detached);
-          headJumpPill.classList.add('is-top');
-          headJumpPill.classList.remove('is-bottom');
-          headJumpPill.style.top = (topInset + 8) + 'px';
-          headJumpPill.style.bottom = '';
-          headJumpPill.dataset.direction = 'up';
-          headJumpPill.setAttribute('aria-label', '向上定位到 HEAD');
-          headJumpPill.title = '向上定位到 HEAD (h)';
-          headJumpPill.hidden = false;
-          headJumpBtn.classList.add('has-badge');
+          var upState = detached ? 'up:detached' : 'up';
+          if (headJumpState !== upState) {
+            headJumpState = upState;
+            setHeadPillContent('↑', detached);
+            headJumpPill.classList.add('is-top');
+            headJumpPill.classList.remove('is-bottom');
+            headJumpPill.style.bottom = '';
+            headJumpPill.dataset.direction = 'up';
+            headJumpPill.setAttribute('aria-label', '向上定位到 HEAD');
+            headJumpPill.title = '向上定位到 HEAD (h)';
+            headJumpPill.hidden = false;
+            headJumpBtn.classList.add('has-badge');
+          }
+          if (headJumpTopInset !== topInset) {
+            headJumpTopInset = topInset;
+            headJumpPill.style.top = (topInset + 8) + 'px';
+          }
         } else if (rowTop >= viewBottom - 2) {
-          setHeadPillContent('↓', detached);
-          headJumpPill.classList.add('is-bottom');
-          headJumpPill.classList.remove('is-top');
-          headJumpPill.style.top = '';
-          headJumpPill.style.bottom = '10px';
-          headJumpPill.dataset.direction = 'down';
-          headJumpPill.setAttribute('aria-label', '向下定位到 HEAD');
-          headJumpPill.title = '向下定位到 HEAD (h)';
-          headJumpPill.hidden = false;
-          headJumpBtn.classList.add('has-badge');
+          var downState = detached ? 'down:detached' : 'down';
+          if (headJumpState !== downState) {
+            headJumpState = downState;
+            headJumpTopInset = -1;
+            setHeadPillContent('↓', detached);
+            headJumpPill.classList.add('is-bottom');
+            headJumpPill.classList.remove('is-top');
+            headJumpPill.style.top = '';
+            headJumpPill.style.bottom = '10px';
+            headJumpPill.dataset.direction = 'down';
+            headJumpPill.setAttribute('aria-label', '向下定位到 HEAD');
+            headJumpPill.title = '向下定位到 HEAD (h)';
+            headJumpPill.hidden = false;
+            headJumpBtn.classList.add('has-badge');
+          }
         } else {
-          headJumpPill.hidden = true;
-          headJumpPill.classList.remove('is-top', 'is-bottom', 'is-detached');
-          delete headJumpPill.dataset.direction;
-          headJumpBtn.classList.remove('has-badge');
+          hideHeadJumpPill();
         }
       }
 
@@ -2822,9 +2845,16 @@
       };
       log.addEventListener('scroll', function () {
         closeRefMenu();
-        updateHeadJumpUI();
-        if (graphFrame !== null || typeof requestAnimationFrame !== 'function') return;
-        graphFrame = requestAnimationFrame(function () { graphFrame = null; fitGraphGutter(); });
+        if (typeof requestAnimationFrame !== 'function') {
+          fitGraphGutter();
+          return;
+        }
+        if (graphFrame !== null) return;
+        graphFrame = requestAnimationFrame(function () {
+          graphFrame = null;
+          if (disposed) return;
+          fitGraphGutter();
+        });
       }, { passive: true });
       if (historyResize) {
         historyResize.disconnect();
@@ -2832,7 +2862,6 @@
         historyResize.observe(log);
       }
       fitGraphGutter();
-      updateHeadJumpUI();
 
       if (pendingCommit) {
         var requested = findCommitRow(data.rows, pendingCommit);
@@ -4181,8 +4210,18 @@
   }
   Blocks.openGitNotice = openCommitNotice;
 
+  var MAX_DELIVERED_COMMIT_ARRIVALS = 200;
   var commitArrivalSequence = 0;
   var deliveredCommitArrivals = new Map();
+
+  function rememberCommitArrival(key, sequence) {
+    if (deliveredCommitArrivals.has(key)) deliveredCommitArrivals.delete(key);
+    deliveredCommitArrivals.set(key, sequence);
+    while (deliveredCommitArrivals.size > MAX_DELIVERED_COMMIT_ARRIVALS) {
+      var oldest = deliveredCommitArrivals.keys().next().value;
+      deliveredCommitArrivals.delete(oldest);
+    }
+  }
 
   function openCommitFromPane(event) {
     var sequence = ++commitArrivalSequence;
@@ -4214,7 +4253,7 @@
       if (target) {
         var arrivalKey = JSON.stringify([serverId, target.instanceId, target.windowId, event.path]);
         if ((deliveredCommitArrivals.get(arrivalKey) || 0) > sequence) return;
-        deliveredCommitArrivals.set(arrivalKey, sequence);
+        rememberCommitArrival(arrivalKey, sequence);
       }
       var notice = Object.assign({}, event, { serverId: serverId, target: target, type: 'git', message: message,
         id: event.noticeId || ('git-' + encodeURIComponent([serverId, target && target.instanceId, target && target.windowId, event.path, event.commit].join('\u0000'))),

@@ -174,11 +174,16 @@
     var timeoutMs = options.timeout !== undefined ? options.timeout : (init.method === 'GET' ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS);
     var timedOut = false;
     var timer = null;
+    var onExternalAbort = null;
     if (timeoutMs > 0 && typeof AbortController === 'function') {
       var controller = new AbortController();
       if (options.signal) {
-        if (options.signal.aborted) controller.abort();
-        else options.signal.addEventListener('abort', function () { controller.abort(); });
+        if (options.signal.aborted) {
+          controller.abort();
+        } else if (typeof options.signal.addEventListener === 'function') {
+          onExternalAbort = function () { controller.abort(); };
+          options.signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
       }
       init.signal = controller.signal;
       timer = setTimeout(function () {
@@ -238,6 +243,9 @@
       throw error;
     }).finally(function () {
       clearTimeout(timer);
+      if (onExternalAbort && options.signal && typeof options.signal.removeEventListener === 'function') {
+        options.signal.removeEventListener('abort', onExternalAbort);
+      }
     });
   }
 

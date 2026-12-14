@@ -29,7 +29,7 @@ function attr(value) {
 /** The markup of one declared part. */
 export function renderPart(part) {
   if (part.style) return `<link rel="stylesheet" href="${attr(part.style)}">`;
-  if (part.script) return `<script src="${attr(part.script)}"></script>`;
+  if (part.script) return `<script src="${attr(part.script)}"${part.defer === false ? '' : ' defer'}></script>`;
   if (part.module) return `<script type="module" src="${attr(part.module)}"></script>`;
   if (part.preload) return `<link rel="preload" href="${attr(part.preload)}" as="font" type="font/woff2" crossorigin>`;
   if (part.html !== undefined) return String(part.html);

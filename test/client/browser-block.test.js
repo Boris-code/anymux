@@ -24,6 +24,8 @@ function setupBrowserBlock({
     },
   },
   serverId = 'local',
+  server = null,
+  initialParams = {},
 } = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url, runScripts: 'outside-only' });
   cleanups.push(() => dom.window.close());
@@ -32,6 +34,11 @@ function setupBrowserBlock({
     sessions: [{ name: 'dev', windowDetails: [{ name: 'web', panes: [{ id: '%1', command: 'next-dev', ports: statusPorts }] }] }],
   };
   window.Api = { activeServerId: () => serverId, nodeUrl: (_s, p) => p };
+  if (server) {
+    window.AppShell = {
+      server: (id) => (id === serverId ? server : null),
+    };
+  }
   window.PanelSlots = {
     commands: { register() {} },
     openers: { register() {} },
@@ -52,7 +59,7 @@ function setupBrowserBlock({
   });
   window.eval(browserSource);
 
-  const api = { params: {}, setTitle: vi.fn(), setSubtitle: vi.fn(), setParams: vi.fn() };
+  const api = { params: Object.assign({}, initialParams), setTitle: vi.fn(), setSubtitle: vi.fn(), setParams: vi.fn() };
   const instance = blockSpec.create(api);
   window.document.getElementById('root').appendChild(instance.el);
   return { window, instance, api, send };
@@ -172,5 +179,107 @@ describe('browser-block & browser tile local dev preview', () => {
     expect(pFrame?.getAttribute('src')).toBe('/p/grant99/index.html');
     expect(pFrame?.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
     tile.dispose();
+  });
+
+  it('resolves remote SSH target user@host/-p/configHost and remote non-loopback listener URLs via AppShell.server()', async () => {
+    const copied = [];
+    const { window, instance } = setupBrowserBlock({
+      serverId: 'srv-uuid-9999',
+      server: { id: 'srv-uuid-9999', name: 'GPU Node', ssh: { user: 'ubuntu', host: '10.20.30.40', port: 2222 } },
+      statusPorts: [],
+      apiPorts: {
+        listeners: [
+          { port: 8080, pid: 101, address: '0.0.0.0:8080', command: 'node' },
+          { port: 5173, pid: 102, address: '127.0.0.1:5173', command: 'vite' },
+        ],
+        byPane: {},
+      },
+    });
+    window._copyToClipboard = (text) => copied.push(text);
+
+    await vi.waitFor(() => {
+      expect(instance.el.textContent).toContain('10.20.30.40:8080');
+    });
+    expect(instance.el.textContent).toContain('GPU Node');
+    expect(instance.el.textContent).not.toContain('srv-uuid-9999');
+    expect(instance.el.textContent).toContain('localhost:5173');
+
+    const forwardBtns = [...instance.el.querySelectorAll('.browser-port-ssh')];
+    expect(forwardBtns.length).toBe(2);
+    // Ports are sorted ascending: 5173 is index 0, 8080 is index 1
+    forwardBtns[0].click();
+    expect(copied[0]).toBe('ssh -N -p 2222 -L 5173:127.0.0.1:5173 ubuntu@10.20.30.40');
+    expect(copied[0]).not.toContain('srv-uuid-9999');
+
+    // Clicking non-loopback remote listener chip navigates to http://10.20.30.40:8080
+    const portChips = [...instance.el.querySelectorAll('.browser-port')];
+    const remoteChip = portChips.find((b) => b.textContent.includes('10.20.30.40:8080'));
+    remoteChip.click();
+    expect(instance.el.querySelector('.browser-frame').getAttribute('src')).toBe('http://10.20.30.40:8080');
+
+    // Also verify configHost fallback when ssh.host is absent
+    const copied2 = [];
+    const second = setupBrowserBlock({
+      serverId: 'srv-uuid-cfg',
+      server: { id: 'srv-uuid-cfg', name: 'Alias Box', ssh: { configHost: 'prod-jump' } },
+      statusPorts: [],
+      apiPorts: { listeners: [{ port: 3000, pid: 103, address: '127.0.0.1:3000', command: 'app' }], byPane: {} },
+    });
+    second.window._copyToClipboard = (text) => copied2.push(text);
+    await vi.waitFor(() => expect(second.instance.el.querySelector('.browser-port-ssh')).not.toBeNull());
+    second.instance.el.querySelector('.browser-port-ssh').click();
+    expect(copied2[0]).toBe('ssh -N -L 3000:127.0.0.1:3000 prod-jump');
+  });
+
+  it('calls render() on early error returns in navigate() and guards about:blank load during cross-origin reload', () => {
+    // 1. Initial invalid scheme URL renders clean start state with disabled nav buttons + visible error banner
+    const badInit = setupBrowserBlock({ initialParams: { url: 'javascript:alert(1)' } });
+    const backBtn = badInit.instance.toolbar.querySelector('[aria-label="后退"]');
+    const forwardBtn = badInit.instance.toolbar.querySelector('[aria-label="前进"]');
+    const reloadBtn = badInit.instance.toolbar.querySelector('[aria-label="重新加载"]');
+    const grabBtn = badInit.instance.toolbar.querySelector('[aria-label="抓取元素上下文到终端"]');
+    expect(backBtn.disabled).toBe(true);
+    expect(forwardBtn.disabled).toBe(true);
+    expect(reloadBtn.disabled).toBe(true);
+    expect(grabBtn.disabled).toBe(true);
+    expect(badInit.instance.el.querySelector('.browser-start').hidden).toBe(false);
+    expect(badInit.instance.el.querySelector('.browser-frame-wrap').hidden).toBe(true);
+    expect(badInit.instance.el.querySelector('.browser-banner').hidden).toBe(false);
+    expect(badInit.instance.el.querySelector('.browser-banner').textContent).toContain('仅支持');
+
+    // 2. Initial panel self-URL also renders clean start state + self-embed error banner
+    const selfInit = setupBrowserBlock({ initialParams: { url: 'https://panel.test:7681/#window=%401' } });
+    expect(selfInit.instance.toolbar.querySelector('[aria-label="后退"]').disabled).toBe(true);
+    expect(selfInit.instance.el.querySelector('.browser-start').hidden).toBe(false);
+    expect(selfInit.instance.el.querySelector('.browser-frame-wrap').hidden).toBe(true);
+    expect(selfInit.instance.el.querySelector('.browser-banner').hidden).toBe(false);
+    expect(selfInit.instance.el.querySelector('.browser-banner').textContent).toContain('嵌套面板自身');
+
+    // 3. Cross-origin reload: about:blank load event must NOT clear .is-loading prematurely
+    const { window, instance } = setupBrowserBlock({ initialParams: { url: 'https://example.org/app' } });
+    const stage = instance.el.querySelector('.browser-stage');
+    const frame = instance.el.querySelector('.browser-frame');
+    frame.dispatchEvent(new window.Event('load'));
+    expect(stage.classList.contains('is-loading')).toBe(false);
+
+    // Simulate cross-origin SecurityError when accessing contentWindow.location
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      value: {
+        get location() { throw new Error('SecurityError: cross-origin'); },
+      },
+    });
+    instance.toolbar.querySelector('[aria-label="重新加载"]').click();
+    expect(stage.classList.contains('is-loading')).toBe(true);
+    expect(frame.getAttribute('src')).toBe('about:blank');
+
+    // Dispatch load for about:blank -> advances src back to target AND keeps is-loading active!
+    frame.dispatchEvent(new window.Event('load'));
+    expect(frame.getAttribute('src')).toBe('https://example.org/app');
+    expect(stage.classList.contains('is-loading')).toBe(true);
+
+    // Dispatch load for target -> clears is-loading
+    frame.dispatchEvent(new window.Event('load'));
+    expect(stage.classList.contains('is-loading')).toBe(false);
   });
 });

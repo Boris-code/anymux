@@ -477,10 +477,18 @@ function _clearWindowNotification(session, windowIndex) {
   }
 }
 
+var _ESCAPE_HTML_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
 function escapeHtml(str) {
-  var div = document.createElement('div');
-  div.appendChild(document.createTextNode(str));
-  return div.innerHTML;
+  return String(str == null ? '' : str).replace(/[&<>"']/g, function (ch) {
+    return _ESCAPE_HTML_MAP[ch];
+  });
 }
 
 // === Status WebSocket ===
@@ -618,19 +626,39 @@ class StatusSocket {
     var data = (raw && raw.data && raw.data.sessions !== undefined) ? raw.data : raw;
 
     if (data && data.sessions !== undefined) {
-      // Build pane scene map from status data (pane-cmd only fires on change,
-      // but status arrives every poll with current commands for all panes)
-      if (typeof FabScene !== 'undefined') {
-        if (!window._paneSceneMap) window._paneSceneMap = {};
+      // Build pane scene map only on mobile or while the keypad drawer is active,
+      // and prune stale pane IDs so closed panes never leak across status ticks.
+      var wantsScenes = typeof FabScene !== 'undefined' && (
+        Boolean(window._fabDrawerInstance)
+        || (typeof MobileUI !== 'undefined' && typeof MobileUI.isMobile === 'function' && MobileUI.isMobile())
+        || Boolean(document.querySelector('.fab-drawer'))
+      );
+      if (wantsScenes) {
+        var nextSceneMap = {};
         var allScenes = FabScene.loadScenes();
         data.sessions.forEach(function (s) {
           (s.windowDetails || []).forEach(function (w) {
             (w.panes || []).forEach(function (p) {
               if (p.id && p.command) {
-                window._paneSceneMap[p.id] = FabScene.matchScene(p.command, allScenes);
+                nextSceneMap[p.id] = FabScene.matchScene(p.command, allScenes);
+              } else if (p.id && window._paneSceneMap && window._paneSceneMap[p.id]) {
+                nextSceneMap[p.id] = window._paneSceneMap[p.id];
               }
             });
           });
+        });
+        window._paneSceneMap = nextSceneMap;
+      } else if (window._paneSceneMap) {
+        var livePaneIds = {};
+        data.sessions.forEach(function (s) {
+          (s.windowDetails || []).forEach(function (w) {
+            (w.panes || []).forEach(function (p) {
+              if (p.id) livePaneIds[p.id] = true;
+            });
+          });
+        });
+        Object.keys(window._paneSceneMap).forEach(function (pid) {
+          if (!livePaneIds[pid]) delete window._paneSceneMap[pid];
         });
       }
 

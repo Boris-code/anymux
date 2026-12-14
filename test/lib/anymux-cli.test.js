@@ -154,6 +154,25 @@ describe('anymux orchestration CLI & agent-browser bridge', () => {
 
       const invalid = await request(server).post('/api/browser/agent-browser').send({ command: 'eval' }).expect(400);
       expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
+
+      // Subcommand argument validation rejects file://, flag injection, and arbitrary screenshot/close args
+      for (const badBody of [
+        { command: 'open', args: ['file:///etc/passwd'] },
+        { command: 'open', args: ['--eval', 'https://example.com'] },
+        { command: 'open', args: [] },
+        { command: 'screenshot', args: ['/tmp/pwn.png'] },
+        { command: 'screenshot', args: ['--output=/tmp/pwn.png'] },
+        { command: 'close', args: ['--force'] },
+        { command: 'snapshot', args: ['--eval=alert(1)'] },
+      ]) {
+        const res = await request(server).post('/api/browser/agent-browser').send(badBody).expect(400);
+        expect(res.body.error.code, JSON.stringify(badBody)).toBe('VALIDATION_ERROR');
+      }
+
+      // Valid open URL and clean screenshot/snapshot pass through
+      await request(server).post('/api/browser/agent-browser').send({ command: 'open', args: ['https://example.com/path'] }).expect(200);
+      await request(server).post('/api/browser/agent-browser').send({ command: 'screenshot', args: [] }).expect(200);
+      await request(server).post('/api/browser/agent-browser').send({ command: 'snapshot', args: ['-i'] }).expect(200);
     } finally {
       server.closeIdleConnections?.();
       await new Promise((resolve) => server.close(resolve));

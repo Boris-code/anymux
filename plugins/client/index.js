@@ -127,8 +127,25 @@ export default class ClientService extends Service {
         const importMap = await this.importMap();
         const manifest = this.manifest();
         const bootHref = importMap.imports[BOOT] || await this.hashedUrl(BOOT);
-        const preloadUrls = [bootHref, ...manifest.entries.map((entry) => importMap.imports[entry.url] || entry.url)];
-        const preloads = preloadUrls.map((href) => `<link rel="modulepreload" href="${String(href).replace(/"/g, '&quot;')}">`).join('');
+        const preloadSet = new Set();
+        const addPreload = (href) => {
+          if (href) preloadSet.add(href);
+        };
+        addPreload(bootHref);
+        for (const specifier of ['cordis', 'cosmokit', '@cordisjs/plugin-timer']) {
+          addPreload(importMap.imports[specifier]);
+        }
+        for (const entry of manifest.entries) {
+          addPreload(importMap.imports[entry.url] || entry.url);
+          const slash = entry.url.lastIndexOf('/');
+          if (slash > 0) {
+            const prefix = entry.url.slice(0, slash + 1);
+            for (const rel of ['seam-window-session.js', 'stage-view.js']) {
+              addPreload(importMap.imports[prefix + rel]);
+            }
+          }
+        }
+        const preloads = [...preloadSet].map((href) => `<link rel="modulepreload" href="${String(href).replace(/"/g, '&quot;')}">`).join('');
         return `<script type="importmap">${JSON.stringify(importMap).replace(/</g, '\\u003c')}</script>`
           + `<script>window.__ANYMUX_CLIENT_MANIFEST__=${JSON.stringify(manifest).replace(/</g, '\\u003c')};</script>`
           + preloads;

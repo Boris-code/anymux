@@ -30,6 +30,22 @@
     document.head.appendChild(style);
   }
 
+  var STATUS_LABELS = {
+    ok: '成功',
+    success: '成功',
+    succeeded: '成功',
+    failed: '失败',
+    error: '失败',
+    running: '运行中',
+    timeout: '超时',
+    skipped: '已跳过',
+  };
+
+  function localizeRunStatus(raw) {
+    var key = String(raw || '').trim().toLowerCase();
+    return STATUS_LABELS[key] || (raw ? String(raw) : '成功');
+  }
+
   function confirmDialog(opts) {
     if (typeof window.showConfirm === 'function') return window.showConfirm(opts);
     return Promise.resolve(window.confirm([opts.title, opts.message].filter(Boolean).join('\n')));
@@ -66,9 +82,9 @@
     modal.innerHTML = '<div class="auto-head"><strong>定时任务</strong><button type="button" class="ms-btn" data-auto-close>关闭</button></div>'
       + '<div class="auto-body">'
       + '<form class="auto-form" data-auto-form>'
-      + '<input type="text" class="auto-input" name="name" placeholder="任务名称" required>'
-      + '<input type="text" class="auto-input" name="schedule" placeholder="Cron 表达式，如 */15 * * * *" required>'
-      + '<input type="text" class="auto-input" name="command" placeholder="执行的 Shell 命令" required>'
+      + '<input type="text" class="auto-input" name="name" placeholder="任务名称" aria-label="任务名称" required>'
+      + '<input type="text" class="auto-input" name="schedule" placeholder="Cron 表达式，如 */15 * * * *" aria-label="Cron 表达式" required>'
+      + '<input type="text" class="auto-input" name="command" placeholder="执行的 Shell 命令" aria-label="执行的 Shell 命令" required>'
       + '<button type="submit" class="ms-btn primary">添加任务</button>'
       + '</form>'
       + '<div class="auto-list" data-auto-list>正在加载…</div>'
@@ -77,7 +93,7 @@
     document.body.appendChild(backdrop);
 
     function onKeyDown(e) {
-      if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+      if (window.CommandPalette?.isOpen?.() || document.querySelector('.cmd-palette-overlay, .modal-overlay, .blk-dialog-overlay')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -141,7 +157,7 @@
           if (job.lastStatus) {
             var status = document.createElement('span');
             status.className = 'auto-badge';
-            status.textContent = '上次: ' + job.lastStatus;
+            status.textContent = '上次: ' + localizeRunStatus(job.lastStatus);
             left.appendChild(status);
           }
           var acts = document.createElement('div');
@@ -149,14 +165,21 @@
           var runBtn = document.createElement('button');
           runBtn.type = 'button'; runBtn.className = 'ms-btn'; runBtn.textContent = '立即执行';
           runBtn.addEventListener('click', function () {
+            if (runBtn.disabled) return;
+            runBtn.disabled = true;
             client.post('/api/automations/' + encodeURIComponent(job.id) + '/run', {}).then(function (res) {
-              window.AppShell?.toast?.('执行完成: ' + (res.run?.status || 'ok'));
+              window.AppShell?.toast?.('执行完成: ' + localizeRunStatus(res.run?.status));
               refresh();
-            }).catch(function (err) { window.AppShell?.toast?.(err.message || '执行失败'); });
+            }).catch(function (err) {
+              window.AppShell?.toast?.(err.message || '执行失败');
+            }).finally(function () {
+              if (runBtn.isConnected) runBtn.disabled = false;
+            });
           });
           var delBtn = document.createElement('button');
           delBtn.type = 'button'; delBtn.className = 'ms-btn danger'; delBtn.textContent = '删除';
           delBtn.addEventListener('click', function () {
+            if (delBtn.disabled) return;
             confirmDialog({
               title: '删除定时任务',
               message: '确定删除「' + job.name + '」？',
@@ -164,12 +187,14 @@
               danger: true,
             }).then(function (ok) {
               if (!ok) return;
+              delBtn.disabled = true;
               return client.del('/api/automations/' + encodeURIComponent(job.id))
                 .then(function () {
                   window.AppShell?.toast?.('已删除定时任务：' + job.name);
                   refresh();
                 })
-                .catch(function (err) { window.AppShell?.toast?.(err.message || '删除失败'); });
+                .catch(function (err) { window.AppShell?.toast?.(err.message || '删除失败'); })
+                .finally(function () { if (delBtn.isConnected) delBtn.disabled = false; });
             });
           });
           acts.append(runBtn, delBtn);
@@ -180,12 +205,30 @@
           card.append(row, cmd);
           list.appendChild(card);
         });
-      }).catch(function (err) { list.textContent = '加载失败：' + (err.message || ''); });
+      }).catch(function (err) {
+        if (!backdrop.isConnected) return;
+        list.replaceChildren();
+        var errBox = document.createElement('div');
+        errBox.setAttribute('role', 'alert');
+        var msg = document.createElement('span');
+        msg.textContent = '加载失败：' + (err.message || '');
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'ms-btn';
+        retry.textContent = '重试';
+        retry.style.marginLeft = '8px';
+        retry.addEventListener('click', refresh);
+        errBox.append(msg, retry);
+        list.appendChild(errBox);
+      });
     }
 
     modal.querySelector('[data-auto-form]').addEventListener('submit', function (e) {
       e.preventDefault();
       var form = e.currentTarget;
+      var submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn && submitBtn.disabled) return;
+      if (submitBtn) submitBtn.disabled = true;
       client.post('/api/automations', {
         name: form.name.value.trim(),
         schedule: form.schedule.value.trim(),
@@ -193,7 +236,11 @@
       }).then(function () {
         form.reset();
         refresh();
-      }).catch(function (err) { window.AppShell?.toast?.(err.message || '添加失败'); });
+      }).catch(function (err) {
+        window.AppShell?.toast?.(err.message || '添加失败');
+      }).finally(function () {
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+      });
     });
 
     refresh();

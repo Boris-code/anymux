@@ -109,4 +109,72 @@ describe('Worktrees lifecycle, squash merge equivalence, hooks, and pre-trust sa
     expect((await listTrustedWorktrees({ configDir: cfgDir })).length).toBe(0);
     expect(await readFile(join(created.path, '..', 'teardown-ran.txt'), 'utf8')).toBe(created.branch);
   });
+
+  it('flags unpushed local branches without an upstream via baseBranch fallback and checks squash equivalence read-only', async () => {
+    const { base, repo } = await makeRepo();
+    const wtDest = join(base, 'wt-unpushed');
+    const created = await createWorktree({ repoPath: repo, branch: 'feat/unpushed', targetDir: wtDest });
+
+    // Make two unpushed local commits with NO upstream configured (multi-commit so squash tests step 4 patch-id)
+    await writeFile(join(created.path, 'local-work.txt'), 'important work\n');
+    await exec('git', ['add', 'local-work.txt'], { cwd: created.path });
+    await exec('git', ['commit', '-m', 'local unpushed commit 1'], { cwd: created.path });
+    await writeFile(join(created.path, 'local-work-2.txt'), 'more work\n');
+    await exec('git', ['add', 'local-work-2.txt'], { cwd: created.path });
+    await exec('git', ['commit', '-m', 'local unpushed commit 2'], { cwd: created.path });
+
+    const risk = await inspectAtRiskFiles({ worktreePath: created.path, baseBranch: 'main' });
+    expect(risk.aheadCommits).toBe(2);
+    expect(risk.hasRisk).toBe(true);
+
+    const listedBefore = await listWorktrees({ repoPath: repo, includeLifecycle: true, baseBranch: 'main' });
+    const entryBefore = listedBefore.worktrees.find((w) => !w.isMain);
+    expect(entryBefore.lifecycle.safe).toBe(false);
+    expect(entryBefore.lifecycle.status).toBe('at_risk');
+
+    // Now advance main with an unrelated commit AND squash-merge feat/unpushed
+    await writeFile(join(repo, 'unrelated.txt'), 'main moved\n');
+    await exec('git', ['add', 'unrelated.txt'], { cwd: repo });
+    await exec('git', ['commit', '-m', 'main unrelated'], { cwd: repo });
+    await exec('git', ['merge', '--squash', 'feat/unpushed'], { cwd: repo });
+    await exec('git', ['commit', '-m', 'squash feat/unpushed'], { cwd: repo });
+
+    const countObjects = async () => {
+      const { stdout } = await exec('git', ['count-objects'], { cwd: repo });
+      const m = /^(\d+)\s+objects/.exec(stdout.trim());
+      return m ? Number(m[1]) : 0;
+    };
+    const beforeCount = await countObjects();
+    const eq = await checkMergedEquivalence({ repoRoot: repo, branch: 'feat/unpushed', baseBranch: 'main' });
+    const afterCount = await countObjects();
+    expect(eq.merged).toBe(true);
+    expect(eq.method).toBe('squash_equivalent');
+    expect(afterCount).toBe(beforeCount);
+
+    // Also test POST /api/worktrees accepts non-existent targetDir under allowed root and rejects bad sessionId
+    const express = (await import('express')).default;
+    const request = (await import('supertest')).default;
+    const { createPathGuard } = await import('../../lib/api/files.js');
+    const { createWorktreesRouter } = await import('../../lib/api/worktrees.js');
+    const app = express();
+    app.use(express.json());
+    app.use('/api/worktrees', createWorktreesRouter({ pathGuard: createPathGuard([base]) }));
+
+    const badSession = await request(app).post('/api/worktrees').send({
+      path: repo,
+      branch: 'feat/bad-sess',
+      targetDir: join(base, 'wt-bad-sess'),
+      sessionId: 'bad;id',
+    });
+    expect(badSession.status).toBe(400);
+
+    const freshTarget = join(base, 'wt-api-new');
+    const okCreate = await request(app).post('/api/worktrees').send({
+      path: repo,
+      branch: 'feat/api-new',
+      targetDir: freshTarget,
+    });
+    expect(okCreate.status).toBe(201);
+    expect(okCreate.body.data.path).toBe(await realpath(freshTarget));
+  });
 });

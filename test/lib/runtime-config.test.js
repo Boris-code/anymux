@@ -24,7 +24,7 @@ function load(path, env = {}, extra = []) {
 }
 
 describe('unified desktop runtime settings', () => {
-  it('keeps source installations on their legacy defaults and honors existing CLI/environment precedence', () => {
+  it('keeps source installations on their legacy defaults and honors existing CLI/environment precedence', async () => {
     const config = resolveRuntimeConfig({ argv: ['node', 'index'], env: {}, home: '/legacy-user' });
     expect(config).toMatchObject({ port: 7681, host: '0.0.0.0', auth: null, httpPort: 80,
       configDir: resolve('/legacy-user', '.config', 'anymux'), managedRuntime: false, tokenFileName: 'tokens.json' });
@@ -33,16 +33,16 @@ describe('unified desktop runtime settings', () => {
     expect(overridden.port).toBe(9002);
     expect(overridden.authCredentials.username).toBe('cli');
     expect(overridden.tokenFileName).toBe('tokens.json');
-    expect(verifyPassword('password:with:colon', overridden.authCredentials.salt, overridden.authCredentials.hash)).toBe(true);
+    expect(await verifyPassword('password:with:colon', overridden.authCredentials.salt, overridden.authCredentials.hash)).toBe(true);
   });
 
-  it('uses the stored password hash directly and isolates mutable data beside the settings', () => {
+  it('uses the stored password hash directly and isolates mutable data beside the settings', async () => {
     const { directory, path, settings } = stored();
     const config = load(path);
     expect(config).toMatchObject({ port: 17681, host: '127.0.0.1', configDir: directory, managedRuntime: true,
       runtimePath: settings.runtimePath, authCredentials: settings.auth, httpPort: null });
-    expect(verifyPassword('local password', config.authCredentials.salt, config.authCredentials.hash)).toBe(true);
-    expect(verifyPassword('wrong password', config.authCredentials.salt, config.authCredentials.hash)).toBe(false);
+    expect(await verifyPassword('local password', config.authCredentials.salt, config.authCredentials.hash)).toBe(true);
+    expect(await verifyPassword('wrong password', config.authCredentials.salt, config.authCredentials.hash)).toBe(false);
     expect(JSON.parse(readFileSync(path))).toEqual(settings);
   });
 

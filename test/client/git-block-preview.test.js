@@ -1757,22 +1757,44 @@ describe('Git workbench extensions (modes, filters, split diff, conflicts, stash
       Object.defineProperty(r, 'offsetHeight', { value: 32, configurable: true });
     });
 
-    // 1. At top (scrollTop = 0), HEAD at y = 320 is below viewport -> ↓ HEAD
-    context.win.requestAnimationFrame = () => 1;
+    // 1. At top (scrollTop = 0), HEAD at y = 320 is below viewport -> ↓ HEAD (RAF-coalesced)
+    const rafQueue = [];
+    context.win.requestAnimationFrame = vi.fn((fn) => {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    });
+    const flushRaf = () => {
+      while (rafQueue.length) rafQueue.shift()();
+    };
+    const replaceSpy = vi.spyOn(pill, 'replaceChildren');
+
     log.scrollTop = 0;
-    log.dispatchEvent(new context.win.Event('scroll'));
+    for (let i = 0; i < 6; i++) log.dispatchEvent(new context.win.Event('scroll'));
+    // Multiple scroll events within a frame coalesce into a single rAF callback
+    expect(context.win.requestAnimationFrame).toHaveBeenCalledTimes(1);
+    flushRaf();
     expect(pill.hidden).toBe(false);
     expect(pill.dataset.direction).toBe('down');
     expect(pill.textContent).toContain('↓');
     expect(pill.textContent).toContain('HEAD');
     expect(jumpBtn.classList.contains('has-badge')).toBe(true);
+    const mutationsAfterFirstDown = replaceSpy.mock.calls.length;
+    expect(mutationsAfterFirstDown).toBe(1);
+
+    // Scrolling within the same 'down' state must NOT rebuild pill DOM again
+    log.scrollTop = 24;
+    log.dispatchEvent(new context.win.Event('scroll'));
+    flushRaf();
+    expect(replaceSpy).toHaveBeenCalledTimes(mutationsAfterFirstDown);
 
     // 2. Scroll past HEAD (scrollTop = 420), HEAD at y = 320..352 is above viewport -> ↑ HEAD
     log.scrollTop = 420;
     log.dispatchEvent(new context.win.Event('scroll'));
+    flushRaf();
     expect(pill.hidden).toBe(false);
     expect(pill.dataset.direction).toBe('up');
     expect(pill.textContent).toContain('↑');
+    expect(replaceSpy).toHaveBeenCalledTimes(mutationsAfterFirstDown + 1);
 
     // 3. Click floating pill -> scrolls HEAD back into view and hides pill
     pill.click();
@@ -1783,6 +1805,7 @@ describe('Git workbench extensions (modes, filters, split diff, conflicts, stash
     // 4. Scroll off-screen again and press shortcut `h`
     log.scrollTop = 0;
     log.dispatchEvent(new context.win.Event('scroll'));
+    flushRaf();
     expect(pill.hidden).toBe(false);
     log.dispatchEvent(new context.win.KeyboardEvent('keydown', { key: 'h', bubbles: true }));
     expect(pill.hidden).toBe(true);

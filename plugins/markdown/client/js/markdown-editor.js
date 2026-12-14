@@ -178,6 +178,9 @@
             preview = null;
             lastSource = null;
           }
+          code.__fpMermaidRenderedSource = null;
+          code.__fpMermaidRenderedLib = false;
+          code.__fpMermaidPendingSource = null;
           return;
         }
         if (!preview) {
@@ -253,6 +256,8 @@
     var docFilesPromise = null;
     var mermaidTimer = null;
     var mermaidSeq = 0;
+    var mermaidGen = 0;
+    var mermaidQueue = Promise.resolve();
     var viewportRafId = null;
     var viewportRafFallback = false;
 
@@ -751,40 +756,85 @@
     function renderMermaidPreviews() {
       if (destroyed || mode !== 'visual' || !pmHost) return;
       var codeNodes = pmHost.querySelectorAll('pre > code.language-mermaid');
+      var hasMermaid = !!(root.mermaid && typeof root.mermaid.render === 'function');
+      var dirtyTasks = [];
+
       for (var i = 0; i < codeNodes.length; i++) {
-        (function (codeEl) {
-          var pre = codeEl.parentElement;
-          if (!pre) return;
-          var preview = pre.nextElementSibling;
-          if (!preview || !preview.classList.contains('fp-md-edit-mermaid-preview')) return;
-          var src = codeEl.textContent || '';
-          var lines = src.split('\n').filter(function (l) { return l.trim().length > 0; }).length;
-          if (!src.trim()) {
+        var codeEl = codeNodes[i];
+        var pre = codeEl.parentElement;
+        if (!pre) continue;
+        var preview = pre.nextElementSibling;
+        if (!preview || !preview.classList.contains('fp-md-edit-mermaid-preview')) continue;
+        var src = codeEl.textContent || '';
+        if (!src.trim()) {
+          if (codeEl.__fpMermaidRenderedSource !== '' || codeEl.__fpMermaidRenderedLib !== hasMermaid) {
+            codeEl.__fpMermaidRenderedSource = '';
+            codeEl.__fpMermaidRenderedLib = hasMermaid;
+            codeEl.__fpMermaidPendingSource = null;
             preview.textContent = 'Mermaid 图表预览 (空)';
-            return;
           }
-          if (root.mermaid && typeof root.mermaid.render === 'function') {
-            var renderId = 'fp-md-edit-mmd-' + (++mermaidSeq);
-            try {
-              Promise.resolve(root.mermaid.render(renderId, src)).then(function (res) {
-                if (destroyed || !preview.isConnected) return;
-                if (res && typeof res.svg === 'string') {
-                  preview.innerHTML = res.svg;
-                } else if (typeof res === 'string') {
-                  preview.innerHTML = res;
-                }
-              }).catch(function () {
-                if (destroyed || !preview.isConnected) return;
-                preview.textContent = 'Mermaid 语法等待完善 (' + lines + ' 行)';
-              });
-            } catch (_) {
-              preview.textContent = 'Mermaid 语法等待完善 (' + lines + ' 行)';
-            }
-          } else {
-            preview.textContent = 'Mermaid 图表预览 (' + lines + ' 行)';
+          continue;
+        }
+        if (!hasMermaid) {
+          if (codeEl.__fpMermaidRenderedSource !== src || codeEl.__fpMermaidRenderedLib !== false) {
+            var plainLines = src.split('\n').filter(function (l) { return l.trim().length > 0; }).length;
+            codeEl.__fpMermaidRenderedSource = src;
+            codeEl.__fpMermaidRenderedLib = false;
+            codeEl.__fpMermaidPendingSource = null;
+            preview.textContent = 'Mermaid 图表预览 (' + plainLines + ' 行)';
           }
-        })(codeNodes[i]);
+          continue;
+        }
+        if (codeEl.__fpMermaidRenderedSource === src && codeEl.__fpMermaidRenderedLib === true) {
+          continue;
+        }
+        dirtyTasks.push({ codeEl: codeEl, preview: preview, src: src });
       }
+
+      if (!dirtyTasks.length) return;
+      var allAlreadyPending = dirtyTasks.every(function (t) { return t.codeEl.__fpMermaidPendingSource === t.src; });
+      if (allAlreadyPending) return;
+
+      var gen = ++mermaidGen;
+      dirtyTasks.forEach(function (task) {
+        task.codeEl.__fpMermaidPendingSource = task.src;
+        mermaidQueue = mermaidQueue.then(function () {
+          if (destroyed || mode !== 'visual' || gen !== mermaidGen) return;
+          if (!task.preview.isConnected || !task.codeEl.isConnected) return;
+          if ((task.codeEl.textContent || '') !== task.src) return;
+          if (task.codeEl.__fpMermaidRenderedSource === task.src && task.codeEl.__fpMermaidRenderedLib === true) return;
+          if (!root.mermaid || typeof root.mermaid.render !== 'function') return;
+
+          var lines = task.src.split('\n').filter(function (l) { return l.trim().length > 0; }).length;
+          var renderId = 'fp-md-edit-mmd-' + (++mermaidSeq);
+          var renderPromise;
+          try {
+            renderPromise = Promise.resolve(root.mermaid.render(renderId, task.src));
+          } catch (syncErr) {
+            renderPromise = Promise.reject(syncErr);
+          }
+
+          return renderPromise.then(function (res) {
+            if (task.codeEl.__fpMermaidPendingSource === task.src) task.codeEl.__fpMermaidPendingSource = null;
+            if (destroyed || mode !== 'visual' || !task.preview.isConnected || !task.codeEl.isConnected) return;
+            if ((task.codeEl.textContent || '') !== task.src) return;
+            if (res && typeof res.svg === 'string') {
+              task.preview.innerHTML = res.svg;
+            } else if (typeof res === 'string') {
+              task.preview.innerHTML = res;
+            }
+            task.codeEl.__fpMermaidRenderedSource = task.src;
+            task.codeEl.__fpMermaidRenderedLib = true;
+          }).catch(function () {
+            if (task.codeEl.__fpMermaidPendingSource === task.src) task.codeEl.__fpMermaidPendingSource = null;
+            if (destroyed || mode !== 'visual' || !task.preview.isConnected || !task.codeEl.isConnected) return;
+            if ((task.codeEl.textContent || '') !== task.src) return;
+            task.preview.textContent = 'Mermaid 语法等待完善 (' + lines + ' 行)';
+            task.codeEl.__fpMermaidRenderedSource = task.src;
+            task.codeEl.__fpMermaidRenderedLib = true;
+          });
+        });
+      });
     }
 
     function scheduleMermaidRender() {
@@ -843,6 +893,7 @@
 
     function destroyVisualEditor() {
       cancelViewportRaf();
+      mermaidGen += 1;
       if (mermaidTimer) {
         clearTimeout(mermaidTimer);
         mermaidTimer = null;
@@ -908,7 +959,9 @@
         onUpdate: function () {
           if (suppressUpdates || destroyed) return;
           setDirty(true);
-          scheduleMermaidRender();
+          if (pmHost && pmHost.querySelector('code.language-mermaid')) {
+            scheduleMermaidRender();
+          }
           updateMenusAndHandles();
         },
         onSelectionUpdate: function () {
@@ -1170,6 +1223,7 @@
         unmountObserver.disconnect();
         unmountObserver = null;
       }
+      if (!body || (body.nodeType !== 1 && body.nodeType !== 11)) return;
       unmountObserver = new MutationObserver(function () {
         if (destroyed) return;
         if (!wrap.isConnected) {
@@ -1181,14 +1235,7 @@
           destroy();
         }
       });
-      var obsTarget = body;
-      var stopBody = ownerDoc ? ownerDoc.body : null;
-      var stopHtml = ownerDoc ? ownerDoc.documentElement : null;
-      while (obsTarget && (obsTarget.nodeType === 1 || obsTarget.nodeType === 11)) {
-        unmountObserver.observe(obsTarget, { childList: true });
-        if (obsTarget === stopBody || obsTarget === stopHtml) break;
-        obsTarget = obsTarget.parentNode;
-      }
+      unmountObserver.observe(body, { childList: true });
     }
     bindUnmountObserver();
 

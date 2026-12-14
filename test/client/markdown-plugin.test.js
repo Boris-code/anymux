@@ -1424,7 +1424,7 @@ describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
     expect(fnTarget.__fpFnHighlightTimer).toBe(fnEntry.id);
   });
 
-  it('observes editor unmount without subtree:true, destroys on ancestor removal, and RAF-throttles scroll viewport updates', async () => {
+  it('observes only direct mount host without subtree:true or ancestor chain, cleans up via host removal or __fpEditorDispose, and RAF-throttles scroll viewport updates', async () => {
     const initialDoc = [
       '# Table Doc',
       '',
@@ -1498,13 +1498,13 @@ describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
       rawContent: initialDoc,
     }, vi.fn(), { ui });
 
-    // Unmount observer targets (host, ancestor, document.body) must NOT use subtree: true
-    const unmountCalls = observeCalls.filter((c) => c.target === host || c.target === ancestor || c.target === window.document.body);
-    expect(unmountCalls.length).toBeGreaterThanOrEqual(2);
-    for (const call of unmountCalls) {
-      expect(call.options.childList).toBe(true);
-      expect(call.options.subtree).not.toBe(true);
-    }
+    // Unmount observer must ONLY observe the direct mount host with { childList: true } (never subtree:true, ancestor, or document.body)
+    const hostCalls = observeCalls.filter((c) => c.target === host);
+    const ancestorOrBodyCalls = observeCalls.filter((c) => c.target === ancestor || c.target === window.document.body);
+    expect(hostCalls).toHaveLength(1);
+    expect(hostCalls[0].options.childList).toBe(true);
+    expect(hostCalls[0].options.subtree).not.toBe(true);
+    expect(ancestorOrBodyCalls).toHaveLength(0);
 
     // Move selection into table cell so viewport updates measure table geometry
     const pm = host.querySelector('.ProseMirror');
@@ -1534,12 +1534,12 @@ describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
     rcb(16);
     expect(rectSpy).toHaveBeenCalledTimes(1);
 
-    // Queue another scroll RAF, then remove ancestor -> unmountObserver auto-destroys & cancels pending RAF
+    // Queue another scroll RAF, then detach editor wrap from direct mount host -> unmountObserver auto-destroys & cancels pending RAF
     scrollHost.dispatchEvent(new window.Event('scroll'));
     expect(window.requestAnimationFrame).toHaveBeenCalledTimes(2);
     const pendingRafId = Array.from(rafQueue.keys())[0];
 
-    ancestor.remove();
+    host.querySelector('.fp-md-editor').remove();
     await Promise.resolve();
     await Promise.resolve();
     expect(window.cancelAnimationFrame).toHaveBeenCalledWith(pendingRafId);
@@ -1547,6 +1547,154 @@ describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
     // Confirm document keydown listener was cleaned up by auto-destroy
     window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(sent).toHaveLength(0);
+    handle.destroy();
+  });
+
+  it('skips re-rendering unchanged Mermaid blocks on unrelated edits and serializes multiple Mermaid renders with concurrency 1', async () => {
+    vi.useFakeTimers();
+    const initialDoc = [
+      '# Diagrams',
+      '',
+      'Intro paragraph.',
+      '',
+      '```mermaid',
+      'graph TD',
+      '  A --> B',
+      '```',
+      '',
+      '```mermaid',
+      'graph LR',
+      '  C --> D',
+      '```',
+      '',
+    ].join('\n');
+    const env = setupMarkdownEnv({ initialContent: initialDoc, filePath: '/repo/mermaid-perf.md', preloadEditorCore: true });
+    const { window } = env;
+
+    let activeRenders = 0;
+    let maxConcurrency = 0;
+    const pendingRenders = [];
+    const renderedSources = [];
+    window.mermaid = {
+      render: vi.fn((id, src) => {
+        activeRenders += 1;
+        maxConcurrency = Math.max(maxConcurrency, activeRenders);
+        renderedSources.push(src);
+        return new Promise((resolve) => {
+          pendingRenders.push(() => {
+            activeRenders -= 1;
+            resolve({ svg: `<svg data-id="${id}">${src}</svg>` });
+          });
+        });
+      }),
+    };
+
+    const host = window.document.createElement('div');
+    window.document.body.appendChild(host);
+    const ui = {
+      el: (tag, cls, text) => {
+        const n = window.document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text != null) n.textContent = text;
+        return n;
+      },
+      button: (label, onClick, opts = {}) => {
+        const b = window.document.createElement('button');
+        b.type = 'button';
+        b.className = 'blk-btn ' + (opts.className || '');
+        b.textContent = label;
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+      },
+      spinnerLine: () => window.document.createElement('div'),
+      toast: vi.fn(),
+      errorText: String,
+      confirmAction: vi.fn(async () => true),
+      busy: () => () => {},
+      loadScript: () => Promise.resolve(),
+      client: () => ({ get: vi.fn(async () => ({ files: [] })), send: vi.fn(async () => ({ mtimeMs: 2, size: 10 })) }),
+    };
+
+    const handle = window.AnymuxMarkdown.openEditor(host, {
+      absPath: '/repo/mermaid-perf.md',
+      filename: 'mermaid-perf.md',
+      mtimeMs: 1,
+      size: initialDoc.length,
+      rawContent: initialDoc,
+    }, vi.fn(), { ui });
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+
+    // Initial render pass must run concurrency-1: only 1 render starts before the first resolves
+    await flushMicrotasks();
+    expect(window.mermaid.render).toHaveBeenCalledTimes(1);
+    expect(maxConcurrency).toBe(1);
+
+    // Finish diagram 1 -> diagram 2 starts next
+    pendingRenders.shift()();
+    await flushMicrotasks();
+    expect(window.mermaid.render).toHaveBeenCalledTimes(2);
+    expect(maxConcurrency).toBe(1);
+
+    // Finish diagram 2
+    pendingRenders.shift()();
+    await flushMicrotasks();
+    expect(host.querySelectorAll('.fp-md-edit-mermaid-preview svg')).toHaveLength(2);
+
+    // Simulate unrelated text edit outside Mermaid blocks -> ZERO extra mermaid.render calls!
+    const firstPara = host.querySelector('.ProseMirror p');
+    firstPara.textContent = 'Intro paragraph updated with unrelated keystrokes.';
+    await flushMicrotasks();
+    vi.advanceTimersByTime(500);
+    await flushMicrotasks();
+    expect(window.mermaid.render).toHaveBeenCalledTimes(2);
+
+    // Edit ONLY diagram 2's code content -> ONLY diagram 2 re-renders (diagram 1 skipped!)
+    const mermaidCodes = host.querySelectorAll('pre > code.language-mermaid');
+    expect(mermaidCodes).toHaveLength(2);
+    mermaidCodes[1].textContent = 'graph LR\n  C --> E';
+    await flushMicrotasks();
+    vi.advanceTimersByTime(500);
+    await flushMicrotasks();
+    expect(window.mermaid.render).toHaveBeenCalledTimes(3);
+    expect(renderedSources[2]).toContain('C --> E');
+    expect(maxConcurrency).toBe(1);
+    pendingRenders.shift()();
+    await flushMicrotasks();
+    expect(host.querySelectorAll('.fp-md-edit-mermaid-preview')[1].innerHTML).toContain('C --&gt; E');
+
+    // Generation cancellation: queue a fresh edit while another edit is in flight -> only latest renders
+    mermaidCodes[0].textContent = 'graph TD\n  A --> X1';
+    await flushMicrotasks();
+    vi.advanceTimersByTime(500);
+    await flushMicrotasks();
+    expect(window.mermaid.render).toHaveBeenCalledTimes(4);
+
+    // While diagram 1 (X1) is in-flight, edit diagram 2 twice before X1 finishes
+    mermaidCodes[1].textContent = 'graph LR\n  C --> STALE';
+    await flushMicrotasks();
+    vi.advanceTimersByTime(500);
+    await flushMicrotasks();
+    mermaidCodes[1].textContent = 'graph LR\n  C --> FINAL';
+    await flushMicrotasks();
+    vi.advanceTimersByTime(500);
+    await flushMicrotasks();
+
+    // Still concurrency 1: STALE has not started while X1 is in-flight
+    expect(window.mermaid.render).toHaveBeenCalledTimes(4);
+    expect(maxConcurrency).toBe(1);
+
+    // Finish X1 -> STALE generation is skipped, only FINAL runs!
+    pendingRenders.shift()();
+    await flushMicrotasks();
+    expect(window.mermaid.render).toHaveBeenCalledTimes(5);
+    expect(renderedSources[4]).toContain('C --> FINAL');
+    expect(renderedSources.some((s) => s.includes('STALE'))).toBe(false);
+    pendingRenders.shift()();
+    await flushMicrotasks();
+
     handle.destroy();
   });
 

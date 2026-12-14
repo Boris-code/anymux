@@ -123,11 +123,22 @@ var NotificationPanel = (function () {
       var handler = handlers && (handlers.anymuxNotification || handlers.tmuxPanelNotification);
       if (!handler || typeof handler.postMessage !== 'function') return;
 
+      var target = notification.target && typeof notification.target === 'object' ? notification.target : null;
+      var serverId = String(
+        notification.serverId
+        || (target && target.serverId)
+        || (window.Api && typeof window.Api.activeServerId === 'function' && window.Api.activeServerId())
+        || 'local'
+      );
       handler.postMessage({
         id: String(notification.id || ''),
+        serverId: serverId,
         session: String(notification.session || ''),
+        sessionId: String(notification.sessionId || (target && target.sessionId) || ''),
         windowIndex: String(notification.windowIndex ?? ''),
+        windowId: String(notification.windowId || (target && target.windowId) || ''),
         windowName: String(notification.windowName || ''),
+        paneId: String(notification.paneId || (target && target.paneId) || ''),
         command: notification.type === 'agent-event'
           ? String(_notificationText(notification) || notification.command || '')
           : String(notification.command || notification.reason || notification.state || ''),
@@ -816,6 +827,122 @@ var NotificationPanel = (function () {
     }
   }
 
+  function openNativeTarget(payload) {
+    if (!payload || typeof payload !== 'object') return Promise.resolve(false);
+    var id = payload.id ? String(payload.id) : '';
+    var existing = id ? _notifications.find(function (n) { return n.id === id; }) : null;
+    if (existing && isPreview(existing)) {
+      _closePanel();
+      return Promise.resolve(_openPreview(existing)).then(function () { return true; });
+    }
+    if (existing && _isStaleAgentNotice(existing)) {
+      markRead(existing.id);
+      if (window.AppShell && AppShell.toast) AppShell.toast('原窗格所属 tmux 已重启，无法跳转');
+      return Promise.resolve(true);
+    }
+    var serverId = String(
+      payload.serverId
+      || (existing && existing.serverId)
+      || (window.Api && typeof window.Api.activeServerId === 'function' && window.Api.activeServerId())
+      || 'local'
+    );
+    var sessionId = String(payload.sessionId || (existing && existing.sessionId) || '');
+    var windowId = String(payload.windowId || (existing && existing.windowId) || '');
+    var paneId = String(payload.paneId || (existing && existing.paneId) || '');
+    var sessionName = String(payload.session || (existing && existing.session) || '');
+    var windowIndex = payload.windowIndex !== undefined && payload.windowIndex !== null && payload.windowIndex !== ''
+      ? String(payload.windowIndex)
+      : (existing && existing.windowIndex !== undefined && existing.windowIndex !== null ? String(existing.windowIndex) : '');
+
+    function acknowledgeNotice() {
+      if (!id) return;
+      if (existing) {
+        markRead(id);
+      } else if (typeof api !== 'undefined' && api && typeof api.post === 'function') {
+        _serverMarkRead(id);
+      }
+      if (paneId) markReadByPane(paneId);
+    }
+
+    function resolveFromWorkspace(workspace) {
+      var sessions = (workspace && Array.isArray(workspace.sessions)) ? workspace.sessions : [];
+      var matchedSession = null;
+      var matchedWindow = null;
+      if (paneId) {
+        for (var si = 0; si < sessions.length && !matchedWindow; si++) {
+          var wins = sessions[si].windows || [];
+          for (var wi = 0; wi < wins.length && !matchedWindow; wi++) {
+            var panes = wins[wi].panes || [];
+            for (var pi = 0; pi < panes.length; pi++) {
+              if (panes[pi] && panes[pi].id === paneId) {
+                matchedSession = sessions[si];
+                matchedWindow = wins[wi];
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (!matchedWindow) {
+        matchedSession = sessions.find(function (s) {
+          return (sessionId && s.id === sessionId) || (sessionName && s.name === sessionName);
+        }) || null;
+        if (matchedSession) {
+          matchedWindow = (matchedSession.windows || []).find(function (w) {
+            return (windowId && w.id === windowId)
+              || (windowIndex !== '' && String(w.index) === windowIndex);
+          }) || null;
+        }
+      }
+      if (matchedSession && matchedWindow) {
+        sessionId = matchedSession.id;
+        windowId = matchedWindow.id;
+      }
+    }
+
+    function finishRoute() {
+      if (window.Router && typeof window.Router.go === 'function' && sessionId && windowId) {
+        acknowledgeNotice();
+        _closePanel();
+        if (window.AppShell && typeof AppShell.closeMobileWorkspaceSheet === 'function') {
+          AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+        }
+        var params = { serverId: serverId, sessionId: sessionId, windowId: windowId };
+        if (paneId) params.paneId = paneId;
+        window.Router.go({ name: 'terminal', params: params });
+        if (paneId && window.Workbench && typeof window.Workbench.selectPane === 'function') {
+          window.Workbench.selectPane(paneId);
+        }
+        return true;
+      }
+      if (typeof navigate === 'function' && sessionName && windowIndex !== '') {
+        acknowledgeNotice();
+        _closePanel();
+        navigate('terminal', { currentSession: sessionName, currentWindow: windowIndex, currentPane: paneId || null });
+        return true;
+      }
+      return false;
+    }
+
+    if ((!sessionId || !windowId) && window.AppShell && typeof AppShell.workspace === 'function') {
+      var workspace = AppShell.workspace(serverId);
+      if (workspace) {
+        resolveFromWorkspace(workspace);
+        return Promise.resolve(finishRoute());
+      }
+      if (window.MsApp && typeof window.MsApp.refreshWorkspace === 'function') {
+        return Promise.resolve(window.MsApp.refreshWorkspace(serverId, { shared: true }))
+          .then(function (loaded) {
+            resolveFromWorkspace(loaded || AppShell.workspace(serverId));
+            return finishRoute();
+          }, function () {
+            return finishRoute();
+          });
+      }
+    }
+    return Promise.resolve(finishRoute());
+  }
+
   function _prefillReply(notice, rawText) {
     var safeText = String(rawText || '').replace(/[\r\n]+/g, ' ').trim();
     if (!notice || !notice.paneId || !safeText) return Promise.resolve(false);
@@ -976,47 +1103,74 @@ var NotificationPanel = (function () {
     var now = Date.now();
     Object.keys(_attentionUntil).forEach(function (id) { if (_attentionUntil[id] <= now) delete _attentionUntil[id]; });
     var context = window.FilePreview && FilePreview.blockDock && FilePreview.blockDock.context();
-    var bySession = Object.create(null);
-    document.querySelectorAll('.notify-unread').forEach(function (row) { row.classList.remove('notify-unread'); });
+    var activeServer = window.Api && typeof Api.activeServerId === 'function' ? Api.activeServerId() : null;
+    var eligiblePreviews = [];
+    _notifications.forEach(function (n) {
+      if (n.read || !isPreview(n) || n.reminderSeen || !n.target) return;
+      if (activeServer && n.serverId !== activeServer) return;
+      var target = n.target;
+      var workspace = window.AppShell && AppShell.workspace ? AppShell.workspace(n.serverId) : null;
+      if (workspace && workspace.instanceId && workspace.instanceId !== target.instanceId) return;
+      var current = context === [n.serverId, target.instanceId, target.windowId].join('\u0000') && document.visibilityState !== 'hidden';
+      if (current) {
+        delete _attentionUntil[n.id];
+        return;
+      }
+      eligiblePreviews.push({ notice: n, target: target, workspace: workspace });
+    });
+
     var rowNotices = new Map();
     var pulseRows = new Set();
-    var windowRows = Array.from(document.querySelectorAll('.tree-window-row'));
-    var sessionRows = Array.from(document.querySelectorAll('.tree-session-row'));
-    _notifications.forEach(function (n) {
-      if (n.read) return;
-      if (isPreview(n) && n.reminderSeen) return;
-      if (isPreview(n) && window.Api && n.serverId !== Api.activeServerId()) return;
-      if (isPreview(n) && n.target) {
-        var target = n.target;
-        var workspace = window.AppShell && AppShell.workspace ? AppShell.workspace(n.serverId) : null;
-        if (workspace && workspace.instanceId && workspace.instanceId !== target.instanceId) return;
-        var current = context === [n.serverId, target.instanceId, target.windowId].join('\u0000') && document.visibilityState !== 'hidden';
-        if (current) {
-          delete _attentionUntil[n.id];
-          return;
+    if (eligiblePreviews.length > 0) {
+      var windowRowsByKey = new Map();
+      var sessionRowsByKey = new Map();
+      document.querySelectorAll('.tree-window-row, .tree-session-row').forEach(function (row) {
+        if (row.classList.contains('tree-window-row')) {
+          var wk = (row.dataset.serverId || '') + '\u0000' + (row.dataset.window || '');
+          var wlist = windowRowsByKey.get(wk);
+          if (!wlist) { wlist = []; windowRowsByKey.set(wk, wlist); }
+          wlist.push(row);
+        } else {
+          var sk = (row.dataset.serverId || '') + '\u0000' + (row.dataset.session || '');
+          var slist = sessionRowsByKey.get(sk);
+          if (!slist) { slist = []; sessionRowsByKey.set(sk, slist); }
+          slist.push(row);
         }
-        var rows = windowRows.filter(function (row) { return row.dataset.serverId === n.serverId && row.dataset.window === target.windowId; });
-        var sessionId = target.sessionId;
-        (workspace && workspace.sessions || []).forEach(function (session) {
-          if ((session.windows || []).some(function (win) { return win.id === target.windowId; })) sessionId = session.id;
-        });
-        if (!rows.length) rows = sessionRows.filter(function (row) { return row.dataset.serverId === n.serverId && row.dataset.session === sessionId; });
+      });
+      eligiblePreviews.forEach(function (item) {
+        var n = item.notice;
+        var target = item.target;
+        var workspace = item.workspace;
+        var rows = windowRowsByKey.get(n.serverId + '\u0000' + target.windowId) || [];
+        if (!rows.length) {
+          var sessionId = target.sessionId;
+          (workspace && workspace.sessions || []).forEach(function (session) {
+            if ((session.windows || []).some(function (win) { return win.id === target.windowId; })) sessionId = session.id;
+          });
+          rows = sessionRowsByKey.get(n.serverId + '\u0000' + sessionId) || [];
+        }
         rows.forEach(function (row) {
           if (!rowNotices.has(row)) rowNotices.set(row, []);
           rowNotices.get(row).push(n);
           if (_attentionUntil[n.id]) pulseRows.add(row);
         });
+      });
+    }
+
+    document.querySelectorAll('.preview-window-notice, .notify-breathe, .has-preview-notice, .notify-unread').forEach(function (el) {
+      if (el.classList.contains('preview-window-notice')) {
+        if (!rowNotices.has(el.parentElement)) el.remove();
         return;
       }
+      if (el.classList.contains('notify-unread')) el.classList.remove('notify-unread');
+      if (el.classList.contains('notify-breathe') && !pulseRows.has(el)) el.classList.remove('notify-breathe');
+      if (el.classList.contains('has-preview-notice') && !rowNotices.has(el)) el.classList.remove('has-preview-notice');
     });
-    document.querySelectorAll('.preview-window-notice').forEach(function (card) {
-      if (!rowNotices.has(card.parentElement)) card.remove();
+    rowNotices.forEach(function (notices, row) {
+      _previewReminder(row, notices);
+      row.classList.add('has-preview-notice');
     });
-    rowNotices.forEach(function (notices, row) { _previewReminder(row, notices); });
-    document.querySelectorAll('.notify-breathe').forEach(function (row) { if (!pulseRows.has(row)) row.classList.remove('notify-breathe'); });
     pulseRows.forEach(function (row) { row.classList.add('notify-breathe'); });
-    document.querySelectorAll('.has-preview-notice').forEach(function (row) { if (!rowNotices.has(row)) row.classList.remove('has-preview-notice'); });
-    rowNotices.forEach(function (_, row) { row.classList.add('has-preview-notice'); });
     var deadlines = Object.keys(_attentionUntil).map(function (id) { return _attentionUntil[id]; });
     if (deadlines.length) _attentionTimer = setTimeout(_syncAttention, Math.max(1, Math.min.apply(null, deadlines) - now));
   }
@@ -1113,6 +1267,7 @@ var NotificationPanel = (function () {
     unreadCount: unreadCount,
     needsYou: needsYou,
     prefillReply: _prefillReply,
+    openNativeTarget: openNativeTarget,
     render: render,
     close: _closePanel,
     updateBadge: _updateBadge,

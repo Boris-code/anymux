@@ -78,7 +78,7 @@
     document.body.appendChild(backdrop);
 
     function onKeyDown(e) {
-      if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+      if (window.CommandPalette?.isOpen?.() || document.querySelector('.cmd-palette-overlay, .modal-overlay, .blk-dialog-overlay')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -116,9 +116,12 @@
     var closeBtn = modal.querySelector('[data-ports-close]');
     closeBtn.addEventListener('click', function () { close(); });
     backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
-    modal.querySelector('[data-ports-refresh]').focus();
+    var refreshBtn = modal.querySelector('[data-ports-refresh]');
+    refreshBtn.focus();
 
     function load() {
+      if (refreshBtn && refreshBtn.disabled) return;
+      if (refreshBtn) refreshBtn.disabled = true;
       var listEl = modal.querySelector('[data-ports-list]');
       var ownPort = serverId === 'local' ? Number(window.location && window.location.port) : 0;
       server = resolveServer(serverId);
@@ -176,11 +179,25 @@
         });
       }).catch(function (err) {
         if (!backdrop.isConnected) return;
-        listEl.textContent = '扫描失败：' + (err.message || '');
+        listEl.replaceChildren();
+        var errBox = document.createElement('div');
+        errBox.setAttribute('role', 'alert');
+        var msg = document.createElement('span');
+        msg.textContent = '扫描失败：' + (err.message || '');
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'ms-btn';
+        retry.textContent = '重试';
+        retry.style.marginLeft = '8px';
+        retry.addEventListener('click', load);
+        errBox.append(msg, retry);
+        listEl.appendChild(errBox);
+      }).finally(function () {
+        if (refreshBtn && refreshBtn.isConnected) refreshBtn.disabled = false;
       });
     }
 
-    modal.querySelector('[data-ports-refresh]').addEventListener('click', load);
+    refreshBtn.addEventListener('click', load);
     load();
   }
 

@@ -31,16 +31,32 @@ export class Loader extends Service {
   }
 
   async [Service.init]() {
+    const enabled = this.entries.filter((entry) => !entry.disabled);
+    const preloaded = new Map();
+    await Promise.all(enabled.map(async (entry) => {
+      try {
+        const mod = await this.importer(entry.module);
+        preloaded.set(entry.id, { ok: true, mod });
+      } catch (error) {
+        preloaded.set(entry.id, { ok: false, error });
+      }
+    }));
     for (const entry of this.entries) {
-      if (!entry.disabled) await this._mount(entry);
+      if (!entry.disabled) await this._mount(entry, preloaded.get(entry.id) ?? null);
     }
   }
 
-  async _mount(entry) {
+  async _mount(entry, prefetched = null) {
     this.failures.delete(entry.id);
     let plugin;
     try {
-      const mod = await this.importer(entry.module);
+      let mod;
+      if (prefetched) {
+        if (!prefetched.ok) throw prefetched.error;
+        mod = prefetched.mod;
+      } else {
+        mod = await this.importer(entry.module);
+      }
       plugin = mod.default ?? mod;
     } catch (error) {
       if (!entry.disabled) {

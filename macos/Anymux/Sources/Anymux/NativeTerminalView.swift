@@ -64,6 +64,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         case shortcut(String, shift: Bool, alt: Bool)
         case upload([[String: String]], String)
         case scroll(position: Double, alternate: Bool)
+        case feedback(String)
     }
 
     var onInteraction: ((Interaction) -> Void)?
@@ -87,6 +88,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
     private var commandDragging = false
     private var rightMousePassThrough = false
     private static let uploadLimit = 25 * 1024 * 1024
+    private static let maxPasteBytes = 1024 * 1024
 
     var nativeView: NSView { self }
 
@@ -334,29 +336,39 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
             return
         }
         optionSelection = event.modifierFlags.contains(.option)
-        commandClick = event.modifierFlags.contains(.command)
+        commandClick = !optionSelection && event.modifierFlags.contains(.command)
         commandDragging = false
         allowMouseReporting = !optionSelection && !commandClick
+        if commandClick { return }
         super.mouseDown(with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if commandClick { commandDragging = true }
+        if commandClick {
+            commandDragging = true
+            return
+        }
         super.mouseDragged(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasCommandClick = commandClick
+        let wasCommandDragging = commandDragging
+        let wasOptionSelection = optionSelection
         defer {
             optionSelection = false
             commandClick = false
+            commandDragging = false
             allowMouseReporting = true
         }
-        if commandClick, !commandDragging, let (col, row) = cell(at: event) {
-            activateLink(col: col, row: row)
-        } else {
-            super.mouseUp(with: event)
-            if optionSelection, let text = getSelection(), !text.isEmpty { copyText(text) }
+        if wasCommandClick {
+            if !wasCommandDragging, let (col, row) = cell(at: event) {
+                activateLink(col: col, row: row)
+            }
+            return
         }
+        super.mouseUp(with: event)
+        if wasOptionSelection, let text = getSelection(), !text.isEmpty { copyText(text) }
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -525,11 +537,17 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         case let .uploadFiles(imageFiles):
             loadFiles(imageFiles)
         case .uploadImageData:
-            if let bytes = imageData(board), bytes.count <= Self.uploadLimit {
+            switch readImageData(board) {
+            case let .ready(bytes):
                 deliver([Self.filePayload("paste.png", mime: "image/png", bytes: bytes)], kind: "image")
                 return
+            case .tooLarge:
+                NSSound.beep()
+                onInteraction?(.feedback("图片超过 25 MB 上限，无法上传"))
+                return
+            case .unavailable:
+                pasteText(text, forceBracketedPaste: false)
             }
-            pasteText(text, forceBracketedPaste: false)
         case .pasteText:
             pasteText(text, forceBracketedPaste: false)
         }
@@ -540,10 +558,17 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\r")
             .replacingOccurrences(of: "\n", with: "\r")
             .replacingOccurrences(of: "\u{1b}", with: "␛")
-        if forceBracketedPaste || getTerminal().bracketedPasteMode {
-            _ = onInput?(Data(("\u{1b}[200~" + normalized + "\u{1b}[201~").utf8))
-        } else {
-            _ = onInput?(Data(normalized.utf8))
+        let payload = (forceBracketedPaste || getTerminal().bracketedPasteMode)
+            ? Data(("\u{1b}[200~" + normalized + "\u{1b}[201~").utf8)
+            : Data(normalized.utf8)
+        guard payload.count <= Self.maxPasteBytes else {
+            NSSound.beep()
+            onInteraction?(.feedback("粘贴内容超过 1 MB 上限，已取消"))
+            return
+        }
+        if onInput?(payload) != true {
+            NSSound.beep()
+            onInteraction?(.feedback("终端输入队列已满或未就绪，粘贴未发送"))
         }
     }
 
@@ -563,11 +588,17 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         let board = sender.draggingPasteboard
         let files = pastedFileURLs(board)
         if !files.isEmpty { loadFiles(files); return true }
-        if let bytes = imageData(board), bytes.count <= Self.uploadLimit {
+        switch readImageData(board) {
+        case let .ready(bytes):
             deliver([Self.filePayload("drop.png", mime: "image/png", bytes: bytes)], kind: "image")
             return true
+        case .tooLarge:
+            NSSound.beep()
+            onInteraction?(.feedback("图片超过 25 MB 上限，无法上传"))
+            return false
+        case .unavailable:
+            return false
         }
-        return false
     }
 
     private func pastedFileURLs(_ board: NSPasteboard) -> [URL] {
@@ -575,10 +606,22 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         return Array(values.prefix(10))
     }
 
-    private func imageData(_ board: NSPasteboard) -> Data? {
-        if let png = board.data(forType: .png) { return png }
-        guard let tiff = board.data(forType: .tiff), tiff.count <= Self.uploadLimit else { return nil }
-        return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+    private enum ImageDataResult {
+        case ready(Data)
+        case tooLarge
+        case unavailable
+    }
+
+    private func readImageData(_ board: NSPasteboard) -> ImageDataResult {
+        if let png = board.data(forType: .png) {
+            return png.count <= Self.uploadLimit ? .ready(png) : .tooLarge
+        }
+        guard let tiff = board.data(forType: .tiff) else { return .unavailable }
+        guard tiff.count <= Self.uploadLimit else { return .tooLarge }
+        guard let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
+            return .unavailable
+        }
+        return png.count <= Self.uploadLimit ? .ready(png) : .tooLarge
     }
 
     private func loadFiles(_ files: [URL]) {
@@ -587,20 +630,38 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         let callback = onInteraction
         let limit = Self.uploadLimit
         Task {
-            let result = await Task.detached {
+            let outcome = await Task.detached { () -> ([[String: String]], Bool) in
                 var total = 0
+                var skippedOversize = false
                 var payload: [[String: String]] = []
                 for url in files {
                     guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                          info.isRegularFile == true, let size = info.fileSize, size <= limit - total,
-                          let bytes = try? Data(contentsOf: url), bytes.count <= limit - total else { continue }
+                          info.isRegularFile == true, let size = info.fileSize else { continue }
+                    guard size <= limit - total else {
+                        skippedOversize = true
+                        continue
+                    }
+                    guard let bytes = try? Data(contentsOf: url) else { continue }
+                    guard bytes.count <= limit - total else {
+                        skippedOversize = true
+                        continue
+                    }
                     total += bytes.count
                     let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                     payload.append(["name": url.lastPathComponent, "mime": mime, "base64": bytes.base64EncodedString()])
                 }
-                return payload
+                return (payload, skippedOversize)
             }.value
-            if !result.isEmpty { callback?(.upload(result, "file")) }
+            if !outcome.0.isEmpty {
+                callback?(.upload(outcome.0, "file"))
+                if outcome.1 {
+                    NSSound.beep()
+                    callback?(.feedback("部分文件超过 25 MB 上限，已跳过"))
+                }
+            } else if !files.isEmpty {
+                NSSound.beep()
+                callback?(.feedback(outcome.1 ? "文件超过 25 MB 上限，无法上传" : "无法读取所选文件"))
+            }
         }
     }
 

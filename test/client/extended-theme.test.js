@@ -994,4 +994,68 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(dom.window.localStorage.getItem('anymux_appearance_v4')).toBe(storedBefore);
     expect(putMobile).not.toHaveBeenCalled();
   });
+
+  it('memoizes compiled themes with accentOverride, caches getOpaqueTerminalTheme, avoids hot matchMedia calls, and omits solid chromeless blur', () => {
+    dom = new JSDOM('<!doctype html><html><body></body></html>', {
+      runScripts: 'outside-only',
+      url: 'https://anymux.test/',
+    });
+    const listenersByQuery = new Map();
+    let isMobileWidth = false;
+    const matchMediaSpy = vi.fn((query) => {
+      const q = String(query);
+      const mql = {
+        media: q,
+        get matches() { return q.includes('max-width: 767px') ? isMobileWidth : false; },
+        addEventListener: (_evt, cb) => {
+          if (!listenersByQuery.has(q)) listenersByQuery.set(q, []);
+          listenersByQuery.get(q).push(cb);
+        },
+      };
+      return mql;
+    });
+    dom.window.matchMedia = matchMediaSpy;
+    dom.window.eval(themeSource);
+    const Theme = dom.window.Theme;
+
+    // Initial boot binds media listeners once; hot-path calls must not re-query matchMedia.
+    matchMediaSpy.mockClear();
+    Theme.setAccentOverride('#7aa2f7');
+    const opaque1 = Theme.getOpaqueTerminalTheme();
+    const opaque2 = Theme.getOpaqueTerminalTheme();
+    expect(opaque2).toBe(opaque1);
+    expect(Object.isFrozen(opaque1)).toBe(true);
+    expect(matchMediaSpy).not.toHaveBeenCalled();
+
+    // Changing accentOverride invalidates the compiled cache and reflects the new accent.
+    Theme.setAccentOverride('#f7768e');
+    const opaque3 = Theme.getOpaqueTerminalTheme();
+    expect(opaque3).not.toBe(opaque1);
+    expect(Theme.getOpaqueTerminalTheme()).toBe(opaque3);
+    expect(matchMediaSpy).not.toHaveBeenCalled();
+
+    // getTerminalTheme returns a fresh mutable clone without corrupting the cached opaque theme.
+    const termCopy = Theme.getTerminalTheme();
+    expect(termCopy).not.toBe(opaque3);
+    termCopy.blue = '#000000';
+    expect(Theme.getOpaqueTerminalTheme().blue).toBe(opaque3.blue);
+
+    // Media query 'change' listener updates cached device profile without polling matchMedia.
+    expect(Theme.getDeviceProfileKey()).toBe('web');
+    isMobileWidth = true;
+    for (const [q, cbs] of listenersByQuery.entries()) {
+      if (q.includes('max-width: 767px')) cbs.forEach((cb) => cb({ matches: true }));
+    }
+    expect(Theme.getDeviceProfileKey()).toBe('mobile');
+    expect(matchMediaSpy).not.toHaveBeenCalled();
+
+    // Lazy built-in compilation still exposes all 10 themes identically via getThemeList().
+    expect(Theme.getThemeList().map((t) => t.id)).toHaveLength(10);
+
+    // Solid-mode .seam-chromeless-bar must not trigger backdrop-filter GPU readback over live terminal canvases.
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    const chromelessBlock = workbenchCss.match(/^\.seam-chromeless-bar\s*\{[\s\S]*?\n\}/m)?.[0] || '';
+    expect(chromelessBlock).toContain('position: absolute;');
+    expect(chromelessBlock).not.toContain('backdrop-filter');
+  });
 });

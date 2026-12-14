@@ -56,11 +56,26 @@
       browse: { label: '浏览', icon: 'table' },
       execute: { label: '执行', icon: 'code' },
     };
-    Object.keys(views).forEach(function (key) {
+    var tabKeys = Object.keys(views);
+    tabKeys.forEach(function (key) {
       var tab = button(views[key].label, function () { show(key); }, { icon: views[key].icon });
       tab.setAttribute('role', 'tab');
+      tab.tabIndex = -1;
       views[key].tab = tab;
       tabs.appendChild(tab);
+    });
+    tabs.addEventListener('keydown', function (e) {
+      var idx = tabKeys.indexOf(active);
+      var nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabKeys.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabKeys.length) % tabKeys.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabKeys.length - 1;
+      if (nextIdx === -1) return;
+      e.preventDefault();
+      var nextKey = tabKeys[nextIdx];
+      show(nextKey);
+      views[nextKey].tab.focus();
     });
     bar.append(title, tabs);
     var stage = el('div', 'blk-db-stage');
@@ -71,21 +86,33 @@
     var current = null; // browse state: { table, offset, order, dir }
     var lastQuery = { sql: '', write: false, result: null };
     var active = 'browse';
+    var browseSeq = 0;
+    var browseShell = null;
 
     function show(key) {
       active = key;
-      Object.keys(views).forEach(function (k) {
-        views[k].tab.classList.toggle('is-active', k === key);
-        views[k].tab.setAttribute('aria-selected', String(k === key));
+      tabKeys.forEach(function (k) {
+        var isSelected = k === key;
+        views[k].tab.classList.toggle('is-active', isSelected);
+        views[k].tab.setAttribute('aria-selected', String(isSelected));
+        views[k].tab.tabIndex = isSelected ? 0 : -1;
       });
+      if (!schema) {
+        browseSeq += 1;
+        stage.replaceChildren(spinnerLine('读取数据库'));
+        return;
+      }
+      if (key === 'browse') {
+        showBrowse();
+        return;
+      }
+      browseSeq += 1;
       stage.replaceChildren();
-      if (!schema) { stage.appendChild(spinnerLine('读取数据库')); return; }
       if (key === 'structure') showStructure();
-      else if (key === 'browse') showBrowse();
       else showExecute();
     }
 
-    function loadSchema() {
+    function loadSchema(opts) {
       return api.get('/api/sqlite/schema', source).then(function (data) {
         schema = data;
         var p = data.pragmas || {};
@@ -97,9 +124,12 @@
         if (current) {
           var fresh = data.tables.find(function (t) { return t.name === current.table.name; });
           if (fresh) current.table = fresh;
+          else current = data.tables.length ? { table: data.tables[0], offset: 0, order: null, dir: 'asc' } : null;
         }
+        if (opts && opts.keepExecute && active === 'execute') return;
         show(data.tables.length ? active : 'execute');
       }).catch(function (err) {
+        if (opts && opts.keepExecute && active === 'execute') return;
         stage.replaceChildren(errorBox(err));
       });
     }
@@ -140,7 +170,7 @@
       var ph = el('summary');
       var chev = el('span', 'blk-pragmas-chev');
       chev.innerHTML = icon('chevronRight');
-      ph.append(chev, el('span', '', 'Pragmas'));
+      ph.append(chev, el('span', '', '配置项'));
       pragmas.appendChild(ph);
       var list = el('div', 'blk-db-cols');
       [['journal_mode', p.journalMode], ['encoding', p.encoding], ['page_size', p.pageSize], ['page_count', p.pageCount],
@@ -169,7 +199,24 @@
       }).catch(function () {});
     }
 
-    function showBrowse() {
+    function syncBrowseSideSelection(side) {
+      var activeName = current && current.table ? current.table.name : '';
+      var rows = side.querySelectorAll('.blk-list-row');
+      for (var i = 0; i < rows.length; i++) {
+        var btn = rows[i];
+        var isActive = btn.dataset.tableName === activeName;
+        btn.classList.toggle('is-active', isActive);
+        if (isActive) btn.setAttribute('aria-current', 'true');
+        else btn.removeAttribute('aria-current');
+      }
+    }
+
+    function ensureBrowseShell() {
+      if (browseShell && browseShell.box.parentNode === stage && browseShell.schemaRef === schema) {
+        syncBrowseSideSelection(browseShell.side);
+        return browseShell;
+      }
+      var prevScrollTop = browseShell && browseShell.side ? browseShell.side.scrollTop : 0;
       var layoutBox = el('div', 'blk-db-browse');
       var side = el('nav', 'blk-db-side');
       side.setAttribute('aria-label', '表');
@@ -177,6 +224,7 @@
         var isActive = Boolean(current && current.table.name === table.name);
         var row = el('button', 'blk-list-row' + (isActive ? ' is-active' : ''));
         row.type = 'button';
+        row.dataset.tableName = table.name;
         if (isActive) row.setAttribute('aria-current', 'true');
         row.innerHTML = icon(table.type === 'view' ? 'search' : 'table');
         row.appendChild(el('span', 'blk-list-name', table.name));
@@ -190,16 +238,28 @@
       var main = el('div', 'blk-db-main');
       layoutBox.append(side, main);
       stage.replaceChildren(layoutBox);
-      if (!current) { main.appendChild(emptyState('table', '没有可浏览的表', '')); return; }
-      main.appendChild(spinnerLine('读取 ' + current.table.name));
+      if (prevScrollTop) side.scrollTop = prevScrollTop;
+      browseShell = { box: layoutBox, side: side, main: main, schemaRef: schema };
+      return browseShell;
+    }
+
+    function showBrowse() {
+      var seq = ++browseSeq;
+      var shell = ensureBrowseShell();
+      var main = shell.main;
+      main.replaceChildren();
+      if (!current || !current.table) { main.appendChild(emptyState('table', '没有可浏览的表', '')); return; }
+      var table = current.table;
+      main.appendChild(spinnerLine('读取 ' + table.name));
       api.get('/api/sqlite/rows', Object.assign({
-        table: current.table.name, offset: current.offset, limit: 100, order: current.order, dir: current.dir,
+        table: table.name, offset: current.offset, limit: 100, order: current.order, dir: current.dir,
       }, source)).then(function (data) {
+        if (seq !== browseSeq || active !== 'browse' || !current || current.table !== table) return;
         main.replaceChildren();
         var tools = el('div', 'blk-toolbar blk-toolbar-sub');
         var end = Math.min(data.offset + data.rows.length, data.total);
         var label = el('div', 'blk-toolbar-title');
-        label.appendChild(el('strong', '', current.table.name));
+        label.appendChild(el('strong', '', table.name));
         label.appendChild(el('span', 'blk-muted', (data.total ? (data.offset + 1) + '–' + end : '0') + ' / ' + data.total + ' 行'));
         var pager = el('div', 'blk-row');
         var prev = iconButton('chevronLeft', '上一页', function () { current.offset = Math.max(0, current.offset - data.limit); showBrowse(); });
@@ -207,11 +267,13 @@
         var next = iconButton('chevronRight', '下一页', function () { current.offset += data.limit; showBrowse(); });
         next.disabled = end >= data.total;
         pager.append(prev, next);
-        if (current.table.type === 'table') {
+        if (table.type === 'table') {
           pager.appendChild(button('新记录', function () {
-            api.send('POST', '/api/sqlite/row', Object.assign({ table: current.table.name }, source))
+            api.send('POST', '/api/sqlite/row', Object.assign({ table: table.name }, source))
               .then(function () {
-                current.offset = Math.max(0, Math.floor(data.total / data.limit) * data.limit);
+                if (current && current.table === table) {
+                  current.offset = Math.max(0, Math.floor(data.total / data.limit) * data.limit);
+                }
                 return loadSchema();
               })
               .catch(function (err) { toast(errorText(err), { error: true }); });
@@ -220,13 +282,21 @@
         tools.append(label, pager);
         main.appendChild(tools);
         var scroller = el('div', 'blk-grid-wrap');
-        scroller.appendChild(grid(data.columns, data.rows, data.editable, true));
+        scroller.appendChild(grid(data.columns, data.rows, data.editable, true, table));
         main.appendChild(scroller);
         if (!data.rows.length) main.appendChild(emptyState(null, '暂无数据', ''));
-      }).catch(function (err) { main.replaceChildren(errorBox(err)); });
+      }).catch(function (err) {
+        if (seq !== browseSeq || active !== 'browse' || !current || current.table !== table) return;
+        main.replaceChildren(errorBox(err));
+      });
     }
 
-    function grid(columns, rows, editable, sortable) {
+    function grid(columns, rows, editable, sortable, tableMeta) {
+      var targetTable = tableMeta || (current && current.table) || null;
+      var colMetaMap = {};
+      if (targetTable && Array.isArray(targetTable.columns)) {
+        targetTable.columns.forEach(function (c) { colMetaMap[c.name] = c; });
+      }
       var table = el('table', 'blk-grid');
       var thead = el('thead');
       var hr = el('tr');
@@ -258,20 +328,58 @@
       if (editable) hr.appendChild(el('th', 'blk-grid-tools', ''));
       thead.appendChild(hr);
       var tbody = el('tbody');
-      rows.forEach(function (row) {
+      var editableGrid = [];
+      var activeCell = null;
+      function setRovingCell(cell) {
+        if (!cell || cell === activeCell) return;
+        if (activeCell) activeCell.tabIndex = -1;
+        activeCell = cell;
+        cell.tabIndex = 0;
+      }
+      function moveFocusTo(rIdx, cIdx) {
+        if (rIdx < 0 || rIdx >= editableGrid.length) return;
+        var rowCells = editableGrid[rIdx];
+        if (!rowCells || cIdx < 0 || cIdx >= rowCells.length) return;
+        var target = rowCells[cIdx];
+        if (!target) return;
+        setRovingCell(target);
+        target.focus();
+      }
+      rows.forEach(function (row, rIdx) {
         var tr = el('tr');
-        columns.forEach(function (colName) {
+        var rowCells = editable ? [] : null;
+        if (editable) editableGrid.push(rowCells);
+        columns.forEach(function (colName, cIdx) {
           var td = el('td');
           setCell(td, row[colName]);
           if (editable) {
-            td.tabIndex = 0;
+            rowCells.push(td);
+            if (!activeCell) {
+              activeCell = td;
+              td.tabIndex = 0;
+            } else {
+              td.tabIndex = -1;
+            }
             td.title = '双击或按回车编辑';
-            td.addEventListener('dblclick', function () { editCell(td, row, colName); });
+            td.addEventListener('mousedown', function () { setRovingCell(td); });
+            td.addEventListener('focus', function () { setRovingCell(td); });
+            td.addEventListener('dblclick', function () {
+              setRovingCell(td);
+              editCell(td, row, colName, targetTable, colMetaMap[colName]);
+            });
             td.addEventListener('keydown', function (e) {
-              if ((e.key === 'Enter' || e.key === ' ') && !td.querySelector('input')) {
+              if (td.querySelector('input')) return;
+              if (e.key === 'Enter' || e.key === ' ' || e.key === 'F2') {
                 e.preventDefault();
-                editCell(td, row, colName);
+                editCell(td, row, colName, targetTable, colMetaMap[colName]);
+                return;
               }
+              if (e.key === 'ArrowRight') { e.preventDefault(); moveFocusTo(rIdx, cIdx + 1); }
+              else if (e.key === 'ArrowLeft') { e.preventDefault(); moveFocusTo(rIdx, cIdx - 1); }
+              else if (e.key === 'ArrowDown') { e.preventDefault(); moveFocusTo(rIdx + 1, cIdx); }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); moveFocusTo(rIdx - 1, cIdx); }
+              else if (e.key === 'Home') { e.preventDefault(); moveFocusTo(rIdx, 0); }
+              else if (e.key === 'End') { e.preventDefault(); moveFocusTo(rIdx, columns.length - 1); }
             });
           }
           tr.appendChild(td);
@@ -280,9 +388,10 @@
           var tools = el('td', 'blk-grid-tools');
           tools.appendChild(iconButton('trash', '删除这一行', function () {
             confirmAction({ title: '删除这一行？', message: '会立即写入数据库，无法撤销。', confirmLabel: '删除', danger: true }).then(function (ok) {
-              if (!ok) return;
-              api.send('DELETE', '/api/sqlite/row', Object.assign({ table: current.table.name, rowid: row.__rowid__ }, source))
-                .then(loadSchema).catch(function (err) { toast(errorText(err), { error: true }); });
+              if (!ok || !targetTable) return;
+              api.send('DELETE', '/api/sqlite/row', Object.assign({ table: targetTable.name, rowid: row.__rowid__ }, source))
+                .then(function () { return loadSchema(); })
+                .catch(function (err) { toast(errorText(err), { error: true }); });
             });
           }, 'blk-btn-danger'));
           tr.appendChild(tools);
@@ -301,37 +410,96 @@
       else td.textContent = String(value);
     }
 
-    function editCell(td, row, colName) {
+    function editCell(td, row, colName, tableMeta, colMeta) {
       if (td.querySelector('input')) return;
+      var targetTable = tableMeta || (current && current.table);
+      if (!targetTable) return;
       var original = row[colName];
       if (original && typeof original === 'object') { toast('BLOB 不能在这里编辑', { error: true }); return; }
+      var isNullable = !colMeta || !colMeta.notnull;
+      var editorWrap = el('div', 'blk-cell-edit');
       var input = el('input', 'blk-input blk-cell-input');
       input.value = original === null ? '' : String(original);
       input.placeholder = 'NULL';
-      td.replaceChildren(input);
+      input.setAttribute('aria-label', '编辑 ' + colName);
+      editorWrap.appendChild(input);
+
+      var nullBtn = null;
+      if (isNullable) {
+        nullBtn = el('button', 'blk-btn blk-btn-ghost blk-cell-null-btn', 'NULL');
+        nullBtn.type = 'button';
+        nullBtn.title = '设为 NULL (Ctrl+Delete)';
+        nullBtn.setAttribute('aria-label', '将 ' + colName + ' 设为 NULL');
+        nullBtn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        nullBtn.addEventListener('click', function () { finish(true, { setNull: true, restoreFocus: true }); });
+        nullBtn.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false, { restoreFocus: true }); }
+        });
+        nullBtn.addEventListener('blur', function (e) {
+          if (e.relatedTarget && editorWrap.contains(e.relatedTarget)) return;
+          finish(true, { restoreFocus: false });
+        });
+        editorWrap.appendChild(nullBtn);
+      }
+
+      td.replaceChildren(editorWrap);
       input.focus();
       input.select();
       var done = false;
-      function finish(save) {
+      function finish(save, opts) {
         if (done) return;
         done = true;
-        if (!save || input.value === (original === null ? '' : String(original))) { setCell(td, original); return; }
-        var value = input.value === '' && original === null ? null
-          : (typeof original === 'number' && input.value.trim() !== '' && !isNaN(Number(input.value)) ? Number(input.value) : input.value);
-        api.send('PATCH', '/api/sqlite/cell', Object.assign({ table: current.table.name, rowid: row.__rowid__, column: colName, value: value }, source))
+        var restoreFocus = Boolean(opts && opts.restoreFocus);
+        var setNull = Boolean(opts && opts.setNull);
+        if (!save) {
+          setCell(td, original);
+          if (restoreFocus && td.isConnected) td.focus();
+          return;
+        }
+        var value;
+        if (setNull) {
+          value = null;
+        } else if (input.value === '' && original === null) {
+          value = null;
+        } else if (typeof original === 'number' && input.value.trim() !== '' && !isNaN(Number(input.value))) {
+          value = Number(input.value);
+        } else {
+          value = input.value;
+        }
+        if (value === original) {
+          setCell(td, original);
+          if (restoreFocus && td.isConnected) td.focus();
+          return;
+        }
+        setCell(td, value);
+        if (restoreFocus && td.isConnected) td.focus();
+        api.send('PATCH', '/api/sqlite/cell', Object.assign({ table: targetTable.name, rowid: row.__rowid__, column: colName, value: value }, source))
           .then(function () {
             row[colName] = value;
-            setCell(td, value);
-            td.classList.add('is-saved');
-            setTimeout(function () { td.classList.remove('is-saved'); }, 1200);
+            if (td.isConnected && !td.querySelector('input')) {
+              setCell(td, value);
+              td.classList.add('is-saved');
+              setTimeout(function () { td.classList.remove('is-saved'); }, 1200);
+            }
           })
-          .catch(function (err) { setCell(td, original); toast(errorText(err), { error: true }); });
+          .catch(function (err) {
+            if (td.isConnected && !td.querySelector('input')) setCell(td, original);
+            toast(errorText(err), { error: true });
+          });
       }
       input.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(true, { restoreFocus: true }); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false, { restoreFocus: true }); }
+        else if (isNullable && (e.ctrlKey || e.metaKey) && (e.key === 'Delete' || e.key === 'Backspace')) {
+          e.preventDefault();
+          e.stopPropagation();
+          finish(true, { setNull: true, restoreFocus: true });
+        }
       });
-      input.addEventListener('blur', function () { finish(true); });
+      input.addEventListener('blur', function (e) {
+        if (e.relatedTarget && editorWrap.contains(e.relatedTarget)) return;
+        finish(true, { restoreFocus: false });
+      });
     }
 
     function showExecute() {
@@ -397,7 +565,7 @@
           lastQuery.error = null;
           save.disabled = !data.columns.length;
           renderResult(data);
-          if (!data.columns.length) loadSchema().then(function () { show('execute'); });
+          if (!data.columns.length) loadSchema({ keepExecute: true });
         }).catch(function (err) {
           lastQuery.result = null;
           lastQuery.error = err;

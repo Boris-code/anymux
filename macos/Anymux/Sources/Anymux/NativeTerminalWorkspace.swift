@@ -73,7 +73,7 @@ final class NativeTerminalWorkspace {
             switch action {
             case "focus": pane.window?.makeFirstResponder(pane.surface)
             case "paste":
-                if let text = body["text"] as? String, text.utf8.count <= 1_048_576 {
+                if let text = body["text"] as? String {
                     pane.surface.pasteText(text, forceBracketedPaste: body["forceBracketedPaste"] as? Bool == true)
                 }
             case "search": pane.surface.showTerminalFind()
@@ -211,6 +211,10 @@ final class NativeTerminalWorkspace {
         let obscured = body["obscured"] as? Bool ?? blocked
         let theme = body["theme"] as? [String: Any] ?? [:]
         let font = body["typography"] as? [String: Any] ?? [:]
+        let rawDim = NativeAppearanceConfig.doubleValue(body["inactivePaneDim"])
+            ?? NativeAppearanceConfig.doubleValue(font["inactivePaneDim"])
+            ?? NativeAppearanceConfig.doubleValue(theme["inactivePaneDim"])
+        let inactiveAlpha: CGFloat = rawDim.map { CGFloat(1.0 - max(0.0, min(85.0, $0)) / 100.0) } ?? 0.84
         let focusedPaneId = body["focusedPaneId"] as? String
         let transition = (!blocked && !obscured) ? NativeTerminalBridgePolicy.parseTransition(body["transition"], scale: scale) : nil
         let incomingById = Self.indexTransitions(transition?.incoming ?? [])
@@ -238,6 +242,7 @@ final class NativeTerminalWorkspace {
                 && stream.activeIncomingPanes.contains(paneId)
                 && pane.frame == frame && !pane.isHidden
             var activeIncomingToken: UInt64 = 0
+            let targetAlpha: CGFloat = focusedPaneId == nil || focusedPaneId == paneId ? 1 : inactiveAlpha
             if !preserveIncoming {
                 stream.nextTransitionToken &+= 1
                 let token = stream.nextTransitionToken
@@ -254,11 +259,10 @@ final class NativeTerminalWorkspace {
                 CATransaction.commit()
 
                 pane.frame = frame
-                pane.alphaValue = focusedPaneId == nil || focusedPaneId == paneId ? 1 : 0.84
+                pane.alphaValue = targetAlpha
             } else {
                 stream.activeExitPanes.remove(paneId)
             }
-            let targetAlpha: CGFloat = focusedPaneId == nil || focusedPaneId == paneId ? 1 : 0.84
             pane.surface.applyAppearance(theme: theme, typography: font)
             let stage = (entry["clip"] as? [String: Any]).flatMap { rect($0, scale: scale) } ?? overlay.bounds
             let clip = frame.intersection(stage).intersection(overlay.bounds)
@@ -414,6 +418,14 @@ final class NativeTerminalWorkspace {
         case let .upload(files, kind): publish(id, ["type": "upload", "paneId": paneId, "files": files, "what": kind])
         case let .scroll(position, alternate):
             publish(id, ["type": "scroll", "paneId": paneId, "position": position, "alternate": alternate])
+        case let .feedback(message):
+            webView?.callAsyncJavaScript(
+                "window.AppShell?.toast?.(message)",
+                arguments: ["message": message],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
         }
     }
 

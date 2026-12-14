@@ -543,8 +543,19 @@
   }
 
   var _byServer = Object.create(null);
+  var _sigByServer = Object.create(null);
   var _refetchByInstance = Object.create(null);
   var _tickTimer = null;
+
+  function _snapshotSignature(snap) {
+    return JSON.stringify({
+      hasAgents: Boolean(snap && snap.hasAgents),
+      serverInstance: (snap && snap.serverInstance) || '',
+      panes: (snap && snap.panes) || {},
+      windows: (snap && snap.windows) || {},
+      sessions: (snap && snap.sessions) || {},
+    });
+  }
 
   function _liveSnapshot(serverId) {
     var sid = serverId || 'local';
@@ -594,7 +605,13 @@
             sessions: snapshot.sessions || {},
           }
         : { hasAgents: false, serverInstance: '', updatedAt: Date.now(), panes: {}, windows: {}, sessions: {} };
+      var nextSig = _snapshotSignature(next);
+      if (_byServer[sid] && _sigByServer[sid] === nextSig) {
+        _byServer[sid].updatedAt = next.updatedAt;
+        return;
+      }
       _byServer[sid] = next;
+      _sigByServer[sid] = nextSig;
       _notifyUi(true);
     },
 
@@ -813,6 +830,7 @@
         });
       }
 
+      _sigByServer[sid] = _snapshotSignature(snap);
       _notifyUi(true);
 
       if (global.Api && typeof global.Api.post === 'function' && typeof global.Api.nodeUrl === 'function') {
@@ -855,6 +873,7 @@
 
     _reset: function () {
       _byServer = Object.create(null);
+      _sigByServer = Object.create(null);
       _refetchByInstance = Object.create(null);
       if (_tickTimer && typeof global.clearInterval === 'function') {
         global.clearInterval(_tickTimer);

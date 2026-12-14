@@ -91,18 +91,24 @@
   .fp-svg-dialog-close,
   .ad-btn { min-height:44px; min-width:44px; padding:6px 12px; }
   .fp-colfilter-btn { min-width:44px; min-height:44px; }
+  .fp-colfilter-reset { min-height:44px; padding:6px 14px; }
   .fp-video-wrap { padding:16px 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
   .fp-image-wrap { padding:0; }
-  .fp-image-wrap img { touch-action:pan-x pan-y pinch-zoom; }
+  .fp-panzoom-stage { touch-action:none; }
   .fp-svg-dialog { padding:0; }
   .fp-svg-dialog-panel { width:100vw; height:var(--mobile-viewport-height,100dvh); border:0; border-radius:0; }
   .fp-svg-dialog-header,
   .fp-mermaid-dialog-header {
+    align-items:center; gap:6px;
     padding:max(6px,env(safe-area-inset-top, 0px)) max(10px,env(safe-area-inset-right, 0px)) 6px max(12px,env(safe-area-inset-left, 0px));
   }
+  .fp-mermaid-dialog-title { display:none; }
+  .fp-mermaid-dialog-tools { flex:1 1 auto; min-width:0; overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; }
+  .fp-mermaid-close { flex:0 0 auto; margin-left:0; }
   .fp-xlsx-tabs { min-height:48px; }
   .fp-xlsx-tab { min-height:44px; padding:12px 16px; }
   .fp-table-search { padding:12px 16px; }
+  .fp-table-search + .fp-xlsx-table thead th { top:var(--fp-table-search-h, 68px); }
   .fp-table-search-input, .fp-colfilter-search { min-height:44px; font-size:16px; }
   .fp-colfilter-item, .fp-colfilter-all { min-height:44px; }
 

@@ -482,12 +482,12 @@ var BlockHost = (function () {
     return main ? main.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
   }
 
-  function clampGeom(geom) {
-    var rect = mainRect();
-    var w = Math.max(FLOAT_MIN_W, Math.min(geom.w, rect.width - 16));
-    var h = Math.max(FLOAT_MIN_H, Math.min(geom.h, rect.height - 16));
-    var x = Math.max(8, Math.min(geom.x, rect.width - w - 8));
-    var y = Math.max(8, Math.min(geom.y, rect.height - h - 8));
+  function clampGeom(geom, rect) {
+    var box = rect || mainRect();
+    var w = Math.max(FLOAT_MIN_W, Math.min(geom.w, box.width - 16));
+    var h = Math.max(FLOAT_MIN_H, Math.min(geom.h, box.height - 16));
+    var x = Math.max(8, Math.min(geom.x, box.width - w - 8));
+    var y = Math.max(8, Math.min(geom.y, box.height - h - 8));
     return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
   }
 
@@ -496,11 +496,11 @@ var BlockHost = (function () {
     var floats = instances.filter(function (i) { return i.mode === 'float' && isHere(i); }).length;
     var w = Math.min(760, Math.max(FLOAT_MIN_W, rect.width * 0.55));
     var h = Math.min(560, Math.max(FLOAT_MIN_H, rect.height * 0.7));
-    return clampGeom({ x: rect.width - w - 24 - floats * 24, y: 24 + floats * 24, w: w, h: h });
+    return clampGeom({ x: rect.width - w - 24 - floats * 24, y: 24 + floats * 24, w: w, h: h }, rect);
   }
 
-  function applyGeom(instance) {
-    instance.geom = clampGeom(instance.geom || defaultGeom());
+  function applyGeom(instance, rect) {
+    instance.geom = clampGeom(instance.geom || defaultGeom(), rect);
     var style = instance.frame.style;
     style.left = instance.geom.x + 'px';
     style.top = instance.geom.y + 'px';
@@ -512,19 +512,45 @@ var BlockHost = (function () {
     instance.head.addEventListener('pointerdown', function (e) {
       if (e.button !== 0 || effectiveMode(instance) !== 'float' || e.target.closest('button,input,select,textarea,a')) return;
       e.preventDefault();
-      var start = { x: e.clientX, y: e.clientY, gx: instance.geom.x, gy: instance.geom.y };
+      if (!instance.geom) instance.geom = defaultGeom();
+      var bounds = mainRect();
+      var start = { x: e.clientX, y: e.clientY, gx: instance.geom.x, gy: instance.geom.y, w: instance.geom.w, h: instance.geom.h };
+      var rafId = null;
+      var pending = null;
       document.body.classList.add('blk-dragging');
-      function move(ev) {
-        instance.geom = clampGeom({ x: start.gx + ev.clientX - start.x, y: start.gy + ev.clientY - start.y, w: instance.geom.w, h: instance.geom.h });
-        applyGeom(instance);
+      function flush() {
+        rafId = null;
+        if (!pending || !instance.frame || !instance.frame.isConnected) return;
+        var pos = pending;
+        pending = null;
+        instance.geom = { x: start.gx + pos.x - start.x, y: start.gy + pos.y - start.y, w: start.w, h: start.h };
+        applyGeom(instance, bounds);
       }
-      function up() {
+      function move(ev) {
+        pending = { x: ev.clientX, y: ev.clientY };
+        if (typeof window.requestAnimationFrame !== 'function') {
+          flush();
+          return;
+        }
+        if (rafId === null) rafId = window.requestAnimationFrame(flush);
+      }
+      function cleanup(shouldPersist) {
+        if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        }
+        rafId = null;
+        if (shouldPersist && pending) flush();
+        pending = null;
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);
         document.body.classList.remove('blk-dragging');
-        persist(scopeOf(instance));
+        if (instance._cancelInteraction === cancel) instance._cancelInteraction = null;
+        if (shouldPersist) persist(scopeOf(instance));
       }
+      function up() { cleanup(true); }
+      function cancel() { cleanup(false); }
+      instance._cancelInteraction = cancel;
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
       window.addEventListener('pointercancel', up);
@@ -536,19 +562,45 @@ var BlockHost = (function () {
     grip.addEventListener('pointerdown', function (e) {
       if (e.button !== 0 || effectiveMode(instance) !== 'float') return;
       e.preventDefault();
-      var start = { x: e.clientX, y: e.clientY, w: instance.geom.w, h: instance.geom.h };
+      if (!instance.geom) instance.geom = defaultGeom();
+      var bounds = mainRect();
+      var start = { x: e.clientX, y: e.clientY, gx: instance.geom.x, gy: instance.geom.y, w: instance.geom.w, h: instance.geom.h };
+      var rafId = null;
+      var pending = null;
       document.body.classList.add('blk-resizing-float');
-      function move(ev) {
-        instance.geom = clampGeom({ x: instance.geom.x, y: instance.geom.y, w: start.w + ev.clientX - start.x, h: start.h + ev.clientY - start.y });
-        applyGeom(instance);
+      function flush() {
+        rafId = null;
+        if (!pending || !instance.frame || !instance.frame.isConnected) return;
+        var pos = pending;
+        pending = null;
+        instance.geom = { x: start.gx, y: start.gy, w: start.w + pos.x - start.x, h: start.h + pos.y - start.y };
+        applyGeom(instance, bounds);
       }
-      function up() {
+      function move(ev) {
+        pending = { x: ev.clientX, y: ev.clientY };
+        if (typeof window.requestAnimationFrame !== 'function') {
+          flush();
+          return;
+        }
+        if (rafId === null) rafId = window.requestAnimationFrame(flush);
+      }
+      function cleanup(shouldPersist) {
+        if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        }
+        rafId = null;
+        if (shouldPersist && pending) flush();
+        pending = null;
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);
         document.body.classList.remove('blk-resizing-float');
-        persist(scopeOf(instance));
+        if (instance._cancelInteraction === cancel) instance._cancelInteraction = null;
+        if (shouldPersist) persist(scopeOf(instance));
       }
+      function up() { cleanup(true); }
+      function cancel() { cleanup(false); }
+      instance._cancelInteraction = cancel;
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
       window.addEventListener('pointercancel', up);
@@ -669,17 +721,49 @@ var BlockHost = (function () {
     }
   }
 
+  var SCROLLABLE_SELECTOR = [
+    '[data-blk-scroll]',
+    '.blk-frame-body',
+    '.git-list',
+    '.git-diff-scroll',
+    '.git-log',
+    '.git-log-detail',
+    '.git-branches-body',
+    '.git-stash-list',
+    '.git-conflict-view',
+    '.git-conflict-code',
+    '.git-preview',
+    '.git-state',
+    '.blk-diff-filebody',
+    '.blk-hunk-lines',
+    '.browser-start',
+    '.browser-stage',
+    '.blk-db-structure',
+    '.blk-db-side',
+    '.blk-grid-wrap',
+    '.blk-lanes',
+    '.blk-cards',
+    '.fp-body',
+    '.fp-md-wrap',
+    '.fp-code-wrap',
+    '.fp-dir-list',
+    '.fp-xlsx-panes',
+    '.fp-md-editor-host',
+  ].join(', ');
+
   function captureScroll(instance) {
     if (!instance || !instance.frame || !instance.frame.isConnected) return;
     var list = [];
-    var scan = function (node) {
-      if (!node || node.nodeType !== 1) return;
+    if (instance.frame.scrollTop > 0 || instance.frame.scrollLeft > 0) {
+      list.push([instance.frame, instance.frame.scrollTop, instance.frame.scrollLeft]);
+    }
+    var nodes = instance.frame.querySelectorAll(SCROLLABLE_SELECTOR);
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
       if (node.scrollTop > 0 || node.scrollLeft > 0) {
         list.push([node, node.scrollTop, node.scrollLeft]);
       }
-      for (var c = node.firstElementChild; c; c = c.nextElementSibling) scan(c);
-    };
-    scan(instance.frame);
+    }
     if (list.length) instance._scrollSnapshot = list;
   }
 
@@ -955,6 +1039,7 @@ var BlockHost = (function () {
   }
 
   function discard(instance) {
+    if (instance._cancelInteraction) instance._cancelInteraction();
     if (instance.closeDockMenu) document.removeEventListener('mousedown', instance.closeDockMenu, true);
     if (instance.impl && typeof instance.impl.dispose === 'function') {
       try { instance.impl.dispose(); } catch (_) { /* best effort */ }

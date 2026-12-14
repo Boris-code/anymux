@@ -90,4 +90,30 @@ describe('global UI system', () => {
     expect(styles).toMatch(/\.mobile-keyboard-open \.ms-app \.mobile-header\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top,\s*0px\)/);
     expect(styles).toContain('.ms-app:not(.mode-terminal) .mobile-header { padding-right:240px; }');
   });
+
+  it('escapes HTML via pure strings without DOM allocation and skips FabScene matching on desktop status ticks while pruning stale panes', () => {
+    const escStart = appSource.indexOf('var _ESCAPE_HTML_MAP');
+    const escEnd = appSource.indexOf('// === Status WebSocket ===');
+    const escFn = new Function(appSource.slice(escStart, escEnd) + '; return escapeHtml;')();
+    expect(escFn(`<a href="x" data-k='y'>a & b</a>`)).toBe('&lt;a href=&quot;x&quot; data-k=&#39;y&#39;&gt;a &amp; b&lt;/a&gt;');
+    expect(escFn(null)).toBe('');
+    expect(appSource.slice(escStart, escEnd)).not.toContain('createElement');
+
+    const statusStart = appSource.indexOf('class StatusSocket {');
+    const statusEnd = appSource.indexOf('// === Init ===');
+    const loadScenes = () => { throw new Error('should not call loadScenes on desktop'); };
+    const matchScene = () => { throw new Error('should not call matchScene on desktop'); };
+    const win = { _paneSceneMap: { '%1': 'claude', '%stale': 'vim' } };
+    const doc = { querySelector: () => null };
+    const StatusSocket = new Function(
+      'window', 'document', 'FabScene', 'MobileUI', 'Api',
+      appSource.slice(statusStart, statusEnd) + '; return StatusSocket;',
+    )(win, doc, { loadScenes, matchScene }, { isMobile: () => false }, { activeServerId: () => 'local' });
+
+    const sock = new StatusSocket();
+    sock._handleStatusUpdate({
+      sessions: [{ id: '$1', windowDetails: [{ id: '@1', panes: [{ id: '%1', command: 'claude' }] }] }],
+    }, 'local');
+    expect(win._paneSceneMap).toEqual({ '%1': 'claude' });
+  });
 });

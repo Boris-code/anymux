@@ -336,6 +336,16 @@ const LS_KEY = 'fab-scenes-v1';
 
 const BUILTIN_IDS = new Set(BUILTIN_SCENES.map(s => s.id));
 
+let _cachedRaw = null;
+let _cachedScenes = null;
+let _cachedSortedScenes = null;
+
+function _invalidateSceneCache() {
+  _cachedRaw = null;
+  _cachedScenes = null;
+  _cachedSortedScenes = null;
+}
+
 /**
  * Returns a deep clone of all builtin scenes to prevent accidental mutation.
  * @returns {Array<Object>}
@@ -344,13 +354,21 @@ function getBuiltinScenes() {
   return JSON.parse(JSON.stringify(BUILTIN_SCENES));
 }
 
+function _readRawCustomScenes() {
+  try {
+    return (typeof localStorage !== 'undefined' && localStorage.getItem(LS_KEY)) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
 /**
  * Reads custom scenes from localStorage.
  * @returns {Array<Object>}
  */
 function _readCustomScenes() {
   try {
-    const raw = (typeof localStorage !== 'undefined') && localStorage.getItem(LS_KEY);
+    const raw = _readRawCustomScenes();
     return raw ? JSON.parse(raw) : [];
   } catch (_) {
     return [];
@@ -358,31 +376,52 @@ function _readCustomScenes() {
 }
 
 /**
- * Writes custom scenes array to localStorage.
+ * Writes custom scenes array to localStorage and invalidates cached scenes.
  * @param {Array<Object>} customs
  */
-function _writeCustomScenes(customs) {
+function saveCustomScenes(customs) {
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem(LS_KEY, JSON.stringify(customs));
   }
+  _invalidateSceneCache();
+}
+
+function _ensureSceneCache() {
+  const raw = _readRawCustomScenes();
+  if (_cachedScenes && _cachedRaw === raw) return;
+
+  let customs = [];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) customs = parsed;
+    } catch (_) {
+      customs = [];
+    }
+  }
+
+  // Merge builtins with custom overrides (custom wins on id conflict) without deep-cloning builtins on read.
+  const map = new Map();
+  for (const b of BUILTIN_SCENES) {
+    map.set(b.id, b);
+  }
+  for (const c of customs) {
+    if (c && c.id) map.set(c.id, c);
+  }
+  _cachedScenes = Array.from(map.values());
+  _cachedSortedScenes = [..._cachedScenes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  _cachedRaw = raw;
 }
 
 /**
  * Loads all scenes: builtins merged with custom overrides.
  * Custom scenes override builtins with the same id.
+ * Cached across calls until custom scenes or localStorage change.
  * @returns {Array<Object>}
  */
 function loadScenes() {
-  const builtins = getBuiltinScenes();
-  const customs = _readCustomScenes();
-
-  // Build a map from builtins, then overlay customs (custom wins on id conflict)
-  const map = new Map(builtins.map(s => [s.id, s]));
-  for (const c of customs) {
-    map.set(c.id, c);
-  }
-
-  return Array.from(map.values());
+  _ensureSceneCache();
+  return _cachedScenes;
 }
 
 /**
@@ -410,7 +449,7 @@ function addScene(def) {
     ? [...customs.slice(0, idx), newScene, ...customs.slice(idx + 1)]
     : [...customs, newScene];
 
-  _writeCustomScenes(updated);
+  saveCustomScenes(updated);
 }
 
 /**
@@ -424,19 +463,24 @@ function deleteScene(id) {
   }
 
   const customs = _readCustomScenes();
-  _writeCustomScenes(customs.filter(s => s.id !== id));
+  saveCustomScenes(customs.filter(s => s.id !== id));
 }
 
 /**
  * Finds the best matching scene id for a given command string.
  * Scenes are sorted by createdAt descending so newer custom scenes win on conflict.
  * @param {string} cmd - Command string to match against scene detect patterns
- * @param {Array<Object>} scenes - Scenes to search (from loadScenes())
+ * @param {Array<Object>} [scenes] - Scenes to search (from loadScenes())
  * @returns {string} Matched scene id, or 'terminal' as fallback
  */
 function matchScene(cmd, scenes) {
-  // Sort by createdAt descending so newer (custom) scenes are checked first
-  const sorted = [...scenes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  let sorted;
+  if (!scenes || scenes === _cachedScenes) {
+    _ensureSceneCache();
+    sorted = _cachedSortedScenes;
+  } else {
+    sorted = [...scenes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
 
   for (const s of sorted) {
     if (!s.detect || s.detect.length === 0) continue;
@@ -448,6 +492,14 @@ function matchScene(cmd, scenes) {
   }
 
   return 'terminal';
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event) => {
+    if (!event || event.key === null || event.key === LS_KEY) {
+      _invalidateSceneCache();
+    }
+  });
 }
 
 // ─── Browser global exposure (IIFE guards against re-execution) ──────────────

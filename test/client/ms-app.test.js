@@ -50,15 +50,14 @@ describe('MsApp port parsing', () => {
 });
 
 describe('MsApp transport setting scope', () => {
-  it('keeps saved choices and explains Hub-side prediction, fallback and existing terminals', () => {
+  it('keeps saved choices and states concise transport fallback and existing-terminal scope', () => {
     const app = loadMsApp();
     const doc = new JSDOM(app._transportFields('edit', { terminal: 'mosh', api: 'direct' })).window.document;
     expect(doc.querySelector('#edit-transport-terminal').value).toBe('mosh');
     expect(doc.querySelector('#edit-transport-api').value).toBe('direct');
-    expect(doc.body.textContent).toContain('预测发生在 Hub');
-    expect(doc.body.textContent).toContain('已有终端会保持当前连接');
-    expect(doc.body.textContent).toContain('Windows Hub 目前不支持 Mosh 客户端');
-    expect(doc.body.textContent).toContain('确认已清理后回到 SSH');
+    expect(doc.body.textContent).toContain('仅对新连接生效');
+    expect(doc.body.textContent).toContain('已有终端保持当前连接');
+    expect(doc.body.textContent).toContain('回退 SSH');
     expect(doc.body.textContent).not.toContain('令牌不离开本机');
     doc.defaultView.close();
   });
@@ -86,7 +85,7 @@ describe('MsApp themed dialogs', () => {
 
     await ctx.MsApp._createSession('local');
 
-    expect(options.title).toBe('在 本机 新建 Session');
+    expect(options.title).toBe('在 本机 新建会话');
     expect(options.confirmText).toBe('创建');
   });
 
@@ -98,7 +97,7 @@ describe('MsApp themed dialogs', () => {
 
     await ctx.MsApp._closeWindow('local', '@0');
 
-    expect(options.title).toBe('关闭 Window');
+    expect(options.title).toBe('关闭窗口');
     expect(options.danger).toBe(true);
   });
 });
@@ -2785,6 +2784,134 @@ describe('MsApp & app.js Wave 2B performance, context menu, and accessible modal
     doc.body.appendChild(outer);
     outer.dispatchEvent(new win.Event('scroll', { bubbles: false }));
     expect(menu.hidden).toBe(true);
+    win.close();
+  });
+
+  it('scopes hasUnreadForServer to the requested pane/window without scanning unrelated server unreads', () => {
+    const ctx = loadStatusShell();
+    const { win, MsApp } = ctx;
+    win.AgentStatus = {
+      getSnapshot: () => ({
+        panes: {
+          '%1': { unread: false },
+          '%2': { unread: true },
+        },
+        windows: {
+          '@1': { unread: false },
+          '@2': { unread: true },
+        },
+      }),
+    };
+
+    // Clean active pane/window returns false immediately (no server scan)
+    expect(MsApp._hasUnreadForServer('local', '@1', '%1')).toBe(false);
+    expect(MsApp._hasUnreadForServer('local', '@1', '')).toBe(false);
+    expect(MsApp._hasUnreadForServer('local', '', '%1')).toBe(false);
+    // Unread pane/window returns true
+    expect(MsApp._hasUnreadForServer('local', '@2', '%2')).toBe(true);
+    expect(MsApp._hasUnreadForServer('local', '@2', '')).toBe(true);
+    expect(MsApp._hasUnreadForServer('local', '', '%2')).toBe(true);
+    // Server-wide scan only runs when both windowId and paneId are absent
+    expect(MsApp._hasUnreadForServer('local')).toBe(true);
+    win.close();
+  });
+
+  it('skips redundant Store updates in refreshServers when the server snapshot is unchanged', async () => {
+    const ctx = loadStatusShell();
+    const { win, MsApp } = ctx;
+    const payload = {
+      servers: [{
+        id: 'local',
+        name: '本机',
+        kind: 'local',
+        status: { state: 'online', checkedAt: '2026-12-14T10:00:00Z' },
+      }],
+    };
+    win.Api.get = vi.fn(async () => JSON.parse(JSON.stringify(payload)));
+    const setServersSpy = vi.spyOn(win.Store, 'setServers');
+    const setHealthSpy = vi.spyOn(win.Store, 'setHealth');
+
+    await MsApp.refreshServers();
+    expect(setServersSpy).toHaveBeenCalledTimes(1);
+    expect(setHealthSpy).toHaveBeenCalledTimes(1);
+
+    // Identical second poll skips both Store mutations
+    await MsApp.refreshServers();
+    expect(setServersSpy).toHaveBeenCalledTimes(1);
+    expect(setHealthSpy).toHaveBeenCalledTimes(1);
+    win.close();
+  });
+
+  it('wraps Add Server modal in a form, focuses invalid inputs, guards double submits, and patches install cards in place', async () => {
+    const ctx = loadStatusShell();
+    const { win, MsApp, document: doc } = ctx;
+    MsApp._bindEvents();
+
+    // 1. Add Server form: invalid host focuses #ms-host; double-submit blocked while busy
+    if (!doc.getElementById('ms-modal')) {
+      const m = doc.createElement('div');
+      m.id = 'ms-modal';
+      m.hidden = true;
+      doc.body.appendChild(m);
+    }
+    MsApp.openAddServer();
+    const form = doc.querySelector('#ms-modal form.ms-modal-form');
+    expect(form).not.toBeNull();
+    expect(doc.querySelector('.field-password-row .field-password-toggle')).not.toBeNull();
+
+    // Submit with empty host -> focuses #ms-host
+    form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(doc.activeElement).toBe(doc.getElementById('ms-host'));
+
+    // Fill host + invalid port -> focuses #ms-port
+    doc.getElementById('ms-host').value = '10.0.0.5';
+    doc.getElementById('ms-port').value = 'abc';
+    form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(doc.activeElement).toBe(doc.getElementById('ms-port'));
+
+    // Valid submit guards double submission while Api.post is in flight
+    doc.getElementById('ms-port').value = '22';
+    let resolvePost;
+    win.Api.post = vi.fn(() => new Promise((r) => { resolvePost = r; }));
+    MsApp.refreshServers = vi.fn(async () => []);
+    form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    expect(win.Api.post).toHaveBeenCalledTimes(1);
+    expect(doc.querySelector('#ms-modal [data-action="submit-server"]').disabled).toBe(true);
+    resolvePost({ server: { id: 'srv-1' } });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // 2. _patchInstallCards preserves <details open> & .install-log scrollTop in place
+    win.ServersPage = {
+      _installCard: (server) => {
+        const job = MsApp.installJob(server.id) || { step: 'step-1', log: 'line1' };
+        return `<div class="section"><div class="ms-card install-node-card"><div class="install-status">${job.step}</div><details><summary>日志</summary><pre class="install-log">${job.log}</pre></details></div></div>`;
+      },
+      _moshCard: () => '',
+    };
+    win.Store.setServers([{ id: 'srv-1', name: 'Box', kind: 'remote' }]);
+    win.Store.setHealth('srv-1', { state: 'online', node: { installed: false } });
+    win.location.hash = '#/servers/srv-1';
+    win.Store.setRoute(win.Router.current());
+    MsApp._installJobs['srv-1'] = { step: 'step-1', log: 'line1', state: 'running' };
+    const view = doc.getElementById('ms-view');
+    view.innerHTML = '<div id="sentinel"></div>' + win.ServersPage._installCard({ id: 'srv-1' });
+    const details = view.querySelector('.install-node-card details');
+    details.open = true;
+    const logEl = view.querySelector('.install-node-card .install-log');
+    Object.defineProperty(logEl, 'scrollHeight', { value: 500, configurable: true });
+    Object.defineProperty(logEl, 'clientHeight', { value: 100, configurable: true });
+    logEl.scrollTop = 120; // user scrolled up, not pinned to bottom
+
+    MsApp._installJobs['srv-1'] = { step: 'step-2', log: 'line1\nline2', state: 'running' };
+    const patched = MsApp._patchInstallCards('srv-1');
+    expect(patched).toBe(true);
+    expect(doc.getElementById('sentinel')).not.toBeNull(); // #ms-view was NOT wiped
+    expect(view.querySelector('.install-status').textContent).toBe('step-2');
+    expect(view.querySelector('.install-node-card details').open).toBe(true);
+    expect(view.querySelector('.install-node-card .install-log').scrollTop).toBe(120);
     win.close();
   });
 });

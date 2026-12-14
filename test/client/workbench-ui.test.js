@@ -1100,4 +1100,85 @@ describe('native workbench UI', () => {
     win.close();
   });
 
+  it('evicts stale parked warm windows beyond the 3 hottest after idle eviction window while staying on terminal routes', async () => {
+    vi.useFakeTimers();
+    try {
+      const dom = new JSDOM('<main id="host"></main><nav class="mobile-dock"></nav>', { url: 'https://panel.test' });
+      const win = dom.window;
+      const sessions = new Map();
+      win.Api = {
+        nodeUrl: (server, path) => '/n/' + server + path,
+        workspaceUrl: (server, path) => '/n/' + server + '/api/workspace' + path,
+        get: vi.fn(async () => ({ available: true, protocol: 1 })),
+        post: vi.fn(async (_url, body) => ({ ...remote, requestId: body.requestId })),
+        del: vi.fn(),
+      };
+      win.Router = { go: vi.fn() };
+      win.MobileUI = { isMobile: () => false };
+      class Session {
+        constructor(global, options) {
+          this.options = options;
+          this.target = options.target;
+          this.status = 'live';
+          this.context = { ...options.target, paneId: '%1' };
+          this.term = { options: { fontSize: 14 }, textarea: global.document.createElement('textarea'), getSelection: () => '' };
+          this.term.textarea.className = 'xterm-helper-textarea';
+          options.container.append(this.term.textarea);
+          this.ready = Promise.resolve();
+          this.parked = false;
+          this.setParked = vi.fn((v) => { this.parked = v; });
+          sessions.set(options.target.windowId, this);
+        }
+        requestContext() { return Promise.resolve(this.context); }
+        requestResync = vi.fn(() => true);
+        getPaneMeta = vi.fn(() => ({ cwd: '/srv/repo' }));
+        fit() {} setVisible() {} send = vi.fn(() => true); paste = vi.fn(() => true);
+        focus() {} dispose() { this.disposed = true; } refresh() {} setFontSize() {} copy() {}
+      }
+      const { createWorkbench } = await import('../../plugins/workbench/client/index.js');
+      const api = createWorkbench(win, {
+        storageScope: 'warm-lru-evict-test',
+        Session,
+        maxWarmViews: 12,
+        warmHotCount: 3,
+        warmIdleEvictMs: 10_000,
+      });
+      const host = win.document.getElementById('host');
+      const views = [];
+      for (let i = 1; i <= 6; i++) {
+        views.push(await api.create({
+          serverId: 'dev',
+          instanceId: remote.instanceId,
+          sessionId: '$1',
+          windowId: '@' + i,
+          title: 'win-' + i,
+        }));
+      }
+
+      // Visit 6 windows sequentially -> @1..@5 are parked while @6 is mounted.
+      for (const v of views) {
+        await api.render('dev', v.id, { container: host });
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(views.every((v) => api.isWarm(v.id))).toBe(true);
+
+      // Advance past warmIdleEvictMs for the 2 oldest parked windows (@1, @2),
+      // while the 3 most recent parked windows (@3, @4, @5) and active @6 stay hot.
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(sessions.get('@1').disposed).toBe(true);
+      expect(sessions.get('@2').disposed).toBe(true);
+      expect(api.isWarm(views[0].id)).toBe(false);
+      expect(api.isWarm(views[1].id)).toBe(false);
+      expect(api.isWarm(views[2].id)).toBe(true);
+      expect(api.isWarm(views[3].id)).toBe(true);
+      expect(api.isWarm(views[4].id)).toBe(true);
+      expect(api.isWarm(views[5].id)).toBe(true);
+
+      api.dispose();
+      win.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
 });

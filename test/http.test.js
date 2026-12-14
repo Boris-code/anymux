@@ -127,6 +127,51 @@ describe('HttpService', () => {
     expect(await rawGet(base, '/api/x/%E0%A4%A')).toBe(400);
   });
 
+  it('rejects dot-segment traversal paths early with 404 and caches compressed static responses by ETag', async () => {
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const express = (await import('express')).default;
+    const { ctx, base } = await startHttp();
+    const dir = await mkdtemp(join(tmpdir(), 'anymux-http-static-'));
+    try {
+      const assetPath = join(dir, 'bundle.js');
+      await writeFile(assetPath, 'console.log("' + 'a'.repeat(4000) + '");\n');
+      await ctx.plugin({
+        name: 'static-and-api',
+        inject: ['http'],
+        apply(ctx) {
+          ctx.http.get('/api/secret', () => ({ ok: true }));
+          ctx.http.mount('/js', express.static(dir, { etag: true, lastModified: true }), { json: false });
+        },
+      });
+
+      expect(await rawGet(base, '/x/../api/secret')).toBe(404);
+      expect(await rawGet(base, '/x/%2e%2e/api/secret')).toBe(404);
+
+      const httpSvc = ctx.get('http');
+      const r1 = await fetch(`${base}/js/bundle.js`, { headers: { 'Accept-Encoding': 'br' } });
+      expect(r1.status).toBe(200);
+      expect(r1.headers.get('content-encoding')).toBe('br');
+      expect(await r1.text()).toContain('a'.repeat(100));
+      expect(httpSvc._staticCache.entries.size).toBe(1);
+
+      // Second request serves from cache
+      const r2 = await fetch(`${base}/js/bundle.js`, { headers: { 'Accept-Encoding': 'br' } });
+      expect(r2.status).toBe(200);
+      expect(r2.headers.get('content-encoding')).toBe('br');
+      expect(await r2.text()).toContain('a'.repeat(100));
+
+      // Modifying file on disk changes ETag/mtime and immediately serves new content (zero-restart static edit)
+      await writeFile(assetPath, 'console.log("' + 'b'.repeat(4500) + '");\n');
+      const r3 = await fetch(`${base}/js/bundle.js`, { headers: { 'Accept-Encoding': 'br' } });
+      expect(r3.status).toBe(200);
+      expect(await r3.text()).toContain('b'.repeat(100));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an upgrade nobody handles and stops listening when disposed', async () => {
     const { base } = await startHttp();
     const { hostname, port } = new URL(base);

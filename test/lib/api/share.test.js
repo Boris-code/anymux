@@ -119,4 +119,36 @@ describe('ShareStore & share API security hardening', () => {
     expect(goodDel.status).toBe(200);
     expect(goodDel.body.data.deleted).toBe(true);
   });
+
+  it('isolates GET /s/:id snapshots with Content-Security-Policy sandbox without allow-same-origin', async () => {
+    const { apply: applyShare } = await import('../../../plugins/share/index.js');
+    const dir = await mkdtemp(join(tmpdir(), 'anymux-share-csp-'));
+    tempDirs.push(dir);
+    const app = express();
+    let store = null;
+    const ctx = {
+      launch: { configDir: dir, tls: null, port: 7681 },
+      http: {
+        port: 7681,
+        mount: (prefix, router, opts) => {
+          if (opts?.json !== false) app.use(prefix, express.json(typeof opts?.json === 'object' ? opts.json : {}));
+          app.use(prefix, router);
+        },
+      },
+      interval: () => {},
+      provide: (_name, svc) => { store = svc; },
+    };
+    await applyShare(ctx);
+    const created = await store.create({
+      html: '<!doctype html><html><body><script>localStorage.getItem("token")</script></body></html>',
+      filename: 'xss.html',
+      ttlMs: 60_000,
+    });
+    const srv = await listenLocal(app);
+    const res = await request(srv).get(`/s/${created.id}`);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-security-policy']).toBe('sandbox allow-scripts');
+    expect(res.headers['content-security-policy']).not.toContain('allow-same-origin');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+  });
 });

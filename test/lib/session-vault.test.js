@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { readSessionTranscript, scanSessions, summarizeVault } from '../../lib/session-vault/scanner.js';
+import { parseSessionFile, readSessionTranscript, scanSessions, summarizeVault } from '../../lib/session-vault/scanner.js';
 
 const dirs = [];
 afterEach(async () => {
@@ -60,6 +60,14 @@ describe('Session Vault read-only scanner', () => {
     const detail = await readSessionTranscript('gemini', 'g-1', dirs);
     expect(detail.turns).toHaveLength(2);
     expect(detail.turns[0].text).toBe('Audit CSS themes');
+
+    // Direct parseSessionFile and filePath fast-path read without directory walk
+    const direct = await parseSessionFile('claude', claudeFile, { includeTurns: true, maxTurns: 1 });
+    expect(direct.session.id).toBe('c-1');
+    expect(direct.turns).toHaveLength(1);
+    const fastTranscript = await readSessionTranscript('claude', 'c-1', { filePath: claudeFile });
+    expect(fastTranscript.session.id).toBe('c-1');
+    expect(fastTranscript.turns).toHaveLength(2);
 
     const summary = await summarizeVault(dirs);
     expect(summary.totalSessions).toBe(3);

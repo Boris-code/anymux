@@ -396,10 +396,8 @@ html[data-color-scheme="light"] :where(.wb-stage.terminal-view, .wb-history) {
   padding: 3px 6px;
   border-radius: 999px;
   border: 1px solid var(--workspace-line-strong, var(--border));
-  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 92%, var(--workspace-bg, var(--bg-primary))) 55%, color-mix(in srgb, var(--workspace-bg, var(--bg-primary)) 82%, transparent));
+  background: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 94%, var(--workspace-bg, var(--bg-primary)));
   box-shadow: 0 4px 14px var(--wb-shadow-soft);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   opacity: 0.24;
   pointer-events: auto;
   transition: opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -2194,12 +2192,22 @@ html:is([data-native-transparency], [data-wallpaper-active]) :is(.seam-edge-draw
   -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   box-shadow: var(--glass-float-shadow), var(--glass-scroll-specular);
 }
-html[data-backdrop-active] :is(.seam-takeover-card, .seam-takeover-chip, .seam-chromeless-bar, .wb-command-menu, .wb-pane-search) {
+html[data-backdrop-active] :is(.seam-takeover-card, .seam-takeover-chip, .wb-command-menu, .wb-pane-search) {
   border-color: var(--glass-outer-stroke);
   background: var(--glass-float-sheen), var(--glass-float-bg);
   backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   box-shadow: var(--glass-float-shadow), var(--glass-scroll-specular);
+}
+html[data-backdrop-active] .seam-chromeless-bar {
+  border-color: var(--glass-outer-stroke);
+  background: var(--glass-float-sheen), var(--glass-float-bg);
+  box-shadow: var(--glass-float-shadow), var(--glass-scroll-specular);
+}
+html[data-backdrop-active] .seam-pane.is-chromeless:is(:hover, :focus-within) > .seam-chromeless-bar,
+html[data-backdrop-active] .seam-chromeless-bar:hover {
+  backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+  -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
 }
 html[data-backdrop-active] :is(.seam-ribbon-minimap, .seam-wp-zoom-controls, .seam-ratio-bubble, .seam-takeover-card, .seam-takeover-chip, .seam-chromeless-bar, .wb-pane-search, .wb-history) {
   overflow: hidden;
@@ -2264,6 +2272,8 @@ html[data-backdrop-active] .seam-mobile-pane-drawer {
 @media (prefers-reduced-transparency: reduce) {
   html[data-backdrop-active] #lp-view-popover,
   html[data-backdrop-active] :is(.seam-takeover-card, .seam-takeover-chip, .seam-chromeless-bar, .wb-command-menu, .wb-pane-search, .wb-history, .seam-mobile-pane-drawer),
+  html[data-backdrop-active] .seam-pane.is-chromeless:is(:hover, :focus-within) > .seam-chromeless-bar,
+  html[data-backdrop-active] .seam-chromeless-bar:hover,
   html:is([data-native-transparency], [data-wallpaper-active]) :is(.seam-edge-drawer, .seam-ribbon-minimap, .seam-wp-zoom-controls, .seam-ratio-bubble, .wb-history, .seam-wing-card, .seam-deck-back, .seam-wp-sheet, .seam-wing-group-wrap::before, .seam-wing-add-slot, .seam-wing-add-rail, .seam-deck-add-cap, .seam-ribbon-add-col),
   .seam-takeover-card,
   .seam-takeover-chip,
@@ -2278,6 +2288,8 @@ html[data-backdrop-active] .seam-mobile-pane-drawer {
   }
   html[data-backdrop-active] #lp-view-popover,
   html[data-backdrop-active] :is(.seam-takeover-card, .seam-takeover-chip, .seam-chromeless-bar, .wb-command-menu, .wb-pane-search, .wb-history, .seam-mobile-pane-drawer),
+  html[data-backdrop-active] .seam-pane.is-chromeless:is(:hover, :focus-within) > .seam-chromeless-bar,
+  html[data-backdrop-active] .seam-chromeless-bar:hover,
   html:is([data-native-transparency], [data-wallpaper-active]) :is(.seam-edge-drawer, .seam-ribbon-minimap, .seam-wp-zoom-controls, .seam-ratio-bubble, .wb-history, .seam-wing-card, .seam-deck-back, .seam-wp-sheet),
   html:is([data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet) {
     background: var(--workspace-panel, var(--bg-card));

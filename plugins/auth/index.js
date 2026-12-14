@@ -32,32 +32,56 @@ export const name = 'auth';
 
 export const inject = ['launch', 'http', 'node'];
 
+function normalizeAuthPathname(req) {
+  const raw = String(req.url || req.path || '/');
+  const qIdx = raw.indexOf('?');
+  const rawPath = qIdx === -1 ? raw : raw.slice(0, qIdx);
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    // Keep raw path when percent-encoding is malformed so URL normalization still runs.
+  }
+  try {
+    const collapsed = new URL(decoded.replace(/\\/g, '/').replace(/^\/+/, '/'), 'http://localhost').pathname;
+    return collapsed.replace(/\/{2,}/g, '/');
+  } catch {
+    return String(req.path || '/').replace(/\/{2,}/g, '/');
+  }
+}
+
 function loginRouter({ tokens, credentials, configDir }) {
   const router = express.Router();
   const limiter = createLoginRateLimiter();
 
-  router.post('/login', (req, res) => {
-    const lockedUntil = limiter.isBlocked(req.ip);
-    if (lockedUntil !== null) {
-      const retryAfter = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
-      res.set('Retry-After', String(retryAfter));
-      res.status(429).json({ success: false, data: null, error: `Too many failed attempts. Try again in ${retryAfter}s.` });
-      return;
+  router.post('/login', async (req, res, next) => {
+    try {
+      const lockedUntil = limiter.isBlocked(req.ip);
+      if (lockedUntil !== null) {
+        const retryAfter = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
+        res.set('Retry-After', String(retryAfter));
+        res.status(429).json({ success: false, data: null, error: `Too many failed attempts. Try again in ${retryAfter}s.` });
+        return;
+      }
+      const { username, password, trusted, totp } = req.body || {};
+      const passwordOk = username === credentials.username
+        && Boolean(password)
+        && await verifyPassword(password, credentials.salt, credentials.hash);
+      // Read per attempt so enrolling or removing MFA needs no restart.
+      const totpSecret = loadTotpSecret(totpFilePath(configDir));
+      const totpOk = !totpSecret || verifyTotp(totpSecret, String(totp ?? ''));
+      if (passwordOk && totpOk) {
+        limiter.recordSuccess(req.ip);
+        const token = createToken(tokens, { trusted: !!trusted });
+        res.json({ success: true, data: { token, trusted: !!trusted }, error: null });
+        return;
+      }
+      limiter.recordFailure(req.ip);
+      // One generic message: differing errors would reveal which factor matched.
+      res.status(401).json({ success: false, data: null, error: 'Invalid credentials' });
+    } catch (error) {
+      next(error);
     }
-    const { username, password, trusted, totp } = req.body || {};
-    const passwordOk = username === credentials.username && password && verifyPassword(password, credentials.salt, credentials.hash);
-    // Read per attempt so enrolling or removing MFA needs no restart.
-    const totpSecret = loadTotpSecret(totpFilePath(configDir));
-    const totpOk = !totpSecret || verifyTotp(totpSecret, String(totp ?? ''));
-    if (passwordOk && totpOk) {
-      limiter.recordSuccess(req.ip);
-      const token = createToken(tokens, { trusted: !!trusted });
-      res.json({ success: true, data: { token, trusted: !!trusted }, error: null });
-      return;
-    }
-    limiter.recordFailure(req.ip);
-    // One generic message: differing errors would reveal which factor matched.
-    res.status(401).json({ success: false, data: null, error: 'Invalid credentials' });
   });
 
   router.post('/logout', (req, res) => {
@@ -105,7 +129,7 @@ export function apply(ctx, config = {}) {
   if (guarded) {
     // Everything under /api needs a token, except the login routes themselves.
     ctx.http.use((req, res, next) => {
-      const path = req.path;
+      const path = normalizeAuthPathname(req);
       if (req.method === 'GET' && path === '/login.html' && allowLocal(req)) return res.redirect('/');
       if (!(path === '/api' || path.startsWith('/api/'))) return next();
       if (enabled && path.startsWith('/api/auth/')) return next();

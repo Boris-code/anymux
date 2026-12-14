@@ -217,6 +217,7 @@
         var route = { name: 'server', params: { serverId: server.id, section: entry[0] } };
         var isActive = section === entry[0];
         return '<button type="button" role="tab" aria-selected="' + (isActive ? 'true' : 'false') + '"'
+          + ' tabindex="' + (isActive ? '0' : '-1') + '"'
           + ' class="tab' + (isActive ? ' active' : '') + '"'
           + ' data-route="' + esc(global.Router.serialize(route)) + '">' + esc(entry[1]) + '</button>';
       }).join('') + '</div>';
@@ -235,11 +236,9 @@
       var mode = (health.workspace && health.workspace.provider) === 'tmux'
         ? '远端 tmux 会话（重启客户端后仍在）'
         : '由客户端托管的 SSH 终端（客户端退出后结束）';
-      var body = '<p>这台机器可以通过 SSH 登录，但还没有安装面板服务。现在能用的是：' + esc(mode) + '。</p>'
-        + '<p>安装后可以获得全部功能：文件浏览与预览、上传、性能监控、通知、Agent 控制台，'
-        + '终端与会话也改为由那台机器上的面板直接提供。</p>'
+      var body = '<p>当前可用：' + esc(mode) + '。</p>'
         + (node.posix === false && node.platform !== 'windows'
-          ? '<p class="muted">没有检测到 POSIX shell；安装程序会按 Windows 处理。</p>' : '');
+          ? '<p class="muted">未检测到 POSIX shell，将按 Windows 安装。</p>' : '');
       var state = job ? job.state : 'idle';
       var status = installFeedback(job, false, windows);
       var log = job && job.log && job.log.length
@@ -250,12 +249,10 @@
           'install-node', true, '');
       return '<div class="section"><div class="ms-card capability install-node-card">'
         + '<div class="capability-head"><strong>基础模式</strong><span class="ms-badge yellow">未安装面板服务</span></div>'
-        + body + status + (job && job.pollError ? '<p class="muted" role="status">安装进度暂时无法读取，正在重新连接；已显示的进度会保留。</p>' : '') + log
-        + '<p class="muted">安装会把本客户端的面板代码经 SFTP 传到那台机器，自动安装缺少的依赖（需要时使用 sudo）、'
-        + 'Node.js 和 tmux，再以只监听 127.0.0.1 的用户服务运行；只有本客户端能经 SSH 隧道访问它。</p>'
+        + body + status + (job && job.pollError ? '<p class="muted" role="status">安装进度暂时无法读取，正在重连…</p>' : '') + log
         + (busy ? '' : '<label class="monitor-page-toggle"><span><strong>同时准备 Mosh（可选）</strong>'
-          + '<small>默认尝试安装；失败不会阻止面板安装。组件就绪后仍需验证 UDP 连通性。</small></span>'
-          + '<input type="checkbox" data-prepare-mosh' + (job && job.skipMosh ? '' : ' checked') + '><span class="monitor-page-toggle-track" aria-hidden="true"></span></label>')
+          + '<small>失败不影响面板安装，就绪后需验证 UDP</small></span>'
+          + '<input type="checkbox" role="switch" aria-checked="' + (job && job.skipMosh ? 'false' : 'true') + '" data-prepare-mosh' + (job && job.skipMosh ? '' : ' checked') + '><span class="monitor-page-toggle-track" aria-hidden="true"></span></label>')
         + button + '</div></div>';
     },
 
@@ -298,7 +295,7 @@
         + '<div class="capability-head"><strong>Mosh 组件</strong><span class="ms-badge ' + (ready ? 'green' : 'yellow') + '">' + (ready ? '组件就绪' : updating ? '更新检测中' : '待准备') + '</span></div>'
         + '<div class="detail-list">' + detail('服务端', label(service))
         + (server.kind === 'local' ? detail('Hub 客户端', label(client)) : '') + '</div>'
-        + '<p class="muted">组件已安装不代表 UDP 已连通。通道选择在新连接时验证，失败时保留 SSH；准备组件不会切换已有终端。</p>'
+        + '<p class="muted">组件已安装不代表 UDP 已连通，不通时回退 SSH。</p>'
         + warning + feedback
         + (busy && !componentJob ? '<p class="muted" role="status">面板服务正在安装，完成后可检查组件状态。</p>' : '')
         + (componentJob && componentJob.pollError ? '<p class="muted" role="status">安装进度暂时无法读取，正在重新连接；已显示的进度会保留。</p>' : '')
@@ -354,7 +351,7 @@
         + '<div class="section-head"><h3>连接配置</h3></div>'
         + '<div class="ms-card detail-list">'
         + detail('主机', address.host || ssh.configHost || '—')
-        + detail('SSH Port', address.port || (ssh.configHost ? '来自 ssh config' : '未配置'))
+        + detail('SSH 端口', address.port || (ssh.configHost ? '来自 ssh config' : '未配置'))
         + detail('用户名', address.user || (ssh.configHost ? '来自 ssh config' : '—'))
         + detail('认证配置', ssh.authMethod === 'password' ? '用户名密码' : ssh.usesIdentityFile ? '指定私钥文件' : 'SSH Agent / ssh config')
         + (health.paths ? detail('新连接选路', pathsText(health.paths)) : '')
@@ -385,7 +382,7 @@
         + timeline('tmux', tmux.text, tmux.ok)
         + timeline('指标采集能力', metrics.text, metrics.ok)
         + '</div>'
-        + '<p class="muted" style="margin-top:10px">连接由面板服务所在机器（Hub）建立。已有终端保持当前连接，通道设置在下次连接时应用。基础模式使用 SSH；安装面板服务后可使用直连 HTTPS 或尝试 Mosh。</p>'
+        + '<p class="muted" style="margin-top:10px">通道变更仅作用于新连接，已有终端保持当前连接。</p>'
         + '</section></div>';
     },
 
@@ -895,17 +892,22 @@
     _settingsSecurity: function () {
       return '<div class="intro"><h2>连接与安全</h2></div>'
         + '<div class="grid two-col"><div class="ms-card detail-list">'
-        + detail('认证方式', '用户名密码、SSH Agent 与 ~/.ssh/config')
-        + detail('主机密钥', '需显式确认，变化后阻断连接')
-        + detail('远端策略', '默认只读检测，不安装、不升级、不启动远端 tmux；仅在手动安装时部署面板服务')
+        + detail('认证方式', '密码 / SSH Agent / ~/.ssh/config')
+        + detail('主机密钥', '显式确认，变更即阻断')
+        + detail('远端策略', '只读检测，不安装、不升级、不启动远端 tmux')
         + '</div><div class="ms-card detail-list">'
-        + detail('私钥', '仅保存路径引用')
-        + detail('探针', '只读，非交互')
-        + detail('SSH 选项', 'BatchMode，StrictHostKeyChecking')
+        + detail('私钥', '仅存路径')
+        + detail('探针', '只读非交互')
+        + detail('SSH 选项', 'BatchMode / StrictHostKeyChecking')
         + '</div></div>';
     },
 
     _settingsAbout: function () {
+      var localHealth = shell() && typeof shell().health === 'function' ? shell().health('local') : null;
+      var rawVersion = (localHealth && ((localHealth.node && localHealth.node.version) || (localHealth.facts && localHealth.facts.version))) || '';
+      var versionText = rawVersion
+        ? (String(rawVersion).charAt(0) === 'v' ? String(rawVersion) : 'v' + String(rawVersion))
+        : 'v1.0.0';
       var signOut = global.Auth && global.Auth.getToken()
         ? '<div class="section"><div class="section-head"><h3>账户</h3>'
           + '<span>登录已启用</span></div><div class="ms-card detail-list">'
@@ -915,7 +917,7 @@
       return '<div class="intro"><h2>关于</h2></div>'
         + '<div class="ms-card detail-list">'
         + detail('名称', 'Anymux')
-        + detail('版本', 'v1.0.0')
+        + detail('版本', versionText)
         + '</div>'
         + '<div class="section"><a class="ms-btn" href="https://github.com/hungry-yue-s/anymux"'
         + ' target="_blank" rel="noopener">查看 GitHub 仓库 →</a></div>'
@@ -924,6 +926,27 @@
   };
 
   global.ServersPage = ServersPage;
+
+  if (global.document && typeof global.document.addEventListener === 'function') {
+    global.document.addEventListener('keydown', function (event) {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      var target = event.target;
+      if (!target || !target.matches || !target.matches('.tabs[role="tablist"] [role="tab"]')) return;
+      var list = target.closest('.tabs[role="tablist"]');
+      if (!list) return;
+      var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]:not(:disabled)'));
+      if (tabs.length < 2) return;
+      var idx = tabs.indexOf(target);
+      if (idx < 0) return;
+      event.preventDefault();
+      var nextIdx = event.key === 'Home' ? 0
+        : event.key === 'End' ? tabs.length - 1
+          : event.key === 'ArrowRight' ? (idx + 1) % tabs.length
+            : (idx - 1 + tabs.length) % tabs.length;
+      tabs.forEach(function (tab, i) { tab.setAttribute('tabindex', i === nextIdx ? '0' : '-1'); });
+      tabs[nextIdx].focus();
+    });
+  }
 
   // This page's own sections (PanelSlots, slots.js); plugins add theirs.
   if (global.PanelSlots) {

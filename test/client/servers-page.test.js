@@ -122,7 +122,7 @@ describe('ServersPage real connection facts and actions', () => {
     expect(view.textContent).toContain('未安装');
     expect(view.textContent).toContain('指标采集能力');
     expect(view.querySelectorAll('.timeline-row .check')).toHaveLength(1);
-    expect(view.textContent).not.toMatch(/SSH Port|SSH 握手|TCP 连接|身份认证|Username/);
+    expect(view.textContent).not.toMatch(/SSH 端口|SSH Port|SSH 握手|TCP 连接|身份认证|Username/);
   });
 
   it('keeps unmeasured local capabilities unknown rather than marking them successful or unavailable', () => {
@@ -141,7 +141,7 @@ describe('ServersPage real connection facts and actions', () => {
       const ctx = setup();
       const view = render(ctx, 'remote', { state, checkedAt: state === 'unknown' ? null : checkedAt, capabilities: {} });
       const connection = view.querySelector('.connection-remote');
-      expect(connection.textContent).toContain('SSH Port');
+      expect(connection.textContent).toContain('SSH 端口');
       expect(connection.textContent).toContain('2222');
       expect(connection.querySelector('.timeline').textContent).not.toMatch(/SSH 握手|TCP 连接|成功|已验证/);
       expect(connection.querySelector('.check')).toBeNull();
@@ -201,7 +201,7 @@ describe('ServersPage real connection facts and actions', () => {
     const ctx = setup();
     ctx.Store.setServers([{ id: 'remote', name: '未配置端口', kind: 'remote', address: { host: 'dev.test' }, ssh: {} }]);
     const view = render(ctx, 'remote', { state: 'unknown', capabilities: {} });
-    const row = [...view.querySelectorAll('.detail-row')].find((element) => element.textContent.includes('SSH Port'));
+    const row = [...view.querySelectorAll('.detail-row')].find((element) => element.textContent.includes('SSH 端口'));
     expect(row.textContent).toContain('未配置');
     expect(row.textContent).not.toContain('22');
   });
@@ -477,5 +477,34 @@ describe('ServersPage Wave 2B cohesion, semantics and clutter purge', () => {
     const toggleBtns = [...ctx.doc.querySelectorAll('[data-action="toggle-monitor-page"]')];
     expect(toggleBtns.length).toBeGreaterThan(0);
     expect(toggleBtns.every((b) => b.getAttribute('role') === 'switch' && b.hasAttribute('aria-checked'))).toBe(true);
+  });
+
+  it('displays live local node version in About and supports roving tabindex + Arrow keyboard navigation on tabs', () => {
+    const ctx = setup();
+    ctx.Store.setHealth('local', { state: 'online', checkedAt, node: { version: '2.4.1' } });
+    ctx.Page.settingsSection = 'about';
+    ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
+    expect(ctx.doc.getElementById('view').textContent).toContain('v2.4.1');
+
+    // Roving tabindex & ArrowLeft / ArrowRight on .tabs[role="tablist"]
+    const view = render(ctx, 'local', { state: 'online', checkedAt, capabilities: {} }, 'overview');
+    const tabs = [...view.querySelectorAll('.tabs[role="tablist"] [role="tab"]')];
+    expect(tabs.length).toBeGreaterThanOrEqual(2);
+    expect(tabs[0].getAttribute('tabindex')).toBe('0');
+    expect(tabs[1].getAttribute('tabindex')).toBe('-1');
+
+    tabs[0].focus();
+    tabs[0].dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(ctx.doc.activeElement).toBe(tabs[1]);
+    expect(tabs[1].getAttribute('tabindex')).toBe('0');
+    expect(tabs[0].getAttribute('tabindex')).toBe('-1');
+
+    tabs[1].dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    expect(ctx.doc.activeElement).toBe(tabs[tabs.length - 1]);
+    expect(tabs[tabs.length - 1].getAttribute('tabindex')).toBe('0');
+
+    tabs[tabs.length - 1].dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    expect(ctx.doc.activeElement).toBe(tabs[0]);
+    expect(tabs[0].getAttribute('tabindex')).toBe('0');
   });
 });

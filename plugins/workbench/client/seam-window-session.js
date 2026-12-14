@@ -128,6 +128,35 @@ const CHROMELESS_ENABLED = false;
 const NATIVE_GEOMETRY_ATTR_FILTER = ['aria-modal', 'class', 'hidden', 'inert', 'open', 'style'];
 const NATIVE_GEOMETRY_IGNORED_BODY_CHILDREN = '.ms-app, #ms-toast, .ms-toast, script, style, link, template';
 const NATIVE_GEOMETRY_ANCESTOR_OVERLAY_SELECTOR = '.blk-mode-float, .blk-mode-max, .fp-overlay';
+const RICH_TILE_SCROLL_SELECTOR = [
+  '.seam-tile-body',
+  '.fp-body',
+  '.fp-embedded-body',
+  '.fp-md-wrap',
+  '.fp-code-wrap',
+  '.fp-html-source',
+  '.fp-svg-source',
+  '.fp-xlsx-panes',
+  '.fp-md-outline-list',
+  '.git-state',
+  '.git-list',
+  '.git-diff-scroll',
+  '.git-log',
+  '.git-log-detail',
+  '.git-branches-body',
+  '.git-conflict-view',
+  '.git-preview',
+  '.git-stash-list',
+  '.blk-body',
+  '.blk-grid-wrap',
+  '.blk-db-side',
+  '.blk-db-structure',
+  '.blk-lanes',
+  '.blk-cards',
+  '.browser-stage.is-framed',
+  '.browser-start',
+  '[style*="overflow"]',
+].join(', ');
 const SYNC_UPDATE_START = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x30, 0x32, 0x36, 0x68]);
 const SYNC_UPDATE_END = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x30, 0x32, 0x36, 0x6c]);
 const SGR_HOVER_MOVE_RE = /^\x1b\[<(?:35|39|43|47|51|55|59|63);\d+;\d+[Mm]$/;
@@ -2345,12 +2374,13 @@ export class SeamWindowSession {
       entry.pendingScrollRestore = null;
       if (entry.kittyTracker) {
         try {
-          const decodedSnap = frame.data.byteLength ? (this._utf8Decoder || (this._utf8Decoder = new TextDecoder())).decode(frame.data) : '';
+          const decodedSnap = frame.data.byteLength ? new TextDecoder('utf-8').decode(frame.data) : '';
           entry.kittyTracker.adoptSnapshot(decodedSnap);
         } catch {
           entry.kittyTracker.resetForSnapshot();
         }
       }
+      entry._utf8Decoder = null;
       entry.mode2031Subscribed = false;
       entry.mode2031State = { tail: '', pendingSubscribe: false };
       entry.oscColorTail = '';
@@ -2997,6 +3027,7 @@ export class SeamWindowSession {
       mode2031Subscribed: false,
       mode2031State: { tail: '', pendingSubscribe: false },
       oscColorTail: '',
+      _utf8Decoder: null,
       webglRecovery: createWebglRecoveryPolicy(),
       searchController: null,
       linkMouseSuppressor: null,
@@ -3119,18 +3150,20 @@ export class SeamWindowSession {
     if (!entry || !bytes?.byteLength || this.disposed || this.status !== 'live' || !entry.hydrated || entry.restoring) return;
     let text;
     try {
-      text = (this._utf8Decoder || (this._utf8Decoder = new TextDecoder())).decode(bytes, { stream: true });
+      text = (entry._utf8Decoder || (entry._utf8Decoder = new TextDecoder('utf-8'))).decode(bytes, { stream: true });
     } catch {
       return;
     }
     if (!text) return;
     entry.kittyTracker?.scan(text);
-    scanMobileTerminalModes(entry.mobileModes, text);
+    if (this._isMobile()) {
+      scanMobileTerminalModes(entry.mobileModes, text);
+    }
     observeTerminalBracketedPasteModeOutput(entry.term, text);
 
     const canReply = this._isPaneInputAllowed(entry.paneId);
     const isFocused = entry.paneId === this.activePaneId;
-    if (isFocused && canReply) {
+    if (isFocused && canReply && (entry.oscColorTail || text.indexOf('\x1b]') !== -1)) {
       const opaqueColors = this.global.Theme?.getOpaqueTerminalTheme?.() || this.global.Theme?.getTerminalTheme?.();
       const colorScan = scanAndReplyOscColorQueries(
         text,
@@ -6829,6 +6862,7 @@ export class SeamWindowSession {
   }
 
   syncAttention() {
+    if (this.parked || !this.visible) return;
     const items = this.global.NotificationPanel?.needsYou?.() || [];
     const byPane = new Map();
     for (const item of items) {
@@ -7371,10 +7405,15 @@ export class SeamWindowSession {
   }
 
   _measureWindowGrid() {
+    const { cols, rows } = this._measureWindowGridDetailed();
+    return { cols, rows };
+  }
+
+  _measureWindowGridDetailed(measuredCell = null) {
     let w = this.treeHost.clientWidth;
     let h = this.treeHost.clientHeight;
-    if (!w || !h) return { cols: 0, rows: 0 };
-    const cell = this._cellMetrics();
+    if (!w || !h) return { cols: 0, rows: 0, tileChrome: null, layoutMetrics: null };
+    const cell = measuredCell || this._cellMetrics();
     const railPx = this._effectiveRailPx();
     if (this._isMobileSinglePane()) {
       const activeEntry = (this.activePaneId && this.panes.get(this.activePaneId)) || this.panes.values().next().value;
@@ -7407,10 +7446,14 @@ export class SeamWindowSession {
       return {
         cols: solveAxis('row', targetCols, this.windowCols, paneW, 240),
         rows: solveAxis('col', targetRows, this.windowRows, paneH, 160),
+        tileChrome: null,
+        layoutMetrics: null,
       };
     }
     let netWidthPx;
     let netHeightPx;
+    let tileChrome = null;
+    let layoutMetrics = null;
     if (this.zoomed) {
       const activeEntry = (this.activePaneId && this.panes.get(this.activePaneId)) || this.panes.values().next().value;
       if (!this._isMobileSinglePane() && (this.stageMode === 'cockpit' || this.stageMode === 'deck' || this.zoomed)) {
@@ -7455,16 +7498,19 @@ export class SeamWindowSession {
       netWidthPx = chromeW;
       netHeightPx = chromeH - borderRows * cell.height;
     } else {
-      const tileChrome = this._tileChromeMetrics();
+      tileChrome = this._tileChromeMetrics();
       w = Math.max(cell.width * 2, w - tileChrome.hostPadX);
       h = Math.max(cell.height * 2, h - tileChrome.hostPadY);
-      ({ netWidthPx, netHeightPx } = measureLayoutMetrics(this.layoutTree, this.panes, cell, railPx, tileChrome));
+      layoutMetrics = measureLayoutMetrics(this.layoutTree, this.panes, cell, railPx, tileChrome);
+      ({ netWidthPx, netHeightPx } = layoutMetrics);
     }
     const usableW = Math.max(cell.width * 2, w - netWidthPx);
     const usableH = Math.max(cell.height * 2, h - netHeightPx);
     return {
       cols: Math.max(2, Math.floor(usableW / cell.width)),
       rows: Math.max(2, Math.floor(usableH / cell.height)),
+      tileChrome,
+      layoutMetrics,
     };
   }
 
@@ -7555,7 +7601,7 @@ export class SeamWindowSession {
     }
     this._cancelStageLayoutTimer();
     const cell = this._cellMetrics();
-    const { cols: idealCols, rows: idealRows } = this._measureWindowGrid();
+    const { cols: idealCols, rows: idealRows, tileChrome, layoutMetrics } = this._measureWindowGridDetailed(cell);
     if (this.status !== 'live' || idealCols < 2 || idealRows < 2) {
       this._cancelResizeTimer();
       return;
@@ -7566,10 +7612,10 @@ export class SeamWindowSession {
     // Preserve an already-fitting tmux window within compressible padding on
     // initial mount/refresh and local splits unless a real viewport change occurs.
     if (!this._isMobileSinglePane() && !this.zoomed && this.layoutTree && (!this._settledViewportEnv || this._settledViewportEnv === viewportEnv)) {
-      const tileChrome = this._tileChromeMetrics();
-      const metrics = measureLayoutMetrics(this.layoutTree, this.panes, cell, this._effectiveRailPx(), tileChrome);
-      const maxCols = Math.max(2, Math.floor(Math.max(cell.width * 2, (this.treeHost.clientWidth - tileChrome.hostPadX) - metrics.minNetWidthPx) / cell.width));
-      const maxRows = Math.max(2, Math.floor(Math.max(cell.height * 2, (this.treeHost.clientHeight - tileChrome.hostPadY) - metrics.minNetHeightPx) / cell.height));
+      const chrome = tileChrome || this._tileChromeMetrics();
+      const metrics = layoutMetrics || measureLayoutMetrics(this.layoutTree, this.panes, cell, this._effectiveRailPx(), chrome);
+      const maxCols = Math.max(2, Math.floor(Math.max(cell.width * 2, (this.treeHost.clientWidth - chrome.hostPadX) - metrics.minNetWidthPx) / cell.width));
+      const maxRows = Math.max(2, Math.floor(Math.max(cell.height * 2, (this.treeHost.clientHeight - chrome.hostPadY) - metrics.minNetHeightPx) / cell.height));
       if (Number.isInteger(this.windowCols) && this.windowCols <= maxCols && this.windowCols >= idealCols - 2) {
         cols = this.windowCols;
       }
@@ -7827,12 +7873,17 @@ export class SeamWindowSession {
     for (const pane of this.panes.values()) {
       if (pane.isRich) {
         const snap = [];
-        const scan = (node) => {
-          if (!node || node.nodeType !== 1) return;
-          if (node.scrollTop > 0 || node.scrollLeft > 0) snap.push([node, node.scrollTop, node.scrollLeft]);
-          for (let c = node.firstElementChild; c; c = c.nextElementSibling) scan(c);
-        };
-        if (pane.body?.isConnected) scan(pane.body);
+        if (pane.body?.isConnected) {
+          if (pane.body.scrollTop > 0 || pane.body.scrollLeft > 0) {
+            snap.push([pane.body, pane.body.scrollTop, pane.body.scrollLeft]);
+          }
+          const candidates = pane.body.querySelectorAll?.(RICH_TILE_SCROLL_SELECTOR) || [];
+          for (const node of candidates) {
+            if (node.scrollTop > 0 || node.scrollLeft > 0) {
+              snap.push([node, node.scrollTop, node.scrollLeft]);
+            }
+          }
+        }
         pane._parkedTileScroll = snap.length ? snap : null;
         continue;
       }
@@ -7987,6 +8038,7 @@ export class SeamWindowSession {
     this._restoreParkedScroll();
     this._emitPanesChanged();
     this._flushDirtyParkedVisuals();
+    this.syncAttention();
     if (this.status === 'live' && this._isSpatialFocusMode()) {
       this._syncStageZoom();
       if (this._isStageSplit()) this._scheduleStageLayoutSync({ immediate: true });
@@ -8023,6 +8075,7 @@ export class SeamWindowSession {
       this._fitOnReveal();
       this._restoreParkedScroll();
       this._flushDirtyParkedVisuals();
+      this.syncAttention();
       if (this.status === 'live' && this._isSpatialFocusMode()) {
         this._syncStageZoom();
         if (this._isStageSplit()) this._scheduleStageLayoutSync({ immediate: true });

@@ -376,4 +376,43 @@ describe('Orchestration Bidirectional Mailbox & Pointer Delivery', () => {
       vi.useRealTimers();
     }
   });
+
+  it('resolves deliverForAddress wait promise when observePaneState blocks or dispose cancels pending enterTimer', async () => {
+    const svc = createSvc();
+    let enterCalls = 0;
+    const delivery = new MailboxPointerDelivery({
+      store: svc.mailbox,
+      getPaneState: () => ({ state: 'idle', status: 'done' }),
+      writePointer: async () => {},
+      sendEnter: async () => { enterCalls += 1; },
+      capturePane: async () => '',
+      enterDelayMs: 5000,
+      verifyDelayMs: 5,
+    });
+    cleanups.push(() => delivery.dispose());
+
+    svc.mailbox.sendMessage({ fromAddr: 'pane:%94', toAddr: 'pane:%201', body: 'Wait resolve on busy' });
+    const p1 = delivery.deliverForAddress('pane:%201');
+    // Allow writePointer microtask to settle and arm enterTimer
+    await new Promise((r) => setTimeout(r, 15));
+    delivery.observePaneState('%201', 'working');
+    const res1 = await Promise.race([
+      p1.then((v) => ({ resolved: true, value: v })),
+      new Promise((r) => setTimeout(() => r({ resolved: false }), 250)),
+    ]);
+    expect(res1).toEqual({ resolved: true, value: true });
+    expect(enterCalls).toBe(0);
+
+    // Also verify dispose() resolves a pending enterTimer wait immediately
+    svc.mailbox.sendMessage({ fromAddr: 'pane:%94', toAddr: 'pane:%202', body: 'Wait resolve on dispose' });
+    const p2 = delivery.deliverForAddress('pane:%202');
+    await new Promise((r) => setTimeout(r, 15));
+    delivery.dispose();
+    const res2 = await Promise.race([
+      p2.then((v) => ({ resolved: true, value: v })),
+      new Promise((r) => setTimeout(() => r({ resolved: false }), 250)),
+    ]);
+    expect(res2).toEqual({ resolved: true, value: true });
+    expect(enterCalls).toBe(0);
+  });
 });

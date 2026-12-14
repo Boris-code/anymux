@@ -82,13 +82,21 @@ export function createWorkbench(global, options = {}) {
   const Session = options.Session || SeamWindowSession;
   const maxWarmViews = Number.isInteger(options.maxWarmViews) && options.maxWarmViews >= 0 ? options.maxWarmViews : 12;
   const PARK_IDLE_MS = Number.isInteger(options.parkIdleMs) && options.parkIdleMs >= 0 ? options.parkIdleMs : 5 * 60 * 1000;
+  const WARM_HOT_COUNT = Number.isInteger(options.warmHotCount) && options.warmHotCount >= 0 ? options.warmHotCount : 3;
+  const WARM_IDLE_EVICT_MS = Number.isInteger(options.warmIdleEvictMs) && options.warmIdleEvictMs >= 0 ? options.warmIdleEvictMs : 12 * 60 * 1000;
   const tab = tabIdentity(global), pending = new Map(), warmCache = new Map(), supportedCache = new Map();
   const serverStageViews = new Map(), stageViewFetchPromises = new Map(), stageViewsUnsupported = new Set(), pendingStageViewSaves = new Map();
-  let mounted = null, generation = 0, pendingFocusPane = null, pendingOpenViewId = null, parkIdleTimer = null, lastAnnouncedSig = null, lastHeaderTitleSig = null;
+  let mounted = null, generation = 0, pendingFocusPane = null, pendingOpenViewId = null, parkIdleTimer = null, warmEvictTimer = null, lastAnnouncedSig = null, lastHeaderTitleSig = null;
   function clearParkIdleTimer() {
     if (parkIdleTimer != null) {
       global.clearTimeout(parkIdleTimer);
       parkIdleTimer = null;
+    }
+  }
+  function clearWarmEvictTimer() {
+    if (warmEvictTimer != null) {
+      global.clearTimeout(warmEvictTimer);
+      warmEvictTimer = null;
     }
   }
   const mobile = () => global.MobileUI?.isMobile() ?? global.innerWidth < 768;
@@ -910,6 +918,7 @@ export function createWorkbench(global, options = {}) {
     owner.root.classList.add('is-parked');
     owner.root.hidden = true;
     owner.root.inert = true;
+    owner.parkedAt = Date.now();
     warmCache.delete(owner.viewId);
     warmCache.set(owner.viewId, owner);
     while (warmCache.size > maxWarmViews) {
@@ -918,8 +927,37 @@ export function createWorkbench(global, options = {}) {
       warmCache.delete(oldestKey);
       disposeOwner(oldest);
     }
+    evictStaleWarmViews();
+    scheduleWarmEvictTimer();
+  }
+  function evictStaleWarmViews(now = Date.now()) {
+    if (WARM_IDLE_EVICT_MS <= 0 || warmCache.size <= WARM_HOT_COUNT) return;
+    let excess = warmCache.size - WARM_HOT_COUNT;
+    for (const [cachedId, cached] of [...warmCache.entries()]) {
+      if (excess <= 0) break;
+      if (now - (cached.parkedAt || 0) >= WARM_IDLE_EVICT_MS) {
+        warmCache.delete(cachedId);
+        disposeOwner(cached);
+        excess--;
+      } else {
+        break;
+      }
+    }
+  }
+  function scheduleWarmEvictTimer() {
+    clearWarmEvictTimer();
+    if (WARM_IDLE_EVICT_MS <= 0 || warmCache.size <= WARM_HOT_COUNT) return;
+    const oldest = warmCache.values().next().value;
+    if (!oldest) return;
+    const remaining = Math.max(1000, WARM_IDLE_EVICT_MS - (Date.now() - (oldest.parkedAt || 0)));
+    warmEvictTimer = global.setTimeout(() => {
+      warmEvictTimer = null;
+      evictStaleWarmViews();
+      scheduleWarmEvictTimer();
+    }, remaining);
   }
   function clearWarmCache() {
+    clearWarmEvictTimer();
     if (!warmCache.size) return;
     for (const cached of warmCache.values()) disposeOwner(cached);
     warmCache.clear();
@@ -990,6 +1028,7 @@ export function createWorkbench(global, options = {}) {
       const cached = warmCache.get(viewId);
       if (cached) {
         warmCache.delete(viewId);
+        scheduleWarmEvictTimer();
         const stillMatches = cached.serverId === serverId
           && cached.session
           && !cached.session.disposed
@@ -1420,6 +1459,7 @@ export function createWorkbench(global, options = {}) {
         const cached = warmCache.get(id);
         warmCache.delete(id);
         disposeOwner(cached);
+        scheduleWarmEvictTimer();
       }
       store.close(id); changed(); emit('workbench-view-closed', { viewId: id });
     },
@@ -1433,6 +1473,7 @@ export function createWorkbench(global, options = {}) {
           disposeOwner(cached);
         }
       }
+      scheduleWarmEvictTimer();
       if (mounted?.serverId !== serverId) return;
       const view = viewNow();
       if (workspace.instanceId !== view?.instanceId) mounted.session?.invalidate('tmux 实例已变化，原工作台身份已保留。请从当前窗口新建工作台。');

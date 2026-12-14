@@ -39,19 +39,19 @@ describe('hashPassword', () => {
 });
 
 describe('verifyPassword', () => {
-  it('returns true for correct password', () => {
+  it('returns true for correct password', async () => {
     const { salt, hash } = hashPassword('mypassword');
-    expect(verifyPassword('mypassword', salt, hash)).toBe(true);
+    expect(await verifyPassword('mypassword', salt, hash)).toBe(true);
   });
 
-  it('returns false for wrong password', () => {
+  it('returns false for wrong password', async () => {
     const { salt, hash } = hashPassword('mypassword');
-    expect(verifyPassword('wrongpassword', salt, hash)).toBe(false);
+    expect(await verifyPassword('wrongpassword', salt, hash)).toBe(false);
   });
 
-  it('returns false for empty password against non-empty', () => {
+  it('returns false for empty password against non-empty', async () => {
     const { salt, hash } = hashPassword('mypassword');
-    expect(verifyPassword('', salt, hash)).toBe(false);
+    expect(await verifyPassword('', salt, hash)).toBe(false);
   });
 });
 

@@ -246,7 +246,9 @@ describe('spreadsheet previews', () => {
     opened.push(exported.window);
     const exportedSecond = exported.window.document.querySelectorAll('.fp-xlsx-pane')[1];
     expect(exportedSecond.textContent).toContain('unopened second sheet');
-    expect(exportedSecond.querySelectorAll('td')).toHaveLength(4);
+    expect(exportedSecond.querySelectorAll('thead th')).toHaveLength(2);
+    expect(exportedSecond.querySelectorAll('tbody td')).toHaveLength(2);
+    expect(exportedSecond.querySelectorAll('th, td')).toHaveLength(4);
     expect(liveSecond.querySelector('table')).toBeNull();
   });
 
@@ -281,7 +283,104 @@ describe('spreadsheet previews', () => {
     context.window.document.querySelector('.fp-dock-restore').click();
     context.window.document.querySelectorAll('.fp-dock .fp-xlsx-tab')[1].click();
     expect(secondPane.textContent).toContain('restored second sheet');
-    expect(secondPane.querySelectorAll('td')).toHaveLength(4);
+    expect(secondPane.querySelectorAll('thead th')).toHaveLength(2);
+    expect(secondPane.querySelectorAll('tbody td')).toHaveLength(2);
+    expect(secondPane.querySelectorAll('th, td')).toHaveLength(4);
+  });
+
+  it('guards XLSX cell font contrast without fill across dark/light schemes, renders sticky thead, wires sheet aria-controls, and handles filter popover ergonomics', async () => {
+    const styledSheet = {
+      name: 'Contrast',
+      actualRowCount: 4,
+      rowCount: 4,
+      actualColumnCount: 2,
+      columnCount: 2,
+      model: { merges: [] },
+      getColumn: () => ({}),
+      getRow: vi.fn((r) => ({
+        getCell: vi.fn((c) => {
+          if (r === 1) return { text: c === 1 ? 'Item' : 'Note', font: { bold: true, color: { argb: 'FF000000' } } };
+          if (r === 2 && c === 1) return { text: 'Alpha', font: { color: { argb: 'FF000000' } } };
+          if (r === 2 && c === 2) return { text: 'White', font: { color: { argb: 'FFFFFFFF' } } };
+          if (r === 3 && c === 1) return { text: 'Beta', font: { color: { argb: 'FF000000' } }, fill: { type: 'pattern', fgColor: { argb: 'FFFFFF00' } } };
+          if (r === 3 && c === 2) return { text: 'Red', font: { color: { argb: 'FFFF0000' } } };
+          return { text: c === 1 ? 'Gamma' : 'Plain' };
+        }),
+      })),
+    };
+    const secondSheet = sheet(2, 2, 'other');
+    secondSheet.name = 'Second';
+
+    // Dark scheme (default): #000000 without fill is stripped; #FFFFFF and #FF0000 kept; #000000 WITH yellow fill kept.
+    const darkCtx = setup({ sheets: [styledSheet, secondSheet] });
+    await darkCtx.finish(darkCtx.render('contrast.xlsx', null, { isXlsx: true }));
+    const tabs = darkCtx.box.querySelectorAll('.fp-xlsx-tab');
+    const panes = darkCtx.box.querySelectorAll('.fp-xlsx-pane');
+    expect(tabs[0].getAttribute('aria-controls')).toBe(panes[0].id);
+    expect(panes[0].getAttribute('aria-labelledby')).toBe(tabs[0].id);
+
+    const ths = darkCtx.box.querySelectorAll('.fp-xlsx-table thead th');
+    expect(ths).toHaveLength(2);
+    expect(ths[0].getAttribute('style') || '').not.toContain('#000000');
+    const bodyTds = darkCtx.box.querySelectorAll('.fp-xlsx-table tbody td');
+    expect(bodyTds[0].getAttribute('style') || '').not.toContain('#000000'); // dark-on-dark stripped
+    expect(bodyTds[1].getAttribute('style') || '').toContain('color:#FFFFFF'); // white on dark kept
+    expect(bodyTds[2].getAttribute('style') || '').toContain('background:#FFFF00');
+    expect(bodyTds[2].getAttribute('style') || '').toContain('color:#000000'); // explicit bg keeps black text
+    expect(bodyTds[3].getAttribute('style') || '').toContain('color:#FF0000'); // vivid red kept
+
+    // Global table search has aria-label
+    const globalSearch = darkCtx.box.querySelector('.fp-table-search-input');
+    expect(globalSearch.getAttribute('aria-label')).toBeTruthy();
+
+    // Column filter popover: search aria-label, top clamp >= 8, filtered "全选", reset action, scroll & resize close
+    const filterBtn = ths[0].querySelector('.fp-colfilter-btn');
+    filterBtn.getBoundingClientRect = () => ({ left: 10, bottom: -50, top: -70, width: 18, height: 18 });
+    filterBtn.click();
+    const pop = darkCtx.window.document.querySelector('.fp-colfilter-pop');
+    expect(pop).not.toBeNull();
+    expect(parseFloat(pop.style.top)).toBeGreaterThanOrEqual(8);
+    const popSearch = pop.querySelector('.fp-colfilter-search');
+    expect(popSearch.getAttribute('aria-label')).toBeTruthy();
+
+    // Search "al" -> only "Alpha" visible; uncheck filtered "全选" unchecks only Alpha (Beta & Gamma remain)
+    popSearch.value = 'al';
+    popSearch.dispatchEvent(new darkCtx.window.Event('input', { bubbles: true }));
+    const allCb = pop.querySelector('.fp-colfilter-all input[type="checkbox"]');
+    allCb.checked = false;
+    allCb.dispatchEvent(new darkCtx.window.Event('change', { bubbles: true }));
+    const dataRows = [...darkCtx.box.querySelectorAll('.fp-xlsx-table tbody tr')];
+    expect(dataRows[0].style.display).toBe('none'); // Alpha hidden
+    expect(dataRows[1].style.display).toBe(''); // Beta visible
+    expect(dataRows[2].style.display).toBe(''); // Gamma visible
+    expect(filterBtn.classList.contains('active')).toBe(true);
+
+    // Reset button restores all rows and clears filter search
+    const resetBtn = pop.querySelector('.fp-colfilter-reset');
+    expect(resetBtn).not.toBeNull();
+    expect(resetBtn.disabled).toBe(false);
+    resetBtn.click();
+    expect(popSearch.value).toBe('');
+    expect(dataRows.every((r) => r.style.display === '')).toBe(true);
+    expect(filterBtn.classList.contains('active')).toBe(false);
+
+    // Scrolling .fp-xlsx-panes closes the popover automatically
+    darkCtx.box.querySelector('.fp-xlsx-panes').dispatchEvent(new darkCtx.window.Event('scroll'));
+    expect(darkCtx.window.document.querySelector('.fp-colfilter-pop')).toBeNull();
+
+    // Window resize also closes an open popover automatically
+    filterBtn.click();
+    expect(darkCtx.window.document.querySelector('.fp-colfilter-pop')).not.toBeNull();
+    darkCtx.window.dispatchEvent(new darkCtx.window.Event('resize'));
+    expect(darkCtx.window.document.querySelector('.fp-colfilter-pop')).toBeNull();
+
+    // Light scheme: #FFFFFF without fill is stripped while #000000 is preserved
+    const lightCtx = setup({ sheets: [styledSheet] });
+    lightCtx.window.document.documentElement.setAttribute('data-color-scheme', 'light');
+    await lightCtx.finish(lightCtx.render('contrast-light.xlsx', null, { isXlsx: true }));
+    const lightTds = lightCtx.box.querySelectorAll('.fp-xlsx-table tbody td');
+    expect(lightTds[0].getAttribute('style') || '').toContain('color:#000000'); // black on light kept
+    expect(lightTds[1].getAttribute('style') || '').not.toContain('#FFFFFF'); // white-on-light stripped
   });
 });
 

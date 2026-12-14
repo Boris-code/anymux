@@ -57,4 +57,56 @@ describe('automations-ui modal Tab focus trap & Escape close', () => {
     expect(doc.querySelector('.auto-modal-overlay')).toBeNull();
     expect(doc.activeElement).toBe(opener);
   });
+
+  it('yields Escape to open CommandPalette, localizes ok status, and exposes aria-label and role="alert" retry', async () => {
+    dom = new JSDOM('<!doctype html><html><body></body></html>', {
+      url: 'http://localhost/',
+      runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    const doc = win.document;
+    loadSlots(win, { sections: false });
+    win.Api = { activeServerId: () => 'local', nodeUrl: (_sid, p) => p };
+    win.AppShell = { toast: vi.fn() };
+    win.Blocks = {};
+    win.eval(blocksKitSrc);
+    win.Blocks.ui.currentContext = () => ({ serverId: 'local' });
+    let fail = true;
+    win.Blocks.ui.client = () => ({
+      get: vi.fn(async () => {
+        if (fail) throw new Error('scheduler offline');
+        return {
+          jobs: [{ id: 'j1', name: 'Nightly', cron: '0 2 * * *', command: 'echo ok', enabled: true, lastStatus: 'ok' }],
+        };
+      }),
+      post: vi.fn(async () => ({})),
+    });
+    win.eval(automationsSrc);
+
+    const cmd = win.PanelSlots.commands.list().find((c) => c.id === 'automations');
+    cmd.run();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Form inputs carry aria-label
+    const inputs = [...doc.querySelectorAll('.auto-form input')];
+    expect(inputs.length).toBe(3);
+    expect(inputs.every((i) => i.getAttribute('aria-label'))).toBe(true);
+
+    // Error shows role="alert" with retry
+    const alert = doc.querySelector('[data-auto-list] [role="alert"]');
+    expect(alert).not.toBeNull();
+    fail = false;
+    alert.querySelector('button').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(doc.querySelector('.auto-list').textContent).toContain('成功');
+    expect(doc.querySelector('.auto-list').textContent).not.toContain('上次：ok');
+
+    // Escape yields to CommandPalette
+    win.CommandPalette = { isOpen: () => true };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('auto-modal-backdrop')).not.toBeNull();
+    win.CommandPalette = { isOpen: () => false };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('auto-modal-backdrop')).toBeNull();
+  });
 });

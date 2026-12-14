@@ -30,32 +30,22 @@ struct DesktopWelcomeView: View {
             VStack(alignment: .leading, spacing: 28) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable().frame(width: 76, height: 76)
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("你的本机工作台。")
-                        .font(.system(size: 29, weight: .semibold))
-                    Text("终端、会话与文件\n从这里开始接续。")
-                        .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(6)
-                }
-                VStack(alignment: .leading, spacing: 18) {
-                    step("person.crop.circle", "建立本机账号", "为工作台设置一个登录密码")
-                    step("shippingbox", "准备内置组件", "服务端、Node 与 tmux 随客户端提供")
-                    step("checkmark.circle", "检查并进入", "你能看到每一步的实际进度")
+                Text("Anymux 本机工作台")
+                    .font(.system(size: 26, weight: .semibold))
+                VStack(alignment: .leading, spacing: 16) {
+                    step("person.crop.circle", "设置登录账号", "本机工作台访问凭据")
+                    step("shippingbox", "准备内置组件", "Node、tmux 与服务端")
+                    step("checkmark.circle", "启动服务", "完成后自动进入")
                 }
                 Spacer(minLength: 16)
-                Text("核心工作台无需 Homebrew、Xcode 或命令行安装。\n可选 Mosh 可能需要 Homebrew，可跳过。")
-                    .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(5)
             }
-            .padding(36).frame(width: 300, alignment: .leading)
+            .padding(36).frame(width: 280, alignment: .leading)
             .background(.ultraThinMaterial)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(setup.isBusy ? "正在准备工作台" : "先在这台 Mac 上开始")
-                            .font(.system(size: 29, weight: .semibold))
-                        Text("默认只有这台电脑能访问。初始化不会更改你已有的 tmux 设置或其他服务。")
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text(setup.isBusy ? "正在准备工作台" : "初始化工作台")
+                        .font(.system(size: 26, weight: .semibold))
                     if let error = setup.error { SetupErrorView(error: error, setup: setup) }
                     if setup.isBusy || !setup.events.isEmpty { SetupProgressView(setup: setup) }
                     if !setup.isBusy {
@@ -69,13 +59,9 @@ struct DesktopWelcomeView: View {
                             }
                             Toggle("登录 Mac 后自动保持工作台可用", isOn: $launchAtLogin)
                             Toggle("同时准备 Mosh（可选）", isOn: $prepareMosh)
-                            Text("用于增强远程终端连接。会尝试通过已有 Homebrew 准备组件，失败不影响核心工作台；UDP 连通性需要在使用时验证。")
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             DisclosureGroup("高级选项", isExpanded: $showAdvanced) {
                                 setupField("本机端口") { TextField("17681", text: $port).frame(width: 140) }
                                     .padding(.top, 12)
-                                Text("建议保留默认值。如果端口被其他应用占用，可以换一个 1024–65535 之间的端口。")
-                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .textFieldStyle(.roundedBorder)
@@ -104,8 +90,6 @@ struct DesktopWelcomeView: View {
                     if setup.canUseLegacyService && !setup.isBusy && setup.configuration?.initialized != true {
                         Button("继续使用已有服务") { setup.useExistingWorkspace() }.buttonStyle(.link)
                     }
-                    Text("密码只用于这台电脑的工作台。退出客户端不会结束会话；电脑关机仍会结束运行中的进程。")
-                        .font(.caption).foregroundStyle(.secondary).lineSpacing(4)
                 }
                 .frame(maxWidth: 570, alignment: .leading).padding(40)
             }
@@ -150,8 +134,6 @@ struct DesktopControlCenter: View {
                 Spacer()
                 Label(setup.usesLegacyService ? "正在沿用现有服务" : "由客户端管理", systemImage: "desktopcomputer")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("关闭窗口不会停止后台任务。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             .padding(24).frame(width: 225).background(.ultraThinMaterial)
             Divider()
@@ -192,14 +174,12 @@ private struct DesktopOverviewView: View {
     @ObservedObject var setup: DesktopSetupManager
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(setup.usesLegacyService ? "保留你正在使用的工作环境" : setup.isManaged ? "工作台就在这台 Mac 上" : "准备好后，一键开始")
-                .font(.title3.weight(.semibold))
-            Text(setup.usesLegacyService ? "检测到已有服务。客户端会继续使用它，不会替换配置、重启服务或更改已有 tmux 会话。" : "服务在后台运行，窗口只负责展示工作台。这里可以检查组件、查看日志，并管理客户端创建的面板服务。")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if setup.usesLegacyService {
-                Button("创建独立管理的工作台") { setup.chooseIndependentWorkspace() }
-                Text("新工作台使用独立配置与会话区，原安装和现有任务保持不变。")
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text("正在沿用已有服务").font(.title3.weight(.semibold))
+                    Spacer()
+                    Button("创建独立管理的工作台") { setup.chooseIndependentWorkspace() }
+                }
             }
             VStack(spacing: 0) {
                 component("内置 Node", value: setup.status?.nodeVersion ?? (setup.bundledRuntimeAvailable ? "已包含" : "未包含"), running: setup.bundledRuntimeAvailable)
@@ -233,8 +213,6 @@ private struct DesktopOverviewView: View {
                     }
                     Text(moshPreparationHint)
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("这里记录上次准备结果。实时组件能力和 UDP 连通性请在工作台的连接页面查看；准备组件不会重启面板或 tmux。")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if setup.status?.moshPreparation?.reason == "homebrew_missing" {
                         Link("查看 Homebrew 安装说明", destination: URL(string: "https://brew.sh")!)
                     }
@@ -246,8 +224,6 @@ private struct DesktopOverviewView: View {
                     Button("停止面板") { Task { await setup.perform("stop") } }
                 }
                 .disabled(setup.isBusy)
-                Text("这些操作只影响网页连接，不会结束 tmux 里的任务。电脑重新启动后，应用可以恢复工作台服务，但不会恢复进程内存。")
-                    .font(.caption).foregroundStyle(.secondary)
                 Divider()
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
@@ -257,8 +233,6 @@ private struct DesktopOverviewView: View {
                     Spacer()
                     Button("更新/修复内置组件") { Task { await setup.perform("repair") } }.disabled(setup.isBusy)
                 }
-                Text("工作台网页会短暂重连，现有配置和任务会保留。如果新安装包需要更换仍在使用的 tmux 会话引擎，客户端会保留当前任务并提示下一步。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             if !setup.usesLegacyService && !setup.events.isEmpty { SetupProgressView(setup: setup) }
             if let logs = setup.paths?.logs {
@@ -326,25 +300,24 @@ private struct DesktopSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if setup.usesLegacyService {
-                Text("当前使用的是已有服务。为了保护正在运行的任务，这里不会修改它的安装配置。")
+                Text("当前沿用已有服务，配置由原安装管理。")
                     .foregroundStyle(.secondary)
-                Button("打开原配置目录") { setup.openPath(SourceInstall.configURL().path) }
-                Divider()
-                Text("也可以创建一个由新版客户端独立管理的工作台。它使用另一套配置和会话区，原来的服务与任务会继续运行，不会被迁移或替换。")
-                    .foregroundStyle(.secondary)
-                Button("创建独立管理的工作台") { setup.chooseIndependentWorkspace() }
+                HStack {
+                    Button("打开原配置目录") { setup.openPath(SourceInstall.configURL().path) }
+                    Button("创建独立管理的工作台") { setup.chooseIndependentWorkspace() }
+                }
             } else if !setup.isManaged {
-                Text("完成首次初始化后，可以在这里统一管理设置。")
+                Text("完成首次初始化后可管理设置。")
             } else {
                 setupField("登录账号") { TextField("账号", text: $username) }
                 setupField("更改密码") { SecureField("留空则保留当前密码", text: $password) }
-                Text("更改账号或密码并应用后，已登录的客户端和其他设备需要使用新账号密码重新登录。")
-                    .font(.caption).foregroundStyle(.secondary)
                 setupField("面板端口") { TextField("17681", text: $port).frame(width: 140) }
                 Toggle("登录 Mac 后自动启动服务", isOn: $launchAtLogin)
                 Toggle("允许同一网络的手机或其他电脑连接", isOn: $listenOnLAN)
-                Text(listenOnLAN ? "开启后需要工作台账号与密码。手机需与电脑网络互通，并安装本机 CA 证书。公网访问还需要可达网络或 VPN。" : "当前只允许这台 Mac 访问。在原生客户端内使用时，HTTPS 证书会自动校验，不必导入证书；改用浏览器访问时，可能需要信任本机 CA。DNS 与 GitHub Pages 都可跳过。")
-                    .font(.callout).foregroundStyle(.secondary)
+                if listenOnLAN {
+                    Text("局域网设备需安装本机 CA 证书并使用账号登录。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("保存设置") {
                     var request = setup.request()
                     request.username = username
@@ -363,8 +336,6 @@ private struct DesktopSettingsView: View {
                         Button("应用并重启面板") { Task { await setup.perform("restart") } }.disabled(setup.isBusy)
                     }
                 }
-                Text("账号、端口、联网方式都保存在同一份配置。配置导出不会包含密码或 DNS Token。")
-                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("导入无凭据配置") { importConfiguration() }
                     Button("导出无凭据配置") { exportConfiguration() }
@@ -447,21 +418,17 @@ private struct DesktopRemoteView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("先让手机找到这台电脑") .font(.title3.weight(.semibold))
-                Text("这是选配功能。本机使用可以完全跳过。最简单的方式是手机与 Mac 连同一 Wi-Fi，并在基础设置中允许局域网访问。")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("局域网与远程访问").font(.title3.weight(.semibold))
+                Text("同一 Wi-Fi 下可直接访问；跨网需可达网络或 VPN。")
                     .foregroundStyle(.secondary)
-                Label("DNS 和引导网页负责找到地址，不会打通公网或绕过路由器。换到其他网络时，仍需电脑可达或已连接 VPN。", systemImage: "network")
-                    .font(.callout).foregroundStyle(.secondary)
             }
             if let url = connectionURL {
                 HStack(alignment: .top, spacing: 20) {
                     if let image = qrImage(url) { Image(nsImage: image).interpolation(.none).resizable().frame(width: 132, height: 132).padding(10).background(.white, in: RoundedRectangle(cornerRadius: 12)).accessibilityLabel("Android 客户端注册链接二维码") }
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("在 Android 客户端扫描注册").font(.headline)
                         Text(url).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        Text("二维码只包含连接地址，不含登录密码或会话凭据。电脑需保持开机且网络可达。")
-                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             } else if setup.isManaged {
@@ -470,14 +437,14 @@ private struct DesktopRemoteView: View {
             }
             if let certificateError { Text(certificateError).foregroundStyle(.red).font(.callout) }
             Divider()
-            guideStep("1", title: "同一 Wi-Fi 直接连接", detail: "在基础设置开启局域网访问并应用配置；如果浏览器提示不信任，先把本机 CA 证书传到手机并在系统设置安装。") {
+            guideStep("1", title: "同一 Wi-Fi 直接连接", detail: "在基础设置开启局域网访问并导出 CA 证书到手机安装。") {
                 HStack {
                     Button("去基础设置") { setup.selectedSection = .settings }
                     Button("导出手机 CA 证书") { exportCertificate() }.disabled(setup.paths?.caCertificate == nil)
                     Link("Android 证书说明", destination: URL(string: "https://support.google.com/pixelphone/answer/2844832")!)
                 }
             }
-            guideStep("2", title: "让入口不随电脑地址变化（可选）", detail: "DuckDNS 保存电脑当前地址；引导网页会查询它。请登录 DuckDNS，创建一个自己的子域名，再把子域名和 Token 填到下方。") {
+            guideStep("2", title: "固定引导入口（可选）", detail: "在 DuckDNS 创建子域名并填写下方 Token 与引导页地址。") {
                 Link("打开 DuckDNS", destination: URL(string: "https://www.duckdns.org/")!)
             }
             if setup.isManaged {
@@ -499,13 +466,11 @@ private struct DesktopRemoteView: View {
                     Button("更新 DNS 地址") { Task { await setup.perform("update-dns") } }.disabled(setup.configuration?.relay?.enabled != true)
                 }
                 .disabled(setup.isBusy)
-                Text("更换网络或局域网 IP 变化后，需要在这里再次更新 DNS；保存设置不会启用持续自动更新。")
-                    .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("现有服务的远程访问配置由原安装管理；此窗口只提供说明，不会覆盖它的证书、DNS 或引导网页。")
+                Text("现有服务的远程访问配置由原安装管理。")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            guideStep("3", title: "发布属于你的引导网页（可选）", detail: "登录 GitHub，新建公开仓库后，先把计划使用的 Pages 地址填入上方，保存并应用配置；网址尚未发布也可以填写。再导出引导网页，把目录里的网页、脚本和公开 CA 证书上传到仓库根目录。进入仓库 Settings → Pages，选择 Deploy from a branch，选包含导出文件的分支（通常为 main）和目录 / (root)，保存并等待部署完成。") {
+            guideStep("3", title: "发布引导网页（可选）", detail: "导出引导网页后上传至公开 GitHub 仓库根目录，并在 Settings → Pages 启用分支部署。") {
                 HStack {
                     Link("新建 GitHub 仓库", destination: URL(string: "https://github.com/new")!)
                     Link("GitHub Pages 官方说明", destination: URL(string: "https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site")!)
@@ -516,8 +481,6 @@ private struct DesktopRemoteView: View {
                         Button("打开导出目录") { setup.openPath(setup.paths?.relaySite) }.disabled(setup.paths?.relaySite == nil)
                     }
                 }
-                Text("只上传导出目录中的文件，不要上传配置文件、Token、私钥或整个应用数据目录。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .onAppear {
@@ -610,8 +573,6 @@ private struct DesktopLogPreview: View {
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
             .frame(height: 210).background(SetupStyle.surface, in: RoundedRectangle(cornerRadius: 10))
-            Text("只读取最近 64 KB，最多显示 200 行。复制诊断摘要不会包含日志正文。")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -684,14 +645,14 @@ private struct WelcomePermissionsCard: View {
             HStack(spacing: 8) {
                 Image(systemName: granted ? "checkmark.shield.fill" : "hand.raised.fill")
                     .foregroundStyle(granted ? .green : .orange)
-                Text("系统权限（推荐，避免 Agent 反复弹窗）")
+                Text("完全磁盘访问权限")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text(granted ? "已授权" : (permissions.fullDiskAccessStatus == .denied ? "未授权" : "待确认"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(granted ? .green : .orange)
             }
-            Text("只需在 macOS「完全磁盘访问权限」中勾选一次 Anymux，其内置 tmux 与启动的 Agent 即共享权限；也可先初始化，稍后再到“系统权限”配置。")
+            Text("勾选 Anymux 后，内置 tmux 与终端 Agent 共享授权。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !granted {
                 HStack(spacing: 10) {
@@ -712,10 +673,10 @@ private struct DesktopPermissionsView: View {
     var body: some View {
         let fdaGranted = permissions.fullDiskAccessStatus == .granted
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Anymux 及其终端中的 Agent 共享系统隐私权限")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("系统隐私权限")
                     .font(.title3.weight(.semibold))
-                Text("只需把 Anymux 加入一次「完全磁盘访问权限」，即可覆盖 Anymux 与签名 Anymux Terminal Helper 助手下的所有终端 Agent。如果运行中的 tmux 是旧版裸二进制构建，授权后请空闲时重启一次 tmux 服务。")
+                Text("勾选 Anymux「完全磁盘访问权限」后，终端与 Agent 共享授权。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {

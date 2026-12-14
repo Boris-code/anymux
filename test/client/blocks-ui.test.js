@@ -79,6 +79,27 @@ describe('blocks on native glass', () => {
     expect(css).not.toContain('#39c5cf');
     expect(css).not.toContain('#f778ba');
   });
+
+  it('defines glass tokens on .fp-body, removes .git-head-jump blur, protects mobile .browser-url, and covers file blocks in reduced transparency', () => {
+    // .fp-body gets glass depth tokens in both dark & light modes
+    expect(glass).toMatch(/:is\(\.blk-frame, \.blk-dialog-overlay, \.blk-menu, \.blk-picker-overlay, \.fp-body\)/);
+    // File blocks honor translucent glass and reduced-transparency fallback
+    expect(glass).toContain(':is(.blk-db, .blk-nb, .blk-board, .blk-editor, .blk-difffile)');
+    const reducedIdx = css.indexOf('@media (prefers-reduced-transparency: reduce)');
+    expect(reducedIdx).toBeGreaterThan(-1);
+    const reduced = css.slice(reducedIdx);
+    for (const cls of ['.blk-frame', '.blk-dialog', '.blk-menu', '.blk-picker', '.blk-toolbar', '.blk-db', '.blk-nb', '.blk-board', '.blk-editor']) {
+      expect(reduced).toContain(cls);
+    }
+    // .git-head-jump must not trigger per-frame backdrop blur while scrolling history
+    const headJumpRule = css.match(/\.git-head-jump\s*\{[^}]*\}/)?.[0] || '';
+    expect(headJumpRule).not.toContain('backdrop-filter');
+    // Mobile browser URL input stays usable (>=160px) on narrow screens
+    expect(css).toMatch(/\.browser-url\s*\{\s*flex:\s*1 0 160px;\s*min-width:\s*160px;\s*\}/);
+    // Notebook code cells beat .fp-md-wrap pre and rich output iframes resize vertically
+    expect(css).toContain('.blk-nb pre.blk-cell-src');
+    expect(css).toMatch(/\.blk-out-frame\s*\{[^}]*min-height:\s*160px;[^}]*resize:\s*vertical;/);
+  });
 });
 
 describe('TODO.md board', () => {
@@ -340,6 +361,86 @@ describe('BlockHost & inline diff review note regressions', () => {
       const api = win.BlockHost.open('demo', {}, { mode: 'float' });
       win.BlockHost.close(api.id);
       expect(focusedCount).toBe(1);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('coalesces BlockHost float drag pointermoves via rAF, caches container bounds on pointerdown, and captures scroll on known scrollable containers only', () => {
+    const dom = new JSDOM('<!doctype html><body><div class="ms-app"><main class="ms-main"></main></div></body>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    try {
+      const win = dom.window;
+      Object.defineProperty(win, 'innerWidth', { value: 1440, configurable: true });
+      Object.defineProperty(win, 'innerHeight', { value: 900, configurable: true });
+      const main = win.document.querySelector('.ms-main');
+      let rectReads = 0;
+      main.getBoundingClientRect = () => {
+        rectReads += 1;
+        return { left: 0, top: 0, width: 1200, height: 800 };
+      };
+      const rafQueue = [];
+      win.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+      win.cancelAnimationFrame = () => {};
+      win.Api = { activeServerId: () => 'local', nodeUrl: (_s, p) => p };
+      win.eval(fs.readFileSync('plugins/ui/client/js/block-host.js', 'utf8'));
+
+      const content = win.document.createElement('div');
+      const scroller = win.document.createElement('div');
+      scroller.className = 'git-list';
+      const innerSpan = win.document.createElement('span');
+      scroller.appendChild(innerSpan);
+      content.appendChild(scroller);
+
+      win.BlockHost.register('drag-test', {
+        title: 'DragTest',
+        icon: 'git',
+        defaultMode: 'float',
+        create: () => ({ el: content }),
+      });
+      win.BlockHost.open('drag-test', {}, { mode: 'float' });
+      const frame = win.document.querySelector('.blk-mode-float');
+      const head = frame.querySelector('.blk-frame-head');
+      const startLeft = parseInt(frame.style.left, 10);
+
+      rectReads = 0;
+      const mkPtr = (type, x, y) => {
+        const ev = new win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+        return ev;
+      };
+      head.dispatchEvent(mkPtr('pointerdown', 100, 100));
+      // 1 bounds read on pointerdown
+      expect(rectReads).toBe(1);
+
+      // 5 pointermoves within one frame schedule only 1 rAF and perform 0 extra layout reads
+      for (let i = 1; i <= 5; i++) {
+        win.dispatchEvent(mkPtr('pointermove', 100 - i * 10, 100 + i * 5));
+      }
+      expect(rafQueue).toHaveLength(1);
+      expect(rectReads).toBe(1);
+
+      // Flush rAF applies the latest coordinates with 0 extra layout reads
+      rafQueue.shift()();
+      expect(rectReads).toBe(1);
+      expect(parseInt(frame.style.left, 10)).toBe(startLeft - 50);
+
+      win.dispatchEvent(mkPtr('pointerup', 50, 125));
+      expect(win.document.body.classList.contains('blk-dragging')).toBe(false);
+
+      // Verify captureScroll only reads known scrollable containers (never deep leaf spans)
+      let spanScrollRead = 0;
+      Object.defineProperty(innerSpan, 'scrollTop', {
+        get() { spanScrollRead += 1; return 0; },
+      });
+      scroller.scrollTop = 240;
+      // Trigger server switch render() so captureScroll runs on the instance
+      win.Api.activeServerId = () => 'other-server';
+      win.BlockHost.render();
+      expect(spanScrollRead).toBe(0);
+      const inst = win.BlockHost._test.instances()[0];
+      expect(inst._scrollSnapshot).toEqual([[scroller, 240, 0]]);
     } finally {
       dom.window.close();
     }

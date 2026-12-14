@@ -98,4 +98,31 @@ describe('fab-scene CRUD persistence', () => {
     const scenes = scene.loadScenes();
     expect(scenes.find(s => s.id === 'tmp')).toBeUndefined();
   });
+
+  it('reuses cached merged scenes across loadScenes/matchScene and invalidates on write or storage event', () => {
+    const first = scene.loadScenes();
+    const second = scene.loadScenes();
+    expect(second).toBe(first);
+    expect(scene.matchScene('claude', second)).toBe('claude');
+    expect(scene.matchScene('codex')).toBe('codex');
+
+    scene.addScene({
+      id: 'my-claude', name: 'My Claude', icon: '⚡', detect: ['claude'],
+      fixtures: [], tabs: [{ key: 'common', name: '常用' }], defaultItems: { common: [] },
+    });
+    const afterAdd = scene.loadScenes();
+    expect(afterAdd).not.toBe(first);
+    expect(scene.loadScenes()).toBe(afterAdd);
+    expect(scene.matchScene('claude', afterAdd)).toBe('my-claude');
+
+    // Cross-tab storage event invalidates cache cleanly
+    localStorage.setItem('fab-scenes-v1', JSON.stringify([{
+      id: 'synced-vim', name: 'Synced Vim', icon: 'V', detect: ['nvim'], createdAt: Date.now() + 1000,
+      fixtures: [], tabs: [{ key: 'common', name: '常用' }], defaultItems: { common: [] },
+    }]));
+    window.dispatchEvent(new window.StorageEvent('storage', { key: 'fab-scenes-v1' }));
+    const afterStorage = scene.loadScenes();
+    expect(afterStorage).not.toBe(afterAdd);
+    expect(scene.matchScene('nvim', afterStorage)).toBe('synced-vim');
+  });
 });

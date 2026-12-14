@@ -11,7 +11,7 @@ const SHELL = readFileSync('plugins/ui/client/js/app-shell.js', 'utf8');
 const SERVERS = readFileSync('plugins/ui/client/js/servers.js', 'utf8');
 
 const SHELL_DOM = `<!DOCTYPE html><html><body>
-  <div class="ms-app sidebar-collapsed">
+  <div class="ms-app">
     <aside class="ms-sidebar">
       <div class="sidebar-resizer"></div>
       <button class="sidebar-toggle"></button>
@@ -1484,6 +1484,7 @@ describe('AppShell mobile workspace sheet', () => {
 
   it('makes the thumb rail follow the current server and resolves omitted pane IDs', () => {
     const ctx = loadShell();
+    Object.defineProperty(ctx.win, 'innerWidth', { value: 375, configurable: true });
     seedLocalTmux(ctx.Store);
     ctx.document.querySelector('.ms-main').insertAdjacentHTML('beforeend', '<nav class="mobile-dock"><button data-route="#/terminal/local" data-terminal-home></button><button data-action="mobile-files"></button><button data-route="#/servers"></button></nav>');
     const route = { name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@0' } };
@@ -2460,6 +2461,7 @@ describe('native titlebar drag regions', () => {
     win.AppShell.hideServerPicker();
 
     // 3. Worktree grouping persists and group headers collapse/expand
+    win.AppShell.setSidebarCollapsed(false);
     win.AppShell.setWorktreeGrouping(true);
     expect(win.localStorage.getItem('anymux_worktree_grouping_v1')).toBe('1');
     const wtToggle = win.document.querySelector('[data-worktree-toggle]');
@@ -2531,6 +2533,79 @@ describe('native titlebar drag regions', () => {
     await Promise.resolve();
     expect(messages.at(-1)).toMatchObject({ height: 44 });
 
+    // Round 4: .blk-dialog-overlay, .fp-svg-dialog, .fp-table-filter-pop drop drag height to 0
+    for (const cls of ['blk-dialog-overlay', 'fp-svg-dialog', 'fp-table-filter-pop']) {
+      const el = win.document.createElement('div');
+      el.className = cls;
+      win.document.body.appendChild(el);
+      await Promise.resolve();
+      expect(messages.at(-1)).toMatchObject({ height: 0 });
+      el.remove();
+      await Promise.resolve();
+      expect(messages.at(-1)).toMatchObject({ height: 44 });
+    }
+
     dom.window.close();
+  });
+
+  it('skips sidebar tree rebuild while collapsed, skips _renderMobile on desktop, and avoids subtree:true on document.body', async () => {
+    const ctx = loadShell();
+    const { win, Shell, Store, document: doc } = ctx;
+    Object.defineProperty(win, 'innerWidth', { value: 1280, configurable: true });
+    seedLocalTmux(Store);
+    const syncAttention = vi.fn();
+    win.NotificationPanel = { syncAttention };
+
+    // Collapsing sidebar skips rebuilding tree while collapsed
+    Shell.setSidebarCollapsed(true);
+    const ctxEl = doc.getElementById('ms-server-context');
+    ctxEl.innerHTML = '<div id="stale-marker"></div>';
+    Shell.render();
+    expect(doc.getElementById('stale-marker')).not.toBeNull();
+
+    // Expanding sidebar immediately rebuilds tree and syncs attention
+    Shell.setSidebarCollapsed(false);
+    expect(doc.getElementById('stale-marker')).toBeNull();
+    expect(ctxEl.querySelectorAll('.tree-window-row').length).toBeGreaterThan(0);
+    expect(syncAttention).toHaveBeenCalled();
+
+    // Desktop viewport skips _renderMobile when sheet is closed
+    const mobileTitle = doc.getElementById('ms-mobile-title');
+    mobileTitle.textContent = 'untouched-desktop';
+    Shell.render();
+    expect(mobileTitle.textContent).toBe('untouched-desktop');
+    win.close();
+
+    // Titlebar MutationObserver never observes document.body with subtree: true
+    const observeCalls = [];
+    const dom2 = new JSDOM('<header class="workspace-chrome"><div id="ms-topbar"></div></header><div id="ms-view"></div>', {
+      url: 'http://localhost/', runScripts: 'outside-only',
+    });
+    const w2 = dom2.window;
+    w2.document.querySelector('header').getBoundingClientRect = () => ({ height: 44, top: 0 });
+    const OrigMO = w2.MutationObserver;
+    w2.MutationObserver = function TrackedMO(cb) {
+      const inner = new OrigMO(cb);
+      return {
+        observe(target, opts) {
+          observeCalls.push({ target, opts });
+          return inner.observe(target, opts);
+        },
+        disconnect() { return inner.disconnect(); },
+        takeRecords() { return inner.takeRecords(); },
+      };
+    };
+    const msgs = [];
+    w2.webkit = { messageHandlers: { anymuxAction: { postMessage: (m) => msgs.push(m) } } };
+    w2.requestAnimationFrame = (cb) => { cb(); return 1; };
+    w2.eval(SHELL);
+
+    expect(observeCalls.some((c) => c.target === w2.document.body && c.opts?.subtree === true)).toBe(false);
+    const countBefore = msgs.length;
+    // Terminal output mutations inside #ms-view must NOT trigger syncTitlebar
+    w2.document.getElementById('ms-view').appendChild(w2.document.createElement('span'));
+    await Promise.resolve();
+    expect(msgs.length).toBe(countBefore);
+    dom2.window.close();
   });
 });

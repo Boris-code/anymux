@@ -366,4 +366,60 @@ describe('DockSync client integration', () => {
     expect(client.doc.querySelector('.fp-dock-panels > .blk-frame').hidden).toBe(true);
     expect(client.doc.querySelectorAll('.fp-overlay:not(.fp-dock)')).toHaveLength(0);
   });
+
+  it('batches anymux_dock_prefs_v1 into a single read and single write across multi-window mirrorSnapshotToLocal', async () => {
+    const staleKey = 'tmux_file_preview_dock_v4:' + encodeURIComponent('local\u0000' + INSTANCE + '\u0000@99');
+    const serverState = {
+      version: 1,
+      instanceId: INSTANCE,
+      revision: 12,
+      windows: {
+        '@0': { revision: 1, activeKey: 'file:/tmp/a.md', order: ['file:/tmp/a.md'], items: [{ type: 'file', key: 'file:/tmp/a.md', path: '/tmp/a.md', paneId: '%1' }] },
+        '@1': { revision: 1, activeKey: 'file:/tmp/b.md', order: ['file:/tmp/b.md'], items: [{ type: 'file', key: 'file:/tmp/b.md', path: '/tmp/b.md', paneId: '%2' }] },
+        '@2': { revision: 1, activeKey: 'file:/tmp/c.md', order: ['file:/tmp/c.md'], items: [{ type: 'file', key: 'file:/tmp/c.md', path: '/tmp/c.md', paneId: '%3' }] },
+        '@3': { revision: 1, activeKey: 'block:git:/repo', order: ['block:git:/repo'], items: [{ type: 'block', key: 'block:git:/repo', kind: 'git', persistKey: 'git:/repo', params: { path: '/repo' }, mode: 'dock' }] },
+      },
+      serverBlocks: { revision: 0, activeKey: null, items: [] },
+      notices: [],
+    };
+    const client = createClient({
+      context: null,
+      serverState,
+      storage: {
+        ['anymux_dock_migrated_v1:' + encodeURIComponent('local\u0000' + INSTANCE)]: '1',
+        [staleKey]: JSON.stringify({ version: 1, tabs: [{ path: '/tmp/stale.md', paneId: '%9' }], activePath: '/tmp/stale.md' }),
+        anymux_dock_prefs_v1: JSON.stringify({
+          ['local\u0000' + INSTANCE + '\u0000@99']: { hidden: true, width: 420, updatedAt: 1 },
+          ['local\u0000' + INSTANCE + '\u0000@0']: { hidden: true, width: 480, updatedAt: 2 },
+        }),
+      },
+    });
+    const lsProto = Object.getPrototypeOf(client.win.localStorage);
+    let prefsReads = 0;
+    let prefsWrites = 0;
+    const origGet = lsProto.getItem;
+    const origSet = lsProto.setItem;
+    const getSpy = vi.spyOn(lsProto, 'getItem').mockImplementation(function (k) {
+      if (k === 'anymux_dock_prefs_v1') prefsReads++;
+      return origGet.call(this, k);
+    });
+    const setSpy = vi.spyOn(lsProto, 'setItem').mockImplementation(function (k, v) {
+      if (k === 'anymux_dock_prefs_v1') prefsWrites++;
+      return origSet.call(this, k, v);
+    });
+    try {
+      await client.win.DockSync.syncServer('local');
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+    }
+    expect(prefsReads).toBe(1);
+    expect(prefsWrites).toBe(1);
+    const savedPrefs = JSON.parse(client.win.localStorage.getItem('anymux_dock_prefs_v1'));
+    expect(savedPrefs['local\u0000' + INSTANCE + '\u0000@99']).toBeUndefined();
+    expect(savedPrefs['local\u0000' + INSTANCE + '\u0000@0']).toMatchObject({ hidden: true, width: 480 });
+    expect(savedPrefs['local\u0000' + INSTANCE + '\u0000@1']).toBeDefined();
+    expect(savedPrefs['local\u0000' + INSTANCE + '\u0000@2']).toBeDefined();
+    expect(savedPrefs['local\u0000' + INSTANCE + '\u0000@3']).toBeDefined();
+  });
 });

@@ -27,8 +27,8 @@ function setup({ fetchImpl } = {}) {
   return { window, preview: window.FilePreview, fetch, box: window.document.getElementById('box') };
 }
 
-// A header cell carries its column filter's ▾.
-const cells = (box) => [...box.querySelectorAll('.fp-xlsx-table td')].map((td) => td.textContent.replace('▾', ''));
+// A header cell (<th> in <thead>) carries its column filter's ▾.
+const cells = (box) => [...box.querySelectorAll('.fp-xlsx-table th, .fp-xlsx-table td')].map((el) => el.textContent.replace('▾', ''));
 
 describe('what a read-only render leaves out', () => {
   it('is the TODO.md board, which saves to the file on disk', () => {
@@ -168,8 +168,41 @@ describe('rendering a file outside the modal', () => {
   it('renders the text it is given with the renderer for its name, without reading the disk', async () => {
     const { preview, fetch, box } = setup();
     await preview.renderInto(box, { info: { isText: true }, name: '/repo/parts.csv', content: 'a,b\n1,2\n', versioned: true });
+    expect(box.querySelectorAll('.fp-xlsx-table thead th')).toHaveLength(2);
     expect(cells(box)).toEqual(['a', 'b', '1', '2']);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('scrolls a code preview to targetLine after commit attaches the body to the live DOM', async () => {
+    const lines = Array.from({ length: 120 }, (_, i) => 'const line' + (i + 1) + ' = ' + (i + 1) + ';').join('\n');
+    const { window, preview } = setup({ fetchImpl: async (url) => ({
+      status: 200,
+      json: async () => ({ success: true, data: url.includes('/info?')
+        ? { absPath: '/repo/app.js', isText: true, size: lines.length, language: 'javascript' }
+        : { content: lines, language: 'javascript' } }),
+    }) });
+
+    const rafs = [];
+    window.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length; };
+
+    await preview.openFile('/repo/app.js', null, { lineRef: 80 });
+    const wrap = window.document.querySelector('.fp-body .fp-code-wrap');
+    expect(wrap).not.toBeNull();
+    expect(wrap.isConnected).toBe(true);
+    // Even with JSDOM scrollHeight === 0, fallback line-height scrolls to targetLine > 0.
+    expect(wrap.scrollTop).toBeGreaterThan(1000);
+    expect(rafs).toHaveLength(1);
+
+    // When live layout reports actual lineNums.scrollHeight, rAF refinement snaps to exact line offset:
+    // (80 - 1) * (2400 / 120) - 300/3 = 1580 - 100 = 1480
+    const lineNums = wrap.querySelector('.fp-line-numbers');
+    Object.defineProperty(lineNums, 'scrollHeight', { value: 2400, configurable: true });
+    Object.defineProperty(wrap, 'clientHeight', { value: 300, configurable: true });
+    rafs.shift()();
+    expect(wrap.scrollTop).toBe(1480);
+
+    preview.close();
+    window.close();
   });
 
   it('says a database or an archive can only be shown as the file on disk, and offers the version for download', async () => {

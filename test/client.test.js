@@ -54,8 +54,34 @@ describe('client service', () => {
     expect(html).toMatch(/<script type="module" src="\/client\/boot\.js\?h=[0-9a-f]{12}"><\/script>/);
     expect(html).toContain('window.__ANYMUX_CLIENT_MANIFEST__=');
     expect(html).toMatch(/<link rel="modulepreload" href="\/client\/boot\.js\?h=[0-9a-f]{12}">/);
+    expect(html).toContain(`<link rel="modulepreload" href="${imports.cordis}">`);
+    expect(html).toContain(`<link rel="modulepreload" href="${imports.cosmokit}">`);
     // Before any module script of the page itself.
     expect(html.indexOf('type="importmap"')).toBeLessThan(html.indexOf('type="module"'));
+  });
+
+  it('modulepreloads workbench seam-window-session.js and stage-view.js alongside plugin entry', async () => {
+    const { ctx, base } = await start();
+    const fiber = ctx.plugin({
+      name: 'wb-preload-test',
+      inject: ['client'],
+      apply(c) {
+        c.client.entry(new URL('../plugins/workbench/client/index.js', import.meta.url));
+      },
+    });
+    await fiber;
+    try {
+      const html = await (await fetch(`${base}/`)).text();
+      const { imports } = importMapOf(html);
+      const seamKey = Object.keys(imports).find((k) => k.endsWith('/seam-window-session.js'));
+      const stageKey = Object.keys(imports).find((k) => k.endsWith('/stage-view.js'));
+      expect(seamKey).toBeTruthy();
+      expect(stageKey).toBeTruthy();
+      expect(html).toContain(`<link rel="modulepreload" href="${imports[seamKey]}">`);
+      expect(html).toContain(`<link rel="modulepreload" href="${imports[stageKey]}">`);
+    } finally {
+      await fiber.dispose();
+    }
   });
 
   it('caches a hashed URL for a year and revalidates an unhashed one', async () => {

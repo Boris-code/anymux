@@ -58,6 +58,7 @@ export async function apply(ctx) {
       if (!SHARE_ID_RE.test(id)) return gone(res);
       const snapshot = await store.get(id);
       if (!snapshot) return gone(res);
+      res.set('Content-Security-Policy', 'sandbox allow-scripts');
       res.set('X-Content-Type-Options', 'nosniff');
       res.set('Referrer-Policy', 'no-referrer');
       res.set('Cache-Control', 'no-store');

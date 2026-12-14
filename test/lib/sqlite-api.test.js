@@ -69,4 +69,34 @@ describe('SQLite API main-thread protection', () => {
       clearInterval(ticker);
     }
   });
+
+  it('rejects VACUUM INTO and ATTACH statements (even with comments) while allowing quoted keywords', async () => {
+    const { access } = await import('node:fs/promises');
+    const escapeFile = join(dir, 'escaped-vacuum.db');
+
+    for (const sql of [
+      `VACUUM INTO '${escapeFile}'`,
+      `/* comment */ VaCuUm /* */ INTO '${escapeFile}'`,
+      `-- bypass\nATTACH DATABASE '${escapeFile}' AS pwn`,
+      `SELECT 1; ATTACH '${escapeFile}' AS a`,
+    ]) {
+      const res = await request(server).post('/api/sqlite/query').send({ path: dbPath, sql, write: true });
+      expect(res.status, sql).toBe(403);
+      expect(res.body).toMatchObject({ success: false, error: 'forbidden_sql' });
+    }
+    await expect(access(escapeFile)).rejects.toThrow();
+
+    // String literal mentioning vacuum/attach remains valid
+    const ok = await request(server).post('/api/sqlite/query').send({
+      path: dbPath,
+      sql: "SELECT 'VACUUM INTO' AS note, 'ATTACH' AS tag",
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.rows).toEqual([{ note: 'VACUUM INTO', tag: 'ATTACH' }]);
+
+    // /rows reports totalCapped flag accurately
+    const rowsRes = await request(server).get('/api/sqlite/rows').query({ path: dbPath, table: 'small' });
+    expect(rowsRes.status).toBe(200);
+    expect(rowsRes.body.data).toMatchObject({ total: 3, totalCapped: false });
+  });
 });

@@ -481,4 +481,143 @@ describe('AnymuxTeamModel & AnymuxTeamDock zero-occlusion Team UI', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(input.value).toBe('');
   });
+
+  it('skips parked/hidden stages in syncDom, prunes stale pane drafts, and clears state on dispose', () => {
+    const { win, doc } = bootTeamDockDom({
+      html: `
+        <!doctype html>
+        <html>
+          <body>
+            <div class="seam-stage is-parked">
+              <section class="seam-pane" data-pane-id="%99">
+                <header class="seam-rail"><div class="pane-actions"></div></header>
+                <div class="pane-body"></div>
+              </section>
+            </div>
+            <div class="seam-stage">
+              <section class="seam-pane is-active" data-pane-id="%94">
+                <header class="seam-rail"><div class="pane-actions"></div></header>
+                <div class="pane-body"></div>
+              </section>
+            </div>
+          </body>
+        </html>
+      `,
+    });
+
+    const wActive = { id: 'w-active', name: 'active-w', parent_pane_id: '%94', pane_id: '%101', state: 'running' };
+    const wParked = { id: 'w-parked', name: 'parked-w', parent_pane_id: '%99', pane_id: '%102', state: 'running' };
+    win.AnymuxTeamDock.setSnapshot({ workers: [wActive, wParked], gates: [] });
+
+    // Active visible stage gets pill; parked stage is skipped cleanly
+    expect(doc.querySelector('.seam-pane[data-pane-id="%94"] .am-header-pill')).not.toBeNull();
+    expect(doc.querySelector('.seam-pane[data-pane-id="%99"] .am-header-pill')).toBeNull();
+
+    // Open popover, type draft, then dispose -> popover removed cleanly and re-open starts fresh
+    doc.querySelector('.seam-pane[data-pane-id="%94"] .am-header-pill').click();
+    const draftInput = doc.querySelector('.am-compose-input');
+    draftInput.value = 'stale draft';
+    draftInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    win.AnymuxTeamDock.dispose();
+    expect(doc.querySelector('.am-roster-popover')).toBeNull();
+  });
+});
+
+describe('orchestration-ui listener cleanup, Tab focus trap, Escape yield & localized statuses', () => {
+  const blocksKitSrc = readFileSync(resolve('plugins/ui/client/js/blocks-kit.js'), 'utf8');
+  const orchUiSrc = readFileSync(resolve('plugins/orchestration/client/js/orchestration-ui.js'), 'utf8');
+
+  it('cleans up previous keydown listener on reopen, traps Tab, yields Escape to CommandPalette, and localizes statuses', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><button id="opener">Open</button></body></html>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    const doc = win.document;
+    cleanups.push(() => dom.window.close());
+
+    // Minimal PanelSlots stub
+    const commands = [];
+    win.PanelSlots = {
+      commands: { register: (c) => commands.push(c), list: () => commands },
+      headerActions: { register: () => {} },
+    };
+    win.Api = { activeServerId: () => 'local', nodeUrl: (_sid, p) => p };
+    win.AppShell = { toast: vi.fn() };
+    win.Blocks = {};
+    win.eval(blocksKitSrc);
+    win.Blocks.ui.currentContext = () => ({ serverId: 'local' });
+    win.Blocks.ui.client = () => ({
+      get: vi.fn(async (path) => {
+        if (path === '/api/orchestration/runs') {
+          return {
+            runs: [
+              { id: 'r1', title: 'Release', status: 'working' },
+              { id: 'r2', title: 'Audit', status: 'pending' },
+            ],
+          };
+        }
+        if (path === '/api/orchestration/runs/r1') {
+          return {
+            tasks: [
+              { id: 't1', title: 'Build', agent_type: 'claude', status: 'approved' },
+              { id: 't2', title: 'Cleanup', agent_type: 'codex', status: 'stopped' },
+            ],
+          };
+        }
+        return { runs: [], tasks: [] };
+      }),
+      post: vi.fn(async () => ({})),
+    });
+    win.eval(orchUiSrc);
+
+    const addSpy = vi.spyOn(doc, 'addEventListener');
+    const removeSpy = vi.spyOn(doc, 'removeEventListener');
+
+    const cmd = commands.find((c) => c.id === 'orchestration');
+    expect(cmd).toBeTruthy();
+
+    // Open twice without closing in between -> old keydown listener MUST be removed cleanly
+    cmd.run();
+    await new Promise((r) => setTimeout(r, 15));
+    cmd.run();
+    await new Promise((r) => setTimeout(r, 15));
+    const addedKeydowns = addSpy.mock.calls.filter(([ev]) => ev === 'keydown').length;
+    const removedKeydowns = removeSpy.mock.calls.filter(([ev]) => ev === 'keydown').length;
+    expect(addedKeydowns).toBe(2);
+    expect(removedKeydowns).toBe(1);
+
+    // Localized run statuses (执行中, 待审批)
+    const bodyText = doc.querySelector('.orch-body').textContent;
+    expect(bodyText).toContain('执行中');
+    expect(bodyText).toContain('待审批');
+
+    // Expand task DAG -> localized task statuses (已批准, 已停止)
+    const dagBtn = [...doc.querySelectorAll('.orch-card button')].find((b) => b.textContent.includes('任务 DAG'));
+    dagBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    const tasksText = doc.querySelector('.orch-tasks').textContent;
+    expect(tasksText).toContain('已批准');
+    expect(tasksText).toContain('已停止');
+
+    // Tab focus trap wraps inside .orch-modal
+    const modal = doc.querySelector('.orch-modal');
+    const focusables = [...modal.querySelectorAll('button, input, select, textarea, [tabindex]')].filter((el) => !el.disabled && el.tabIndex !== -1);
+    expect(focusables.length).toBeGreaterThanOrEqual(2);
+    focusables[focusables.length - 1].focus();
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(doc.activeElement).toBe(focusables[0]);
+
+    // Escape yields while CommandPalette is open
+    win.CommandPalette = { isOpen: () => true };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('orch-modal-backdrop')).not.toBeNull();
+
+    // Escape closes once CommandPalette is closed, removing the remaining keydown listener
+    win.CommandPalette = { isOpen: () => false };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('orch-modal-backdrop')).toBeNull();
+    const finalRemoved = removeSpy.mock.calls.filter(([ev]) => ev === 'keydown').length;
+    expect(finalRemoved).toBe(2);
+  });
 });

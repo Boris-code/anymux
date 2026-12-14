@@ -82,5 +82,40 @@ describe('Automations v2: precheck, drift tolerance, webhook matcher, and SOUL.m
     expect(res.triggered[0].jobId).toBe(hookJob.id);
     expect(res.triggered[0].run.status).toBe('ok');
     expect(res.triggered[0].run.output).toContain('SOUL_CONTEXT_OK');
+
+    // Update enforces 4000-char command cap & valid sessionId
+    await expect(svc.update(hookJob.id, { command: 'x'.repeat(4001) })).rejects.toThrow(/4000/);
+    await expect(svc.create({ name: 'bad-sess', schedule: '0 0 * * *', cwd: dir, command: 'echo 1', sessionId: 'bad' })).rejects.toThrow(/sessionId/);
+    await expect(svc.update(hookJob.id, { sessionId: 'bad;id' })).rejects.toThrow(/sessionId/);
+
+    // Router masks webhookSecret in GET /api/automations
+    const express = (await import('express')).default;
+    const request = (await import('supertest')).default;
+    const { createAutomationsRouter } = await import('../../lib/api/automations.js');
+    const app = express();
+    app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf.toString('utf8'); } }));
+    app.use('/api/automations', createAutomationsRouter(svc));
+    const listRes = await request(app).get('/api/automations').expect(200);
+    const listedHook = listRes.body.data.jobs.find((j) => j.id === hookJob.id);
+    expect(listedHook.hasWebhookSecret).toBe(true);
+    expect(listedHook.webhookSecret).not.toBe(secret);
+
+    // dispose() terminates an in-flight precheck child cleanly
+    if (process.platform !== 'win32') {
+      const slowPrecheckJob = await svc.create({
+        name: 'slow-precheck',
+        schedule: '0 0 * * *',
+        cwd: dir,
+        precheckCommand: 'sleep 30',
+        command: 'echo after',
+      });
+      const pending = svc.runNow(slowPrecheckJob.id);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(svc._activeChildren.size).toBe(1);
+      svc.dispose();
+      const finished = await pending;
+      expect(finished.status).toBe('skipped');
+      expect(svc._activeChildren.size).toBe(0);
+    }
   });
 });

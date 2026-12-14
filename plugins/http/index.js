@@ -21,7 +21,8 @@ import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { dirname, join } from 'node:path';
-import { constants as zlibConstants } from 'node:zlib';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import { Service } from 'cordis';
 import compression from 'compression';
 import express from 'express';
@@ -40,6 +41,105 @@ export const UPGRADED_SOCKET = Symbol.for('anymux.upgradedSocket');
 
 
 const JSON_LIMIT = '100kb';
+const STATIC_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const STATIC_CACHE_MAX_ENTRY_BYTES = 4 * 1024 * 1024;
+const STATIC_COMPRESS_THRESHOLD = 1024;
+const brotliCompressAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+
+const STATIC_ASSET_PREFIX_RE = /^\/(?:js|css|vendor|fonts)\//;
+const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|css|svg|map|json)$/i;
+
+/**
+ * Checks a raw request URL pathname for malformed percent-encoding or dot-segment traversal.
+ * Returns `'malformed'`, `'traversal'`, or `null`.
+ */
+function inspectRequestPath(rawUrl) {
+  const urlStr = String(rawUrl || '/');
+  const qIdx = urlStr.indexOf('?');
+  const rawPath = qIdx === -1 ? urlStr : urlStr.slice(0, qIdx);
+  if (/(^|\/)\.\.(\/|$)/.test(rawPath)) return 'traversal';
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return 'malformed';
+  }
+  const normalized = decoded.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (/(^|\/)\.\.(\/|$)/.test(normalized)) return 'traversal';
+  return null;
+}
+
+function isStaticAssetPath(pathname) {
+  if (!pathname || pathname.startsWith('/api/') || pathname.startsWith('/n/') || pathname.startsWith('/s/') || pathname.startsWith('/p/')) {
+    return false;
+  }
+  return STATIC_ASSET_PREFIX_RE.test(pathname) || STATIC_ASSET_EXT_RE.test(pathname);
+}
+
+function pickAcceptedEncoding(header) {
+  if (typeof header !== 'string' || !header) return null;
+  const lower = header.toLowerCase();
+  const allows = (enc) => {
+    const match = new RegExp(`(?:^|[,\\s])${enc}(?:\\s*;\\s*q=([0-9.]+))?(?:\\s*,|$)`).exec(lower);
+    if (!match) return false;
+    return match[1] === undefined || Number(match[1]) > 0;
+  };
+  if (allows('br')) return 'br';
+  if (allows('gzip')) return 'gzip';
+  return null;
+}
+
+function appendVary(res, value) {
+  const existing = res.getHeader('Vary');
+  if (!existing) {
+    res.setHeader('Vary', value);
+    return;
+  }
+  const list = String(existing).split(',').map((s) => s.trim().toLowerCase());
+  if (!list.includes(value.toLowerCase())) {
+    res.setHeader('Vary', `${existing}, ${value}`);
+  }
+}
+
+class CompressedAssetCache {
+  constructor(maxBytes = STATIC_CACHE_MAX_BYTES) {
+    this.maxBytes = maxBytes;
+    this.totalBytes = 0;
+    this.entries = new Map();
+  }
+
+  get(key) {
+    const entry = this.entries.get(key);
+    if (!entry) return null;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry;
+  }
+
+  set(key, body) {
+    const bytes = body.length;
+    if (bytes > this.maxBytes || bytes > STATIC_CACHE_MAX_ENTRY_BYTES) return;
+    const prev = this.entries.get(key);
+    if (prev) {
+      this.totalBytes -= prev.bytes;
+      this.entries.delete(key);
+    }
+    this.entries.set(key, { body, bytes });
+    this.totalBytes += bytes;
+    while (this.totalBytes > this.maxBytes && this.entries.size > 0) {
+      const oldestKey = this.entries.keys().next().value;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      this.totalBytes -= oldest ? oldest.bytes : 0;
+    }
+  }
+
+  clear() {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
 
 function remove(list, item) {
   const index = list.indexOf(item);
@@ -95,18 +195,34 @@ export default class HttpService extends Service {
     this.localWss = null;
     this.redirectServer = null;
     this._wroteLocalEndpoint = false;
+    this._staticCache = new CompressedAssetCache();
 
     const app = express();
     app.disable('x-powered-by');
+    app.use((req, res, next) => {
+      const issue = inspectRequestPath(req.url);
+      if (issue === 'malformed') {
+        sendError(res, new HttpError(400, 'BAD_REQUEST', 'Invalid path'));
+        return;
+      }
+      if (issue === 'traversal') {
+        sendError(res, new HttpError(404, 'NOT_FOUND', 'Not found'));
+        return;
+      }
+      next();
+    });
     app.use((req, res, next) => this._runMiddlewares(req, res, next, (mw) => mw.order < 0));
     if (this.config.compression) {
+      app.use((req, res, next) => this._staticCompressionCache(req, res, next));
       app.use(compression({
-        threshold: 1024,
+        threshold: STATIC_COMPRESS_THRESHOLD,
         brotli: { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } },
         // Raw files are streamed with byte ranges (video), uploads stream in,
         // and the local loopback HTTP listener skips compression to cut latency.
-        filter: (req, res) => (!this.localServer || req.socket?.server !== this.localServer)
+        filter: (req, res) => !req._staticCompressionHandled
+          && (!this.localServer || req.socket?.server !== this.localServer)
           && !req.path.startsWith('/api/files/raw')
+          && !req.path.startsWith('/api/git/raw')
           && !req.path.startsWith('/api/upload')
           && !req.path.startsWith('/api/appearance/wallpapers/')
           && !req.path.startsWith('/p/')
@@ -369,6 +485,168 @@ export default class HttpService extends Service {
     }, label);
   }
 
+  _staticCompressionCache(req, res, next) {
+    if (req.method !== 'GET' || req.headers.range) return next();
+    if (this.localServer && req.socket?.server === this.localServer) return next();
+    const pathname = req.path || '/';
+    if (!isStaticAssetPath(pathname)) return next();
+    const encoding = pickAcceptedEncoding(req.headers['accept-encoding']);
+    if (!encoding) return next();
+
+    const origWriteHead = res.writeHead.bind(res);
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const cache = this._staticCache;
+
+    let decided = false;
+    let passthrough = false;
+    let ending = false;
+    let hitEntry = null;
+    let cacheKey = null;
+    let bufferedBytes = 0;
+    const chunks = [];
+
+    const restore = () => {
+      res.writeHead = origWriteHead;
+      res.write = origWrite;
+      res.end = origEnd;
+    };
+
+    const switchToPassthrough = () => {
+      passthrough = true;
+      restore();
+      for (const part of chunks) origWrite(part);
+      chunks.length = 0;
+      bufferedBytes = 0;
+    };
+
+    const decide = () => {
+      if (decided) return;
+      decided = true;
+      if (res.statusCode !== 200 || res.getHeader('Content-Encoding')) {
+        switchToPassthrough();
+        return;
+      }
+      const etag = res.getHeader('ETag');
+      const lastModified = res.getHeader('Last-Modified');
+      const versionTag = etag ? String(etag) : (lastModified ? String(lastModified) : '');
+      if (!versionTag || !compression.filter(req, res)) {
+        switchToPassthrough();
+        return;
+      }
+      const declaredLen = Number(res.getHeader('Content-Length'));
+      if (Number.isFinite(declaredLen) && (declaredLen < STATIC_COMPRESS_THRESHOLD || declaredLen > STATIC_CACHE_MAX_ENTRY_BYTES)) {
+        switchToPassthrough();
+        return;
+      }
+      cacheKey = `${encoding}\0${pathname}\0${versionTag}`;
+      hitEntry = cache.get(cacheKey);
+    };
+
+    req._staticCompressionHandled = true;
+
+    res.writeHead = (statusCode, statusMessage, headers) => {
+      if (ending) return res;
+      res.statusCode = statusCode;
+      let hdrs = headers;
+      if (statusMessage && typeof statusMessage === 'object') {
+        hdrs = statusMessage;
+      }
+      if (hdrs) {
+        for (const [k, v] of Object.entries(hdrs)) {
+          if (v !== undefined) res.setHeader(k, v);
+        }
+      }
+      decide();
+      if (passthrough) {
+        return typeof statusMessage === 'string'
+          ? origWriteHead(statusCode, statusMessage)
+          : origWriteHead(statusCode);
+      }
+      return res;
+    };
+
+    res.write = (chunk, enc, cb) => {
+      if (ending) return false;
+      decide();
+      if (passthrough) return origWrite(chunk, enc, cb);
+      const callback = typeof enc === 'function' ? enc : cb;
+      if (hitEntry) {
+        if (callback) callback();
+        return true;
+      }
+      if (chunk !== undefined && chunk !== null) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof enc === 'string' ? enc : 'utf8');
+        bufferedBytes += buf.length;
+        if (bufferedBytes > STATIC_CACHE_MAX_ENTRY_BYTES) {
+          switchToPassthrough();
+          return origWrite(buf, callback);
+        }
+        chunks.push(buf);
+      }
+      if (callback) callback();
+      return true;
+    };
+
+    res.end = (chunk, enc, cb) => {
+      if (ending) return res;
+      const callback = typeof chunk === 'function' ? chunk : (typeof enc === 'function' ? enc : cb);
+      const dataChunk = typeof chunk === 'function' ? undefined : chunk;
+      const dataEnc = typeof enc === 'string' ? enc : 'utf8';
+
+      decide();
+      if (passthrough) {
+        ending = true;
+        return origEnd(chunk, enc, cb);
+      }
+
+      ending = true;
+      res._staticCompressionEnding = true;
+      restore();
+      if (hitEntry) {
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Encoding', encoding);
+        appendVary(res, 'Accept-Encoding');
+        res.setHeader('Content-Length', hitEntry.body.length);
+        return origEnd(hitEntry.body, callback);
+      }
+
+      if (dataChunk !== undefined && dataChunk !== null) {
+        const buf = Buffer.isBuffer(dataChunk) ? dataChunk : Buffer.from(dataChunk, dataEnc);
+        chunks.push(buf);
+        bufferedBytes += buf.length;
+      }
+
+      const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bufferedBytes);
+      chunks.length = 0;
+
+      if (raw.length < STATIC_COMPRESS_THRESHOLD || raw.length > STATIC_CACHE_MAX_ENTRY_BYTES) {
+        return origEnd(raw, callback);
+      }
+
+      const compressPromise = encoding === 'br'
+        ? brotliCompressAsync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } })
+        : gzipAsync(raw);
+
+      compressPromise.then((compressed) => {
+        if (res.writableEnded || res.destroyed) return;
+        cache.set(cacheKey, compressed);
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Encoding', encoding);
+        appendVary(res, 'Accept-Encoding');
+        res.setHeader('Content-Length', compressed.length);
+        origEnd(compressed, callback);
+      }, () => {
+        if (res.writableEnded || res.destroyed) return;
+        origEnd(raw, callback);
+      });
+      return res;
+    };
+
+    next();
+    return undefined;
+  }
+
   _runMiddlewares(req, res, done, select) {
     const queue = this.middlewares.filter(select);
     let index = 0;
@@ -424,7 +702,7 @@ export default class HttpService extends Service {
           continue;
         }
         const result = await route.handler({ req, res, url, params, body: () => readJson(req) });
-        if (res.headersSent || res.writableEnded) return;
+        if (res.headersSent || res.writableEnded || res._staticCompressionEnding) return;
         if (result === undefined) {
           res.writeHead(204);
           res.end();
@@ -464,6 +742,15 @@ export default class HttpService extends Service {
       if (socket.writable) socket.end(`HTTP/1.1 ${status} ${text}\r\n\r\n`);
       socket.destroy();
     };
+    const pathIssue = inspectRequestPath(req.url);
+    if (pathIssue === 'malformed') {
+      refuse(400, 'Bad Request');
+      return;
+    }
+    if (pathIssue === 'traversal') {
+      refuse(404, 'Not Found');
+      return;
+    }
     const targetWss = local && this.localWss ? this.localWss : this.wss;
     try {
       for (const { hook } of [...this.upgradeHooks]) {

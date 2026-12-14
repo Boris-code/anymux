@@ -494,7 +494,7 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
 
 .fp-mermaid-percent:disabled { opacity: 1; }
 
-.fp-mermaid-close { margin-left: 4px; color: var(--text-primary); font-size: 1.2rem; }
+.fp-mermaid-close { flex: 0 0 auto; margin-left: 4px; color: var(--text-primary); font-size: 1.2rem; }
 
 .fp-mermaid-close:hover { color: var(--accent-red); }
 
@@ -515,13 +515,14 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
 
 @media (max-width: 700px) {
   .fp-mermaid-dialog-panel { width: 100vw; height: 100vh; border: 0; border-radius: 0; }
-  .fp-mermaid-dialog-header { align-items: flex-start; gap: 6px; padding: 8px; }
+  .fp-mermaid-dialog-header { align-items: center; gap: 6px; padding: 8px; }
   .fp-mermaid-dialog-title { display: none; }
-  .fp-mermaid-dialog-tools { width: 100%; overflow-x: auto; }
+  .fp-mermaid-dialog-tools { flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
   .fp-mermaid-tool { flex: 0 0 auto; }
+  .fp-mermaid-close { margin-left: 0; }
 }
 
-.fp-share-overlay { z-index: var(--z-fp-popover, 12700); }
+.fp-share-overlay { z-index: var(--z-modal, 13000); }
 
 .fp-share-box {
   width: 100%; max-width: 520px; max-height: 86vh; overflow-y: auto;
@@ -682,7 +683,7 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
 /* Global fuzzy search bar above each table (sticks while the pane scrolls) */
 
 .fp-table-search {
-  position: sticky; top: 0; z-index: 5;
+  position: sticky; top: 0; left: 0; z-index: 5;
   display: flex; align-items: center; gap: 10px;
   padding: 6px 8px; background: var(--bg-primary);
   border-bottom: 1px solid var(--border-subtle);
@@ -709,6 +710,59 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
    rather than turning the whole sheet into a white block. */
 
 .fp-xlsx-table { border-collapse: collapse; font-size: 0.82rem; background: var(--bg-card); color: var(--text-primary); }
+
+.fp-xlsx-table th,
+.fp-xlsx-table td {
+  border: 1px solid var(--border-subtle); padding: 3px 8px;
+  white-space: nowrap; max-width: 480px; overflow: hidden; text-overflow: ellipsis;
+  vertical-align: top;
+}
+
+.fp-xlsx-table thead th {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--bg-primary); color: var(--text-primary);
+  font-weight: 600; text-align: left;
+  box-shadow: inset 0 -1px 0 var(--border-subtle), inset -1px 0 0 var(--border-subtle);
+}
+
+.fp-table-search + .fp-xlsx-table thead th {
+  top: var(--fp-table-search-h, 42px);
+}
+
+html[data-backdrop-active] .fp-xlsx-tabs,
+html[data-backdrop-active] .fp-table-search {
+  background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
+  border-bottom-color: var(--glass-hairline, var(--border-subtle));
+  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
+  backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
+}
+
+html[data-backdrop-active] .fp-xlsx-tab.active {
+  background: color-mix(in srgb, var(--bg-card) 64%, transparent);
+  border-color: var(--glass-hairline, var(--border-subtle));
+  border-bottom-color: transparent;
+}
+
+html[data-backdrop-active] .fp-table-search-input {
+  background: var(--glass-pill-bg, color-mix(in srgb, var(--bg-card) 52%, transparent));
+  border-color: var(--glass-hairline, var(--border-subtle));
+}
+
+html[data-backdrop-active] .fp-xlsx-table {
+  background: color-mix(in srgb, var(--bg-card) 48%, transparent);
+}
+
+html[data-backdrop-active] .fp-xlsx-table th,
+html[data-backdrop-active] .fp-xlsx-table td {
+  border-color: var(--glass-hairline-soft, var(--border-subtle));
+}
+
+html[data-backdrop-active] .fp-xlsx-table thead th {
+  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  box-shadow: inset 0 -1px 0 var(--glass-hairline, var(--border-subtle)), inset -1px 0 0 var(--glass-hairline-soft, var(--border-subtle));
+  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
+  backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
+}
 
 /* Per-column filter (Excel-style) */
 
@@ -754,6 +808,27 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
   border-bottom: 1px solid var(--border-subtle); margin-bottom: 4px;
   padding-bottom: 5px; font-weight: 600;
 }
+
+.fp-colfilter-foot {
+  display: flex; justify-content: flex-end; gap: 6px;
+  margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.fp-colfilter-reset {
+  padding: 4px 10px; border: 1px solid var(--workspace-line-strong, var(--border, var(--border-subtle)));
+  border-radius: 5px; background: transparent; color: var(--text-secondary);
+  font: inherit; font-size: 0.78rem; cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.fp-colfilter-reset:hover:not(:disabled) {
+  background: var(--bg-hover); color: var(--text-primary); border-color: var(--accent-blue);
+}
+
+.fp-colfilter-reset:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
+
+.fp-colfilter-reset:disabled { opacity: 0.45; cursor: default; }
 
 /* Back button + mode toggles */
 
@@ -846,7 +921,7 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
 
 .fp-dir-row.fp-dir-isdir .fp-dir-name { color: var(--accent-blue); font-weight: 500; }
 
-.fp-dir-icon { text-align: center; font-size: 1rem; user-select: none; }
+.fp-dir-icon { display: inline-flex; align-items: center; justify-content: center; text-align: center; font-size: 1rem; user-select: none; }
 
 .fp-dir-name {
   overflow: hidden;

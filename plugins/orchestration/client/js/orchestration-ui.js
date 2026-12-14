@@ -8,7 +8,48 @@
   var button = ui.button;
   var iconButton = ui.iconButton;
 
+  var STATUS_LABELS = {
+    working: '执行中',
+    running: '运行中',
+    active: '运行中',
+    in_progress: '进行中',
+    idle: '空闲',
+    pending: '待审批',
+    queued: '排队中',
+    waiting: '等待中',
+    waiting_attention: '待处理',
+    needs_you: '待处理',
+    approved: '已批准',
+    rejected: '已拒绝',
+    done: '已完成',
+    completed: '已完成',
+    succeeded: '已完成',
+    failed: '失败',
+    error: '失败',
+    stopped: '已停止',
+    cancelled: '已取消',
+    canceled: '已取消',
+    unknown: '未知',
+  };
+
+  function localizeStatus(raw) {
+    var key = String(raw || '').trim().toLowerCase();
+    return STATUS_LABELS[key] || (raw ? String(raw) : '未知');
+  }
+
+  function modalFocusables(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    return Array.prototype.slice.call(root.querySelectorAll('*')).filter(function (node) {
+      if (node.hidden || (node.closest && node.closest('[hidden]'))) return false;
+      if (node.matches && node.matches('button,input,select,textarea')) return !node.disabled;
+      return Boolean(node.matches && node.matches('a[href],summary,[tabindex]:not([tabindex="-1"])'));
+    });
+  }
+
+  var activeClose = null;
+
   function openOrchestrationModal() {
+    if (activeClose) activeClose(false);
     var existing = document.getElementById('orch-modal-backdrop');
     if (existing) existing.remove();
     var previousFocus = document.activeElement;
@@ -46,26 +87,51 @@
     document.body.appendChild(backdrop);
 
     function onKeydown(e) {
+      if (window.CommandPalette?.isOpen?.() || document.querySelector('.cmd-palette-overlay, .modal-overlay, .blk-dialog-overlay')) return;
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopPropagation();
         closeModal();
+        return;
+      }
+      if (e.key === 'Tab') {
+        var items = modalFocusables(modal);
+        if (!items.length) {
+          e.preventDefault();
+          return;
+        }
+        var first = items[0];
+        var last = items[items.length - 1];
+        var current = document.activeElement;
+        if (e.shiftKey) {
+          if (current === first || !modal.contains(current)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (current === last || !modal.contains(current)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     }
 
-    function closeModal() {
+    function closeModal(restoreFocus) {
       document.removeEventListener('keydown', onKeydown, true);
+      if (activeClose === closeModal) activeClose = null;
       backdrop.remove();
-      if (previousFocus && previousFocus.focus && previousFocus.isConnected) {
+      if (restoreFocus !== false && previousFocus && previousFocus.focus && previousFocus.isConnected) {
         previousFocus.focus({ preventScroll: true });
       }
     }
 
+    activeClose = closeModal;
     backdrop.addEventListener('click', function (e) { if (e.target === backdrop) closeModal(); });
     document.addEventListener('keydown', onKeydown, true);
     closeBtn.focus({ preventScroll: true });
 
     function load() {
+      if (refreshBtn.disabled) return;
+      refreshBtn.disabled = true;
       body.replaceChildren(ui.spinnerLine('读取编排运行'));
       client.get('/api/orchestration/runs').then(function (data) {
         if (!backdrop.isConnected) return;
@@ -80,7 +146,7 @@
           var cardHead = el('div', 'orch-card-head');
           var runTitle = el('strong', 'orch-card-title', run.title || run.id);
           var meta = el('div', 'orch-card-meta');
-          meta.appendChild(el('span', 'blk-pill', run.status || 'unknown'));
+          meta.appendChild(el('span', 'blk-pill', localizeStatus(run.status)));
           var tasksWrap = el('div', 'orch-tasks');
           var expanded = false;
           var expandBtn = button('任务 DAG', function () {
@@ -105,7 +171,7 @@
                 var row = el('div', 'orch-task-row');
                 row.append(
                   el('span', 'orch-task-title', t.title || t.id),
-                  el('span', 'orch-task-meta', [t.agent_type, t.status].filter(Boolean).join(' · ')),
+                  el('span', 'orch-task-meta', [t.agent_type, t.status ? localizeStatus(t.status) : ''].filter(Boolean).join(' · ')),
                 );
                 tasksWrap.appendChild(row);
               });
@@ -123,8 +189,11 @@
       }).catch(function (err) {
         if (!backdrop.isConnected) return;
         var box = ui.errorBox(err);
+        box.setAttribute('role', 'alert');
         box.appendChild(button('重试', load, { icon: 'refresh', className: 'blk-btn-small' }));
         body.replaceChildren(box);
+      }).finally(function () {
+        if (refreshBtn.isConnected) refreshBtn.disabled = false;
       });
     }
 

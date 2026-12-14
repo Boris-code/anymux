@@ -571,6 +571,13 @@ var FilePreview = (function () {
     sideOverlay.insertBefore(grip, sideOverlay.firstChild);
 
     var startX = 0, startWidth = 0;
+    var dragBounds = null;
+    var pendingClientX = null;
+    var dragRaf = null;
+    var lastObservedAvail = -1;
+    var lastObservedWinW = -1;
+    var lastAppliedWidth = -1;
+
     function rememberBlockWidth(width, ratio) {
       var active = _activeDockTab();
       if (!active || !active.block) return;
@@ -581,45 +588,80 @@ var FilePreview = (function () {
         }
       } catch (_) {}
     }
-    function setWidth(width) {
-      var next = Math.round(_clampSideWidth(width));
+    function setWidth(width, cachedBounds) {
+      var bounds = cachedBounds || _sideWidthBounds();
+      var candidate = width || bounds.preferred;
+      var next = Math.round(Math.max(bounds.min, Math.min(bounds.max, candidate)));
       sideOverlay.style.flexBasis = next + 'px';
       sideOverlay.style.width = next + 'px';
       if (sideOverlay === _dockOverlay && !sideOverlay.classList.contains('fp-side-maximized')) {
         _syncDockOpenWidth(next);
       }
-      sideOverlay.style.setProperty('--fp-side-max-width', _sideWidthBounds().max + 'px');
-      grip.setAttribute('aria-valuemin', '320');
-      grip.setAttribute('aria-valuemax', String(_sideWidthBounds().max));
+      sideOverlay.style.setProperty('--fp-side-max-width', bounds.max + 'px');
+      grip.setAttribute('aria-valuemin', String(bounds.min));
+      grip.setAttribute('aria-valuemax', String(bounds.max));
       grip.setAttribute('aria-valuenow', String(next));
       grip.setAttribute('aria-valuetext', next + ' 像素');
+      lastAppliedWidth = next;
       return next;
     }
-    function onMove(e) { setWidth(startWidth + startX - e.clientX); }
+    function cancelDragRaf() {
+      if (dragRaf != null && window.cancelAnimationFrame) {
+        window.cancelAnimationFrame(dragRaf);
+      }
+      dragRaf = null;
+    }
+    function flushDrag() {
+      dragRaf = null;
+      if (pendingClientX == null) return;
+      var cx = pendingClientX;
+      pendingClientX = null;
+      setWidth(startWidth + startX - cx, dragBounds);
+    }
+    function onMove(e) {
+      pendingClientX = e.clientX;
+      if (dragRaf != null) return;
+      if (window.requestAnimationFrame) {
+        dragRaf = window.requestAnimationFrame(flushDrag);
+      } else {
+        flushDrag();
+      }
+    }
     function onKeydown(e) {
+      var bounds = _sideWidthBounds();
       var width = parseFloat(sideOverlay.style.width) || sideOverlay.getBoundingClientRect().width;
       var step = e.shiftKey ? 50 : 20;
       if (e.key === 'ArrowLeft') width += step;
       else if (e.key === 'ArrowRight') width -= step;
-      else if (e.key === 'Home') width = 320;
-      else if (e.key === 'End') width = _sideWidthBounds().max;
+      else if (e.key === 'Home') width = bounds.min;
+      else if (e.key === 'End') width = bounds.max;
       else return;
       e.preventDefault();
       e.stopPropagation();
-      var next = setWidth(width);
-      _dockWidthRatio = _ratioFromWidth(next, _sideWidthBounds().available);
+      var next = setWidth(width, bounds);
+      _dockWidthRatio = _ratioFromWidth(next, bounds.available);
       rememberBlockWidth(next, _dockWidthRatio);
       _persistDockState(next, _dockWidthRatio);
     }
-    setWidth(parseFloat(sideOverlay.style.width) || 0);
+    var initialBounds = _sideWidthBounds();
+    lastObservedAvail = initialBounds.available;
+    lastObservedWinW = window.innerWidth || 0;
+    setWidth(parseFloat(sideOverlay.style.width) || 0, initialBounds);
     _sideSetWidth = setWidth;
     function onUp() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      cancelDragRaf();
+      if (pendingClientX != null) {
+        setWidth(startWidth + startX - pendingClientX, dragBounds);
+        pendingClientX = null;
+      }
       document.body.classList.remove('fp-side-resizing');
-      var width = Math.round(sideOverlay.getBoundingClientRect().width);
-      _dockWidthRatio = _ratioFromWidth(width, _sideWidthBounds().available);
+      var bounds = dragBounds || _sideWidthBounds();
+      dragBounds = null;
+      var width = Math.round(parseFloat(sideOverlay.style.width) || sideOverlay.getBoundingClientRect().width);
+      _dockWidthRatio = _ratioFromWidth(width, bounds.available);
       rememberBlockWidth(width, _dockWidthRatio);
       _persistDockState(width, _dockWidthRatio);
     }
@@ -627,7 +669,10 @@ var FilePreview = (function () {
       if (e.button !== 0) return;
       e.preventDefault();
       startX = e.clientX;
+      dragBounds = _sideWidthBounds();
       startWidth = sideOverlay.getBoundingClientRect().width;
+      pendingClientX = null;
+      cancelDragRaf();
       document.body.classList.add('fp-side-resizing');
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -637,8 +682,8 @@ var FilePreview = (function () {
       e.preventDefault();
       var bounds = _sideWidthBounds();
       var defaultWidth = _fileTabs().length === 0 ? BLOCK_SIDE_WIDTH : bounds.preferred;
-      var next = setWidth(defaultWidth);
-      _dockWidthRatio = _ratioFromWidth(next, _sideWidthBounds().available);
+      var next = setWidth(defaultWidth, bounds);
+      _dockWidthRatio = _ratioFromWidth(next, bounds.available);
       rememberBlockWidth(next, _dockWidthRatio);
       _persistDockState(next, _dockWidthRatio);
     }
@@ -656,8 +701,9 @@ var FilePreview = (function () {
         label: '右侧栏分栏操作',
         items: [
           { id: 'reset-width', label: '重置宽度 (420px)', action: function () {
-            var next = setWidth(420);
-            _dockWidthRatio = _ratioFromWidth(next, _sideWidthBounds().available);
+            var bounds = _sideWidthBounds();
+            var next = setWidth(420, bounds);
+            _dockWidthRatio = _ratioFromWidth(next, bounds.available);
             rememberBlockWidth(next, _dockWidthRatio);
             _persistDockState(next, _dockWidthRatio);
           } },
@@ -671,28 +717,53 @@ var FilePreview = (function () {
     };
     grip.addEventListener('contextmenu', onGripContext);
 
-    function onLayoutResize() {
+    var layoutObserver = null;
+    var observedMainLayout = false;
+    function applyLayoutResize(fromObserver) {
       if (!sideOverlay.isConnected) return;
-      if (!_canDockRight()) {
+      var bounds = _sideWidthBounds();
+      var winW = window.innerWidth || 0;
+      if ((fromObserver || observedMainLayout)
+        && bounds.available === lastObservedAvail
+        && winW === lastObservedWinW) {
+        return;
+      }
+      lastObservedAvail = bounds.available;
+      lastObservedWinW = winW;
+      if (_isMobileReader() || winW < 900 || !_dockContextKey || !_dockLayout()
+        || !document.querySelector('.terminal-view, .wb-stage, #ms-workbench-host')
+        || bounds.max < bounds.min) {
         _hideDock();
         return;
       }
-      var bounds = _sideWidthBounds();
       var current = parseFloat(sideOverlay.style.flexBasis) || sideOverlay.getBoundingClientRect().width;
       var target = _dockWidthRatio > 0 && bounds.available > 0
         ? Math.round(bounds.available * _dockWidthRatio)
         : current;
-      setWidth(target);
+      var clamped = Math.round(Math.max(bounds.min, Math.min(bounds.max, target || bounds.preferred)));
+      if (clamped === lastAppliedWidth
+        && parseFloat(sideOverlay.style.width) === clamped
+        && sideOverlay.style.getPropertyValue('--fp-side-max-width') === (bounds.max + 'px')) {
+        return;
+      }
+      setWidth(target, bounds);
     }
-    window.addEventListener('resize', onLayoutResize);
-    var layoutObserver = null;
+    function onWindowResize() { applyLayoutResize(false); }
+    function onObservedResize() { applyLayoutResize(true); }
+    window.addEventListener('resize', onWindowResize);
     if (typeof ResizeObserver !== 'undefined') {
-      layoutObserver = new ResizeObserver(onLayoutResize);
+      layoutObserver = new ResizeObserver(onObservedResize);
       var mainLayout = _dockLayout();
-      if (mainLayout) layoutObserver.observe(mainLayout);
+      if (mainLayout) {
+        layoutObserver.observe(mainLayout);
+        observedMainLayout = true;
+      }
     }
     _sideResizeCleanup = function () {
       _sideSetWidth = null;
+      cancelDragRaf();
+      dragBounds = null;
+      pendingClientX = null;
       grip.removeEventListener('pointerdown', onDown);
       grip.removeEventListener('keydown', onKeydown);
       grip.removeEventListener('dblclick', onDblClick);
@@ -700,7 +771,7 @@ var FilePreview = (function () {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('resize', onLayoutResize);
+      window.removeEventListener('resize', onWindowResize);
       if (layoutObserver) layoutObserver.disconnect();
       document.body.classList.remove('fp-side-resizing');
       if (grip.parentNode) grip.parentNode.removeChild(grip);
@@ -841,18 +912,34 @@ var FilePreview = (function () {
     if (window.requestAnimationFrame) window.requestAnimationFrame(apply);
   }
 
+  var BLOCK_SCROLL_SELECTOR = [
+    '.git-list', '.git-diff-scroll', '.git-log', '.git-log-detail',
+    '.git-state', '.git-stash-list', '.git-conflict-view', '.git-conflict-code',
+    '.git-branches-body', '.git-preview', '.git-bar', '.git-lane-headers',
+    '.blk-diff-filebody', '.blk-hunk-lines', '.blk-menu-list', '.blk-picker-body',
+    '.blk-db-stage', '.blk-db-structure', '.blk-db-side', '.blk-grid-wrap',
+    '.blk-lanes', '.blk-cards', '.blk-cell-src', '.blk-out-text',
+    '.browser-bar', '.browser-stage', '.browser-start',
+    '.fp-embedded-body', '.fp-md-wrap', '.fp-code-wrap', '.fp-xlsx-panes',
+    '.fp-dir-list', '.fp-html-source', '.fp-svg-source',
+    '[data-fp-scrollable]',
+  ].join(', ');
+
   function _captureBlockScroll(frame) {
     if (!frame || !frame.isConnected) return;
     var list = [];
-    var scan = function (node) {
-      if (!node || node.nodeType !== 1) return;
+    if (frame.scrollTop > 0 || frame.scrollLeft > 0) {
+      list.push([frame, frame.scrollTop, frame.scrollLeft]);
+    }
+    var nodes = frame.querySelectorAll(BLOCK_SCROLL_SELECTOR);
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
       if (node.scrollTop > 0 || node.scrollLeft > 0) {
         list.push([node, node.scrollTop, node.scrollLeft]);
       }
-      for (var c = node.firstElementChild; c; c = c.nextElementSibling) scan(c);
-    };
-    scan(frame);
+    }
     if (list.length) frame.__fpBlockScroll = list;
+    else delete frame.__fpBlockScroll;
   }
 
   function _restoreBlockScroll(frame) {
@@ -3941,6 +4028,7 @@ var FilePreview = (function () {
 
       function openViewer() {
         if (doc.__fpActiveMermaidDialogClose) doc.__fpActiveMermaidDialogClose();
+        var opener = doc.activeElement;
         var overlay = doc.createElement('div');
         overlay.className = 'fp-mermaid-dialog';
         overlay.setAttribute('role', 'dialog');
@@ -3968,10 +4056,11 @@ var FilePreview = (function () {
         var copyButton = textButton('fp-mermaid-copy', '\u590D\u5236 PNG \u5230\u526A\u8D34\u677F', '\u590D\u5236');
         var fullscreen = textButton('fp-mermaid-fullscreen', '\u5168\u5C4F\u67E5\u770B', '\u5168\u5C4F');
         var closeButton = textButton('fp-mermaid-close', '\u5173\u95ED\u56FE\u8868\u67E5\u770B\u5668', '\u00D7');
-        [minus, percent, plus, fitButton, actual, exportButton, copyButton, fullscreen, closeButton]
+        [minus, percent, plus, fitButton, actual, exportButton, copyButton, fullscreen]
           .forEach(function (button) { tools.appendChild(button); });
         header.appendChild(title);
         header.appendChild(tools);
+        header.appendChild(closeButton);
 
         var viewport = doc.createElement('div');
         viewport.className = 'fp-mermaid-dialog-viewport';
@@ -3988,6 +4077,7 @@ var FilePreview = (function () {
         panel.appendChild(viewport);
         overlay.appendChild(panel);
         doc.body.appendChild(overlay);
+        doc.body.classList.add('fp-mermaid-open');
 
         var scale = 1;
         var closed = false;
@@ -4021,11 +4111,54 @@ var FilePreview = (function () {
             (viewHeight - 48) / size.height), MIN_ZOOM, MAX_ZOOM);
         }
         function readableScale() { return Math.max(MIN_READABLE, Math.min(1, fitScale())); }
+        function focusable() {
+          return Array.prototype.filter.call(
+            panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]'),
+            function (el) {
+              if (el.disabled || el.tabIndex < 0) return false;
+              var cs = win.getComputedStyle(el);
+              return cs.display !== 'none' && cs.visibility !== 'hidden';
+            }
+          );
+        }
         function onKey(e) {
           if (win.CommandPalette && win.CommandPalette.isOpen && win.CommandPalette.isOpen()) return;
-          if (e.key !== 'Escape' || doc.fullscreenElement) return;
-          e.preventDefault();
-          closeViewer();
+          if (e.key === 'Escape' && !doc.fullscreenElement) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeViewer();
+            return;
+          }
+          if (e.key === 'Tab') {
+            var items = focusable();
+            if (!items.length) return;
+            var first = items[0], last = items[items.length - 1];
+            if (e.shiftKey && (doc.activeElement === first || !panel.contains(doc.activeElement))) {
+              e.preventDefault();
+              e.stopPropagation();
+              last.focus();
+            } else if (!e.shiftKey && (doc.activeElement === last || !panel.contains(doc.activeElement))) {
+              e.preventDefault();
+              e.stopPropagation();
+              first.focus();
+            }
+            return;
+          }
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            if (e.key === '+' || e.key === '=') {
+              e.preventDefault();
+              e.stopPropagation();
+              applyScale(scale * 1.2);
+            } else if (e.key === '-' || e.key === '_') {
+              e.preventDefault();
+              e.stopPropagation();
+              applyScale(scale / 1.2);
+            } else if (e.key === '0') {
+              e.preventDefault();
+              e.stopPropagation();
+              applyScale(1);
+            }
+          }
         }
         function onFullscreenChange() {
           fullscreen.textContent = doc.fullscreenElement === panel ? '\u9000\u51FA\u5168\u5C4F' : '\u5168\u5C4F';
@@ -4053,8 +4186,17 @@ var FilePreview = (function () {
             try { doc.exitFullscreen(); } catch (_) { /* best effort */ }
           }
           overlay.remove();
+          if (doc.body && !doc.querySelector('.fp-mermaid-dialog, .fp-svg-dialog')) {
+            doc.body.classList.remove('fp-mermaid-open');
+          }
           embed.__fpMermaidClose = null;
           if (doc.__fpActiveMermaidDialogClose === closeViewer) doc.__fpActiveMermaidDialogClose = null;
+          var restoreTarget = (opener && opener !== doc.body && opener.isConnected && !opener.disabled
+            && typeof opener.focus === 'function')
+            ? opener
+            : (openButton && openButton.isConnected && !openButton.disabled
+              && typeof openButton.focus === 'function' ? openButton : null);
+          if (restoreTarget) restoreTarget.focus();
         }
 
         function notify(msg) {
@@ -4384,7 +4526,8 @@ var FilePreview = (function () {
       '.fp-xlsx-tab.active{color:var(--text-primary);background:var(--bg-card);}',
       '.fp-xlsx-pane{display:none;}.fp-xlsx-pane.active{display:block;}',
       '.fp-xlsx-table{border-collapse:collapse;font-size:0.82rem;background:var(--bg-card);color:var(--text-primary);}',
-      '.fp-xlsx-table td{border:1px solid var(--border-subtle);padding:3px 8px;white-space:nowrap;max-width:480px;overflow:hidden;text-overflow:ellipsis;vertical-align:top;}',
+      '.fp-xlsx-table th,.fp-xlsx-table td{border:1px solid var(--border-subtle);padding:3px 8px;white-space:nowrap;max-width:480px;overflow:hidden;text-overflow:ellipsis;vertical-align:top;}',
+      '.fp-xlsx-table thead th{position:sticky;top:0;z-index:2;background:var(--bg-primary);font-weight:600;text-align:left;}',
       '.fp-fs-btn{position:fixed;top:12px;right:12px;z-index:9999;width:34px;height:34px;',
       'display:flex;align-items:center;justify-content:center;font-size:16px;line-height:1;',
       'background:var(--bg-card);color:var(--text-primary);border:1px solid var(--border-subtle);',
@@ -5040,8 +5183,18 @@ var FilePreview = (function () {
             _copyText(url); this.textContent = '已复制'; var b = this;
             setTimeout(function () { b.textContent = '复制'; }, 1200);
           });
-          row.querySelector('[data-act="revoke"]').addEventListener('click', function () {
-            _shareApi('DELETE', '/' + encodeURIComponent(s.id)).then(renderList);
+          var revokeBtn = row.querySelector('[data-act="revoke"]');
+          revokeBtn.addEventListener('click', function () {
+            if (revokeBtn.disabled) return;
+            revokeBtn.disabled = true;
+            revokeBtn.textContent = '回收中…';
+            _shareApi('DELETE', '/' + encodeURIComponent(s.id))
+              .then(function () { renderList(); })
+              .catch(function (err) {
+                revokeBtn.disabled = false;
+                revokeBtn.textContent = '回收';
+                _toast('回收失败：' + _errorMessage(err), true);
+              });
           });
           listEl.appendChild(row);
         });
@@ -5504,6 +5657,8 @@ var FilePreview = (function () {
 
     var bar = document.createElement('div');
     bar.className = 'fp-panzoom-bar';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', '图像控制');
     var mkBtn = function (label, title) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -5513,14 +5668,18 @@ var FilePreview = (function () {
       return b;
     };
     var zoomOutBtn = mkBtn('−', '缩小');
+    zoomOutBtn.setAttribute('aria-label', '缩小');
     var zoomPct = document.createElement('span');
     zoomPct.className = 'fp-panzoom-pct';
     zoomPct.textContent = '适应';
     var zoomInBtn = mkBtn('+', '放大');
+    zoomInBtn.setAttribute('aria-label', '放大');
     var actualBtn = mkBtn('1:1', '实际尺寸');
     var fitBtn = mkBtn('适合', '适应窗口');
     var checkerBtn = mkBtn('棋盘格', '切换透明背景棋盘格');
+    checkerBtn.setAttribute('aria-pressed', 'false');
     var lightCanvasBtn = mkBtn('白底', '切换白色背景');
+    lightCanvasBtn.setAttribute('aria-pressed', 'false');
     var dimsSpan = document.createElement('span');
     dimsSpan.className = 'fp-panzoom-meta';
 
@@ -5531,6 +5690,7 @@ var FilePreview = (function () {
     var svgSourceBtn = null;
     if (isSvg) {
       svgSourceBtn = mkBtn('源码', '查看 SVG 文本源码');
+      svgSourceBtn.setAttribute('aria-pressed', 'false');
       bar.appendChild(svgSourceBtn);
     }
     bar.appendChild(dimsSpan);
@@ -5694,9 +5854,11 @@ var FilePreview = (function () {
       if (checker && lightCanvas) {
         lightCanvas = false;
         lightCanvasBtn.classList.remove('is-active');
+        lightCanvasBtn.setAttribute('aria-pressed', 'false');
         stage.classList.remove('is-light-canvas');
       }
       checkerBtn.classList.toggle('is-active', checker);
+      checkerBtn.setAttribute('aria-pressed', checker ? 'true' : 'false');
       stage.classList.toggle('is-checkerboard', checker);
     });
     lightCanvasBtn.addEventListener('click', function () {
@@ -5704,9 +5866,11 @@ var FilePreview = (function () {
       if (lightCanvas && checker) {
         checker = false;
         checkerBtn.classList.remove('is-active');
+        checkerBtn.setAttribute('aria-pressed', 'false');
         stage.classList.remove('is-checkerboard');
       }
       lightCanvasBtn.classList.toggle('is-active', lightCanvas);
+      lightCanvasBtn.setAttribute('aria-pressed', lightCanvas ? 'true' : 'false');
       stage.classList.toggle('is-light-canvas', lightCanvas);
     });
 
@@ -5752,6 +5916,170 @@ var FilePreview = (function () {
       }
     });
 
+    // Touch / pen pointer pan & 2-finger pinch zoom (mouse uses mousedown path above).
+    var activePointers = new Map();
+    var pointerListenersBound = false;
+    var pinchStartDist = 0;
+    var pinchStartScale = 1;
+    var pinchStartMidX = 0;
+    var pinchStartMidY = 0;
+    var pinchStartTx = 0;
+    var pinchStartTy = 0;
+
+    function pointerMetrics() {
+      var pts = Array.from(activePointers.values());
+      if (pts.length < 2) return null;
+      var dx = pts[1].x - pts[0].x;
+      var dy = pts[1].y - pts[0].y;
+      return {
+        dist: Math.hypot(dx, dy),
+        midX: (pts[0].x + pts[1].x) / 2,
+        midY: (pts[0].y + pts[1].y) / 2,
+      };
+    }
+
+    function beginPinchFromPointers() {
+      var m = pointerMetrics();
+      if (!m) return;
+      pinchStartDist = m.dist;
+      pinchStartScale = fitted ? fitScale() : scale;
+      pinchStartMidX = m.midX;
+      pinchStartMidY = m.midY;
+      pinchStartTx = tx;
+      pinchStartTy = ty;
+    }
+
+    var unbindPointerListeners = function () {
+      if (!pointerListenersBound) return;
+      pointerListenersBound = false;
+      window.removeEventListener('pointermove', onStagePointerMove);
+      window.removeEventListener('pointerup', onStagePointerEnd);
+      window.removeEventListener('pointercancel', onStagePointerEnd);
+      window.removeEventListener('blur', onStagePointerBlur);
+    };
+
+    var onStagePointerMove = function (e) {
+      var pid = e.pointerId != null ? e.pointerId : 0;
+      if (!activePointers.has(pid)) return;
+      activePointers.set(pid, { x: e.clientX, y: e.clientY });
+      if (activePointers.size >= 2) {
+        var m = pointerMetrics();
+        if (m && pinchStartDist > 4) {
+          fitted = false;
+          scale = Math.max(0.1, Math.min(8, pinchStartScale * (m.dist / pinchStartDist)));
+          tx = pinchStartTx + (m.midX - pinchStartMidX);
+          ty = pinchStartTy + (m.midY - pinchStartMidY);
+          applyTransform();
+        }
+      } else if (activePointers.size === 1) {
+        tx = e.clientX - startX;
+        ty = e.clientY - startY;
+        applyTransform();
+      }
+    };
+
+    var onStagePointerEnd = function (e) {
+      var pid = e.pointerId != null ? e.pointerId : 0;
+      if (!activePointers.has(pid)) return;
+      activePointers.delete(pid);
+      if (activePointers.size === 1) {
+        var rem = activePointers.values().next().value;
+        startX = rem.x - tx;
+        startY = rem.y - ty;
+        pinchStartDist = 0;
+      } else if (activePointers.size >= 2) {
+        beginPinchFromPointers();
+      } else {
+        pinchStartDist = 0;
+        stage.classList.remove('is-dragging');
+        unbindPointerListeners();
+      }
+    };
+
+    var onStagePointerBlur = function () {
+      activePointers.clear();
+      pinchStartDist = 0;
+      stage.classList.remove('is-dragging');
+      unbindPointerListeners();
+    };
+
+    stage.addEventListener('pointerdown', function (e) {
+      if (disposed || e.pointerType === 'mouse') return;
+      var pid = e.pointerId != null ? e.pointerId : 0;
+      activePointers.set(pid, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 1) {
+        startX = e.clientX - tx;
+        startY = e.clientY - ty;
+        stage.classList.add('is-dragging');
+      } else if (activePointers.size === 2) {
+        beginPinchFromPointers();
+      }
+      if (!pointerListenersBound) {
+        pointerListenersBound = true;
+        window.addEventListener('pointermove', onStagePointerMove);
+        window.addEventListener('pointerup', onStagePointerEnd);
+        window.addEventListener('pointercancel', onStagePointerEnd);
+        window.addEventListener('blur', onStagePointerBlur);
+      }
+    });
+
+    // TouchEvent fallback when PointerEvents are not emitted (e.g., older touch WebViews).
+    var touchMode = null;
+    stage.addEventListener('touchstart', function (e) {
+      if (disposed || activePointers.size > 0 || !e.touches || !e.touches.length) return;
+      if (e.touches.length === 1) {
+        touchMode = 'pan';
+        startX = e.touches[0].clientX - tx;
+        startY = e.touches[0].clientY - ty;
+        stage.classList.add('is-dragging');
+      } else if (e.touches.length >= 2) {
+        touchMode = 'pinch';
+        var t0 = e.touches[0], t1 = e.touches[1];
+        pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        pinchStartScale = fitted ? fitScale() : scale;
+        pinchStartMidX = (t0.clientX + t1.clientX) / 2;
+        pinchStartMidY = (t0.clientY + t1.clientY) / 2;
+        pinchStartTx = tx;
+        pinchStartTy = ty;
+      }
+    }, { passive: true });
+    stage.addEventListener('touchmove', function (e) {
+      if (!touchMode || activePointers.size > 0 || !e.touches || !e.touches.length) return;
+      e.preventDefault();
+      if (touchMode === 'pinch' && e.touches.length >= 2) {
+        var t0 = e.touches[0], t1 = e.touches[1];
+        var dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        var midX = (t0.clientX + t1.clientX) / 2;
+        var midY = (t0.clientY + t1.clientY) / 2;
+        if (pinchStartDist > 4) {
+          fitted = false;
+          scale = Math.max(0.1, Math.min(8, pinchStartScale * (dist / pinchStartDist)));
+          tx = pinchStartTx + (midX - pinchStartMidX);
+          ty = pinchStartTy + (midY - pinchStartMidY);
+          applyTransform();
+        }
+      } else if (touchMode === 'pan' && e.touches.length === 1) {
+        tx = e.touches[0].clientX - startX;
+        ty = e.touches[0].clientY - startY;
+        applyTransform();
+      }
+    }, { passive: false });
+    var onTouchEnd = function (e) {
+      if (!touchMode) return;
+      if (e.touches && e.touches.length === 1) {
+        touchMode = 'pan';
+        startX = e.touches[0].clientX - tx;
+        startY = e.touches[0].clientY - ty;
+        pinchStartDist = 0;
+      } else {
+        touchMode = null;
+        pinchStartDist = 0;
+        stage.classList.remove('is-dragging');
+      }
+    };
+    stage.addEventListener('touchend', onTouchEnd);
+    stage.addEventListener('touchcancel', onTouchEnd);
+
     var stageObserver = null;
     if (typeof window.ResizeObserver === 'function') {
       stageObserver = new window.ResizeObserver(function () {
@@ -5763,8 +6091,12 @@ var FilePreview = (function () {
     wrap.__fpImageDispose = function () {
       disposed = true;
       dragging = false;
+      touchMode = null;
+      activePointers.clear();
+      pinchStartDist = 0;
       stage.classList.remove('is-dragging');
       unbindDragListeners();
+      unbindPointerListeners();
       if (stageObserver) {
         stageObserver.disconnect();
         stageObserver = null;
@@ -5789,6 +6121,7 @@ var FilePreview = (function () {
       svgSourceBtn.addEventListener('click', function () {
         showingSource = !showingSource;
         svgSourceBtn.classList.toggle('is-active', showingSource);
+        svgSourceBtn.setAttribute('aria-pressed', showingSource ? 'true' : 'false');
         stage.hidden = showingSource;
         sourceBox.hidden = !showingSource;
         if (showingSource && !loadedSource) {
@@ -5924,13 +6257,23 @@ var FilePreview = (function () {
     return ' style="width:' + Math.round(width * 7) + 'px"';
   }
 
-  // Pick black/white text for a given background so a fill never hides its text.
-  function _contrastText(hex) {
+  var _xlsxIdSeq = 0;
+
+  function _hexLuminance(hex) {
     var r = parseInt(hex.slice(1, 3), 16);
     var g = parseInt(hex.slice(3, 5), 16);
     var b = parseInt(hex.slice(5, 7), 16);
-    var lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return lum > 0.55 ? '#1f2328' : '#f5f5f5';
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  }
+
+  function _isLightColorScheme() {
+    if (typeof document === 'undefined' || !document.documentElement) return false;
+    return document.documentElement.getAttribute('data-color-scheme') === 'light';
+  }
+
+  // Pick black/white text for a given background so a fill never hides its text.
+  function _contrastText(hex) {
+    return _hexLuminance(hex) > 0.55 ? '#1f2328' : '#f5f5f5';
   }
 
   function _xlsxCellStyle(cell) {
@@ -5946,7 +6289,13 @@ var FilePreview = (function () {
     if (bg) s.push('background:' + bg);
     var fc = f.color && _argbToCss(f.color.argb);
     if (fc) {
-      s.push('color:' + fc);
+      if (!bg) {
+        var lum = _hexLuminance(fc);
+        var clashes = _isLightColorScheme() ? lum > 0.75 : lum < 0.25;
+        if (!clashes) s.push('color:' + fc);
+      } else {
+        s.push('color:' + fc);
+      }
     } else if (bg) {
       // Cell has a fill but no explicit font color (Excel "auto" = black on a
       // white sheet). On our table the fill could be light or dark, so derive a
@@ -5997,22 +6346,29 @@ var FilePreview = (function () {
     var rowCount = ws.actualRowCount || ws.rowCount || 0;
     if (Math.max(1, rowCount) * Math.max(1, colCount) > 5000) return null;
     var merges = _xlsxMerges(ws, rowCount, colCount);
+    // Keep row 1 inside <thead> only when no row-1 merge spans down into body rows.
+    var headHasRowspan = false;
+    for (var hc = 1; hc <= colCount; hc++) {
+      var hSpan = merges.masters['1,' + hc];
+      if (hSpan && hSpan.rowspan > 1) { headHasRowspan = true; break; }
+    }
+    var useThead = rowCount >= 1 && !headHasRowspan;
     var chars = 0;
     var html = '<table class="fp-xlsx-table"><colgroup>';
     for (var c = 1; c <= colCount; c++) {
       var col = ws.getColumn(c);
       html += '<col' + _xlsxColStyle(col && col.width) + '>';
     }
-    html += '</colgroup><tbody>';
-    for (var r = 1; r <= rowCount; r++) {
+    html += '</colgroup>';
+    function renderRow(r, cellTag) {
       var row = ws.getRow(r);
-      html += '<tr>';
+      var out = '<tr>';
       for (var cc = 1; cc <= colCount; cc++) {
         var key = r + ',' + cc;
         if (merges.covered[key]) continue;
         var cell = row.getCell(cc);
         var span = merges.masters[key];
-        var attrs = _xlsxCellStyle(cell);
+        var attrs = (cellTag === 'th' ? ' scope="col"' : '') + _xlsxCellStyle(cell);
         if (span) {
           if (span.rowspan > 1) attrs += ' rowspan="' + span.rowspan + '"';
           if (span.colspan > 1) attrs += ' colspan="' + span.colspan + '"';
@@ -6020,9 +6376,22 @@ var FilePreview = (function () {
         var text = cell.text != null ? String(cell.text) : '';
         chars += text.length;
         if (text.length > 4000 || chars > 65536) return null;
-        html += '<td' + attrs + '>' + _escapeHtml(text) + '</td>';
+        out += '<' + cellTag + attrs + '>' + _escapeHtml(text) + '</' + cellTag + '>';
       }
-      html += '</tr>';
+      return out + '</tr>';
+    }
+    var startBody = 1;
+    if (useThead) {
+      var headRow = renderRow(1, 'th');
+      if (headRow === null) return null;
+      html += '<thead>' + headRow + '</thead>';
+      startBody = 2;
+    }
+    html += '<tbody>';
+    for (var r = startBody; r <= rowCount; r++) {
+      var bodyRow = renderRow(r, 'td');
+      if (bodyRow === null) return null;
+      html += bodyRow;
     }
     return html + '</tbody></table>';
   }
@@ -6065,16 +6434,21 @@ var FilePreview = (function () {
         var activateSheet = [];
 
         sheets.forEach(function (ws, i) {
+          var seq = ++_xlsxIdSeq;
           var tab = document.createElement('button');
           tab.type = 'button';
+          tab.id = 'fp-xlsx-tab-' + seq;
           tab.className = 'fp-xlsx-tab' + (i === 0 ? ' active' : '');
           tab.setAttribute('role', 'tab');
           tab.setAttribute('aria-selected', i === 0 ? 'true' : 'false');
+          tab.setAttribute('aria-controls', 'fp-xlsx-pane-' + seq);
           tab.tabIndex = i === 0 ? 0 : -1;
           tab.textContent = ws.name || ('工作表 ' + (i + 1));
           var pane = document.createElement('div');
+          pane.id = 'fp-xlsx-pane-' + seq;
           pane.className = 'fp-xlsx-pane' + (i === 0 ? ' active' : '');
           pane.setAttribute('role', 'tabpanel');
+          pane.setAttribute('aria-labelledby', tab.id);
           var drawn = false;
           pane.__fpRenderSheetInto = function (target) {
             var html = _xlsxSheetTable(ws);
@@ -6184,13 +6558,17 @@ var FilePreview = (function () {
     var truncated = rows.length > MAX_ROWS;
     if (truncated) rows = rows.slice(0, MAX_ROWS);
 
-    var html = '<table class="fp-xlsx-table"><tbody>';
-    for (var r = 0; r < rows.length; r++) {
+    var html = '<table class="fp-xlsx-table"><thead><tr>';
+    var headCells = rows[0];
+    for (var hc = 0; hc < headCells.length; hc++) {
+      html += '<th scope="col">' + _escapeHtml(headCells[hc]) + '</th>';
+    }
+    html += '</tr></thead><tbody>';
+    for (var r = 1; r < rows.length; r++) {
       html += '<tr>';
-      var bold = r === 0 ? ' style="font-weight:600"' : '';
-      var cells = rows[r];
-      for (var c = 0; c < cells.length; c++) {
-        html += '<td' + bold + '>' + _escapeHtml(cells[c]) + '</td>';
+      var rowCells = rows[r];
+      for (var c = 0; c < rowCells.length; c++) {
+        html += '<td>' + _escapeHtml(rowCells[c]) + '</td>';
       }
       html += '</tr>';
     }
@@ -6223,15 +6601,26 @@ var FilePreview = (function () {
     if (!table || !table.tBodies || !table.tBodies[0]) return;
     // Merged cells break column/row indexing — skip those tables.
     if (table.querySelector('[rowspan],[colspan]')) return;
-    var rows = Array.prototype.slice.call(table.tBodies[0].rows);
-    if (rows.length < 2) return;
-    var header = rows[0];
-    var dataRows = rows.slice(1);
+    var header = null;
+    var dataRows = null;
+    if (table.tHead && table.tHead.rows && table.tHead.rows.length) {
+      header = table.tHead.rows[0];
+      dataRows = Array.prototype.slice.call(table.tBodies[0].rows);
+      if (!dataRows.length) return;
+    } else {
+      var rows = Array.prototype.slice.call(table.tBodies[0].rows);
+      if (rows.length < 2) return;
+      header = rows[0];
+      dataRows = rows.slice(1);
+    }
     var filters = {}; // colIndex -> Set(allowed values); absent = no filter
     var terms = [];   // global fuzzy-search terms (AND across all cells in a row)
     var openPop = null;
     var docBindTimer = null;
     var docListenerAttached = false;
+    var viewportListenersAttached = false;
+    var scrollHost = table.closest ? table.closest('.fp-xlsx-panes') : null;
+    var searchObserver = null;
 
     // Cache each row's lowercased full text so the search stays cheap on big tables.
     var rowText = dataRows.map(function (row) { return row.textContent.toLowerCase(); });
@@ -6273,11 +6662,20 @@ var FilePreview = (function () {
       return out.sort();
     }
 
+    function onViewportChange() {
+      if (openPop) closePop(false);
+    }
+
     function closePop(restoreFocus) {
       clearDocBindTimer();
       if (docListenerAttached) {
         document.removeEventListener('mousedown', onDoc, true);
         docListenerAttached = false;
+      }
+      if (viewportListenersAttached) {
+        if (scrollHost) scrollHost.removeEventListener('scroll', onViewportChange);
+        window.removeEventListener('resize', onViewportChange);
+        viewportListenersAttached = false;
       }
       if (!openPop) return;
       var trigger = openPop._btn;
@@ -6307,7 +6705,13 @@ var FilePreview = (function () {
       }
     }
 
-    var disposeFilter = function () { closePop(false); };
+    var disposeFilter = function () {
+      closePop(false);
+      if (searchObserver) {
+        searchObserver.disconnect();
+        searchObserver = null;
+      }
+    };
     table.__fpColFilterDispose = disposeFilter;
     var xlsxWrap = table.closest ? table.closest('.fp-xlsx-wrap') : null;
     if (xlsxWrap) {
@@ -6336,8 +6740,10 @@ var FilePreview = (function () {
       pop._btn = btn;
 
       var search = document.createElement('input');
+      search.type = 'search';
       search.className = 'fp-colfilter-search';
       search.placeholder = '搜索…';
+      search.setAttribute('aria-label', '搜索筛选值');
       pop.appendChild(search);
 
       var list = document.createElement('div');
@@ -6345,9 +6751,10 @@ var FilePreview = (function () {
       pop.appendChild(list);
 
       var allCb = document.createElement('input'); allCb.type = 'checkbox'; allCb.checked = !allowed;
+      var allText = document.createTextNode('（全选）');
       var allLabel = document.createElement('label');
       allLabel.className = 'fp-colfilter-item fp-colfilter-all';
-      allLabel.appendChild(allCb); allLabel.appendChild(document.createTextNode('（全选）'));
+      allLabel.appendChild(allCb); allLabel.appendChild(allText);
       list.appendChild(allLabel);
 
       var itemCbs = [];
@@ -6362,20 +6769,45 @@ var FilePreview = (function () {
         itemCbs.push(cb);
       });
 
+      var foot = document.createElement('div');
+      foot.className = 'fp-colfilter-foot';
+      var resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'fp-colfilter-reset';
+      resetBtn.textContent = '重置筛选';
+      foot.appendChild(resetBtn);
+      pop.appendChild(foot);
+
+      function visibleCbs() {
+        return itemCbs.filter(function (c) { return c.parentNode.style.display !== 'none'; });
+      }
+      function syncAllState() {
+        var vis = visibleCbs();
+        if (!vis.length) {
+          allCb.checked = false;
+          allCb.indeterminate = false;
+        } else {
+          var checkedCount = vis.filter(function (c) { return c.checked; }).length;
+          allCb.checked = checkedCount === vis.length;
+          allCb.indeterminate = checkedCount > 0 && checkedCount < vis.length;
+        }
+        resetBtn.disabled = !filters[col] && !search.value;
+      }
       function commit() {
         var checked = itemCbs.filter(function (c) { return c.checked; });
         if (checked.length === itemCbs.length) { delete filters[col]; btn.classList.remove('active'); }
         else { filters[col] = new Set(checked.map(function (c) { return c.value; })); btn.classList.add('active'); }
         applyFilters();
+        syncAllState();
       }
       itemCbs.forEach(function (c) {
         c.addEventListener('change', function () {
-          allCb.checked = itemCbs.every(function (x) { return x.checked; });
           commit();
         });
       });
       allCb.addEventListener('change', function () {
-        itemCbs.forEach(function (c) { if (c.parentNode.style.display !== 'none') c.checked = allCb.checked; });
+        var nextChecked = allCb.checked;
+        visibleCbs().forEach(function (c) { c.checked = nextChecked; });
         commit();
       });
       search.addEventListener('input', function () {
@@ -6383,15 +6815,30 @@ var FilePreview = (function () {
         itemCbs.forEach(function (c) {
           c.parentNode.style.display = c.value.toLowerCase().indexOf(q) >= 0 ? '' : 'none';
         });
+        allText.nodeValue = q ? '（全选匹配项）' : '（全选）';
+        syncAllState();
       });
+      resetBtn.addEventListener('click', function () {
+        search.value = '';
+        allText.nodeValue = '（全选）';
+        itemCbs.forEach(function (c) {
+          c.parentNode.style.display = '';
+          c.checked = true;
+        });
+        commit();
+      });
+      syncAllState();
 
       document.body.appendChild(pop);
       var r = btn.getBoundingClientRect();
       pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
-      pop.style.top = Math.min(r.bottom + 2, window.innerHeight - pop.offsetHeight - 8) + 'px';
+      pop.style.top = Math.max(8, Math.min(r.bottom + 2, window.innerHeight - pop.offsetHeight - 8)) + 'px';
       openPop = pop;
       btn.setAttribute('aria-expanded', 'true');
       document.addEventListener('keydown', onPopKey, true);
+      if (scrollHost) scrollHost.addEventListener('scroll', onViewportChange, { passive: true });
+      window.addEventListener('resize', onViewportChange);
+      viewportListenersAttached = true;
       clearDocBindTimer();
       docBindTimer = window.setTimeout(function () {
         docBindTimer = null;
@@ -6433,6 +6880,7 @@ var FilePreview = (function () {
     input.className = 'fp-table-search-input';
     input.type = 'search';
     input.placeholder = '搜索全表…（空格分隔多个关键词）';
+    input.setAttribute('aria-label', '搜索表格内容');
     var counter = document.createElement('span');
     counter.className = 'fp-table-search-count';
     counter.textContent = dataRows.length + ' / ' + dataRows.length + ' 行';
@@ -6443,6 +6891,15 @@ var FilePreview = (function () {
       applyFilters();
     });
     table.parentNode.insertBefore(bar, table);
+    function syncStickyHeadOffset() {
+      var h = bar.getBoundingClientRect ? Math.round(bar.getBoundingClientRect().height) : 0;
+      if (h > 0) table.style.setProperty('--fp-table-search-h', h + 'px');
+    }
+    syncStickyHeadOffset();
+    if (typeof window.ResizeObserver === 'function') {
+      searchObserver = new window.ResizeObserver(syncStickyHeadOffset);
+      searchObserver.observe(bar);
+    }
   }
 
   // Keep both text layout and syntax highlighting bounded for generated files.
@@ -6475,6 +6932,8 @@ var FilePreview = (function () {
       wrap.__fpCodeOffset = start;
       code.textContent = chunk;
       var count = chunk.split('\n').length - (end < content.length && chunk.endsWith('\n') ? 1 : 0);
+      wrap.__fpStartLine = pages[page].line;
+      wrap.__fpLineCount = count;
       lineNums.textContent = Array.from({ length: count }, function (_, i) { return pages[page].line + i; }).join('\n');
       label.textContent = '分段纯文本 · 字符 ' + (start + 1) + '–' + end + ' / ' + content.length;
       prev.disabled = page === 0;
@@ -6717,6 +7176,41 @@ var FilePreview = (function () {
     return { sections: sections, references: references, totalLines: lines.length };
   }
 
+  function _scrollCodeLine(wrap, rawLine) {
+    var lineNo = Number(rawLine);
+    if (!wrap || !Number.isFinite(lineNo) || lineNo <= 1) return false;
+    var lineNums = wrap.querySelector('.fp-line-numbers');
+    var startLine = Number(wrap.__fpStartLine) || 1;
+    var lineCount = Number(wrap.__fpLineCount) || 0;
+    if (!lineCount && lineNums) {
+      var txt = lineNums.textContent || '';
+      lineCount = txt ? txt.split('\n').length : 0;
+    }
+    var offsetLines = Math.max(0, lineNo - startLine);
+    var per = 0;
+    try {
+      if (lineNums && lineNums.scrollHeight > 0 && lineCount > 0) {
+        per = lineNums.scrollHeight / lineCount;
+      }
+      if (!(per > 0 && isFinite(per))) {
+        var pre = wrap.querySelector('pre');
+        var cs = pre && window.getComputedStyle ? window.getComputedStyle(pre) : null;
+        var lh = cs ? parseFloat(cs.lineHeight) : NaN;
+        if (lh > 0 && isFinite(lh)) {
+          per = lh;
+        } else {
+          var fs = cs ? parseFloat(cs.fontSize) : NaN;
+          per = (fs > 0 && isFinite(fs)) ? fs * 1.7 : 22.1;
+        }
+      }
+      if (per > 0 && isFinite(per)) {
+        wrap.scrollTop = Math.max(0, Math.round(offsetLines * per - (wrap.clientHeight || 0) / 3));
+        return true;
+      }
+    } catch (_e) { /* ignore */ }
+    return false;
+  }
+
   function _renderCode(body, content, language, targetLine, forcePaging) {
     _disposePreview(body);
     body.innerHTML = '';
@@ -6735,9 +7229,14 @@ var FilePreview = (function () {
     body.appendChild(wrap);
     if (forcePaging || _needsTextPaging(content)) {
       _renderPagedCode(wrap, pre, code, lineNums, content, targetLine);
+      if (targetLine && targetLine > 1 && wrap.isConnected) {
+        _scrollCodeLine(wrap, targetLine);
+      }
       return;
     }
     var lines = content.split('\n');
+    wrap.__fpStartLine = 1;
+    wrap.__fpLineCount = lines.length;
     lineNums.textContent = lines.map(function (_, i) { return i + 1; }).join('\n');
     code.textContent = content;
 
@@ -6761,15 +7260,10 @@ var FilePreview = (function () {
       })
       .catch(function () { /* highlight failed — show plain text */ });
 
-    // Best-effort jump to a target line (from path:line:col). Never let a
-    // scroll/measure failure block the file from opening.
-    if (targetLine && targetLine > 1) {
-      try {
-        var per = lineNums.scrollHeight / Math.max(lines.length, 1);
-        if (per > 0 && isFinite(per)) {
-          wrap.scrollTop = Math.max(0, (targetLine - 1) * per - wrap.clientHeight / 3);
-        }
-      } catch (_e) { /* ignore */ }
+    // Best-effort jump to a target line (from path:line:col). Detached renders
+    // defer scrolling until after commit() attaches the body to the live DOM.
+    if (targetLine && targetLine > 1 && wrap.isConnected) {
+      _scrollCodeLine(wrap, targetLine);
     }
   }
 
@@ -7177,8 +7671,8 @@ var FilePreview = (function () {
       + '<span class="fp-svg-embed-label">SVG</span>'
       + '<span class="fp-svg-embed-meta">' + parsed.width + ' × ' + parsed.height + '</span>'
       + '<div class="fp-svg-embed-actions">'
-      + '<button type="button" class="fp-svg-embed-btn" data-fp-svg-action="bg" title="切换白色背景">白底</button>'
-      + '<button type="button" class="fp-svg-embed-btn" data-fp-svg-action="source" title="查看 SVG 源码">源码</button>'
+      + '<button type="button" class="fp-svg-embed-btn" data-fp-svg-action="bg" aria-pressed="false" title="切换白色背景">白底</button>'
+      + '<button type="button" class="fp-svg-embed-btn" data-fp-svg-action="source" aria-pressed="false" title="查看 SVG 源码">源码</button>'
       + '<button type="button" class="fp-svg-embed-btn" data-fp-svg-action="zoom" title="放大查看">放大</button>'
       + '</div></div>'
       + '<div class="fp-svg-embed-stage">'
@@ -7204,19 +7698,20 @@ var FilePreview = (function () {
     var actions = document.createElement('div');
     actions.className = 'fp-svg-embed-actions';
 
-    var mkActionBtn = function (action, text, title) {
+    var mkActionBtn = function (action, text, title, toggleable) {
       var b = document.createElement('button');
       b.type = 'button';
       b.className = 'fp-svg-embed-btn';
       b.setAttribute('data-fp-svg-action', action);
+      if (toggleable) b.setAttribute('aria-pressed', 'false');
       b.textContent = text;
       b.title = title;
       return b;
     };
     actions.append(
-      mkActionBtn('bg', '白底', '切换白色背景'),
-      mkActionBtn('source', '源码', '查看 SVG 源码'),
-      mkActionBtn('zoom', '放大', '放大查看')
+      mkActionBtn('bg', '白底', '切换白色背景', true),
+      mkActionBtn('source', '源码', '查看 SVG 源码', true),
+      mkActionBtn('zoom', '放大', '放大查看', false)
     );
     bar.append(label, meta, actions);
 
@@ -7316,6 +7811,7 @@ var FilePreview = (function () {
     panel.append(header, dialogBody);
     overlay.appendChild(panel);
     document.body.appendChild(overlay);
+    document.body.classList.add('fp-mermaid-open');
 
     var closed = false;
     function focusable() {
@@ -7330,6 +7826,9 @@ var FilePreview = (function () {
       document.removeEventListener('keydown', onKeydown, true);
       _disposePreview(dialogBody);
       overlay.remove();
+      if (document.body && !document.querySelector('.fp-mermaid-dialog, .fp-svg-dialog')) {
+        document.body.classList.remove('fp-mermaid-open');
+      }
       if (document.__fpActiveSvgDialogClose === closeDialog) {
         document.__fpActiveSvgDialogClose = null;
       }
@@ -7410,11 +7909,13 @@ var FilePreview = (function () {
           var nextLight = !stage.classList.contains('is-light-canvas');
           stage.classList.toggle('is-light-canvas', nextLight);
           btn.classList.toggle('is-active', nextLight);
+          btn.setAttribute('aria-pressed', nextLight ? 'true' : 'false');
         } else if (action === 'source' && stage && source) {
           var showSource = source.hidden;
           source.hidden = !showSource;
           stage.hidden = showSource;
           btn.classList.toggle('is-active', showSource);
+          btn.setAttribute('aria-pressed', showSource ? 'true' : 'false');
         } else if (action === 'zoom') {
           var imgEl = embed.querySelector('.fp-svg-embed-img');
           var codeEl = embed.querySelector('.fp-svg-embed-source pre code');
@@ -10786,6 +11287,14 @@ var FilePreview = (function () {
         };
         if (window.requestAnimationFrame) window.requestAnimationFrame(scrollToLinkedLine);
         else setTimeout(scrollToLinkedLine, 0);
+      } else if (!options.reuseCurrent && targetLine != null && targetLine > 1) {
+        var scrollToCodeLine = function () {
+          if (!isCurrent()) return;
+          var codeWrap = body.querySelector('.fp-code-wrap');
+          if (codeWrap) _scrollCodeLine(codeWrap, targetLine);
+        };
+        scrollToCodeLine();
+        if (window.requestAnimationFrame) window.requestAnimationFrame(scrollToCodeLine);
       }
       return true;
     });
@@ -11194,29 +11703,41 @@ var FilePreview = (function () {
         wrap.className = 'fp-dir-wrap';
 
         // Breadcrumb
-        var crumb = document.createElement('div');
+        var crumb = document.createElement('nav');
         crumb.className = 'fp-dir-crumb';
+        crumb.setAttribute('aria-label', '目录路径');
         var segs = data.absPath.split('/').filter(Boolean);
-        var rootLink = document.createElement('a');
-        rootLink.className = 'fp-dir-crumb-seg';
-        rootLink.setAttribute('data-fp-dir-path', '/');
-        rootLink.textContent = '/';
-        rootLink.href = '#';
-        rootLink.addEventListener('click', function (e) {
-          e.preventDefault();
-          _navDir(navBody, '/');
-        });
+        var rootLink;
+        if (segs.length === 0) {
+          rootLink = document.createElement('span');
+          rootLink.className = 'fp-dir-crumb-seg fp-dir-crumb-current';
+          rootLink.setAttribute('aria-current', 'page');
+          rootLink.setAttribute('data-fp-dir-path', '/');
+          rootLink.textContent = '/';
+        } else {
+          rootLink = document.createElement('a');
+          rootLink.className = 'fp-dir-crumb-seg';
+          rootLink.setAttribute('data-fp-dir-path', '/');
+          rootLink.textContent = '/';
+          rootLink.href = '#';
+          rootLink.addEventListener('click', function (e) {
+            e.preventDefault();
+            _navDir(navBody, '/');
+          });
+        }
         crumb.appendChild(rootLink);
         var accum = '';
         segs.forEach(function (seg, i) {
           accum += '/' + seg;
           var sep = document.createElement('span');
           sep.className = 'fp-dir-crumb-sep';
+          sep.setAttribute('aria-hidden', 'true');
           sep.textContent = '/';
           var el;
           if (i === segs.length - 1) {
             el = document.createElement('span');
             el.className = 'fp-dir-crumb-seg fp-dir-crumb-current';
+            el.setAttribute('aria-current', 'page');
             el.textContent = seg;
           } else {
             el = document.createElement('a');
@@ -11246,14 +11767,21 @@ var FilePreview = (function () {
           upRow.tabIndex = 0;
           upRow.setAttribute('role', 'button');
           upRow.setAttribute('aria-label', '返回上级目录');
-          upRow.innerHTML = '<span class="fp-dir-icon" aria-hidden="true">↰</span>'
+          var upIconSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+            + ' stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            + '<polyline points="14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/></svg>';
+          upRow.innerHTML = '<span class="fp-dir-icon" aria-hidden="true">' + upIconSvg + '</span>'
             + '<span class="fp-dir-name"><span class="fp-dir-parent-dots">..</span><span class="fp-dir-parent-label">上级目录</span></span>'
             + '<span class="fp-dir-size"></span>'
             + '<span class="fp-dir-mtime"></span>';
           var parentPath = data.parent;
           upRow.addEventListener('click', function () { _navDir(navBody, parentPath); });
           upRow.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); _navDir(navBody, parentPath); }
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              _navDir(navBody, parentPath);
+            }
           });
           list.appendChild(upRow);
         }
@@ -11321,10 +11849,40 @@ var FilePreview = (function () {
           };
           row.addEventListener('click', activate);
           row.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              activate();
+            }
           });
 
           list.appendChild(row);
+        });
+
+        wrap.addEventListener('keydown', function (e) {
+          var tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) {
+            return;
+          }
+          if (e.key === 'Backspace' && data.parent) {
+            e.preventDefault();
+            e.stopPropagation();
+            _navDir(navBody, data.parent);
+            return;
+          }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+            var rows = Array.prototype.slice.call(list.querySelectorAll('.fp-dir-row:not(.fp-dir-unreadable)'));
+            if (!rows.length) return;
+            var cur = rows.indexOf(document.activeElement);
+            var next = 0;
+            if (e.key === 'ArrowDown') next = cur < 0 ? 0 : Math.min(rows.length - 1, cur + 1);
+            else if (e.key === 'ArrowUp') next = cur < 0 ? rows.length - 1 : Math.max(0, cur - 1);
+            else if (e.key === 'Home') next = 0;
+            else if (e.key === 'End') next = rows.length - 1;
+            e.preventDefault();
+            e.stopPropagation();
+            rows[next].focus();
+          }
         });
 
         wrap.appendChild(list);

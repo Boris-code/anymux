@@ -84,6 +84,13 @@ describe('local access without a login', () => {
     expect(await f.httpStatus('/n/test/api/probe?token=node-secret')).toBe(401);
     expect(await f.socketStatus('/n/test/ws/status?token=node-secret')).toBe(401);
   });
+
+  it('normalizes dot-segments before matching /api so /x/../api/... cannot bypass auth', async () => {
+    const f = await fixture({ trustLocal: false });
+    for (const bypassPath of ['/x/../api/probe', '/x/%2e%2e/api/probe', '/api/auth/../probe', '//api/probe']) {
+      expect(await f.httpStatus(bypassPath), bypassPath).toBe(401);
+    }
+  });
 });
 
 describe('local request boundary', () => {

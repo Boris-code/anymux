@@ -65,4 +65,51 @@ describe('worktrees-ui modal browse-dir close & Tab focus trap', () => {
     );
     expect(doc.querySelector('.wt-modal-overlay')).toBeNull();
   });
+
+  it('yields Escape to open CommandPalette, exposes aria-label on branch input, and shows role="alert" retry on load error', async () => {
+    dom = new JSDOM('<!doctype html><html><body></body></html>', {
+      url: 'http://localhost/',
+      runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    const doc = win.document;
+    loadSlots(win, { sections: false });
+    win.Api = { activeServerId: () => 'local', nodeUrl: (_sid, p) => p };
+    win.AppShell = { toast: vi.fn() };
+    win.Blocks = {};
+    win.eval(blocksKitSrc);
+    win.Blocks.ui.currentContext = () => ({ serverId: 'local', paneId: '%1' });
+    let shouldFail = true;
+    win.Blocks.ui.client = () => ({
+      get: vi.fn(async () => {
+        if (shouldFail) throw new Error('git unavailable');
+        return { repoRoot: '/repo', worktrees: [{ path: '/repo', branch: 'main', isMain: true, dirty: false }] };
+      }),
+      post: vi.fn(async () => ({})),
+    });
+    win.eval(worktreesSrc);
+
+    const cmd = win.PanelSlots.commands.list().find((c) => c.id === 'worktrees');
+    cmd.run();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // aria-label on input + role="alert" retry on error
+    expect(doc.querySelector('.wt-input').getAttribute('aria-label')).toBeTruthy();
+    const errEl = doc.querySelector('[data-wt-list] [role="alert"]');
+    expect(errEl).not.toBeNull();
+    shouldFail = false;
+    errEl.querySelector('button').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(doc.querySelector('[data-wt-list] [role="alert"]')).toBeNull();
+
+    // Escape yields while CommandPalette is open
+    win.CommandPalette = { isOpen: () => true };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('wt-modal-backdrop')).not.toBeNull();
+
+    // Escape closes once CommandPalette is closed
+    win.CommandPalette = { isOpen: () => false };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('wt-modal-backdrop')).toBeNull();
+  });
 });

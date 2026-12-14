@@ -43,7 +43,7 @@
     modal.innerHTML = '<div class="wt-head"><strong>Git Worktrees</strong><button type="button" class="ms-btn" data-wt-close>关闭</button></div>'
       + '<div class="wt-body">'
       + '<form class="wt-form" data-wt-form>'
-      + '<input type="text" class="wt-input" name="branch" placeholder="新分支名，例如 feat/auth-fix">'
+      + '<input type="text" class="wt-input" name="branch" placeholder="新分支名，例如 feat/auth-fix" aria-label="新分支名">'
       + '<button type="button" class="ms-btn" data-wt-slug>随机分支</button>'
       + '<label class="wt-check"><input type="checkbox" name="openWindow" checked> 同时新建 tmux 窗口</label>'
       + '<button type="submit" class="ms-btn primary">创建 Worktree</button>'
@@ -54,7 +54,7 @@
     document.body.appendChild(backdrop);
 
     function onKeyDown(e) {
-      if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+      if (window.CommandPalette?.isOpen?.() || document.querySelector('.cmd-palette-overlay, .modal-overlay, .blk-dialog-overlay')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -160,6 +160,8 @@
             removeBtn.className = 'ms-btn danger';
             removeBtn.textContent = '移除';
             removeBtn.addEventListener('click', function () {
+              if (removeBtn.disabled) return;
+              removeBtn.disabled = true;
               ctx.client.post('/api/worktrees/check-remove', { path: currentRepoRoot, worktreePath: wt.path }).then(function (check) {
                 var proceed = check.safe
                   ? Promise.resolve({ ok: true, force: false })
@@ -176,7 +178,11 @@
                     renderList();
                   });
                 });
-              }).catch(function (err) { window.AppShell?.toast?.(err.message || '移除失败'); });
+              }).catch(function (err) {
+                window.AppShell?.toast?.(err.message || '移除失败');
+              }).finally(function () {
+                if (removeBtn.isConnected) removeBtn.disabled = false;
+              });
             });
             actions.appendChild(removeBtn);
           }
@@ -188,23 +194,44 @@
           listEl.appendChild(card);
         });
       }).catch(function (err) {
-        listEl.textContent = '加载失败：' + (err.message || '当前路径可能不是 Git 仓库');
+        if (!backdrop.isConnected) return;
+        listEl.replaceChildren();
+        var errBox = document.createElement('div');
+        errBox.className = 'wt-error';
+        errBox.setAttribute('role', 'alert');
+        var msg = document.createElement('span');
+        msg.textContent = '加载失败：' + (err.message || '当前路径可能不是 Git 仓库');
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'ms-btn';
+        retry.textContent = '重试';
+        retry.style.marginLeft = '8px';
+        retry.addEventListener('click', renderList);
+        errBox.append(msg, retry);
+        listEl.appendChild(errBox);
       });
     }
 
     var slugBtn = modal.querySelector('[data-wt-slug]');
     if (slugBtn) {
       slugBtn.addEventListener('click', function () {
+        if (slugBtn.disabled) return;
+        slugBtn.disabled = true;
         ctx.client.get('/api/worktrees/slug').then(function (data) {
           var input = modal.querySelector('[data-wt-form] input[name="branch"]');
           if (input && data?.slug) input.value = 'feat/' + data.slug;
-        }).catch(function () {});
+        }).catch(function () {}).finally(function () {
+          if (slugBtn.isConnected) slugBtn.disabled = false;
+        });
       });
     }
 
     modal.querySelector('[data-wt-form]').addEventListener('submit', function (event) {
       event.preventDefault();
       var form = event.currentTarget;
+      var submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn && submitBtn.disabled) return;
+      if (submitBtn) submitBtn.disabled = true;
       var branch = form.branch.value.trim();
       ctx.client.post('/api/worktrees', {
         path: currentRepoRoot,
@@ -221,6 +248,8 @@
         renderList();
       }).catch(function (err) {
         window.AppShell?.toast?.(err.message || '创建 Worktree 失败');
+      }).finally(function () {
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
       });
     });
 

@@ -3822,6 +3822,11 @@ html[data-color-scheme="light"] .monitor-page-toggle-track::after {
   color: var(--text-muted);
 }
 
+.detail-row > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .timeline {
   padding: 12px 15px;
 }
@@ -4115,8 +4120,26 @@ html[data-color-scheme="light"] .monitor-page-toggle-track::after {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 22%, transparent);
 }
 
+.field-password-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-password-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.field-password-toggle {
+  flex: 0 0 auto;
+  height: 38px;
+  white-space: nowrap;
+}
+
 .ms-modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 18px;
@@ -4545,6 +4568,8 @@ html[data-color-scheme="light"] .monitor-page-toggle-track::after {
 .managed-skill .ms-btn { flex-shrink: 0; }
 .sp-card > p { margin: 10px 0 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .sp-switch input, .sp-choice input { margin: 2px 0 0; flex-shrink: 0; width: 16px; height: 16px; accent-color: var(--accent-green); }
+.sp-switch.monitor-page-toggle { align-items: center; justify-content: space-between; min-height: 48px; padding: 8px 0; border-bottom: 0; }
+.sp-switch.monitor-page-toggle input { position: absolute; inline-size: 1px; block-size: 1px; width: 1px; height: 1px; margin: 0; opacity: 0; }
 .sp-switch span, .sp-choice span { display: grid; gap: 3px; min-width: 0; }
 .sp-switch strong, .sp-choice strong { font-size: 12.5px; }
 .sp-switch small, .sp-choice small { color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }

@@ -93,4 +93,69 @@ describe('session-vault-ui debounce, out-of-order seq guard & Tab focus trap', (
     doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
     expect(doc.activeElement).toBe(focusables[0]);
   });
+
+  it('shows OpenCode summary count, refreshes summary on reindex, localizes transcript roles, and yields Escape to CommandPalette', async () => {
+    let summaryCalls = 0;
+    const get = vi.fn(async (path) => {
+      if (path === '/api/session-vault/summary') {
+        summaryCalls += 1;
+        return {
+          totalSessions: summaryCalls === 1 ? 3 : 5,
+          totalInputTokens: 100,
+          totalOutputTokens: 200,
+          byProvider: {
+            claude: { sessions: 1 },
+            codex: { sessions: 1 },
+            gemini: { sessions: 0 },
+            opencode: { sessions: summaryCalls === 1 ? 1 : 3 },
+          },
+        };
+      }
+      if (path === '/api/session-vault/sessions') {
+        return { sessions: [{ id: 'oc-1', title: 'OpenCode Task', provider: 'opencode', cwd: '/repo', updatedAt: Date.now() }] };
+      }
+      if (path === '/api/session-vault/sessions/opencode/oc-1') {
+        return {
+          session: { id: 'oc-1', title: 'OpenCode Task', provider: 'opencode', cwd: '/repo' },
+          turns: [
+            { role: 'user', text: 'check tests' },
+            { role: 'assistant', text: 'all passing' },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const { win, doc } = bootSessionVault(get);
+    const cmd = win.PanelSlots.commands.list().find((c) => c.id === 'session-vault');
+    cmd.run();
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Search input has aria-label and summary includes OpenCode
+    expect(doc.querySelector('.sv-search').getAttribute('aria-label')).toBeTruthy();
+    expect(doc.querySelector('.sv-summary').textContent).toContain('OpenCode 1');
+
+    // Selecting session renders localized [用户] and [助手]
+    doc.querySelector('.sv-item').click();
+    await new Promise((r) => setTimeout(r, 15));
+    const detailText = doc.querySelector('.sv-detail').textContent;
+    expect(detailText).toContain('[用户]');
+    expect(detailText).toContain('[助手]');
+    expect(detailText).not.toContain('[User]');
+    expect(detailText).not.toContain('[Assistant]');
+
+    // Reindex refreshes summary count
+    const reindexBtn = doc.querySelector('[data-sv-reindex]');
+    reindexBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(doc.querySelector('.sv-summary').textContent).toContain('OpenCode 3');
+
+    // Escape yields while CommandPalette is open
+    win.CommandPalette = { isOpen: () => true };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('sv-modal-backdrop')).not.toBeNull();
+    win.CommandPalette = { isOpen: () => false };
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('sv-modal-backdrop')).toBeNull();
+  });
 });

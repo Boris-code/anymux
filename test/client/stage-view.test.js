@@ -1598,6 +1598,41 @@ describe('native-bridge spatial obstructions', () => {
     const wpGeo = readNativeTerminalGeometry(win, stage, panes, () => true, { visible: true, dragging: false });
     expect(wpGeo.blocked).toBe(true);
     expect(wpGeo.obscured).toBe(true);
+
+    // Desktop notifications, team roster popover, and CSV/XLSX filter popovers occlude & block Metal overlay.
+    for (const cls of ['notification-panel', 'am-roster-popover', 'fp-colfilter-pop', 'fp-table-filter-pop']) {
+      overlay.id = 'overlay';
+      overlay.className = cls;
+      overlay.hidden = false;
+      const popGeo = readNativeTerminalGeometry(win, stage, panes, () => true, { visible: true, dragging: false });
+      expect(popGeo.blocked, cls).toBe(true);
+      expect(popGeo.obscured, cls).toBe(false);
+      expect(popGeo.panes[0].occlusions, cls).toEqual([{ x: 500, y: 40, width: 420, height: 320 }]);
+    }
+
+    // Open workspace pane picker menu blocks and occludes Metal overlay.
+    overlay.hidden = true;
+    const picker = doc.createElement('details');
+    picker.className = 'workspace-pane-picker';
+    picker.open = true;
+    const pickerMenu = doc.createElement('div');
+    pickerMenu.className = 'workspace-pane-menu';
+    pickerMenu.getBoundingClientRect = () => ({ x: 600, y: 36, width: 210, height: 180 });
+    picker.appendChild(pickerMenu);
+    doc.body.appendChild(picker);
+    const pickerGeo = readNativeTerminalGeometry(win, stage, panes, () => true, { visible: true, dragging: false });
+    expect(pickerGeo.blocked).toBe(true);
+    expect(pickerGeo.obscured).toBe(false);
+    expect(pickerGeo.panes[0].occlusions).toEqual([{ x: 600, y: 36, width: 210, height: 180 }]);
+    picker.remove();
+
+    // Maximized file preview dock (.fp-side-maximized) obscures the full terminal stage.
+    overlay.id = 'fp-max';
+    overlay.className = 'fp-overlay fp-dock fp-side-maximized';
+    overlay.hidden = false;
+    const maxGeo = readNativeTerminalGeometry(win, stage, panes, () => true, { visible: true, dragging: false });
+    expect(maxGeo.blocked).toBe(true);
+    expect(maxGeo.obscured).toBe(true);
     dom.window.close();
   });
 });

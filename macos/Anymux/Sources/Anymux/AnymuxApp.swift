@@ -28,10 +28,14 @@ struct AnymuxApp: App {
 }
 
 struct PanelRootView: View {
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
         PanelContentView(model: model, setup: model.desktop, permissions: model.permissions)
+            .onAppear {
+                model.openPanelWindow = { openWindow(id: "panel") }
+            }
     }
 }
 
@@ -97,6 +101,7 @@ struct StatusMenuView: View {
 
     var body: some View {
         Button("显示 Anymux") {
+            model.openPanelWindow = { openWindow(id: "panel") }
             openWindow(id: "panel")
             NSApp.activate(ignoringOtherApps: true)
         }

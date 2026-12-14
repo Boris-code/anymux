@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { mkdtemp, writeFile, readFile, rm, stat, realpath } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, stat, realpath, symlink, mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -462,6 +462,70 @@ describe('git block API', () => {
 
       expect((await request(app).get('/api/git/conflicts').query({ path: workPath, file: '../etc/passwd' })).status).toBe(400);
       git('branch', '-D', '-q', 'conflict-feat');
+    });
+
+    it('blocks untracked diff traversal, sensitive files, and symlink read/overwrite on conflicts endpoints', async () => {
+      const outsideFile = join(dir, 'outside-secret.txt');
+      await writeFile(outsideFile, '<<<<<<< HEAD\nsecret-ours\n=======\nsecret-theirs\n>>>>>>> incoming\n');
+
+      // 1. GET /api/git/diff?untracked=1 must reject traversal and absolute paths outside repo
+      for (const badFile of ['../outside-secret.txt', '/etc/passwd']) {
+        const res = await request(app).get('/api/git/diff').query({ path: workPath, untracked: '1', file: badFile });
+        expect(res.status, badFile).toBe(400);
+      }
+
+      // 2. GET /api/git/diff?untracked=1 must reject sensitive filenames inside the repo
+      await writeFile(join(work, '.env'), 'API_KEY=supersecret\n');
+      try {
+        const envRes = await request(app).get('/api/git/diff').query({ path: workPath, untracked: '1', file: '.env' });
+        expect(envRes.status).toBe(403);
+      } finally {
+        await rm(join(work, '.env'), { force: true });
+      }
+
+      // 3. Symlink file and symlinked parent dir escaping repo must be rejected by diff, conflicts, and resolve-conflict
+      const symFile = join(work, 'escape-link.txt');
+      const outsideSub = join(dir, 'outside-sub');
+      await mkdir(outsideSub, { recursive: true });
+      const outsideNested = join(outsideSub, 'target.txt');
+      await writeFile(outsideNested, '<<<<<<< HEAD\nkeep\n=======\noverwrite\n>>>>>>> other\n');
+      const symDir = join(work, 'escape-dir');
+      try {
+        await symlink(outsideFile, symFile);
+        await symlink(outsideSub, symDir);
+
+        expect((await request(app).get('/api/git/diff').query({ path: workPath, untracked: '1', file: 'escape-link.txt' })).status).toBe(403);
+        expect((await request(app).get('/api/git/diff').query({ path: workPath, untracked: '1', file: 'escape-dir/target.txt' })).status).toBe(403);
+        expect((await request(app).get('/api/git/conflicts').query({ path: workPath, file: 'escape-link.txt' })).status).toBe(403);
+        expect((await request(app).get('/api/git/conflicts').query({ path: workPath, file: 'escape-dir/target.txt' })).status).toBe(403);
+
+        const resolveSym = await request(app)
+          .post('/api/git/resolve-conflict')
+          .send({ path: workPath, file: 'escape-link.txt', choices: { 0: 'theirs' } });
+        expect(resolveSym.status).toBe(403);
+        const resolveSymDir = await request(app)
+          .post('/api/git/resolve-conflict')
+          .send({ path: workPath, file: 'escape-dir/target.txt', choices: { 0: 'theirs' } });
+        expect(resolveSymDir.status).toBe(403);
+
+        // External target files remain completely untouched
+        expect(await readFile(outsideFile, 'utf8')).toContain('secret-ours');
+        expect(await readFile(outsideNested, 'utf8')).toContain('keep');
+      } finally {
+        await rm(symFile, { force: true });
+        await rm(symDir, { force: true });
+      }
+
+      // 4. Legitimate untracked file inside repo still diffs cleanly
+      const goodUntracked = join(work, 'fresh-untracked.txt');
+      await writeFile(goodUntracked, 'hello untracked\n');
+      try {
+        const okRes = await request(app).get('/api/git/diff').query({ path: workPath, untracked: '1', file: 'fresh-untracked.txt' });
+        expect(okRes.status).toBe(200);
+        expect(okRes.body.data.diff).toContain('+hello untracked');
+      } finally {
+        await rm(goodUntracked, { force: true });
+      }
     });
 
     it('manages tags, stashes, cherry-pick, revert, reset and branch rename/delete', async () => {

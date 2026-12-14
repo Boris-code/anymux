@@ -415,6 +415,7 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
   padding: 0 8px;
 }
 @media (max-width: 767px) {
+  .orch-head-actions .blk-icon-btn { min-width: 44px; min-height: 44px; }
   .am-compose-select, .am-compose-input { font-size: 16px; min-height: 36px; }
   .am-btn, .am-slot-icon-btn, .am-tool-btn { min-height: 36px; }
 }

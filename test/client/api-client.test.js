@@ -451,6 +451,26 @@ describe('Api transport failures', () => {
       expect((await result).code).toBe('ABORTED');
       expect(vi.getTimerCount()).toBe(0);
     });
+
+    it('registers external AbortSignal listener with { once: true } and removes it in finally()', async () => {
+      const { Api, fetchMock } = loadApi();
+      const controller = new AbortController();
+      const addSpy = vi.spyOn(controller.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+      fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ success: true, data: 'ok' }) });
+      await Api.get('/api/x', { signal: controller.signal });
+      expect(addSpy).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+      const registeredFn = addSpy.mock.calls[0][1];
+      expect(removeSpy).toHaveBeenCalledWith('abort', registeredFn);
+
+      addSpy.mockClear();
+      removeSpy.mockClear();
+      fetchMock.mockRejectedValue(new TypeError('network down'));
+      await Api.get('/api/y', { signal: controller.signal }).catch(() => {});
+      expect(addSpy).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+      expect(removeSpy).toHaveBeenCalledWith('abort', addSpy.mock.calls[0][1]);
+    });
   });
 
   it('treats an aborted signal as an abort even without AbortError', async () => {

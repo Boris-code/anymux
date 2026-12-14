@@ -762,14 +762,24 @@ var Theme = (function () {
       colorScheme: light ? 'light' : 'dark',
       ui: ui,
       terminal: terminal,
+      opaqueTerminal: Object.freeze(cloneObj(terminal)),
       isCustom: Boolean(rawTheme.isCustom),
       raw: rawTheme,
     };
   }
 
-  // Compile built-in themes cleanly on load.
-  var themes = {};
-  Object.keys(BUILT_IN_THEMES).forEach(function (id) {
+  // Built-in themes are compiled lazily on first access; active theme compiles immediately on boot.
+  var themes = Object.create(null);
+  var COMPILED_CACHE_MAX = 32;
+  var compiledThemeCache = new Map();
+
+  function invalidateCompiledCache() {
+    compiledThemeCache.clear();
+  }
+
+  function ensureBuiltInCompiled(id) {
+    if (Object.prototype.hasOwnProperty.call(themes, id)) return themes[id];
+    if (!Object.prototype.hasOwnProperty.call(BUILT_IN_THEMES, id)) return null;
     var src = BUILT_IN_THEMES[id];
     themes[id] = compileTheme({
       id: id,
@@ -781,7 +791,8 @@ var Theme = (function () {
       terminal: src.terminal,
       isCustom: false,
     }, null);
-  });
+    return themes[id];
+  }
 
   // --- Capability probes ---
 
@@ -895,18 +906,68 @@ var Theme = (function () {
     };
   }
 
+  var ANDROID_UA_RE = /\b(?:AnymuxAndroid|TmuxPanelAndroid)\//;
+  var cachedAndroidUa = false;
+  try {
+    cachedAndroidUa = ANDROID_UA_RE.test((window.navigator && window.navigator.userAgent) || '');
+  } catch (_e) {}
+
+  var boundMatchMedia = null;
+  var mobileWidthMedia = null;
+  var mobileCoarseMedia = null;
+  var mobileMediaMatches = false;
+
+  function refreshMobileMediaMatch() {
+    mobileMediaMatches = Boolean(
+      (mobileWidthMedia && mobileWidthMedia.matches)
+      || (mobileCoarseMedia && mobileCoarseMedia.matches)
+    );
+  }
+
+  function bindMobileMediaListeners() {
+    if (typeof window.matchMedia !== 'function') {
+      boundMatchMedia = null;
+      mobileWidthMedia = null;
+      mobileCoarseMedia = null;
+      mobileMediaMatches = false;
+      return;
+    }
+    if (boundMatchMedia === window.matchMedia) return;
+    boundMatchMedia = window.matchMedia;
+    try {
+      mobileWidthMedia = window.matchMedia('(max-width: 767px)');
+      mobileCoarseMedia = window.matchMedia('(pointer: coarse) and (max-height: 560px) and (max-width: 1023px)');
+      refreshMobileMediaMatch();
+      var addListener = function (mql) {
+        if (!mql) return;
+        if (typeof mql.addEventListener === 'function') {
+          mql.addEventListener('change', refreshMobileMediaMatch);
+        } else if (typeof mql.addListener === 'function') {
+          mql.addListener(refreshMobileMediaMatch);
+        }
+      };
+      addListener(mobileWidthMedia);
+      addListener(mobileCoarseMedia);
+    } catch (_e) {
+      mobileWidthMedia = null;
+      mobileCoarseMedia = null;
+      mobileMediaMatches = false;
+    }
+  }
+  bindMobileMediaListeners();
+
   function getDeviceProfileKey() {
     if (supportsTransparency()) return 'native';
     try {
-      if (window.TmuxAndroid || /\b(?:AnymuxAndroid|TmuxPanelAndroid)\//.test((window.navigator && window.navigator.userAgent) || '')) {
+      if (window.TmuxAndroid || cachedAndroidUa) {
         return 'mobile';
       }
       if (window.MobileUI && typeof window.MobileUI.isMobile === 'function' && window.MobileUI.isMobile()) {
         return 'mobile';
       }
       if (typeof window.matchMedia === 'function') {
-        if (window.matchMedia('(max-width: 767px)').matches) return 'mobile';
-        if (window.matchMedia('(pointer: coarse) and (max-height: 560px) and (max-width: 1023px)').matches) return 'mobile';
+        if (boundMatchMedia !== window.matchMedia) bindMobileMediaListeners();
+        if (mobileMediaMatches) return 'mobile';
       }
     } catch (_e) {}
     return 'web';
@@ -1242,7 +1303,7 @@ var Theme = (function () {
   function resolveThemeIdInState(themeId, customThemes) {
     if (typeof themeId !== 'string') return DEFAULT_THEME;
     var id = Object.prototype.hasOwnProperty.call(THEME_ALIASES, themeId) ? THEME_ALIASES[themeId] : themeId;
-    if (Object.prototype.hasOwnProperty.call(themes, id)) return id;
+    if (Object.prototype.hasOwnProperty.call(BUILT_IN_THEMES, id)) return id;
     if (Array.isArray(customThemes)) {
       for (var i = 0; i < customThemes.length; i++) {
         if (customThemes[i].id === id) return id;
@@ -1303,6 +1364,7 @@ var Theme = (function () {
   }
 
   function rebuildCustomCaches() {
+    invalidateCompiledCache();
     customWallpaperMap = {};
     for (var i = 0; i < customWallpapers.length; i++) {
       customWallpaperMap[customWallpapers[i].id] = customWallpapers[i];
@@ -1349,16 +1411,31 @@ var Theme = (function () {
 
   function getRawThemeEntry(themeId) {
     var id = resolveThemeId(themeId);
-    if (Object.prototype.hasOwnProperty.call(themes, id)) return themes[id];
+    if (Object.prototype.hasOwnProperty.call(BUILT_IN_THEMES, id)) return ensureBuiltInCompiled(id);
     if (Object.prototype.hasOwnProperty.call(compiledCustomCache, id)) return compiledCustomCache[id];
-    return themes[DEFAULT_THEME];
+    return ensureBuiltInCompiled(DEFAULT_THEME);
   }
 
   function getCompiledTheme(themeId, includeAccent) {
-    var entry = getRawThemeEntry(themeId);
-    var accent = activeTheme().accentOverride;
-    if (!includeAccent || !accent) return entry;
-    return compileTheme(entry.raw, accent);
+    var id = resolveThemeId(themeId);
+    var accent = '';
+    if (typeof includeAccent === 'string') {
+      accent = normalizeHex(includeAccent) || '';
+    } else if (includeAccent) {
+      accent = activeTheme().accentOverride || '';
+    }
+    var cacheKey = id + '|' + accent;
+    var cached = compiledThemeCache.get(cacheKey);
+    if (cached) return cached;
+
+    var entry = getRawThemeEntry(id);
+    var compiled = accent ? compileTheme(entry.raw, accent) : entry;
+    if (compiledThemeCache.size >= COMPILED_CACHE_MAX) {
+      var oldestKey = compiledThemeCache.keys().next().value;
+      compiledThemeCache.delete(oldestKey);
+    }
+    compiledThemeCache.set(cacheKey, compiled);
+    return compiled;
   }
 
   function getCurrent() {
@@ -1904,6 +1981,7 @@ var Theme = (function () {
   function setAccentOverride(value) {
     var th = activeTheme();
     th.accentOverride = value ? normalizeHex(value) : null;
+    invalidateCompiledCache();
     var now = Date.now();
     th.updatedAt = now;
     state.updatedAt = now;
@@ -1913,7 +1991,7 @@ var Theme = (function () {
   function importThemeJson(input) {
     var parsed = typeof input === 'string' ? JSON.parse(input) : input;
     var existingMap = {};
-    Object.keys(themes).forEach(function (id) { existingMap[id] = true; });
+    Object.keys(BUILT_IN_THEMES).forEach(function (id) { existingMap[id] = true; });
     state.customThemes.forEach(function (t) { existingMap[t.id] = true; });
 
     var cleaned = sanitizeCustomThemeInput(parsed, existingMap);
@@ -2015,18 +2093,19 @@ var Theme = (function () {
   }
 
   function getOpaqueTerminalTheme(themeId) {
-    var id = resolveThemeId(themeId || getEffectiveThemeId());
-    var t = getCompiledTheme(id, !themeId || themeId === getEffectiveThemeId()).terminal;
-    return cloneObj(t);
+    var effectiveId = getEffectiveThemeId();
+    var id = themeId ? resolveThemeId(themeId) : effectiveId;
+    return getCompiledTheme(id, !themeId || id === effectiveId).opaqueTerminal;
   }
 
   function getColorScheme(themeId) {
-    var id = resolveThemeId(themeId || getEffectiveThemeId());
-    return getCompiledTheme(id, !themeId || themeId === getEffectiveThemeId()).colorScheme;
+    var effectiveId = getEffectiveThemeId();
+    var id = themeId ? resolveThemeId(themeId) : effectiveId;
+    return getCompiledTheme(id, !themeId || id === effectiveId).colorScheme;
   }
 
   function getTerminalTheme(themeId) {
-    var copy = getOpaqueTerminalTheme(themeId);
+    var copy = cloneObj(getOpaqueTerminalTheme(themeId));
     if (isBackdropActive()) copy.background = 'rgba(0, 0, 0, 0)';
     return copy;
   }
@@ -2045,7 +2124,7 @@ var Theme = (function () {
         terminal: cloneObj(entry.terminal),
       });
     }
-    Object.keys(themes).forEach(function (id) { pushEntry(themes[id]); });
+    Object.keys(BUILT_IN_THEMES).forEach(function (id) { pushEntry(ensureBuiltInCompiled(id)); });
     state.customThemes.forEach(function (ct) {
       if (compiledCustomCache[ct.id]) pushEntry(compiledCustomCache[ct.id]);
     });

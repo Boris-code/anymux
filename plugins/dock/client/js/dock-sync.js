@@ -89,27 +89,58 @@
     writeJson(PREFS_KEY, map);
   }
 
-  function getLocalPrefs(contextKey) {
+  function createPrefsBatch() {
+    return { map: readPrefsMap(), dirty: false };
+  }
+
+  function flushPrefsBatch(batch) {
+    if (batch && batch.dirty) {
+      writePrefsMap(batch.map);
+      batch.dirty = false;
+    }
+  }
+
+  function _getLocalPrefs(contextKey, batch) {
     if (!contextKey) return null;
-    var map = readPrefsMap();
+    var map = batch ? batch.map : readPrefsMap();
     return map[contextKey] && typeof map[contextKey] === 'object' ? map[contextKey] : null;
   }
 
-  function setLocalPrefs(contextKey, patch) {
+  function _setLocalPrefs(contextKey, patch, batch) {
     if (!contextKey || !patch || typeof patch !== 'object') return;
-    var map = readPrefsMap();
+    var map = batch ? batch.map : readPrefsMap();
     var current = map[contextKey] && typeof map[contextKey] === 'object' ? map[contextKey] : {};
     var next = Object.assign({}, current, patch, { updatedAt: Date.now() });
     map[contextKey] = next;
-    writePrefsMap(map);
+    if (batch) {
+      batch.dirty = true;
+    } else {
+      writePrefsMap(map);
+    }
+  }
+
+  function _clearLocalPrefs(contextKey, batch) {
+    if (!contextKey) return;
+    var map = batch ? batch.map : readPrefsMap();
+    if (!(contextKey in map)) return;
+    delete map[contextKey];
+    if (batch) {
+      batch.dirty = true;
+    } else {
+      writePrefsMap(map);
+    }
+  }
+
+  function getLocalPrefs(contextKey) {
+    return _getLocalPrefs(contextKey, null);
+  }
+
+  function setLocalPrefs(contextKey, patch) {
+    _setLocalPrefs(contextKey, patch, null);
   }
 
   function clearLocalPrefs(contextKey) {
-    if (!contextKey) return;
-    var map = readPrefsMap();
-    if (!(contextKey in map)) return;
-    delete map[contextKey];
-    writePrefsMap(map);
+    _clearLocalPrefs(contextKey, null);
   }
 
   // --- Mirroring server state into localStorage for zero-latency first paint ---
@@ -124,17 +155,20 @@
     }
   }
 
-  function mirrorWindowToLocal(serverId, instanceId, windowId, winState) {
+  function mirrorWindowToLocal(serverId, instanceId, windowId, winState, prefsBatch) {
     if (!serverId || !instanceId || !windowId) return;
+    var ownBatch = !prefsBatch;
+    var batch = prefsBatch || createPrefsBatch();
     var contextKey = [serverId, instanceId, windowId].join('\u0000');
     var fileStorageKey = encodeKey(FILE_DOCK_PREFIX, contextKey);
     var blockStorageKey = encodeKey(WINDOW_BLOCK_PREFIX, contextKey);
-    var prefs = getLocalPrefs(contextKey);
+    var prefs = _getLocalPrefs(contextKey, batch);
 
     if (!winState || !Array.isArray(winState.items) || winState.items.length === 0) {
       removeKey(fileStorageKey);
       removeKey(blockStorageKey);
-      clearLocalPrefs(contextKey);
+      _clearLocalPrefs(contextKey, batch);
+      if (ownBatch) flushPrefsBatch(batch);
       return;
     }
 
@@ -170,13 +204,13 @@
       };
       if (activeBlock) nextFileState.activeBlock = activeBlock;
       writeJson(fileStorageKey, nextFileState);
-      setLocalPrefs(contextKey, { hidden: hidden, width: width, order: nextFileState.order, activeBlock: activeBlock });
+      _setLocalPrefs(contextKey, { hidden: hidden, width: width, order: nextFileState.order, activeBlock: activeBlock }, batch);
     } else {
       removeKey(fileStorageKey);
-      setLocalPrefs(contextKey, {
+      _setLocalPrefs(contextKey, {
         order: Array.isArray(winState.order) ? winState.order.slice() : [],
         activeBlock: activeBlock,
-      });
+      }, batch);
     }
 
     if (blockItems.length > 0) {
@@ -204,6 +238,7 @@
     } else {
       removeKey(blockStorageKey);
     }
+    if (ownBatch) flushPrefsBatch(batch);
   }
 
   function mirrorServerBlocksToLocal(serverId, serverBlocks) {
@@ -233,7 +268,7 @@
     });
   }
 
-  function pruneMirrorWindows(serverId, instanceId, liveWindowsMap) {
+  function pruneMirrorWindows(serverId, instanceId, liveWindowsMap, prefsBatch) {
     var ls = storage();
     if (!ls || !serverId || !instanceId) return;
     var keep = liveWindowsMap || {};
@@ -248,19 +283,25 @@
         toRemove.push({ key: key, ctx: ctx });
       }
     }
+    if (!toRemove.length) return;
+    var ownBatch = !prefsBatch;
+    var batch = prefsBatch || createPrefsBatch();
     toRemove.forEach(function (entry) {
       removeKey(entry.key);
-      clearLocalPrefs(entry.ctx);
+      _clearLocalPrefs(entry.ctx, batch);
     });
+    if (ownBatch) flushPrefsBatch(batch);
   }
 
   function mirrorSnapshotToLocal(serverId, snapshot) {
     if (!snapshot) return;
     if (snapshot.instanceId) {
-      pruneMirrorWindows(serverId, snapshot.instanceId, snapshot.windows || {});
+      var prefsBatch = createPrefsBatch();
+      pruneMirrorWindows(serverId, snapshot.instanceId, snapshot.windows || {}, prefsBatch);
       Object.entries(snapshot.windows || {}).forEach(function (pair) {
-        mirrorWindowToLocal(serverId, snapshot.instanceId, pair[0], pair[1]);
+        mirrorWindowToLocal(serverId, snapshot.instanceId, pair[0], pair[1], prefsBatch);
       });
+      flushPrefsBatch(prefsBatch);
     }
     mirrorServerBlocksToLocal(serverId, snapshot.serverBlocks);
   }

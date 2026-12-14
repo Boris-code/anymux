@@ -215,6 +215,7 @@ body.blk-dragging .blk-mode-float > .blk-frame-head { cursor: grabbing; }
   .git-log-row { min-height: 44px; }
   .blk-menu-item, .blk-list-row { min-height: 44px; }
   .git-bar, .browser-bar { overflow-x: auto; }
+  .browser-url { flex: 1 0 160px; min-width: 160px; }
   .git-bar .blk-btn, .git-bar .blk-icon-btn,
   .browser-bar .blk-btn, .browser-bar .blk-icon-btn,
   .blk-toolbar .blk-btn, .blk-toolbar .blk-icon-btn { min-height: 44px; min-width: 44px; }
@@ -439,9 +440,8 @@ body.blk-dragging iframe, body.blk-resizing iframe, body.blk-resizing-float ifra
   position: absolute; left: 50%; z-index: 4; transform: translateX(-50%);
   display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--b-accent) 45%, var(--b-line-strong)); border-radius: 999px;
-  background: color-mix(in srgb, var(--b-panel) 90%, transparent); color: var(--b-accent);
+  background: color-mix(in srgb, var(--b-panel) 94%, var(--b-bg)); color: var(--b-accent);
   font: 600 11px/1 var(--b-font-mono); box-shadow: var(--ui-shadow-sm);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   cursor: pointer; transition: background .12s, color .12s, border-color .12s, transform .12s;
 }
 .git-head-jump[hidden] { display: none; }
@@ -884,7 +884,9 @@ body.blk-dragging iframe, body.blk-resizing iframe, body.blk-resizing-float ifra
 .blk-grid .blk-grid-tools { width: 1%; padding: 0 4px; }
 .blk-grid .blk-grid-tools .blk-icon-btn { width: 24px; height: 24px; opacity: 0; }
 .blk-grid tr:hover .blk-grid-tools .blk-icon-btn, .blk-grid tr:focus-within .blk-grid-tools .blk-icon-btn { opacity: 1; }
-.blk-cell-input { width: 100%; min-width: 120px; height: 24px; padding: 2px 6px; font-family: var(--b-font-mono); font-size: 12px; }
+.blk-cell-edit { display: flex; align-items: center; gap: 4px; min-width: 140px; }
+.blk-cell-input { flex: 1; width: 100%; min-width: 96px; height: 24px; padding: 2px 6px; font-family: var(--b-font-mono); font-size: 12px; }
+.blk-cell-null-btn.blk-btn { height: 22px; padding: 0 6px; font: 600 10.5px/1 var(--b-font-mono); flex: none; }
 .blk-db-exec { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .blk-sql { width: 100%; min-height: 130px; height: 28%; resize: vertical; border: 0; border-bottom: 1px solid var(--b-line); border-radius: 0; padding: 12px 14px; font: 13px/1.6 var(--b-font-mono); background: var(--b-panel); }
 .blk-sql:focus { box-shadow: none; }
@@ -936,13 +938,17 @@ body.blk-dragging iframe, body.blk-resizing iframe, body.blk-resizing-float ifra
 .blk-nb .blk-toolbar { position: sticky; top: 0; z-index: 2; margin-bottom: 12px; }
 .blk-cell { position: relative; margin: 0 28px 14px 64px; }
 .blk-cell-prompt { position: absolute; left: -58px; top: 8px; width: 44px; text-align: right; font: 11px var(--b-font-mono); font-variant-numeric: tabular-nums; color: var(--b-muted); }
-.blk-cell-src { margin: 0; padding: 10px 12px; border: 1px solid var(--b-line); border-radius: 8px; background: var(--b-sunken); overflow-x: auto; font: 12.5px/1.55 var(--b-font-mono); }
-.blk-cell-src code.hljs { background: none; padding: 0; }
+.blk-nb pre.blk-cell-src { margin: 0; padding: 10px 12px; border: 1px solid var(--b-line); border-radius: 8px; background: var(--b-sunken); box-shadow: none; overflow-x: auto; font: 12.5px/1.55 var(--b-font-mono); }
+.blk-nb pre.blk-cell-src code.hljs, .blk-nb pre.blk-cell-src code { background: none; padding: 0; }
 .blk-out { margin-top: 6px; }
 .blk-out-text { margin: 0; padding: 6px 12px; font: 12px/1.55 var(--b-font-mono); white-space: pre-wrap; overflow-x: auto; }
 .blk-out-text.is-stderr { color: var(--b-red); background: color-mix(in srgb, var(--b-red) 8%, transparent); border-radius: 6px; }
 .blk-out-img { display: block; max-width: 100%; background: #fff; border: 1px solid var(--b-line); border-radius: 6px; }
-.blk-out-frame { display: block; width: 100%; min-height: 160px; border: 1px solid var(--b-line); background: #fff; border-radius: 6px; }
+.blk-out-frame-wrap { position: relative; }
+.blk-out-frame { display: block; width: 100%; height: 240px; min-height: 160px; resize: vertical; overflow: auto; border: 1px solid var(--b-line); background: #fff; border-radius: 6px; box-sizing: border-box; }
+.blk-out-frame-wrap.is-expanded .blk-out-frame { height: 520px; }
+.blk-out-expand.blk-btn { position: absolute; top: 6px; right: 6px; z-index: 1; background: color-mix(in srgb, var(--b-panel) 92%, transparent); border-color: var(--b-line-strong); opacity: .82; }
+.blk-out-expand.blk-btn:hover, .blk-out-expand.blk-btn:focus-visible { opacity: 1; }
 @media (max-width: 767px) { .blk-cell { margin: 0 12px 12px; } .blk-cell-prompt { display: none; } }
 
 /* thin themed scrollbars */
@@ -998,7 +1004,7 @@ body.blk-dragging iframe, body.blk-resizing iframe, body.blk-resizing-float ifra
      float   menus, dialogs, floating and maximized blocks: nearly opaque
    Only surfaces with content moving behind them blur: a blur inside a scrolling
    pane costs every scrolled frame. */
-html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay) {
+html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay, .fp-body) {
   --g-well: rgba(0, 0, 0, .20);
   --g-bar: linear-gradient(180deg, rgba(255, 255, 255, .065), rgba(255, 255, 255, .018));
   --g-raised: color-mix(in srgb, var(--workspace-panel) 38%, rgba(255, 255, 255, .05));
@@ -1012,7 +1018,7 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
   --b-line-strong: var(--glass-hairline, rgba(255, 255, 255, .15));
   --b-accent-soft: color-mix(in srgb, var(--b-accent) 24%, transparent);
 }
-html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay) {
+html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay, .fp-body) {
   --g-well: rgba(15, 23, 42, .045);
   --g-bar: linear-gradient(180deg, rgba(255, 255, 255, .54), rgba(255, 255, 255, .22));
   --g-raised: color-mix(in srgb, var(--workspace-panel) 58%, rgba(255, 255, 255, .26));
@@ -1021,9 +1027,25 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
 }
 html:is([data-backdrop-active], [data-wallpaper-active]) :is(.blk-frame, .git-side, .git-log),
 html[data-native-transparency] :is(.blk-frame, .git-side, .git-log) { background: transparent; }
+html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-db, .blk-nb, .blk-board, .blk-editor, .blk-difffile) {
+  background: transparent;
+}
 html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-frame-head, .blk-toolbar, .git-diff-head, .git-commit-card) {
   background: var(--g-bar);
   box-shadow: inset 0 1px 0 var(--g-edge);
+}
+html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .blk-nb .blk-toolbar {
+  background: var(--g-bar), var(--g-float);
+  box-shadow: inset 0 1px 0 var(--g-edge);
+  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
+  backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
+}
+html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .blk-nb pre.blk-cell-src {
+  background: var(--g-well);
+  box-shadow: none;
+}
+html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .blk-grid th {
+  background: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 92%, transparent);
 }
 html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .git-commit { background: var(--g-raised); box-shadow: inset 0 1px 0 var(--g-edge); }
 html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .blk-hunk { background: color-mix(in srgb, var(--workspace-panel) 10%, transparent); }
@@ -1040,7 +1062,7 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
   backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 175%)) brightness(var(--glass-float-bright, 1.07));
 }
 html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .git-head-jump {
-  background: var(--g-float);
+  background: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 92%, transparent);
   border-color: var(--glass-outer-stroke, var(--b-line-strong));
 }
 html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .git-head-jump:hover {
@@ -1134,20 +1156,21 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
 .blk-diff-note-inject { align-self: flex-end; }
 
 @media (prefers-reduced-transparency: reduce) {
-  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay),
-  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay) {
+  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay, .fp-body),
+  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.blk-frame, .blk-dialog-overlay, .blk-menu, .blk-picker-overlay, .fp-body) {
     --g-well: var(--workspace-bg, var(--bg-primary));
     --g-bar: var(--workspace-panel, var(--bg-card));
     --g-raised: var(--workspace-panel, var(--bg-card));
     --g-float: var(--ui-surface-raised, var(--workspace-panel, var(--bg-card)));
   }
-  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-frame, .git-side, .git-log),
-  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.blk-frame, .git-side, .git-log) {
+  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-frame, .git-side, .git-log, .blk-db, .blk-nb, .blk-board, .blk-editor, .blk-difffile),
+  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.blk-frame, .git-side, .git-log, .blk-db, .blk-nb, .blk-board, .blk-editor, .blk-difffile) {
     background: var(--workspace-bg, var(--bg-primary));
   }
-  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-hunk, .git-block .blk-hunk),
-  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) .blk-diff-filehead {
+  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-toolbar, .blk-nb .blk-toolbar, .blk-hunk, .git-block .blk-hunk, .blk-diff-filehead, .blk-grid th) {
     background: var(--workspace-panel, var(--bg-card));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
   html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.blk-mode-float, .blk-mode-max, .blk-menu, .blk-dialog, .blk-picker, .blk-mode-sheet),
   html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.blk-mode-float, .blk-mode-max, .blk-menu, .blk-dialog, .blk-picker, .blk-mode-sheet),

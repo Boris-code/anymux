@@ -86,4 +86,38 @@ describe('ports-ui SSH forward command, remote browser URL & Tab focus trap', ()
     openBtns2[1].click();
     expect(win.Blocks.openBrowser).toHaveBeenNthCalledWith(2, 'http://localhost:5173');
   });
+
+  it('yields Escape to open CommandPalette and shows role="alert" retry on scan error', async () => {
+    const { win, doc } = bootPorts({ serverId: 'local', listeners: [] });
+    let fail = true;
+    win.Blocks.ui.client = () => ({
+      get: vi.fn(async () => {
+        if (fail) throw new Error('scan timeout');
+        return { listeners: [{ port: 3000, address: '127.0.0.1', process: 'node', pid: 42 }] };
+      }),
+      post: vi.fn(async () => ({})),
+    });
+
+    const cmd = win.PanelSlots.commands.list().find((c) => c.id === 'ports');
+    cmd.run();
+    await new Promise((r) => setTimeout(r, 10));
+
+    const alert = doc.querySelector('[data-ports-list] [role="alert"]');
+    expect(alert).not.toBeNull();
+    fail = false;
+    alert.querySelector('button').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(doc.querySelector('.ports-list').textContent).toContain(':3000');
+
+    // Escape yields while .cmd-palette-overlay exists
+    const pal = doc.createElement('div');
+    pal.className = 'cmd-palette-overlay';
+    doc.body.appendChild(pal);
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('ports-modal-backdrop')).not.toBeNull();
+
+    pal.remove();
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.getElementById('ports-modal-backdrop')).toBeNull();
+  });
 });
