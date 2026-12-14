@@ -55,7 +55,13 @@ describe('bundled skills registry and capability gating', () => {
 
     const docsTopic = topics.find((t) => t.name === 'agent-docs');
     expect(docsTopic.hasGuide).toBe(false);
-    expect(docsTopic.references).toEqual(['html-theme']);
+    expect(docsTopic.references).toEqual(['html-theme', 'markdown-syntax']);
+
+    const mdSyntax = await getBundledSkill({ name: 'agent-docs', reference: 'markdown-syntax' });
+    expect(mdSyntax.mode).toBe('reference');
+    expect(mdSyntax.data.reference).toBe('markdown-syntax');
+    expect(mdSyntax.data.markdown).toContain('[!warning]');
+    expect(mdSyntax.data.markdown).toContain('```mermaid');
   });
 
   it('filters plugin-capability blocks when host capabilities are verified', async () => {
@@ -127,6 +133,21 @@ describe('bundled skills registry and capability gating', () => {
     });
     expect(fullLimited.data.markdown).toContain('<!-- bundled-reference: references/worktrees.md -->');
     expect(fullLimited.data.markdown).not.toContain('references/browser.md');
+
+    const guideWithMarkdown = await getBundledSkill({
+      name: 'anymux',
+      enabledCapabilities: new Set(['markdown']),
+      verified: true,
+    });
+    expect(guideWithMarkdown.data.markdown).toContain('agent-docs --reference markdown-syntax');
+
+    const guideWithoutMarkdown = await getBundledSkill({
+      name: 'anymux',
+      enabledCapabilities: limited,
+      verified: true,
+    });
+    expect(guideWithoutMarkdown.data.markdown).not.toContain('agent-docs --reference markdown-syntax');
+    expect(guideWithoutMarkdown.data.markdown).not.toContain('<!-- plugin-capability:');
   });
 
   it('keeps gated content and emits host_capabilities_unverified when panel is offline, and preserves transitional aliases', async () => {

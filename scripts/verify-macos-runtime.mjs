@@ -75,6 +75,7 @@ for (const relative of [
   'app/skills/agent-docs/SKILL.md',
   'app/skills/agent-docs/instructions.md',
   'app/skills/agent-docs/references/html-theme.md',
+  'app/skills/agent-docs/references/markdown-syntax.md',
   'app/skills/agent-docs/assets/example.html',
 ]) {
   assert(fs.existsSync(path.join(root, relative)), `Missing bundled component: ${relative}`);
@@ -97,6 +98,12 @@ const htmlThemeOut = execFileSync(
   { encoding: 'utf8', env: { ...process.env, ANYMUX_CONFIG_DIR: path.join(root, '.missing-config') } },
 );
 assert(htmlThemeOut.includes('anymux-presentation'), 'Bundled CLI failed to read agent-docs html-theme reference');
+const markdownSyntaxOut = execFileSync(
+  path.join(root, 'bin/node'),
+  [path.join(root, 'app/bin/anymux.mjs'), 'skills', 'get', 'agent-docs', '--reference', 'markdown-syntax'],
+  { encoding: 'utf8', env: { ...process.env, ANYMUX_CONFIG_DIR: path.join(root, '.missing-config') } },
+);
+assert(markdownSyntaxOut.includes('Callout') && markdownSyntaxOut.includes('[!tip]'), 'Bundled CLI failed to read agent-docs markdown-syntax reference');
 const require = createRequire(path.join(root, 'app/package.json'));
 const pty = require('node-pty');
 await new Promise((resolve, reject) => {

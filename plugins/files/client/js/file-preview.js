@@ -915,6 +915,11 @@ var FilePreview = (function () {
     if (!body) return Promise.resolve(false);
     // An open editor or board owns the body until it saves or closes.
     if (!force && body.querySelector('[data-fp-hold-refresh]')) return Promise.resolve(false);
+    if (!force && window.AnymuxMarkdownReview && typeof window.AnymuxMarkdownReview.shouldDeferRefresh === 'function') {
+      if (window.AnymuxMarkdownReview.shouldDeferRefresh(body, function () { _refreshCurrent(false); })) {
+        return Promise.resolve(false);
+      }
+    }
     var button = _refreshButton;
     var headers = typeof Auth !== 'undefined' ? Auth.headers() : {};
     var qs = '?path=' + encodeURIComponent(fileAtStart.absPath);
@@ -2877,6 +2882,13 @@ var FilePreview = (function () {
     return _loaded[url];
   }
 
+  function _loadScriptWithFallback(primaryUrl, fallbackUrl) {
+    if (!primaryUrl) return _loadScript(fallbackUrl);
+    return _loadScript(primaryUrl).catch(function () {
+      return _loadScript(fallbackUrl);
+    });
+  }
+
   function _loadCSS(url) {
     if (_loaded[url]) return _loaded[url];
     _loaded[url] = new Promise(function (resolve) {
@@ -4108,6 +4120,12 @@ var FilePreview = (function () {
       ".fp-mermaid-open:focus-visible, .fp-mermaid-tool:focus-visible { outline-color: var(--fp-accent); }",
       ".fp-mermaid-dialog-viewport:focus-visible { box-shadow: inset 0 0 0 2px var(--fp-accent); }",
       ".fp-mermaid-close:hover { color: var(--accent-red); }",
+      ".fp-md-wrap .fp-md-table-wrap{overflow-x:auto;margin:16px 0;}",
+      ".fp-md-wrap .fp-md-details{border:1px solid var(--fp-line);border-radius:8px;padding:10px 14px;margin:14px 0;}",
+      ".fp-md-wrap .fp-md-details>summary{cursor:pointer;font-weight:600;}",
+      ".fp-md-wrap .fp-md-footnotes{margin-top:24px;padding-top:14px;border-top:1px solid var(--fp-line);font-size:0.9em;}",
+      ".fp-md-wrap .fp-callout{border-left:3px solid var(--fp-accent);border-radius:8px;padding:10px 14px;margin:14px 0;}",
+      ".fp-md-wrap .fp-callout-title{display:flex;align-items:center;gap:8px;font-weight:600;}",
     ].join('');
   }
 
@@ -4283,8 +4301,33 @@ var FilePreview = (function () {
       target.classList.remove('is-pending');
       target.style.minHeight = '';
     });
-    capture.querySelectorAll('.fp-md-note-btn, .fp-md-note-editor, .fp-md-outline, .fp-svg-embed-bar, .fp-svg-embed-source').forEach(function (node) {
+    capture.querySelectorAll([
+      '.fp-md-note-btn',
+      '.fp-md-note-editor',
+      '.fp-md-outline',
+      '.fp-svg-embed-bar',
+      '.fp-svg-embed-source',
+      '.fp-md-code-bar',
+      '.fp-md-code-fold-btn',
+      '.fp-md-find-bar',
+      '.fp-md-minimap',
+      '.fp-md-float-capsule',
+      '.fp-md-note-popover',
+      '.fp-md-review-rail',
+      '.fp-md-source-view',
+      '.fp-fm-toggle',
+      '.fp-md-task-stat',
+      '.fp-md-outline-file',
+    ].join(', ')).forEach(function (node) {
       node.remove();
+    });
+    capture.querySelectorAll('mark.fp-md-find-hit').forEach(function (mark) {
+      if (mark.parentNode) {
+        mark.parentNode.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+      }
+    });
+    capture.querySelectorAll('.fp-frontmatter.is-collapsed, .fp-callout.is-collapsed, .fp-md-code-block.is-long-collapsed').forEach(function (node) {
+      node.classList.remove('is-collapsed', 'is-long-collapsed');
     });
     capture.querySelectorAll('.fp-md-jump-highlight').forEach(function (node) {
       node.classList.remove('fp-md-jump-highlight');
@@ -7077,6 +7120,7 @@ var FilePreview = (function () {
       var type = m[1].toLowerCase();
       var defTitle = type.charAt(0).toUpperCase() + type.slice(1);
       bq.classList.add('fp-callout', 'fp-callout-' + type);
+      if (m[2]) bq.setAttribute('data-fp-callout-fold', m[2]);
 
       var html = first.innerHTML;
       var nl = html.indexOf('\n');
@@ -7304,10 +7348,15 @@ var FilePreview = (function () {
   }
 
   function _renderMarkdownFragment(md, fragmentText, fragmentLines, lineOffset, sharedReferences) {
+    var reconciler = window.AnymuxMarkdownReconciler;
     var env = {
       fpTaskLines: fragmentLines,
       fpTaskLineOffset: lineOffset || 0,
     };
+    if (reconciler && typeof reconciler.preprocessCjkBold === 'function') {
+      fragmentText = reconciler.preprocessCjkBold(fragmentText);
+      env.anymuxCjkPreprocessed = true;
+    }
     if (sharedReferences) env.references = Object.assign({}, sharedReferences);
     var tokens = md.parse(fragmentText, env);
     if (Array.isArray(tokens)) {
@@ -7362,6 +7411,9 @@ var FilePreview = (function () {
     _renderCallouts(root);
     if (headingSpecs || usedIds) {
       _applyMarkdownHeadingIds(root, headingSpecs, usedIds);
+    }
+    if (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.enhanceFragment === 'function') {
+      window.AnymuxMarkdown.enhanceFragment(root, { filePath: filePath, readOnly: readOnly });
     }
   }
 
@@ -8089,10 +8141,11 @@ var FilePreview = (function () {
     isCurrent = isCurrent || function () { return true; };
     body.innerHTML = '<div class="fp-loading" role="status">正在排版文档\u2026</div>';
     var hasMath = String(content || '').indexOf('$') >= 0;
+    var mdVendor = window.AnymuxMarkdown && window.AnymuxMarkdown.VENDOR;
 
     return Promise.all([
-      _loadScript(CDN.markdownIt),
-      _loadScript(CDN.hljs),
+      _loadScriptWithFallback(mdVendor && mdVendor.markdownIt, CDN.markdownIt),
+      _loadScriptWithFallback(mdVendor && mdVendor.hljs, CDN.hljs),
       _loadCSS(CDN.hljsCss),
     ])
       .then(function () {
@@ -8116,6 +8169,9 @@ var FilePreview = (function () {
         md.use(_installMarkdownSvg);
         md.use(_obsidianMarkdown);
         _installMarkdownTasks(md);
+        if (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.installMarkdownExtensions === 'function') {
+          window.AnymuxMarkdown.installMarkdownExtensions(md);
+        }
 
         var katexLoaded = !hasMath ? Promise.resolve() : Promise.all([
           _loadCSS(CDN.katexCss),
@@ -8132,6 +8188,9 @@ var FilePreview = (function () {
       .then(function (md) {
         if (!md || !isCurrent()) return false;
         var fmExtract = _extractFrontmatter(content);
+        if (window.AnymuxMarkdownReconciler && typeof window.AnymuxMarkdownReconciler.normalizeStreamingMarkdown === 'function') {
+          fmExtract.body = window.AnymuxMarkdownReconciler.normalizeStreamingMarkdown(fmExtract.body);
+        }
         var fmHtml = fmExtract.fm ? _renderFrontmatter(fmExtract.fm) : '';
         var bodyLines = fmExtract.body.split(/\r?\n/);
         var isProgressive = fmExtract.body.length > MD_PROGRESSIVE_CHARS || bodyLines.length > MD_PROGRESSIVE_LINES;
@@ -8159,15 +8218,39 @@ var FilePreview = (function () {
           if (window.ReviewNotes && !readOnly) notesDispose = _bindMarkdownReviewNotes(wrap, filePath, paneId);
           mermaidRunner.observeRoot(wrap);
           var singleHeadings = Array.prototype.slice.call(wrap.querySelectorAll('h1[id], h2[id], h3[id]'));
-          var singleOutlineCtrl = singleHeadings.length >= 4 ? _attachMarkdownOutline(wrap, singleHeadings.map(function (h) {
+          var singleOutlineItems = singleHeadings.map(function (h) {
             return {
               title: String(h.textContent || '').trim(),
               level: Number(h.tagName.slice(1)) || 2,
               id: h.id,
               getElement: function () { return h; },
             };
-          }), { lineCount: bodyLines.length, filePath: filePath }) : null;
+          });
+          var singleOutlineCtrl = singleHeadings.length >= 4 ? _attachMarkdownOutline(wrap, singleOutlineItems, { lineCount: bodyLines.length, filePath: filePath }) : null;
           if (singleOutlineCtrl) wrap.__fpSyncOutlineActive = singleOutlineCtrl.syncActive;
+          var singleShell = singleOutlineCtrl ? singleOutlineCtrl.shell : null;
+          if (!singleShell) {
+            singleShell = document.createElement('div');
+            singleShell.className = 'fp-md-shell';
+            if (wrap.parentNode) wrap.parentNode.insertBefore(singleShell, wrap);
+            else body.appendChild(singleShell);
+            singleShell.appendChild(wrap);
+          }
+          var singleShellDispose = (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.mountShellEnhancements === 'function')
+            ? window.AnymuxMarkdown.mountShellEnhancements({
+              shell: singleShell,
+              wrap: wrap,
+              body: body,
+              outlineCtrl: singleOutlineCtrl,
+              outlineItems: singleOutlineItems,
+              filePath: filePath,
+              paneId: paneId,
+              readOnly: readOnly,
+              rawContent: content,
+              file: _currentFile,
+              refresh: function () { return _refreshCurrent(true); },
+            })
+            : function () {};
           wrap.__fpActivateMarkdown = function () {
             if (!wrap.__fpMarkdownLive || !wrap.isConnected) return;
             if (singleOutlineCtrl) singleOutlineCtrl.activate();
@@ -8175,6 +8258,7 @@ var FilePreview = (function () {
           };
           wrap.__fpMarkdownDispose = function () {
             _clearMarkdownJumpState(wrap);
+            singleShellDispose();
             if (singleOutlineCtrl) singleOutlineCtrl.dispose();
             if (typeof document !== 'undefined' && typeof document.__fpActiveSvgDialogClose === 'function') {
               document.__fpActiveSvgDialogClose();
@@ -8398,9 +8482,33 @@ var FilePreview = (function () {
         };
 
         body.appendChild(outlineCtrl ? outlineCtrl.shell : wrap);
+        var progShell = outlineCtrl ? outlineCtrl.shell : null;
+        if (!progShell) {
+          progShell = document.createElement('div');
+          progShell.className = 'fp-md-shell';
+          if (wrap.parentNode) wrap.parentNode.insertBefore(progShell, wrap);
+          else body.appendChild(progShell);
+          progShell.appendChild(wrap);
+        }
         _prepareMarkdownNavigation(wrap, filePath, paneId, { skipHeadingIds: true });
         if (!readOnly) _bindMarkdownTaskToggles(wrap, filePath);
         if (window.ReviewNotes && !readOnly) notesDispose = _bindMarkdownReviewNotes(wrap, filePath, paneId);
+        var progShellDispose = (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.mountShellEnhancements === 'function')
+          ? window.AnymuxMarkdown.mountShellEnhancements({
+            shell: progShell,
+            wrap: wrap,
+            body: body,
+            outlineCtrl: outlineCtrl,
+            outlineItems: outlineItems,
+            filePath: filePath,
+            paneId: paneId,
+            readOnly: readOnly,
+            rawContent: content,
+            mountSection: mountSection,
+            file: _currentFile,
+            refresh: function () { return _refreshCurrent(true); },
+          })
+          : function () {};
 
         wrap.__fpActivateMarkdown = function () {
           if (!wrap.__fpMarkdownLive || !wrap.isConnected) return;
@@ -8435,6 +8543,7 @@ var FilePreview = (function () {
 
         wrap.__fpMarkdownDispose = function () {
           _clearMarkdownJumpState(wrap);
+          progShellDispose();
           if (outlineCtrl) outlineCtrl.dispose();
           if (sectionObserver) {
             sectionObserver.disconnect();

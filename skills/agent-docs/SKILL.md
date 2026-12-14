@@ -5,7 +5,7 @@ description: 在 Anymux 面板的终端里工作时，把长内容（方案、�
 
 # Agent 文档分窗
 
-Anymux 是用户看这个终端所用的网页面板。面板右侧有一个分窗，能渲染 Markdown（含表格、Mermaid、KaTeX、勾选框）和自包含 HTML，文件一变就自动刷新。把长内容写成文件放进分窗，用户不用在对话历史里来回翻。
+Anymux 是用户看这个终端所用的网页面板。面板右侧有一个分窗，能渲染富 Markdown（含表格、Callout 折叠框、`<details>`、`==高亮==`、脚注、双链、图片灯箱、勾选框原子写回、Mermaid、KaTeX）和自包含 HTML，文件一变就自动刷新。把长内容写成文件放进分窗，用户不用在对话历史里来回翻。
 
 ## 命令
 
@@ -38,7 +38,15 @@ Git 预览按来源服务器、tmux 实例和窗口归属，按实际仓库路�
 
 对话里不重复全文：给一行路径（说明已在右侧打开）和三到五行要点，不看侧栏也能知道发生了什么。同一主题继续改同一个文件，不另建 v2；要用户看某处时用 `#标题` 打开。用户可能在文件里改字或勾选勾选框（会写回文件），改之前先重新读文件，保留用户的改动。
 
-格式：默认 Markdown。需要交互或可视化时写自包含 HTML（不引用相对路径的本地资源）；要跟随面板配色时执行 `anymux skills get agent-docs --reference html-theme`（或读本 skill 的 `references/html-theme.md`），按 `<meta name="anymux-presentation" content="1">` 与 `--pp-*` 语义变量协议接入。
+格式：默认 Markdown，善用面板原生增强语法提升可读性：
+- 用 `> [!tip|warning|note][+-] 标题` 区分结论与风险，用 `<details><summary>` 或 `> [!tip]-` 折叠次要推导；
+- 用 `==关键句==` 标出核心结论，用 `[^1]` 放依据（一屏内高亮/Callout 不超过 1–2 处）；
+- 用 `#`/`##` 驱动大纲与 `#标题` 跳转，`- [ ]` 支持用户勾选写回，`[[文档#标题]]` 做双链关联；
+- 用 ```` ```mermaid ```` 画自动随主题配色的流程/时序图，`$...$` / `$$...$$` 写公式，超 40 行代码块自动折叠；
+- 普通文档不混入 `<div style=...>` 或 JSX/Vue 标签，以免编辑时退化为源码模式。
+完整可用语法与选用建议见 `anymux skills get agent-docs --reference markdown-syntax`（或 `references/markdown-syntax.md`）。
+
+需要交互或可视化时写自包含 HTML（不引用相对路径的本地资源）；要跟随面板配色时执行 `anymux skills get agent-docs --reference html-theme`（或读本 skill 的 `references/html-theme.md`），按 `<meta name="anymux-presentation" content="1">` 与 `--pp-*` 语义变量协议接入。
 
 ## 文档放在哪
 

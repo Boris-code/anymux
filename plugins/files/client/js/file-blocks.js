@@ -82,6 +82,10 @@
   function openEditor(body, file, refresh) {
     if (!body || !canEdit(file)) { toast('这个文件不能在这里编辑', { error: true }); return; }
     var markdown = !!file.isMarkdown;
+    if (markdown && window.AnymuxMarkdown && typeof window.AnymuxMarkdown.openEditor === 'function') {
+      window.AnymuxMarkdown.openEditor(body, file, refresh, { ui: ui });
+      return;
+    }
     var wrap = el('div', 'blk-editor');
     wrap.setAttribute('data-fp-hold-refresh', '');
     var bar = el('div', 'blk-toolbar');

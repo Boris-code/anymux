@@ -1,0 +1,12 @@
+{
+  "serve": ["."],
+  "head": [
+    { "order": 53, "style": "/css/markdown-editorial.css" }
+  ],
+  "body": [
+    { "order": 165, "script": "/js/markdown-reconciler.js" },
+    { "order": 166, "script": "/js/markdown-enhance.js" },
+    { "order": 167, "script": "/js/markdown-review.js" },
+    { "order": 168, "script": "/js/markdown-editor.js" }
+  ]
+}

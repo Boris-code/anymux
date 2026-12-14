@@ -67,6 +67,10 @@ ANYMUX git show [commit] --background --repo <dir> [--pane %N] [--json]
 - Follow the `agent-docs` skill for long-form writing rules, draft placement, project placement prompts, and HTML `--pp-*` theme integration.
 - When `open --dock` or `git show` fails with `preview_source_ambiguous` or `preview_source_untrusted`, pick your pane from `error.data` / `nextSteps` and retry once with `--pane %N`.
 
+<!-- plugin-capability: markdown -->
+- When writing user-facing Markdown documents inside Anymux, use native readability syntaxes (`> [!tip|warning][+-]`, `<details><summary>`, `==highlight==`, footnotes, task checkboxes, Mermaid, KaTeX, wikilinks) and avoid raw HTML/JSX layout tags in ordinary docs; load `ANYMUX skills get agent-docs --reference markdown-syntax`.
+<!-- /plugin-capability -->
+
 ## 5. Error Handling & Safety
 
 - Always check `ok` in `--json` mode and follow `error.nextSteps`.

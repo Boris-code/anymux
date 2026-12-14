@@ -40,4 +40,4 @@ ANYMUX skills get anymux --reference <name>
 ```
 
 Available references: `orchestration`, `worktrees`, `rich-panes`, `browser`, `automations`, `sessions`, `remote-servers`, `tmux-mcp`, `panel-admin`.
-For writing Markdown documents, HTML reports (`--pp-*` theme integration), or `git show` delivery cards, use the `agent-docs` skill.
+For writing Markdown documents (use `agent-docs --reference markdown-syntax` for rich readability syntaxes), HTML reports (`--pp-*` theme integration), or `git show` delivery cards, use the `agent-docs` skill.
