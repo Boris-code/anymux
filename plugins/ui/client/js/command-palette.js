@@ -3,6 +3,7 @@
 var CommandPalette = (function () {
   var _overlay, _input, _results, _status, _opener, _clear, _modeChip;
   var _all = [], _items = [], _selectedIndex = 0, _mode = 'all', _fileRequest = 0;
+  var _lastPointerX = null, _lastPointerY = null;
   var SEARCH_ICON = '<svg class="ms-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>';
   var MODES = {
     '>': { mode: 'commands', label: '命令', placeholder: '运行命令…' },
@@ -264,21 +265,24 @@ var CommandPalette = (function () {
     _overlay = document.createElement('div');
     _overlay.className = 'cmd-palette-overlay' + (mobile ? ' cmd-palette-is-mobile' : '');
     _overlay.innerHTML = '<div class="cmd-palette-modal' + (mobile ? ' cmd-palette-mobile' : '') + '" role="dialog" aria-modal="true" aria-label="快速切换">'
-      + '<div class="cmd-palette-heading"><strong>搜索工作区</strong><span>找到窗口，继续刚才的工作。</span></div>'
+      + '<div class="cmd-palette-heading"><strong>搜索工作区</strong></div>'
       + '<div class="cmd-palette-input-wrap"><div class="cmd-palette-search-field"><span class="cmd-palette-icon">' + SEARCH_ICON + '</span>'
-      + '<span class="cmd-palette-mode" hidden></span>'
+      + '<button type="button" class="cmd-palette-mode" aria-label="退出当前模式" title="点击退出模式" hidden></button>'
       + '<input class="cmd-palette-input" type="search" placeholder="窗口、命令、主机或文件" aria-label="搜索服务器、会话或窗口" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="cmd-palette-listbox" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go">'
       + '<button class="cmd-palette-clear" type="button" aria-label="清空搜索" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button></div>'
       + '<button class="cmd-palette-close" type="button" aria-label="关闭快速切换">' + (mobile ? '取消' : 'Esc') + '</button></div>'
-      + '<div class="cmd-palette-status" role="status" aria-live="polite"></div>'
+      + '<div class="cmd-palette-status is-sr-only" role="status" aria-live="polite"></div>'
       + '<div class="cmd-palette-results" id="cmd-palette-listbox" role="listbox" aria-label="目的地"></div>'
-      + '<div class="cmd-palette-footer">' + (mobile ? '搜索当前已载入的工作区，点选即可前往。输入 &gt; 运行命令，@ 切换主机，/ 查找文件。' : footerHints()) + '</div></div>';
+      + '<div class="cmd-palette-footer"' + (mobile ? ' hidden' : '') + '>' + (mobile ? '' : footerHints()) + '</div></div>';
     document.body.appendChild(_overlay);
     _input = _overlay.querySelector('input');
     _results = _overlay.querySelector('.cmd-palette-results');
     _status = _overlay.querySelector('.cmd-palette-status');
     _clear = _overlay.querySelector('.cmd-palette-clear');
     _modeChip = _overlay.querySelector('.cmd-palette-mode');
+    _lastPointerX = null;
+    _lastPointerY = null;
+    _modeChip.onclick = function () { setMode('all'); search(_input.value); _input.focus(); };
     _input.addEventListener('input', function () {
       // A leading > @ / switches mode; the prefix becomes the chip, not text.
       var prefix = _mode === 'all' && MODES[_input.value.charAt(0)];
@@ -296,7 +300,8 @@ var CommandPalette = (function () {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
       else if (event.key === 'Tab') {
         event.preventDefault(); event.stopPropagation();
-        var controls = Array.from(_overlay.querySelectorAll('input,button:not([hidden])'));
+        var controls = Array.from(_overlay.querySelectorAll('input:not(:disabled),button:not([hidden]):not(:disabled)'));
+        if (!controls.length) return;
         var index = controls.indexOf(document.activeElement);
         controls[(index + (event.shiftKey ? controls.length - 1 : 1)) % controls.length].focus();
       } else if (event.target === _input && event.key === 'Backspace' && _mode !== 'all' && !_input.value) {
@@ -336,7 +341,7 @@ var CommandPalette = (function () {
     var hint = function (keys, text) {
       return '<span class="cmd-palette-hint">' + keys.map(function (k) { return '<kbd>' + k + '</kbd>'; }).join('') + text + '</span>';
     };
-    return hint(['↑', '↓'], '选择') + hint(['↵'], '打开') + hint(['&gt;'], '命令') + hint(['@'], '主机') + hint(['/'], '文件') + hint(['esc'], '关闭');
+    return hint(['↑', '↓'], '选择') + hint(['↵'], '打开') + hint(['&gt;'], '命令') + hint(['@'], '主机') + hint(['/'], '文件') + hint(['Esc'], '关闭');
   }
 
   function trapFocus(event) {
@@ -352,6 +357,8 @@ var CommandPalette = (function () {
     _all = _items = [];
     _selectedIndex = 0;
     _mode = 'all';
+    _lastPointerX = null;
+    _lastPointerY = null;
     _fileRequest++;
     if (restoreFocus !== false && opener && opener.isConnected && !opener.disabled) opener.focus({ preventScroll: true });
   }
@@ -399,20 +406,24 @@ var CommandPalette = (function () {
     var grouped = !words.length && _mode === 'all';
     render(topScored, {
       grouped: grouped,
-      empty: _mode === 'hosts' ? '没有匹配的主机' : _mode === 'commands' ? '没有匹配的命令' : '没有匹配的服务器、会话或窗口',
-      hint: _mode === 'hosts' ? '在“状态”页可以添加新的主机。' : _mode === 'commands' ? '试试 git、主题、浏览器或快捷键。'
-        : '试试窗口名、会话名或运行的命令。输入 > 运行命令，@ 切换主机，/ 查找文件。',
+      empty: _mode === 'hosts' ? '没有匹配的主机' : _mode === 'commands' ? '没有匹配的命令' : '没有匹配的结果',
+      hint: '无匹配结果',
       label: words.length ? '搜索结果' : _mode === 'commands' ? '命令' : _mode === 'hosts' ? '主机' : '最近访问与工作区',
     });
   }
 
   function searchFiles(words) {
     if (typeof Blocks === 'undefined' || !Blocks.fileIndex) {
-      render([], { empty: '这个页面不支持查找文件', hint: '回到终端工作台再试。', label: '' });
+      render([], { empty: '当前页面不支持查找文件', hint: '无匹配结果', label: '' });
       return;
     }
     var request = ++_fileRequest;
+    _items = [];
+    _selectedIndex = 0;
+    _input.removeAttribute('aria-activedescendant');
+    _status.classList.remove('is-sr-only');
     _status.textContent = '正在建立文件索引…';
+    _results.innerHTML = '<div class="cmd-palette-loading" role="presentation"><span class="cmd-palette-spinner" aria-hidden="true"></span><span>正在建立文件索引…</span></div>';
     Blocks.fileIndex().then(function (index) {
       if (request !== _fileRequest || !_overlay) return;
       var scored = [];
@@ -453,7 +464,7 @@ var CommandPalette = (function () {
       render(items, {
         empty: scope,
         label: (words.length ? '匹配的文件 · ' : '') + scope,
-        hint: '没有匹配的文件。' + (index.truncated ? '目录太大，只索引了一部分；在项目目录里的窗格中查找会更准。' : '换个关键词试试，文件名的首字母也能匹配。'),
+        hint: '无匹配结果',
       });
     }).catch(function (err) {
       if (request !== _fileRequest || !_overlay) return;
@@ -501,6 +512,7 @@ var CommandPalette = (function () {
     _selectedIndex = 0;
     _results.replaceChildren();
     var mobile = _overlay.classList.contains('cmd-palette-is-mobile');
+    _status.classList.add('is-sr-only');
     _status.textContent = _items.length ? options.label + ' · ' + _items.length + ' 项' : options.empty;
     if (!_items.length) {
       var empty = document.createElement('div');
@@ -539,7 +551,12 @@ var CommandPalette = (function () {
       else kind.textContent = item.kind || (item.windowId ? '窗口' : item.icon === 'server' ? '服务器' : '功能');
       row.append(icon, body, kind);
       row.onclick = function () { select(item); };
-      row.onmousemove = function () {
+      row.onmousemove = function (event) {
+        if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+          if (_lastPointerX === event.clientX && _lastPointerY === event.clientY) return;
+          _lastPointerX = event.clientX;
+          _lastPointerY = event.clientY;
+        }
         if (_selectedIndex !== index) { _selectedIndex = index; highlight(false); }
       };
       _results.appendChild(row);

@@ -1,4 +1,7 @@
+import { mkdtempSync, mkdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Context } from 'cordis';
 import { afterEach, describe, expect, it } from 'vitest';
 import ClientService from '../plugins/client/index.js';
@@ -22,10 +25,10 @@ async function start({ ui = true } = {}) {
   return { ctx, base: `http://127.0.0.1:${ctx.get('http').port}` };
 }
 
-function rawGet(base, path) {
+function rawGet(base, path, headers = {}) {
   const { hostname, port } = new URL(base);
   return new Promise((resolve, reject) => {
-    const req = request({ hostname, port, path }, (res) => {
+    const req = request({ hostname, port, path, headers }, (res) => {
       res.resume();
       res.on('end', () => resolve(res.statusCode));
     });
@@ -66,6 +69,77 @@ describe('client service', () => {
     expect(plain.headers.get('cache-control')).toBe('no-cache');
     const stale = await fetch(`${base}/client/vendor/cordis/index.js?h=000000000000`);
     expect(stale.headers.get('cache-control')).toBe('no-cache');
+
+    // Weak ETag and comma-separated If-None-Match (e.g. compressed HTTPS) revalidate with 304.
+    const etag = plain.headers.get('etag');
+    expect(etag).toMatch(/^"[0-9a-f]{12}"$/);
+    expect(await rawGet(base, '/client/vendor/cordis/index.js', { 'If-None-Match': etag })).toBe(304);
+    expect(await rawGet(base, '/client/vendor/cordis/index.js', { 'If-None-Match': `W/${etag}` })).toBe(304);
+    expect(await rawGet(base, '/client/vendor/cordis/index.js', { 'If-None-Match': `"other0000000", W/${etag}` })).toBe(304);
+    expect(await rawGet(base, '/client/vendor/cordis/index.js', { 'If-None-Match': '"other0000000"' })).toBe(200);
+  });
+
+  it('verifies ?h= hash before marking UiService assets immutable and hashes /app-icon.png', async () => {
+    const { base } = await start();
+    const html = await (await fetch(`${base}/`)).text();
+    const iconMatch = /href="(\/app-icon\.png\?h=([0-9a-f]{12}))"/.exec(html);
+    expect(iconMatch).not.toBeNull();
+
+    const validIcon = await fetch(base + iconMatch[1]);
+    expect(validIcon.status).toBe(200);
+    expect(validIcon.headers.get('cache-control')).toContain('immutable');
+
+    const staleIcon = await fetch(`${base}/app-icon.png?h=000000000000`);
+    expect(staleIcon.status).toBe(200);
+    expect(staleIcon.headers.get('cache-control')).toBe('no-cache');
+
+    const staleScript = await fetch(`${base}/js/slots.js?h=000000000000`);
+    expect(staleScript.status).toBe(200);
+    expect(staleScript.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('invalidates UiService location cache on ENOENT and live-edits while honoring root fallback', async () => {
+    const dirA = mkdtempSync(join(tmpdir(), 'anymux-ui-a-'));
+    const dirB = mkdtempSync(join(tmpdir(), 'anymux-ui-b-'));
+    try {
+      mkdirSync(join(dirA, 'js'), { recursive: true });
+      mkdirSync(join(dirB, 'js'), { recursive: true });
+      writeFileSync(join(dirA, 'js', 'live-demo.js'), 'window.__LIVE = "A1";');
+      writeFileSync(join(dirB, 'js', 'live-demo.js'), 'window.__LIVE = "B1";');
+      writeFileSync(join(dirA, 'demo.html'), '<script src="/js/live-demo.js"></script>');
+
+      const { ctx, base } = await start();
+      const ui = ctx.get('ui');
+      ui.serve(dirA);
+      ui.serve(dirB);
+
+      const page1 = await (await fetch(`${base}/demo.html`)).text();
+      const h1 = /\/js\/live-demo\.js\?h=([0-9a-f]{12})"/.exec(page1)[1];
+      const res1 = await fetch(`${base}/js/live-demo.js?h=${h1}`);
+      expect(await res1.text()).toBe('window.__LIVE = "A1";');
+      expect(res1.headers.get('cache-control')).toContain('immutable');
+
+      // Live edit updates hash immediately without restart, and old hash drops immutable.
+      writeFileSync(join(dirA, 'js', 'live-demo.js'), 'window.__LIVE = "A2";');
+      utimesSync(join(dirA, 'js', 'live-demo.js'), new Date(), new Date(Date.now() + 5000));
+      const staleAfterEdit = await fetch(`${base}/js/live-demo.js?h=${h1}`);
+      expect(staleAfterEdit.headers.get('cache-control')).toBe('no-cache');
+      const page2 = await (await fetch(`${base}/demo.html`)).text();
+      const h2 = /\/js\/live-demo\.js\?h=([0-9a-f]{12})"/.exec(page2)[1];
+      expect(h2).not.toBe(h1);
+
+      // Removing file from dirA invalidates cached location and falls back to dirB.
+      unlinkSync(join(dirA, 'js', 'live-demo.js'));
+      const page3 = await (await fetch(`${base}/demo.html`)).text();
+      const h3 = /\/js\/live-demo\.js\?h=([0-9a-f]{12})"/.exec(page3)[1];
+      expect(h3).not.toBe(h2);
+      const res3 = await fetch(`${base}/js/live-demo.js?h=${h3}`);
+      expect(await res3.text()).toBe('window.__LIVE = "B1";');
+      expect(res3.headers.get('cache-control')).toContain('immutable');
+    } finally {
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
   });
 
   it('serves nothing outside its roots', async () => {

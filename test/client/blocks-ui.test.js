@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
+import { JSDOM } from 'jsdom';
 import { layoutPanes, controlEvents } from '../../bin/anymux.mjs';
 import { BLOCKS } from '../helpers/blocks.js';
 
@@ -69,6 +70,15 @@ describe('blocks on native glass', () => {
     expect(blurred.join(' ')).toContain('.blk-mode-float');
     expect(blurred.join(' ')).toContain('.blk-menu');
   });
+
+  it('scopes --b-* tokens to :root, overrides light --b-sunken, and stacks portaled menus above mobile sheets', () => {
+    expect(css).toMatch(/:root\s*\{[^}]*--b-bg:/);
+    expect(css).toMatch(/:root\s*\{[^}]*--z-block-menu:\s*13200;/);
+    expect(css).toMatch(/html\[data-color-scheme="light"\]\s*\{[^}]*--b-sunken:/);
+    expect(css).toContain('z-index: var(--z-block-menu, 13200);');
+    expect(css).not.toContain('#39c5cf');
+    expect(css).not.toContain('#f778ba');
+  });
 });
 
 describe('TODO.md board', () => {
@@ -121,5 +131,87 @@ describe('diff syntax helpers', () => {
       '<span class="hljs-comment">   middle</span>',
       '<span class="hljs-comment">   end */</span> <span class="hljs-keyword">return</span> 1;',
     ]);
+  });
+});
+
+describe('BlockHost & inline diff review note regressions', () => {
+  it('renders BlockHost header buttons with .blk-btn and caps float z-index between 40 and max 80', () => {
+    const dom = new JSDOM('<!doctype html><body><div class="ms-app"><main class="ms-main"></main></div></body>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    try {
+      const win = dom.window;
+      Object.defineProperty(win, 'innerWidth', { value: 1440, configurable: true });
+      win.Api = { activeServerId: () => 'local', nodeUrl: (_s, p) => p };
+      win.eval(fs.readFileSync('plugins/ui/client/js/block-host.js', 'utf8'));
+      win.BlockHost.register('demo', {
+        title: 'Demo',
+        icon: 'git',
+        defaultMode: 'float',
+        create: () => ({ el: win.document.createElement('div') }),
+      });
+      const api = win.BlockHost.open('demo', {}, { mode: 'float' });
+      const frame = win.document.querySelector('.blk-mode-float');
+      const headerBtns = [...frame.querySelectorAll('.blk-frame-actions button')];
+      expect(headerBtns.length).toBeGreaterThan(0);
+      expect(headerBtns.every((b) => b.classList.contains('blk-btn') && b.classList.contains('blk-icon-btn'))).toBe(true);
+      expect(Number(frame.style.zIndex)).toBeGreaterThanOrEqual(40);
+      expect(Number(frame.style.zIndex)).toBeLessThan(80);
+      // Repeatedly raising float windows must stay strictly below max (80)
+      for (let i = 0; i < 60; i++) frame.dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
+      expect(Number(frame.style.zIndex)).toBeLessThan(80);
+      win.BlockHost.setMode(api.id, 'max');
+      expect(Number(frame.style.zIndex)).toBe(80);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('populates diff review note excerpt from .blk-code, styles save button as primary, and works via click without leaking mouseup listeners', () => {
+    const dom = new JSDOM('<!doctype html><body><div id="box"></div></body>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    try {
+      const win = dom.window;
+      const saved = [];
+      win.ReviewNotes = {
+        addNote: (note) => { saved.push({ id: 'n1', ...note }); return saved[0]; },
+        listNotes: () => saved,
+        removeNote: () => {},
+        injectToTerminal: async () => true,
+      };
+      win.eval(BLOCKS);
+      const box = win.document.getElementById('box');
+      win.Blocks.ui.renderDiffInto(box, DIFF, { reviewScope: 'test:a.txt' });
+      expect(box.__blkNoteMouseUp).toBeUndefined();
+      const noteBtn = box.querySelector('.blk-line.is-add .blk-diff-note-btn');
+      expect(noteBtn.querySelector('svg')).not.toBeNull();
+      // Keyboard / click activation opens inline editor with primary submit button
+      noteBtn.click();
+      const editor = box.querySelector('.blk-diff-note-editor');
+      expect(editor).not.toBeNull();
+      const submitBtn = editor.querySelector('button[type="submit"]');
+      expect(submitBtn.classList.contains('blk-btn')).toBe(true);
+      expect(submitBtn.classList.contains('blk-btn-primary')).toBe(true);
+      const textarea = editor.querySelector('.blk-diff-note-input');
+      textarea.value = 'Check uppercase';
+      editor.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+      expect(saved).toHaveLength(1);
+      expect(saved[0].excerpt).toBe('+TWO');
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('uses semantic contrast tokens on orchestration primary buttons and removes cross-plugin wt-card-row dependency', () => {
+    const orchCss = fs.readFileSync('plugins/orchestration/client/css/orchestration.css', 'utf8');
+    const orchJs = fs.readFileSync('plugins/orchestration/client/js/orchestration-ui.js', 'utf8');
+    expect(orchCss).toContain('var(--ui-on-accent');
+    expect(orchCss).not.toMatch(/\.am-btn\.is-primary\s*\{[^}]*color:\s*#fff/);
+    expect(orchCss).toContain('.orch-card-head');
+    expect(orchJs).not.toContain('wt-card-row');
+    expect(orchJs).toContain("icon: 'activity'");
   });
 });

@@ -392,5 +392,92 @@ describe('notification viewport layout', () => {
     expect(icon.getAttribute('aria-hidden')).toBe('true');
     expect(icon.getAttribute('stroke')).toBe('currentColor');
     expect(panel.textContent).not.toContain('🔔');
+    expect(panel.getAttribute('role')).toBe('dialog');
+    expect(panel.getAttribute('aria-label')).toBe('通知');
+    if (sheet) {
+      expect(panel.getAttribute('aria-modal')).toBe('true');
+      win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape' }));
+      expect(win.document.getElementById('notification-panel')).toBeNull();
+      expect(visibleBell.getAttribute('aria-expanded')).toBe('false');
+    }
+  });
+
+  it('formats pane targets without leaking %ID, localizes window fallback, disables clear when empty, preserves focused reply drafts, and caps history at 200', async () => {
+    dom = new JSDOM('<button id="bell" class="workspace-notification">通知</button>', {
+      url: 'https://panel.example/', runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    win.Api = { activeServerId: () => 'local', nodeUrl: (_id, p) => p };
+    win.api = { get: vi.fn(async () => ({ success: true, data: [] })), post: vi.fn(async () => ({})), delete: vi.fn(async () => ({})) };
+    const toast = vi.fn();
+    win.AppShell = {
+      toast,
+      workspace: () => ({
+        instanceId: '1:1',
+        sessions: [{
+          id: '$1', name: 'work',
+          windows: [{
+            id: '@1', index: 0, name: 'dev',
+            panes: [{ id: '%12', index: 2, label: '自更新', command: '/usr/local/bin/claude' }],
+          }],
+        }],
+      }),
+    };
+    win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true }) }));
+    win.eval(source);
+
+    // Empty state disables clear-all
+    const bell = win.document.getElementById('bell');
+    win.NotificationPanel.render({ stopPropagation() {} }, bell);
+    expect(win.document.querySelector('.notification-clear-btn').disabled).toBe(true);
+    win.NotificationPanel.close();
+
+    // Push waiting-attention notice + nameless window notice
+    win.NotificationPanel.handleServerPush([
+      { id: 'n-attn', type: 'agent-event', state: 'waiting_attention', source: 'claude', session: 'work', windowIndex: 0, windowName: 'dev', paneId: '%12', reason: 'Allow bash?', timestamp: Date.now(), read: false },
+      { id: 'n-plain', type: 'agent-event', state: 'agent_stopped', source: 'codex', session: 'work', windowIndex: 3, timestamp: Date.now() - 1000, read: false },
+    ]);
+    win.NotificationPanel.render({ stopPropagation() {} }, bell);
+
+    const panel = win.document.getElementById('notification-panel');
+    expect(panel.querySelector('.notification-clear-btn').disabled).toBe(false);
+    const targetText = panel.querySelector('.notification-needs-you-target').textContent;
+    expect(targetText).toBe('dev · [自更新] 2:claude');
+    expect(targetText).not.toContain('%12');
+
+    const input = panel.querySelector('.notification-reply-input');
+    expect(input.placeholder).toBe('输入回复…');
+    expect(input.getAttribute('aria-label')).not.toContain('%12');
+    expect(panel.textContent).toContain('窗口 3');
+    expect(panel.textContent).not.toContain('window 3');
+
+    // Focusing reply input defers background rerenders so drafts & focus stay intact
+    input.focus();
+    input.value = 'still typing';
+    win.NotificationPanel.handleServerPush([
+      { id: 'n-extra', type: 'agent-event', state: 'agent_stopped', source: 'codex', session: 'work', windowIndex: 4, timestamp: Date.now(), read: false },
+    ]);
+    expect(win.document.activeElement).toBe(input);
+    expect(panel.querySelector('.notification-reply-input')).toBe(input);
+    expect(input.value).toBe('still typing');
+
+    // Blur flushes deferred rerender while preserving draft text
+    input.blur();
+    const rerenderedInput = panel.querySelector('.notification-reply-input');
+    expect(rerenderedInput).not.toBe(input);
+    expect(rerenderedInput.value).toBe('still typing');
+    expect(panel.textContent).toContain('窗口 4');
+
+    // Reply toast formats human label instead of %12
+    panel.querySelector('.notification-reply-form').dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(toast).toHaveBeenCalledWith('已填入 [自更新] 2:claude，请在终端按回车发送');
+
+    // Push >200 notifications -> capped at 200
+    const batch = Array.from({ length: 240 }, (_, i) => ({
+      id: 'bulk-' + i, session: 'work', windowIndex: 0, timestamp: Date.now() + i, read: false,
+    }));
+    win.NotificationPanel.handleServerPush(batch);
+    expect(win.NotificationPanel.unreadCount()).toBeLessThanOrEqual(200);
   });
 });

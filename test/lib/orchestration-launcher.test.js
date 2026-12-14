@@ -3,7 +3,8 @@ import express from 'express';
 import request from 'supertest';
 import { OrchestrationService } from '../../lib/orchestration/service.js';
 import { WorkerOrchestrator, buildAgentLaunchCommand } from '../../lib/orchestration/launcher.js';
-import { createOrchestrationRouter } from '../../plugins/orchestration/index.js';
+import { ErrorCode } from '../../lib/servers/errors.js';
+import { apply as applyOrchestrationPlugin, createOrchestrationRouter } from '../../plugins/orchestration/index.js';
 
 const svcs = [];
 afterEach(() => {
@@ -479,5 +480,106 @@ describe('WorkerOrchestrator & HTTP Worker API', () => {
     expect(svc.getDispatch(dDone.id).checkpoint_text).toContain('final summary line');
     expect(svc.getRun(run.run.id).run.status).toBe('completed');
     expect(svc.getDispatch(spawned.dispatch.id).state).toBe('running');
+  });
+
+  it('uses ErrorCode.INTERNAL on invalid tmux pane output, cancels waitForPane on abort/dispose without overlapping checks, prunes settled maps, and tears down inject hooks', async () => {
+    const svc = new OrchestrationService({ dbPath: ':memory:' });
+    svcs.push(svc);
+
+    const badTmux = makeMockTmux();
+    badTmux.run = async () => 'not-a-pane-id';
+    const failLauncher = new WorkerOrchestrator({ service: svc, tmux: badTmux });
+    await expect(failLauncher.startWorker({ parentPaneId: '%10', placeMode: 'split-right' }))
+      .rejects.toMatchObject({ code: ErrorCode.INTERNAL });
+
+    // Non-overlapping checkNow + AbortSignal cancellation + dispose() cancellation
+    let inFlightChecks = 0;
+    let maxConcurrentChecks = 0;
+    const slowWorkspace = {
+      getWorkspace: async () => {
+        inFlightChecks += 1;
+        maxConcurrentChecks = Math.max(maxConcurrentChecks, inFlightChecks);
+        await new Promise((r) => setTimeout(r, 30));
+        inFlightChecks -= 1;
+        return { sessions: [{ id: '$1', name: 'w', windows: [{ id: '@1', name: 'd', panes: [{ id: '%33' }] }] }] };
+      },
+      invalidate: vi.fn(),
+    };
+    const launcher = new WorkerOrchestrator({
+      service: svc,
+      tmux: makeMockTmux(),
+      workspace: slowWorkspace,
+      getPaneState: () => ({ status: 'working', state: 'agent_running' }),
+    });
+
+    const ac = new AbortController();
+    const waitAbortPromise = launcher.waitForPane({
+      paneId: '%33',
+      target: 'exit',
+      timeoutMs: 10_000,
+      pollIntervalMs: 25,
+      signal: ac.signal,
+    });
+    // Trigger rapid state notifications while async check is in flight
+    launcher.observePaneState('%33', { state: 'agent_running' });
+    launcher.observePaneState('%33', { state: 'agent_running' });
+    await new Promise((r) => setTimeout(r, 60));
+    ac.abort();
+    const aborted = await waitAbortPromise;
+    expect(aborted.matched).toBe(false);
+    expect(aborted.aborted).toBe(true);
+    expect(maxConcurrentChecks).toBe(1);
+
+    // Settled entries pruned on stopWorker
+    const d = svc.createDispatch({ name: 'prune-me', parentPaneId: '%10', paneId: '%44', state: 'running' });
+    launcher._resumeSessions.set(d.id, { agentType: 'claude', sessionId: 's1' });
+    launcher._attentionNotifiedByDispatch.set(d.id, { state: 'permission', reason: 'hi', at: Date.now() });
+    await launcher.stopWorker(d.id, { killPane: false });
+    expect(launcher._resumeSessions.has(d.id)).toBe(false);
+    expect(launcher._attentionNotifiedByDispatch.has(d.id)).toBe(false);
+
+    // dispose() cancels active waiters immediately
+    const waitDisposePromise = launcher.waitForPane({ paneId: '%33', target: 'idle', timeoutMs: 30_000 });
+    await new Promise((r) => setTimeout(r, 10));
+    launcher.dispose();
+    const disposedRes = await waitDisposePromise;
+    expect(disposedRes.matched).toBe(false);
+    expect(disposedRes.aborted).toBe(true);
+    expect(launcher._activeWaitCancels.size).toBe(0);
+
+    // Verify plugins/orchestration/index.js registers teardown effects for all 6 ctx.inject hooks
+    const effectLabels = [];
+    const teardowns = [];
+    const fakeCtx = {
+      launch: { configDir: ':memory:' },
+      http: { mount: vi.fn() },
+      provide: vi.fn(),
+      on: vi.fn(),
+      emit: vi.fn(),
+      effect: vi.fn((fn, label) => { effectLabels.push(label); }),
+      inject: vi.fn((deps, cb) => {
+        if (deps[0] === 'ui') return;
+        const inner = {
+          [deps[0]]: { tag: deps[0] },
+          effect: vi.fn((fn, label) => {
+            effectLabels.push(label);
+            const cleanup = fn();
+            if (typeof cleanup === 'function') teardowns.push(cleanup);
+          }),
+        };
+        cb(inner);
+      }),
+    };
+    applyOrchestrationPlugin(fakeCtx);
+    expect(effectLabels).toEqual(expect.arrayContaining([
+      'orchestration.tmux',
+      'orchestration.workspace',
+      'orchestration.dock',
+      'orchestration.agentEvents',
+      'orchestration.status',
+      'orchestration.hubLinks',
+    ]));
+    expect(teardowns).toHaveLength(6);
+    for (const cleanup of teardowns) expect(() => cleanup()).not.toThrow();
   });
 });

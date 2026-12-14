@@ -20,6 +20,7 @@ const apiPath = (native) => (IS_WINDOWS ? toPosixPath(native) : native);
 
 let dir;
 let app;
+let server;
 let events;
 let gitEvents;
 
@@ -35,16 +36,23 @@ beforeAll(async () => {
     tmux: { getServerInstance: async () => '1:1', listPaneCommands: async () => [{ paneId: '%2', path: apiPath(dir) }] },
   };
   const resolveSource = source => resolvePreviewSource(sourceDeps, source);
-  app = express();
-  app.use(express.json());
-  app.use('/api/files', createFilesRouter(roots));
-  app.use('/api/git', createGitRouter({ pathGuard, resolveSource, generateMessage: async () => null, broadcast: (event) => gitEvents.push(event) }));
-  app.use('/api/sqlite', createSqliteRouter({ pathGuard }));
-  app.use('/api/notebook', createNotebookRouter({ pathGuard, run: async () => ({ ok: true }) }));
-  app.use('/api/open', createOpenRouter({ pathGuard, resolveSource, broadcast: (event) => events.push(event) }));
+  const expressApp = express();
+  expressApp.use(express.json());
+  expressApp.use('/api/files', createFilesRouter(roots));
+  expressApp.use('/api/git', createGitRouter({ pathGuard, resolveSource, generateMessage: async () => null, broadcast: (event) => gitEvents.push(event) }));
+  expressApp.use('/api/sqlite', createSqliteRouter({ pathGuard }));
+  expressApp.use('/api/notebook', createNotebookRouter({ pathGuard, run: async () => ({ ok: true }) }));
+  expressApp.use('/api/open', createOpenRouter({ pathGuard, resolveSource, broadcast: (event) => events.push(event) }));
+  // Bind explicitly to 127.0.0.1 once so supertest does not call listen(0) on
+  // wildcard :: per request (on macOS, :: can collide with IPv4-only 127.0.0.1 listeners).
+  server = await new Promise((resolve) => {
+    const s = expressApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  app = server;
 });
 
 afterAll(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -378,6 +386,8 @@ describe('git block API', () => {
       work = join(dir, 'workflow-repo');
       workPath = apiPath(work);
       execFileSync('git', ['init', '-q', '-b', 'main', work]);
+      execFileSync('git', ['-C', work, 'config', 'user.name', 'T']);
+      execFileSync('git', ['-C', work, 'config', 'user.email', 't@e']);
       const git = (...args) => execFileSync('git', ['-C', work, '-c', 'user.name=T', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' });
       await writeFile(join(work, 'app.txt'), 'v1\nline2\n');
       git('add', '.');

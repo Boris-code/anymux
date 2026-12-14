@@ -43,16 +43,19 @@ function setupBrowserBlock({
   };
   window.eval(blocksKitSource);
   window.Blocks.ui.currentContext = () => ({ serverId, paneId: '%1' });
+  const send = vi.fn(async (method, path) => (
+    path === '/api/browser/grab-format' ? { note: 'Context: #hero' } : { ok: true }
+  ));
   window.Blocks.ui.client = () => ({
     get: vi.fn(async (path) => (path === '/api/ports' ? apiPorts : {})),
-    post: vi.fn(async () => ({})),
+    send,
   });
   window.eval(browserSource);
 
   const api = { params: {}, setTitle: vi.fn(), setSubtitle: vi.fn(), setParams: vi.fn() };
   const instance = blockSpec.create(api);
   window.document.getElementById('root').appendChild(instance.el);
-  return { window, instance, api };
+  return { window, instance, api, send };
 }
 
 describe('browser-block & browser tile local dev preview', () => {
@@ -94,21 +97,52 @@ describe('browser-block & browser tile local dev preview', () => {
     expect(frame.getAttribute('src')).toBe('/p/abc12345/style-board-review.html');
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
 
-    // Cycle viewport presets: 自适应 -> 390 -> 768 -> 自适应.
+    // Cycle viewport presets: 自适应 -> 390 -> 768 -> 自适应, preserving .blk-btn-label span.
     const vpBtn = instance.toolbar.querySelector('.browser-viewport-btn');
     const stage = instance.el.querySelector('.browser-stage');
     const frameWrap = instance.el.querySelector('.browser-frame-wrap');
+    expect(vpBtn.querySelector('.blk-btn-label')?.textContent).toBe('自适应');
     expect(vpBtn.textContent).toBe('自适应');
     vpBtn.click();
+    expect(vpBtn.querySelector('.blk-btn-label')?.textContent).toBe('390');
     expect(vpBtn.textContent).toBe('390');
     expect(stage.classList.contains('is-framed')).toBe(true);
     expect(frameWrap.style.width).toBe('390px');
     vpBtn.click();
+    expect(vpBtn.querySelector('.blk-btn-label')?.textContent).toBe('768');
     expect(vpBtn.textContent).toBe('768');
     expect(frameWrap.style.width).toBe('768px');
     vpBtn.click();
+    expect(vpBtn.querySelector('.blk-btn-label')?.textContent).toBe('自适应');
     expect(vpBtn.textContent).toBe('自适应');
     expect(stage.classList.contains('is-framed')).toBe(false);
+  });
+
+  it('disables grab button on start page and uses client.send + promptText instead of client.post/window.prompt', async () => {
+    const { window, instance, send } = setupBrowserBlock();
+    const grabBtn = instance.toolbar.querySelector('[aria-label="抓取元素上下文到终端"]');
+    expect(grabBtn).not.toBeNull();
+    expect(grabBtn.disabled).toBe(true);
+
+    const input = instance.toolbar.querySelector('.browser-input');
+    input.value = ':3000/app';
+    instance.toolbar.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    expect(grabBtn.disabled).toBe(false);
+
+    const nativePromptSpy = vi.fn();
+    window.prompt = nativePromptSpy;
+    const promptSpy = vi.spyOn(window.Blocks.ui, 'promptText').mockResolvedValue('#submit-btn');
+
+    grabBtn.click();
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledWith('POST', '/api/agent-docs/prefill', { paneId: '%1', text: 'Context: #hero' });
+    });
+    expect(nativePromptSpy).not.toHaveBeenCalled();
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('POST', '/api/browser/grab-format', expect.objectContaining({
+      url: 'http://localhost:3000/app',
+      selector: '#submit-btn',
+    }));
   });
 
   it('normalizes ports and enforces self-embedding + /p/ sandbox in Seam browser tile', () => {

@@ -978,8 +978,28 @@ var Blocks = (function () {
       });
     }
 
+    function openNoteForRows(hCtx, anchorRow, endRow, selectedRows) {
+      var list = selectedRows && selectedRows.length ? selectedRows : [anchorRow];
+      var startL = Math.min.apply(null, list.map(rowLineNo));
+      var endL = Math.max.apply(null, list.map(rowLineNo));
+      var excerpt = list.map(function (r) {
+        var codeEl = r.querySelector('.blk-code, code');
+        return codeEl ? codeEl.textContent : '';
+      }).filter(Boolean).join('\n');
+      openInlineNoteEditor(hCtx, endRow || anchorRow, startL, endL, excerpt, (anchorRow && anchorRow.dataset.diffSide) || 'new');
+    }
+
+    function finishNoteDrag() {
+      if (!dragState) return;
+      var st = dragState;
+      dragState = null;
+      clearDragSelection();
+      openNoteForRows(st.h, st.anchorRow, st.endRow, st.rows);
+    }
+
     function openInlineNoteEditor(hCtx, anchorRow, startLine, endLine, excerpt, side) {
       if (!window.ReviewNotes) return;
+      var previous = document.activeElement;
       var existing = hCtx.box.querySelector('.blk-diff-note-editor');
       if (existing) existing.remove();
       var editor = el('form', 'blk-diff-note-editor');
@@ -988,16 +1008,25 @@ var Blocks = (function () {
       var textarea = document.createElement('textarea');
       textarea.className = 'blk-diff-note-input';
       textarea.rows = 2;
-      textarea.placeholder = '输入针对该代码段的批注…';
+      textarea.placeholder = '输入批注…';
+      textarea.setAttribute('aria-label', '批注内容');
+      var closeEditor = function () {
+        editor.remove();
+        if (previous && previous.focus && previous.isConnected) previous.focus({ preventScroll: true });
+      };
       var btns = el('div', 'blk-diff-note-editor-actions');
       var saveBtn = document.createElement('button');
       saveBtn.type = 'submit';
-      saveBtn.className = 'blk-btn-ghost blk-btn-small';
+      saveBtn.className = 'blk-btn blk-btn-primary blk-btn-small';
       saveBtn.textContent = '添加批注';
-      var cancelBtn = button('取消', function () { editor.remove(); }, { className: 'blk-btn-ghost blk-btn-small' });
-      btns.append(saveBtn, cancelBtn);
+      var cancelBtn = button('取消', closeEditor, { className: 'blk-btn-ghost blk-btn-small' });
+      btns.append(cancelBtn, saveBtn);
       editor.append(head, textarea, btns);
       editor.addEventListener('click', function (e) { e.stopPropagation(); });
+      textarea.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEditor(); }
+        else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); editor.requestSubmit ? editor.requestSubmit() : editor.dispatchEvent(new Event('submit', { cancelable: true })); }
+      });
       editor.addEventListener('submit', function (e) {
         e.preventDefault();
         e.stopPropagation();
@@ -1035,20 +1064,20 @@ var Blocks = (function () {
         var loc = n.path + ':L' + n.startLine + (n.endLine > n.startLine ? '-L' + n.endLine : '');
         chip.appendChild(el('strong', 'blk-diff-note-loc', loc));
         chip.appendChild(el('span', 'blk-diff-note-body', n.comment));
-        var del = button('×', function (e) {
+        var del = iconButton('close', '删除批注', function (e) {
           e.stopPropagation();
           window.ReviewNotes.removeNote(reviewScopeKey, n.id);
           renderHunkNotes(hCtx);
-        }, { className: 'blk-btn-ghost blk-btn-small', label: '删除批注' });
+        }, 'blk-btn-small blk-btn-danger');
         chip.appendChild(del);
         hCtx.notesBar.appendChild(chip);
       });
-      var sendAll = button('注入到终端 (不回车)', function (e) {
+      var sendAll = button('注入到终端', function (e) {
         e.stopPropagation();
         window.ReviewNotes.injectToTerminal(window.ReviewNotes.listNotes(reviewScopeKey), {
           paneId: options.paneId,
           serverId: options.serverId,
-        }).catch(function (err) { toast(err); });
+        }).catch(function (err) { toast(errorText(err), { error: true }); });
       }, { className: 'blk-btn-ghost blk-btn-small blk-diff-note-inject' });
       hCtx.notesBar.appendChild(sendAll);
     }
@@ -1069,18 +1098,24 @@ var Blocks = (function () {
         var noteBtn = document.createElement('button');
         noteBtn.type = 'button';
         noteBtn.className = 'blk-diff-note-btn';
-        noteBtn.textContent = '+';
-        noteBtn.setAttribute('aria-label', '添加行级评审批注（可拖拽选多行）');
+        noteBtn.innerHTML = icon('plus');
+        noteBtn.setAttribute('aria-label', '添加行级评审批注');
+        noteBtn.title = '添加批注（拖拽可选多行）';
+        var handledByDrag = false;
         noteBtn.addEventListener('mousedown', function (e) {
           e.stopPropagation();
           e.preventDefault();
+          handledByDrag = true;
           dragState = { h: h, anchorRow: row, endRow: row, rows: [row] };
           clearDragSelection();
           row.classList.add('is-note-range');
+          document.addEventListener('mouseup', finishNoteDrag, { once: true });
         });
         noteBtn.addEventListener('click', function (e) {
           e.stopPropagation();
           e.preventDefault();
+          if (handledByDrag) { handledByDrag = false; return; }
+          openNoteForRows(h, row, row, [row]);
         });
         row.addEventListener('mouseenter', function () {
           if (!dragState || dragState.h !== h) return;
@@ -1252,24 +1287,6 @@ var Blocks = (function () {
       }
     }
     draw(budget);
-    if (options.reviewNotes !== false && typeof window !== 'undefined' && window.ReviewNotes) {
-      var onDocMouseUp = function () {
-        if (!dragState) return;
-        var st = dragState;
-        dragState = null;
-        clearDragSelection();
-        var startL = Math.min.apply(null, st.rows.map(rowLineNo));
-        var endL = Math.max.apply(null, st.rows.map(rowLineNo));
-        var excerpt = st.rows.map(function (r) {
-          var codeEl = r.querySelector('code');
-          return codeEl ? codeEl.textContent : '';
-        }).filter(Boolean).join('\n');
-        openInlineNoteEditor(st.h, st.endRow, startL, endL, excerpt, st.anchorRow.dataset.diffSide || 'new');
-      };
-      if (container.__blkNoteMouseUp) document.removeEventListener('mouseup', container.__blkNoteMouseUp);
-      container.__blkNoteMouseUp = onDocMouseUp;
-      document.addEventListener('mouseup', onDocMouseUp);
-    }
     return files;
   }
 

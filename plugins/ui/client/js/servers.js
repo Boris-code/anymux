@@ -8,13 +8,14 @@
 
   function esc(value) { return shell().escape(value); }
 
-  function actionButton(label, action, primary, iconName) {
-    return '<button class="ms-btn ' + (primary ? 'primary' : '') + '" data-action="' + action + '">'
+  function actionButton(label, action, primary, iconName, variant) {
+    var cls = 'ms-btn' + (primary ? ' primary' : '') + (variant ? ' ' + variant : '');
+    return '<button type="button" class="' + cls + '" data-action="' + action + '">'
       + (iconName ? shell().icon(iconName) : '') + esc(label) + '</button>';
   }
 
   function routeButton(label, route, primary, iconName) {
-    return '<button class="ms-btn ' + (primary ? 'primary' : '') + '" data-route="'
+    return '<button type="button" class="ms-btn' + (primary ? ' primary' : '') + '" data-route="'
       + esc(global.Router.serialize(route)) + '">'
       + (iconName ? shell().icon(iconName) : '') + esc(label) + '</button>';
   }
@@ -113,7 +114,10 @@
   }
 
   function timeline(label, value, ok) {
-    return '<div class="timeline-row"><span class="' + (ok ? 'check' : 'skip') + '">' + (ok ? '✓' : '△') + '</span>'
+    var iconSvg = ok
+      ? '<svg class="ms-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.8"/></svg>'
+      : '<svg class="ms-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.2 13.8 13H2.2L8 3.2Z"/><path d="M8 7v2.6M8 11.4h.01"/></svg>';
+    return '<div class="timeline-row"><span class="' + (ok ? 'check' : 'skip') + '">' + iconSvg + '</span>'
       + '<strong>' + esc(label) + '</strong><small>' + esc(value) + '</small></div>';
   }
 
@@ -147,6 +151,18 @@
 
   var ServersPage = {
     settingsSection: 'appearance',
+
+    renderServerHero: function (route) {
+      var serverId = route.params.serverId;
+      var server = shell().server(serverId);
+      if (!server) return '';
+      var health = shell().health(serverId);
+      var workspace = shell().workspace(serverId);
+      var openWorkspace = workspace && workspace.provider !== 'unavailable'
+        ? routeButton('打开工作区', { name: 'terminal', params: { serverId: serverId } }, true, 'terminal')
+        : '';
+      return this._hero(server, health, openWorkspace, route);
+    },
 
     /** Server workspace: identity strip plus capability-driven tabs. */
     renderServer: function (route) {
@@ -197,9 +213,11 @@
 
     _tabs: function (server, section) {
       var entries = shell().statusSections().map(function (entry) { return [entry.id, entry.label]; });
-      return '<div class="tabs">' + entries.map(function (entry) {
+      return '<div class="tabs" role="tablist" aria-label="服务器视图">' + entries.map(function (entry) {
         var route = { name: 'server', params: { serverId: server.id, section: entry[0] } };
-        return '<button class="tab ' + (section === entry[0] ? 'active' : '') + '"'
+        var isActive = section === entry[0];
+        return '<button type="button" role="tab" aria-selected="' + (isActive ? 'true' : 'false') + '"'
+          + ' class="tab' + (isActive ? ' active' : '') + '"'
           + ' data-route="' + esc(global.Router.serialize(route)) + '">' + esc(entry[1]) + '</button>';
       }).join('') + '</div>';
     },
@@ -301,7 +319,7 @@
         + detail('平台', platforms[facts.platform] || facts.platform || '未检测')
         + detail('架构', facts.arch || '未检测')
         + detail('主机名', facts.hostname || '未检测')
-        + '</div><p class="muted">直接读取本机运行状态。</p>' + this._moshCard(server, health) + '</section><section>'
+        + '</div>' + this._moshCard(server, health) + '</section><section>'
         + '<div class="section-head"><h3>最近检测结果</h3><span>' + esc(relativeTime(health.checkedAt)) + '</span></div>'
         + '<div class="ms-card timeline">'
         + timeline('tmux', tmux.text, tmux.ok)
@@ -335,9 +353,9 @@
       return '<div class="grid two-col connection-remote"><section>'
         + '<div class="section-head"><h3>连接配置</h3></div>'
         + '<div class="ms-card detail-list">'
-        + detail('Host', address.host || ssh.configHost || '—')
+        + detail('主机', address.host || ssh.configHost || '—')
         + detail('SSH Port', address.port || (ssh.configHost ? '来自 ssh config' : '未配置'))
-        + detail('Username', address.user || (ssh.configHost ? '来自 ssh config' : '—'))
+        + detail('用户名', address.user || (ssh.configHost ? '来自 ssh config' : '—'))
         + detail('认证配置', ssh.authMethod === 'password' ? '用户名密码' : ssh.usesIdentityFile ? '指定私钥文件' : 'SSH Agent / ssh config')
         + (health.paths ? detail('新连接选路', pathsText(health.paths)) : '')
         + detail('最近成功', relativeTime(health.lastOnlineAt))
@@ -358,7 +376,7 @@
             + actionButton('获取指纹', 'scan-host-key', true, '') + '</div></div>'
           : '')
         + (server.immutable ? '' : '<div class="section">'
-          + actionButton('删除服务器', 'delete-server', false, '') + '</div>')
+          + actionButton('删除服务器', 'delete-server', false, '', 'danger') + '</div>')
         + '</section><section>'
         + '<div class="section-head"><h3>最近一次检测</h3><span>' + esc(relativeTime(health.checkedAt)) + '</span></div>'
         + '<div class="ms-card timeline">'
@@ -485,7 +503,7 @@
       }
       if (inactiveEl) {
         var dim = typo.inactivePaneDim != null ? typo.inactivePaneDim : 18;
-        inactiveEl.style.background = 'color-mix(in srgb, var(--workspace-sidebar, #16161e) ' + dim + '%, ' + ((wpUrl || surf.mode === 'desktop') ? 'transparent' : 'var(--workspace-bg, #1a1b26)') + ')';
+        inactiveEl.style.background = 'color-mix(in srgb, var(--workspace-sidebar, var(--bg-deep)) ' + dim + '%, ' + ((wpUrl || surf.mode === 'desktop') ? 'transparent' : 'var(--workspace-bg, var(--bg-primary))') + ')';
       }
       if (cursorEl) {
         cursorEl.dataset.cursor = typo.cursorStyle || 'block';
@@ -596,9 +614,7 @@
         + '</div>';
 
       var body = '';
-      if (surf.mode === 'solid') {
-        body = '<p class="appearance-mode-hint">纯净高对比实色背景，无多余遮罩与模糊消耗；在终端工作区仍保持清晰对比度。</p>';
-      } else if (surf.mode === 'wallpaper') {
+      if (surf.mode === 'wallpaper') {
         var builtin = typeof T.getBuiltInWallpapers === 'function' ? T.getBuiltInWallpapers() : [];
         var custom = typeof T.getCustomWallpapers === 'function' ? T.getCustomWallpapers() : [];
         var allThemes = typeof T.getThemeList === 'function' ? T.getThemeList() : [];
@@ -622,7 +638,7 @@
             + ' data-action="set-wallpaper" data-wp-source="builtin" data-wp-id="' + esc(item.id) + '">'
             + '<span class="wallpaper-thumb" style="background-image:url(\'' + esc(item.url) + '\'),' + esc(item.previewBg) + '">'
             + (isRec ? '<span class="wallpaper-badge">推荐</span>' : '') + '</span>'
-            + '<span class="wallpaper-meta"><strong>' + esc(item.name) + '</strong><small>' + esc(item.description) + '</small></span></button>'
+            + '<span class="wallpaper-meta"><strong>' + esc(item.name) + '</strong></span></button>'
           );
         });
         custom.forEach(function (item) {
@@ -633,7 +649,7 @@
             + ' data-action="set-wallpaper" data-wp-source="custom" data-wp-id="' + esc(item.id) + '">'
             + '<span class="wallpaper-thumb" style="background-image:url(\'' + esc(item.url) + '\')">'
             + '<span class="wallpaper-badge">自定义</span></span>'
-            + '<span class="wallpaper-meta"><strong>' + esc(item.name) + '</strong><small>已同步到 Hub</small></span></button>'
+            + '<span class="wallpaper-meta"><strong>' + esc(item.name) + '</strong></span></button>'
             + '<button type="button" class="wallpaper-delete-btn" data-action="delete-wallpaper" data-wp-id="' + esc(item.id) + '" aria-label="删除壁纸">×</button>'
             + '</div>'
           );
@@ -643,7 +659,7 @@
         var presetChips = '<div class="glass-preset-grid" style="margin-top:14px">' + presets.map(function (p) {
           return '<button type="button" class="glass-preset-chip' + (surf.webPreset === p.id ? ' active' : '') + '"'
             + ' data-action="set-web-preset" data-preset="' + esc(p.id) + '">'
-            + '<strong>' + esc(p.name) + '</strong><small>' + esc(p.description) + '</small></button>';
+            + '<strong>' + esc(p.name) + '</strong></button>';
         }).join('') + '</div>';
 
         var wpSliders = [
@@ -724,8 +740,6 @@
             + '<output id="surface-glassIntensity-value">' + surf.glassIntensity + '%</output></div>'
             + '<input id="surface-glassIntensity" type="range" min="0" max="100" step="1" value="' + surf.glassIntensity + '"'
             + ' data-appearance-slider="surface.glassIntensity" data-unit="%"></div>';
-        } else {
-          extraControls = '<p class="appearance-mode-hint" style="margin:0;align-self:center">macOS 26 原生 Liquid Glass 自动响应桌面光线与景深。</p>';
         }
 
         body = engineRow
@@ -770,7 +784,7 @@
         + '<div style="margin-top:12px"><button type="button" class="ms-btn" data-action="reset-terminal-font-offsets">重置各窗口缩放偏移</button></div>'
         + '</div></details>';
 
-      return '<div class="section-head"><h3>终端显示</h3><span>默认字号、光标与分屏视觉</span></div>'
+      return '<div class="section-head"><h3>终端显示</h3></div>'
         + '<div class="appearance-section-card">' + primary + advanced + '</div>';
     },
 
@@ -793,7 +807,7 @@
 
     _settingsAppearance: function () {
       var html = '<div class="intro appearance-page-head">'
-        + '<div><h2>外观</h2><p>主题配色与背景材质按当前设备形态独立保存，终端显示与自定义主题库跨设备同步。</p></div>'
+        + '<div><h2>外观</h2></div>'
         + '<button type="button" class="ms-btn" data-action="reset-appearance">恢复默认</button></div>'
         + this._renderAppearancePreview()
         + '<div class="section" data-appearance-card="theme">' + this._renderThemeCardInner() + '</div>'
@@ -807,7 +821,7 @@
     },
 
     _settingsWorkspace: function () {
-      return '<div class="intro"><h2>工作区</h2><p>管理监控页可见数据源与界面模块。</p></div>'
+      return '<div class="intro"><h2>工作区</h2></div>'
         + this._monitorPageSettings();
     },
 
@@ -846,7 +860,7 @@
         var text = colors['--workspace-text'] || colors['--text-primary'];
         var accent = colors['--workspace-accent'] || colors['--accent-blue'];
         var terminal = theme.terminal || {};
-        var card = '<button class="theme-card' + (isActive ? ' active' : '') + '"'
+        var card = '<button type="button" class="theme-card' + (isActive ? ' active' : '') + '"'
           + ' data-action="set-theme" data-theme="' + esc(theme.id) + '"'
           + (isActive ? ' aria-current="true"' : '')
           + ' style="background:' + esc(bg) + ';border-color:' + esc(isActive ? accent : bgCard) + '">'
@@ -865,8 +879,7 @@
             return '<i style="background:' + esc(terminal[color] || accent) + '"></i>';
           }).join('') + '</span></span></span>'
           + '<span class="theme-card-name" style="color:' + esc(text) + '">' + esc(theme.name) + '</span>'
-          + (theme.description ? '<span class="theme-card-description" style="color:'
-            + esc(colors['--workspace-muted'] || text) + '">' + esc(theme.description) + '</span>' : '')
+          + (theme.description ? '<span class="theme-card-description" hidden>' + esc(theme.description) + '</span>' : '')
           + '</button>';
         if (theme.isCustom) {
           return '<div class="theme-card-wrap">' + card
@@ -878,12 +891,11 @@
     },
 
     _settingsSecurity: function () {
-      return '<div class="intro"><h2>连接与安全</h2>'
-        + '<p>密码加密保存在面板所在机器，私钥只保存路径引用。</p></div>'
+      return '<div class="intro"><h2>连接与安全</h2></div>'
         + '<div class="grid two-col"><div class="ms-card detail-list">'
         + detail('认证方式', '用户名密码、SSH Agent 与 ~/.ssh/config')
         + detail('主机密钥', '需显式确认，变化后阻断连接')
-        + detail('远端安装', '不安装、不升级、不启动远端 tmux')
+        + detail('远端策略', '默认只读检测，不安装、不升级、不启动远端 tmux；仅在手动安装时部署面板服务')
         + '</div><div class="ms-card detail-list">'
         + detail('私钥', '仅保存路径引用')
         + detail('探针', '只读，非交互')
@@ -898,11 +910,10 @@
           + '<div class="workspace-missing-actions">'
           + actionButton('退出登录', 'logout', false, '') + '</div></div></div>'
         : '';
-      return '<div class="intro"><h2>关于</h2><p>项目源码与版本信息。</p></div>'
+      return '<div class="intro"><h2>关于</h2></div>'
         + '<div class="ms-card detail-list">'
         + detail('名称', 'Anymux')
         + detail('版本', 'v1.0.0')
-        + detail('说明', '面向移动端友好的 tmux 会话管理界面')
         + '</div>'
         + '<div class="section"><a class="ms-btn" href="https://github.com/hungry-yue-s/anymux"'
         + ' target="_blank" rel="noopener">查看 GitHub 仓库 →</a></div>'

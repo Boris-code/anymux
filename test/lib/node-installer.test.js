@@ -10,6 +10,7 @@ import {
   PORT_CANDIDATES,
   REMOTE_ARCHIVE,
   posixInstallScript,
+  streamLocal,
   windowsInstallWords,
 } from '../../lib/hub/node-installer.js';
 import { ErrorCode } from '../../lib/servers/errors.js';
@@ -152,5 +153,32 @@ describe('NodeInstaller', () => {
     connection.stream.mockImplementation(() => new Promise(() => {}));
     installer.start('box');
     expect(() => installer.start('box')).toThrow(expect.objectContaining({ code: ErrorCode.SERVER_IN_USE }));
+  });
+
+  it('enforces timeout and dispose abort cleanup on streamLocal', async () => {
+    if (process.platform === 'win32') return;
+    await expect(
+      streamLocal(['sh', '-c', 'sleep 30'], { timeoutMs: 120, onOutput: () => {} }),
+    ).rejects.toThrow(/timed out/i);
+
+    const ac = new AbortController();
+    const pending = streamLocal(['sh', '-c', 'sleep 30'], { timeoutMs: 30_000, signal: ac.signal, onOutput: () => {} });
+    setTimeout(() => ac.abort(), 50);
+    await expect(pending).rejects.toThrow(/aborted/i);
+
+    // NodeInstaller.dispose() aborts active local component installs
+    const dir = project({ tmux: true });
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(join(dir, 'scripts/install-mosh.sh'), 'sleep 30\n');
+    const links = { connection: vi.fn(), detect: vi.fn(), recheck: vi.fn() };
+    const registry = { require: vi.fn(() => ({ id: 'local', kind: 'local' })) };
+    const installer = new NodeInstaller({ links, registry, projectDir: dir, platform: 'darwin', localTimeoutMs: 30_000 });
+    installer.startComponent('local');
+    await vi.waitFor(() => expect(installer._activeLocalControllers.size).toBe(1));
+    installer.dispose();
+    const status = await finish(installer, 'local');
+    expect(status.state).toBe('failed');
+    expect(status.error.message).toMatch(/aborted/i);
+    expect(installer._activeLocalControllers.size).toBe(0);
   });
 });

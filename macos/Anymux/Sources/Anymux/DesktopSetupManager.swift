@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Foundation
 
 struct DesktopRelayConfiguration: Decodable, Sendable {
@@ -99,16 +100,77 @@ struct DesktopSetupRequest: Encodable, Sendable {
     var relay: Relay?
 }
 
+enum DesktopHelperError: LocalizedError, Sendable {
+    case timedOut(command: String, timeout: TimeInterval)
+
+    var errorDescription: String? {
+        switch self {
+        case let .timedOut(command, timeout):
+            "内置组件执行 \(command) 超时（\(Int(timeout.rounded())) 秒）"
+        }
+    }
+}
+
 enum DesktopHelper {
-    static func run(command: String, request: DesktopSetupRequest) async throws -> DesktopSetupResult {
-        try await Task.detached(priority: .utility) {
-            let runtime = URL(fileURLWithPath: request.runtimePath, isDirectory: true)
-            let node = runtime.appendingPathComponent("bin/node")
-            let script = runtime.appendingPathComponent("app/scripts/desktop-runtime.mjs")
-            guard FileManager.default.isExecutableFile(atPath: node.path),
-                  FileManager.default.fileExists(atPath: script.path) else {
-                throw CocoaError(.fileNoSuchFile)
+    static func defaultTimeout(for command: String) -> TimeInterval {
+        switch command {
+        case "inspect": 15
+        case "initialize", "repair", "prepare-mosh": 120
+        default: 30
+        }
+    }
+
+    private final class WatchdogGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+        private var timer: DispatchSourceTimer?
+
+        func arm(timeout: TimeInterval, onTimeout: @escaping @Sendable () -> Void) {
+            let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+            source.schedule(deadline: .now() + timeout)
+            source.setEventHandler { [weak self] in
+                guard let self, self.claim() else { return }
+                onTimeout()
             }
+            lock.lock()
+            if finished {
+                lock.unlock()
+                source.cancel()
+                return
+            }
+            timer = source
+            lock.unlock()
+            source.resume()
+        }
+
+        func claim() -> Bool {
+            lock.lock()
+            let shouldProceed = !finished
+            finished = true
+            let activeTimer = timer
+            timer = nil
+            lock.unlock()
+            activeTimer?.cancel()
+            return shouldProceed
+        }
+    }
+
+    static func run(
+        command: String,
+        request: DesktopSetupRequest,
+        timeout: TimeInterval? = nil
+    ) async throws -> DesktopSetupResult {
+        let runtime = URL(fileURLWithPath: request.runtimePath, isDirectory: true)
+        let node = runtime.appendingPathComponent("bin/node")
+        let script = runtime.appendingPathComponent("app/scripts/desktop-runtime.mjs")
+        guard FileManager.default.isExecutableFile(atPath: node.path),
+              FileManager.default.fileExists(atPath: script.path) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let encodedRequest = try JSONEncoder().encode(request)
+        let effectiveTimeout = max(0.05, timeout ?? defaultTimeout(for: command))
+
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             let input = Pipe()
             let output = Pipe()
@@ -119,37 +181,72 @@ enum DesktopHelper {
             // The helper returns sanitized, actionable errors in JSON. Avoid
             // showing an accidental runtime stack trace or credential in UI.
             process.standardError = FileHandle.nullDevice
-            try process.run()
-            try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(request))
-            try input.fileHandleForWriting.close()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return try JSONDecoder().decode(DesktopSetupResult.self, from: data)
-        }.value
+
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(throwing: error)
+                return
+            }
+
+            let pid = process.processIdentifier
+            let gate = WatchdogGate()
+            gate.arm(timeout: effectiveTimeout) {
+                if process.isRunning {
+                    process.terminate()
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                    if process.isRunning {
+                        _ = Darwin.kill(pid, SIGKILL)
+                    }
+                }
+                continuation.resume(throwing: DesktopHelperError.timedOut(command: command, timeout: effectiveTimeout))
+            }
+
+            DispatchQueue.global(qos: .utility).async {
+                try? input.fileHandleForWriting.write(contentsOf: encodedRequest)
+                try? input.fileHandleForWriting.close()
+                let stdout = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard gate.claim() else { return }
+                continuation.resume(returning: stdout)
+            }
+        }
+        return try JSONDecoder().decode(DesktopSetupResult.self, from: data)
     }
 }
 
 @MainActor
 final class DesktopSetupManager: ObservableObject {
-    @Published private(set) var configuration: DesktopConfiguration?
+    @Published private(set) var configuration: DesktopConfiguration? {
+        didSet { syncPollingTimer() }
+    }
     @Published private(set) var status: DesktopRuntimeStatus?
     @Published private(set) var paths: DesktopSetupPaths?
     @Published private(set) var events: [DesktopSetupEvent] = []
     @Published private(set) var error: DesktopSetupError?
     @Published private(set) var successMessage: String?
-    @Published private(set) var isBusy = false
+    @Published private(set) var isBusy = false {
+        didSet { syncPollingTimer() }
+    }
     @Published private(set) var isChecking = true
     @Published private(set) var requiresRestart = false
     @Published private(set) var revision = 0
-    @Published var isPresented = false
+    @Published var isPresented = false {
+        didSet { syncPollingTimer() }
+    }
     @Published var selectedSection: DesktopControlSection = .overview
 
     let dataDirectory: URL
     let runtimeDirectory: URL
-    private(set) var usesLegacyService: Bool
+    private(set) var usesLegacyService: Bool {
+        didSet { syncPollingTimer() }
+    }
     let canUseLegacyService: Bool
     private var pendingSessionToken: String?
-    private var timer: Timer?
+    nonisolated(unsafe) private var timer: Timer?
+    private var lifecycleCancellables: Set<AnyCancellable> = []
+    private(set) var isAppBackgrounded = false
     private var tick = 0
     private var inspecting = false
     private var operationGeneration = 0
@@ -177,15 +274,82 @@ final class DesktopSetupManager: ObservableObject {
         canUseLegacyService = urlOverride != nil || (dataOverride == nil && hasLegacyAgent)
         usesLegacyService = urlOverride != nil || (!hasManagedConfiguration && dataOverride == nil && hasLegacyAgent)
         if usesLegacyService { isChecking = false }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.readEvents()
-                self.tick += 1
-                if self.tick % 5 == 0 && !self.isBusy { await self.refresh() }
-            }
+        installLifecycleObservers()
+        syncPollingTimer()
+        if !usesLegacyService {
+            Task { await refresh() }
         }
-        Task { await refresh() }
+    }
+
+    deinit {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    var shouldPollRefresh: Bool {
+        !usesLegacyService && (isPresented || needsSetup) && !isAppBackgrounded
+    }
+
+    var isPollingActive: Bool {
+        timer != nil
+    }
+
+    func setAppBackgrounded(_ backgrounded: Bool) {
+        guard isAppBackgrounded != backgrounded else { return }
+        isAppBackgrounded = backgrounded
+        syncPollingTimer()
+        if !backgrounded, shouldPollRefresh, !isBusy {
+            Task { await refresh() }
+        }
+    }
+
+    private func installLifecycleObservers() {
+        let center = NotificationCenter.default
+        center.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(false)
+            }
+            .store(in: &lifecycleCancellables)
+        center.publisher(for: NSApplication.didResignActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(true)
+            }
+            .store(in: &lifecycleCancellables)
+        center.publisher(for: NSApplication.didHideNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(true)
+            }
+            .store(in: &lifecycleCancellables)
+        center.publisher(for: NSApplication.didUnhideNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(!(NSApp?.isActive ?? true))
+            }
+            .store(in: &lifecycleCancellables)
+    }
+
+    private func syncPollingTimer() {
+        let needsTimer = isBusy || shouldPollRefresh
+        if needsTimer {
+            guard timer == nil else { return }
+            tick = 0
+            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.readEvents()
+                    guard self.shouldPollRefresh else { return }
+                    self.tick += 1
+                    if self.tick % 5 == 0 && !self.isBusy { await self.refresh() }
+                }
+            }
+        } else {
+            timer?.invalidate()
+            timer = nil
+            tick = 0
+        }
     }
 
     var isManaged: Bool { configuration?.initialized == true && !usesLegacyService }

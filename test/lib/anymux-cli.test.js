@@ -1,3 +1,9 @@
+import { EventEmitter } from 'node:events';
+import { createServer as createNetServer } from 'node:net';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import express from 'express';
 import request from 'supertest';
@@ -11,14 +17,17 @@ import {
   parseWorktreeArgs,
   runCli,
 } from '../../bin/anymux.mjs';
-import { buildRequestPlan, resolveServerId } from '../../lib/cli/client.js';
+import { buildRequestPlan, createPanelClient, resolveServerId } from '../../lib/cli/client.js';
 import {
   buildAgentContext,
   CLI_VERSION,
+  COMMAND_SPECS,
+  findCommandSpec,
   formatCommandHelp,
   formatRootHelp,
   suggestCommands,
 } from '../../lib/cli/specs.js';
+import { APP_ROOT } from '../../kernel/dependencies.js';
 import { createBrowserRouter } from '../../plugins/browser/index.js';
 
 function createRunner(overrides = {}) {
@@ -515,5 +524,242 @@ describe('declarative specs, multi-server auth isolation, and CLI execution', ()
     expect(resumeCmd.code).toBe(0);
     expect(calls.at(-1).path).toBe('/api/orchestration/workers/disp_7/resume');
     expect(calls.at(-1).body.sessionId).toBe('sess_42');
+  });
+
+  it('does not hijack split -h/-v as global help/version while honoring --help and leading -v', async () => {
+    const tmuxCalls = [];
+    const execTmux = (args) => {
+      tmuxCalls.push(args);
+      return '%77\n';
+    };
+    const runner = createRunner({ env: { TMUX_PANE: '%10' } });
+
+    const verShort = await runner.run(['-v']);
+    expect(verShort.code).toBe(0);
+    expect(verShort.stdout.trim()).toBe(CLI_VERSION);
+
+    const verJson = await runner.run(['--json', '-v']);
+    expect(verJson.code).toBe(0);
+    expect(JSON.parse(verJson.stdout)).toEqual({ ok: true, data: { version: CLI_VERSION } });
+
+    const splitH = await runner.run(['split', '-h'], { execTmux });
+    expect(splitH.code).toBe(0);
+    expect(splitH.stdout.trim()).toBe('%77');
+    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/repo', '-h', '-t', '%10']);
+
+    const splitV = await runner.run(['split', '-v'], { execTmux });
+    expect(splitV.code).toBe(0);
+    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/repo', '-v', '-t', '%10']);
+
+    const splitLongH = await runner.run(['split', '--horizontal', '--cwd=/tmp', 'bash', '-c', 'echo hi'], { execTmux });
+    expect(splitLongH.code).toBe(0);
+    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/tmp', '-h', '-t', '%10', 'bash -c echo hi']);
+
+    const splitLongV = await runner.run(['split', '--vertical'], { execTmux });
+    expect(splitLongV.code).toBe(0);
+    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/repo', '-v', '-t', '%10']);
+
+    const splitHelp = await runner.run(['split', '--help'], { execTmux });
+    expect(splitHelp.code).toBe(0);
+    expect(splitHelp.stdout).toContain('anymux split');
+  });
+
+  it('supports --flag=value and rejects unknown flags instead of leaking them into prompts', async () => {
+    const calls = [];
+    const runner = createRunner({
+      env: { TMUX: '/tmp/sock,2222,0', TMUX_PANE: '%94' },
+      transport: async (req) => {
+        calls.push(req);
+        if (req.path === '/api/orchestration/workers/start') {
+          return { status: 201, data: { success: true, data: { dispatch: { id: 'disp_9', name: 'qa', pane_id: '%120', place_mode: 'split-right' } } } };
+        }
+        if (req.path === '/api/orchestration/mail/send') {
+          return { status: 201, data: { success: true, data: { count: 1, messages: [{ id: 'msg_9' }] } } };
+        }
+        return { status: 200, data: { success: true, data: { ok: true } } };
+      },
+    });
+
+    const started = await runner.run([
+      'worker', 'start',
+      '--agent=codex',
+      '--name=qa',
+      '--place=split-right',
+      '--prompt=check a=b',
+      '--base=main',
+      '--task=task_1',
+    ]);
+    expect(started.code).toBe(0);
+    expect(calls.at(-1).body).toMatchObject({
+      agentType: 'codex',
+      name: 'qa',
+      placeMode: 'split-right',
+      prompt: 'check a=b',
+      baseRef: 'main',
+      taskId: 'task_1',
+    });
+
+    const sent = await runner.run([
+      'mail', 'send',
+      '--to=%104',
+      '--thread=thr_1',
+      '--reply-to=msg_0',
+      '--body=hello=world',
+    ]);
+    expect(sent.code).toBe(0);
+    expect(calls.at(-1).body).toMatchObject({
+      to: '%104',
+      threadId: 'thr_1',
+      replyTo: 'msg_0',
+      body: 'hello=world',
+    });
+
+    const typoPrompt = await runner.run(['worker', 'start', '--agent', 'codex', '--promt', 'fix bug', '--json']);
+    expect(typoPrompt.code).toBe(2);
+    const typoBody = JSON.parse(typoPrompt.stdout);
+    expect(typoBody.ok).toBe(false);
+    expect(typoBody.error.code).toBe('invalid_argument');
+    expect(typoBody.error.message).toContain('--promt');
+
+    const typoTimeout = await runner.run(['mail', 'check', '--timout', '1000', '--json']);
+    expect(typoTimeout.code).toBe(2);
+    expect(JSON.parse(typoTimeout.stdout).error.code).toBe('invalid_argument');
+
+    const boolWithValue = await runner.run(['open', '--dock=true', './README.md', '--json']);
+    expect(boolWithValue.code).toBe(2);
+    expect(JSON.parse(boolWithValue.stdout).error.code).toBe('invalid_argument');
+
+    // Explicit `--` delimiter still allows literal dash-prefixed text.
+    const literal = await runner.run(['worker', 'start', '--agent=codex', '--', '--literal-flag']);
+    expect(literal.code).toBe(0);
+    expect(calls.at(-1).body.prompt).toBe('--literal-flag');
+
+    // `run` preserves flags after the target command while rejecting unknown leading flags.
+    const runCalls = [];
+    const execTmux = (args) => { runCalls.push(args); return ''; };
+    const runOk = await runner.run(['run', '-t', '%94', 'ls', '-la'], { execTmux });
+    expect(runOk.code).toBe(0);
+    expect(runCalls[0]).toEqual(['send-keys', '-t', '%94', '-l', 'ls -la']);
+
+    const runBad = await runner.run(['run', '--bogus', 'ls', '--json'], { execTmux });
+    expect(runBad.code).toBe(2);
+    expect(JSON.parse(runBad.stdout).error.code).toBe('invalid_argument');
+  });
+
+  it('handles unknown --help, @file ENOENT, pane subcommand validation, concise JSON usage, tmux errors, and clean events exit', async () => {
+    const runner = createRunner({ env: {} });
+
+    const unknownHelp = await runner.run(['nonexistent-cmd', '--help', '--json']);
+    expect(unknownHelp.code).toBe(2);
+    expect(JSON.parse(unknownHelp.stdout).error.code).toBe('unknown_command');
+
+    const missingFile = await runner.run(['team', 'create', '--title', 'T', '--tasks', '@/no/such/anymux-tasks.json', '--json']);
+    expect(missingFile.code).toBe(2);
+    expect(JSON.parse(missingFile.stdout).error.code).toBe('invalid_argument');
+
+    // `pane` validates subcommand before requiring --pane %N.
+    const badPaneSub = await runner.run(['pane', 'bogus', '--json']);
+    expect(badPaneSub.code).toBe(2);
+    const badPaneBody = JSON.parse(badPaneSub.stdout);
+    expect(badPaneBody.error.code).toBe('invalid_argument');
+    expect(badPaneBody.error.message).not.toContain('pane id required');
+    expect(badPaneBody.error.message.split('\n')).toHaveLength(1);
+
+    // Concise usage error in --json mode (single-line message, not a multi-line help wall).
+    const missingTo = await runner.run(['mail', 'send', '--json']);
+    expect(missingTo.code).toBe(2);
+    const missingToBody = JSON.parse(missingTo.stdout);
+    expect(missingToBody.error.code).toBe('invalid_argument');
+    expect(missingToBody.error.message.split('\n')).toHaveLength(1);
+    expect(missingToBody.error.data.command).toBe('mail send');
+
+    // Wrapped tmux errors in split/run/capture.
+    const failTmux = () => {
+      const err = new Error('Command failed: tmux capture-pane');
+      err.status = 1;
+      err.stderr = "can't find pane: %999\n";
+      throw err;
+    };
+    const capErr = await runner.run(['capture', '-t', '%999', '--json'], { execTmux: failTmux });
+    expect(capErr.code).toBe(1);
+    const capErrBody = JSON.parse(capErr.stdout);
+    expect(capErrBody.error.code).toBe('tmux_error');
+    expect(capErrBody.error.message).toBe("can't find pane: %999");
+
+    // `events` awaits child exit cleanly without leaking SIGINT listeners or calling process.exit.
+    const sigintBefore = process.listenerCount('SIGINT');
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stdin: { end() {} },
+      kill() {},
+    });
+    const eventsPromise = runner.run(['events', '--filter', 'window_added'], {
+      execTmux: () => '@1 80x24,0,0,1\n',
+      spawnTmux: () => fakeChild,
+    });
+    expect(process.listenerCount('SIGINT')).toBe(sigintBefore + 1);
+    fakeChild.stdout.emit('data', Buffer.from('%window-add @2\n'));
+    fakeChild.emit('exit', 0, null);
+    const eventsRes = await eventsPromise;
+    expect(eventsRes.code).toBe(0);
+    expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
+    expect(JSON.parse(eventsRes.stdout.trim())).toMatchObject({ event: 'window_added', windowId: '@2' });
+  });
+
+  it('keeps COMMAND_SPECS in parity with implemented flags and bounds TLS handshake timeout', async () => {
+    expect(findCommandSpec(['mail', 'send']).flags).toEqual(expect.arrayContaining(['thread', 'reply-to']));
+    expect(findCommandSpec(['mail', 'send']).usage).toContain('--thread');
+    expect(findCommandSpec(['mail', 'send']).usage).toContain('--reply-to');
+
+    expect(findCommandSpec(['open']).flags).toEqual(expect.arrayContaining(['preview', 'p']));
+    expect(findCommandSpec(['open']).usage).toContain('--preview');
+
+    const workerStart = findCommandSpec(['worker', 'start']);
+    expect(workerStart.flags).toEqual(expect.arrayContaining(['base', 'command', 'task']));
+    expect(workerStart.usage).toContain('--base');
+    expect(workerStart.usage).toContain('--command');
+    expect(workerStart.usage).toContain('--task');
+
+    expect(findCommandSpec(['split']).flags).toEqual(expect.arrayContaining(['h', 'horizontal', 'v', 'vertical', 'c', 'cwd', 't']));
+    expect(COMMAND_SPECS.length).toBe(buildAgentContext().commandCount);
+
+    // Hung TLS handshake times out cleanly via timeoutMs.
+    const heldSockets = [];
+    const server = createNetServer((sock) => {
+      heldSockets.push(sock);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      const client = createPanelClient({
+        readPairingFn: () => ({
+          host: '127.0.0.1',
+          port,
+          tls: true,
+          tlsFingerprint: 'AA:BB',
+          token: 'tok',
+        }),
+      });
+      await expect(client.requestJson('GET', '/api/node/info', null, { timeoutMs: 120 }))
+        .rejects.toMatchObject({ code: 'panel_unavailable' });
+    } finally {
+      for (const s of heldSockets) s.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // `panel --help` succeeds even when node_modules is missing.
+    const tmp = mkdtempSync(join(tmpdir(), 'anymux-panel-help-'));
+    try {
+      writeFileSync(join(tmp, 'package.json'), JSON.stringify({ dependencies: { cordis: 'file:vendor/cordis' } }));
+      cpSync(join(APP_ROOT, 'bin', 'panel.js'), join(tmp, 'bin', 'panel.js'));
+      cpSync(join(APP_ROOT, 'kernel', 'dependencies.js'), join(tmp, 'kernel', 'dependencies.js'));
+      writeFileSync(join(tmp, 'kernel', 'package.json'), '{"type":"module"}');
+      writeFileSync(join(tmp, 'bin', 'package.json'), '{"type":"module"}');
+      const res = spawnSync(process.execPath, [join(tmp, 'bin', 'panel.js'), '--help'], { encoding: 'utf8' });
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain('usage: panel');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

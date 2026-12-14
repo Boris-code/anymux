@@ -478,11 +478,11 @@
     var items = [];
     var svgPaths = ui.iconPaths;
     if (canEdit(file)) {
-      items.push({ label: '编辑', hint: file.isMarkdown ? '所见即所得的文档编辑' : '直接修改并保存（' + keysText('Mod+S') + '）', icon: svgPaths('edit'),
+      items.push({ label: '编辑', hint: keysText('Mod+S'), icon: svgPaths('edit'),
         run: function () { openEditor(ctx.body, file, ctx.refresh); } });
     }
     if (!file.isDirectory && file.isMarkdown && file.rawContent != null && !largeText(file.rawContent)) {
-      items.push({ label: '看板视图', hint: '## 标题作列、列表项作卡片', icon: svgPaths('board'),
+      items.push({ label: '看板视图', icon: svgPaths('board'),
         run: function () { renderBoard(ctx.body, file, ctx.refresh); } });
     }
     return items;

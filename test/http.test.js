@@ -1,8 +1,9 @@
 import { request } from 'node:http';
 import { Context } from 'cordis';
 import { afterEach, describe, expect, it } from 'vitest';
-import HttpService, { HttpError } from '../plugins/http/index.js';
-import { compilePath, matchPath } from '../plugins/http/router.js';
+import HttpService, { HttpError, parseRedirectHost } from '../plugins/http/index.js';
+import { compilePath, matchPath, readJson } from '../plugins/http/router.js';
+import { AppError, ErrorCode, handle } from '../lib/servers/errors.js';
 
 let running = [];
 
@@ -139,5 +140,93 @@ describe('HttpService', () => {
     expect(status).toBe(404);
     for (const fiber of running.splice(0)) await fiber.dispose();
     await expect(fetch(`${base}/`)).rejects.toThrow();
+  });
+
+  it('parses IPv6, IPv4, and domain redirect hosts safely without breaking brackets', () => {
+    expect(parseRedirectHost('[::1]:8080')).toBe('[::1]');
+    expect(parseRedirectHost('[2001:db8::1]')).toBe('[2001:db8::1]');
+    expect(parseRedirectHost('127.0.0.1:8080')).toBe('127.0.0.1');
+    expect(parseRedirectHost('panel.example.com:80')).toBe('panel.example.com');
+    expect(parseRedirectHost('bad host\r\nX: 1')).toBe('');
+    expect(parseRedirectHost('')).toBe('');
+  });
+
+  it('flushes 413 PAYLOAD_TOO_LARGE cleanly in readJson without destroying socket mid-response', async () => {
+    const { ctx, base } = await startHttp();
+    await ctx.plugin({
+      name: 'small-body',
+      inject: ['http'],
+      apply(ctx) {
+        ctx.http.post('/api/small', async ({ req }) => ({ parsed: await readJson(req, 32) }));
+      },
+    });
+    const res = await fetch(`${base}/api/small`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payload: 'x'.repeat(256) }),
+    });
+    expect(res.status).toBe(413);
+    const json = await res.json();
+    expect(json.error.code).toBe('PAYLOAD_TOO_LARGE');
+  });
+
+  it('catches async websocket handler rejections and does not leak finish/close listeners on mount pass-through', async () => {
+    const { ctx, base } = await startHttp();
+    const { WebSocket } = await import('ws');
+    let observedFinishListeners = 0;
+    await ctx.plugin({
+      name: 'hardening',
+      inject: ['http'],
+      apply(ctx) {
+        ctx.http.mount('/api', (_req, _res, next) => next(), { json: false });
+        ctx.http.mount('/api', (_req, _res, next) => next(), { json: false });
+        ctx.http.mount('/api', (_req, _res, next) => next(), { json: false });
+        ctx.http.get('/api/listeners', ({ res }) => {
+          observedFinishListeners = res.listenerCount('finish');
+          return { ok: true };
+        });
+        ctx.http.websocket('/ws/fail', async () => {
+          throw new Error('async ws boom');
+        });
+      },
+    });
+
+    const res = await fetch(`${base}/api/listeners`);
+    expect(res.status).toBe(200);
+    expect(observedFinishListeners).toBeLessThanOrEqual(1);
+
+    const wsUrl = base.replace(/^http/, 'ws') + '/ws/fail';
+    const closeCode = await new Promise((resolve) => {
+      const ws = new WebSocket(wsUrl);
+      ws.once('close', (code) => resolve(code));
+    });
+    expect(closeCode).toBe(1011);
+  });
+
+  it('defines HTTP client ErrorCodes and logs unexpected errors in handle()', async () => {
+    expect(new AppError(ErrorCode.NOT_FOUND, 'missing')).toMatchObject({ code: 'NOT_FOUND', status: 404, retryable: false });
+    expect(new AppError(ErrorCode.BAD_REQUEST, 'bad')).toMatchObject({ code: 'BAD_REQUEST', status: 400, retryable: false });
+    expect(new AppError(ErrorCode.UNAUTHORIZED, 'noauth')).toMatchObject({ code: 'UNAUTHORIZED', status: 401, retryable: false });
+    expect(new AppError(ErrorCode.FORBIDDEN, 'forbid')).toMatchObject({ code: 'FORBIDDEN', status: 403, retryable: false });
+    expect(new AppError(ErrorCode.PERMISSION_DENIED, 'deny')).toMatchObject({ code: 'PERMISSION_DENIED', status: 403, retryable: false });
+
+    const { vi } = await import('vitest');
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const wrapped = handle(async () => { throw new Error('unexpected crash'); });
+      let status = null;
+      let payload = null;
+      const res = {
+        headersSent: false,
+        status(code) { status = code; return this; },
+        json(body) { payload = body; return this; },
+      };
+      await wrapped({ method: 'GET', url: '/boom' }, res);
+      expect(status).toBe(500);
+      expect(payload.error.code).toBe('INTERNAL');
+      expect(errSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

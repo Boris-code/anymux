@@ -63,7 +63,8 @@ else
     cat \
       "$PACKAGE_DIR/Sources/Anymux/PanelEndpoint.swift" \
       "$PACKAGE_DIR/Sources/Anymux/ServiceInspector.swift" \
-      "$PACKAGE_DIR/Sources/Anymux/DesktopSetupManager.swift" > "$SETUP_TEST_SOURCE"
+      "$PACKAGE_DIR/Sources/Anymux/DesktopSetupManager.swift" \
+      "$PACKAGE_DIR/Sources/Anymux/MacPermissionsManager.swift" > "$SETUP_TEST_SOURCE"
     sed '/^@main$/d' "$PACKAGE_DIR/Tests/DesktopSetupTests.swift" >> "$SETUP_TEST_SOURCE"
     printf '\nTask { @MainActor in await DesktopSetupSelfTests.main(); exit(0) }\ndispatchMain()\n' >> "$SETUP_TEST_SOURCE"
     if ! swift "$SETUP_TEST_SOURCE"; then
@@ -72,3 +73,18 @@ else
   fi
   exit "$SETUP_EXIT_CODE"
 fi
+
+WAVE7A_TEST_BINARY="$TEST_DIRECTORY/wave7a-self-test"
+swiftc -parse-as-library -swift-version 6 \
+  "$PACKAGE_DIR/Sources/Anymux/PanelEndpoint.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/ServiceInspector.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/PanelTitlebarDragView.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/NativeNotifications.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/NativeTerminalWire.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/NativeTerminalConnection.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/DesktopSetupManager.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/MacPermissionsManager.swift" \
+  "$PACKAGE_DIR/Tests/AnymuxTests/Wave7AFixesTests.swift" \
+  -o "$WAVE7A_TEST_BINARY"
+codesign --force --sign "$IDENTITY" "$WAVE7A_TEST_BINARY" >/dev/null
+"$WAVE7A_TEST_BINARY"

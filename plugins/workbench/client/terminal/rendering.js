@@ -227,12 +227,12 @@ function clearBlockFill(span) {
   }
 }
 
-function fillBlockRow(row) {
+function collectBlockRowOps(row, getStyle, toClear, toApply) {
   for (const span of row.querySelectorAll('span')) {
     const text = span.textContent ?? '';
     const fill = backgroundImageForUniformBlockRun(text);
     if (!fill) {
-      clearBlockFill(span);
+      if (span.hasAttribute?.(FILL_ATTR)) toClear.push(span);
       continue;
     }
     const inlineFg = span.style.color;
@@ -240,10 +240,34 @@ function fillBlockRow(row) {
     if (ownsColor && span.getAttribute(FILL_ATTR) === text) continue;
     const fg = ownsColor
       ? span.style.getPropertyValue(BLOCK_FG_VAR)
-      : (inlineFg || (typeof getComputedStyle === 'function' ? getComputedStyle(span).color : ''));
+      : (inlineFg || (getStyle ? getStyle(span).color : ''));
     if (!fg) continue;
-    if (!ownsColor) span.setAttribute(INLINE_FG_ATTR, inlineFg);
     const inlineDec = span.style.textDecorationColor;
+    toApply.push({ span, text, fill, inlineFg, ownsColor, fg, inlineDec });
+  }
+}
+
+export function applyDomBlockFills(root, range) {
+  if (!root || typeof root.querySelector !== 'function') return;
+  const rows = root.querySelector('.xterm-rows');
+  if (!rows) return;
+  const start = Math.max(0, range?.start ?? 0);
+  const end = Math.min(range?.end ?? rows.children.length - 1, rows.children.length - 1);
+  if (start > end) return;
+  const view = root.ownerDocument?.defaultView;
+  const getStyle = typeof view?.getComputedStyle === 'function'
+    ? (el) => view.getComputedStyle(el)
+    : (typeof getComputedStyle === 'function' ? getComputedStyle : null);
+  const toClear = [];
+  const toApply = [];
+  // Read phase: finish all getComputedStyle queries before mutating any inline styles.
+  for (let row = start; row <= end; row += 1) {
+    if (rows.children[row]) collectBlockRowOps(rows.children[row], getStyle, toClear, toApply);
+  }
+  // Write phase: apply clears and fills without interleaved forced style recalc.
+  for (const span of toClear) clearBlockFill(span);
+  for (const { span, text, fill, inlineFg, ownsColor, fg, inlineDec } of toApply) {
+    if (!ownsColor) span.setAttribute(INLINE_FG_ATTR, inlineFg);
     if (!inlineDec || inlineDec === 'currentcolor' || inlineDec === 'initial' || inlineDec === 'unset') {
       span.setAttribute(INLINE_DECORATION_FG_ATTR, inlineDec);
       span.style.textDecorationColor = `var(${BLOCK_FG_VAR})`;
@@ -254,17 +278,6 @@ function fillBlockRow(row) {
     span.style.backgroundImage = fill;
     span.style.backgroundSize = `${100 / text.length}% 100%`;
     span.style.backgroundRepeat = 'repeat-x';
-  }
-}
-
-export function applyDomBlockFills(root, range) {
-  if (!root || typeof root.querySelector !== 'function') return;
-  const rows = root.querySelector('.xterm-rows');
-  if (!rows) return;
-  const start = range?.start ?? 0;
-  const end = Math.min(range?.end ?? rows.children.length - 1, rows.children.length - 1);
-  for (let row = start; row <= end; row += 1) {
-    if (rows.children[row]) fillBlockRow(rows.children[row]);
   }
 }
 

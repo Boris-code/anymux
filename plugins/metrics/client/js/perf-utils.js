@@ -10,7 +10,18 @@ const ALERT_THRESHOLDS = {
   loadPerCore: { warn: 0.7, critical: 1.0 },    // load1 / cpuCount
 };
 
-const PALETTE = ['#f7768e','#e0af68','#7aa2f7','#9ece6a','#bb9af7','#7dcfff','#ff9e64','#73daca','#c0caf5','#f4a261'];
+const PALETTE = [
+  'var(--accent-red)',
+  'var(--accent-yellow)',
+  'var(--accent-blue)',
+  'var(--accent-green)',
+  'var(--accent-purple)',
+  'var(--accent-orange)',
+  'color-mix(in srgb, var(--accent-blue) 65%, var(--accent-green))',
+  'color-mix(in srgb, var(--accent-purple) 65%, var(--accent-red))',
+  'color-mix(in srgb, var(--accent-orange) 65%, var(--accent-yellow))',
+  'color-mix(in srgb, var(--accent-green) 65%, var(--accent-blue))',
+];
 
 function colorFor(key) {
   let h = 0;
@@ -95,13 +106,13 @@ function detectAlerts(snap) {
     else if (memMachinePct >= ALERT_THRESHOLDS.memMachine.warn) push('warn', 'mem-machine', `内存 ${memMachinePct.toFixed(0)}%`);
   }
 
-  if (loadPerCore >= ALERT_THRESHOLDS.loadPerCore.critical) push('critical', 'load', `load ${t.load1.toFixed(2)} / ${t.cpuCount} cores`);
-  else if (loadPerCore >= ALERT_THRESHOLDS.loadPerCore.warn) push('warn', 'load', `load ${t.load1.toFixed(2)}`);
+  if (loadPerCore >= ALERT_THRESHOLDS.loadPerCore.critical) push('critical', 'load', `负载 ${t.load1.toFixed(2)} / ${t.cpuCount} 核`);
+  else if (loadPerCore >= ALERT_THRESHOLDS.loadPerCore.warn) push('warn', 'load', `负载 ${t.load1.toFixed(2)}`);
 
   (snap.windows || []).forEach((w) => {
     if (w.cpuPercent >= ALERT_THRESHOLDS.windowCpu.critical) push('critical', 'window-cpu', `${w.session}:${w.windowIndex} ${w.cpuPercent.toFixed(0)}% CPU`);
     const wMemPct = t.systemMemTotal > 0 ? (w.memBytes / t.systemMemTotal) * 100 : 0;
-    if (wMemPct >= ALERT_THRESHOLDS.windowMem.critical) push('critical', 'window-mem', `${w.session}:${w.windowIndex} ${wMemPct.toFixed(1)}% of RAM`);
+    if (wMemPct >= ALERT_THRESHOLDS.windowMem.critical) push('critical', 'window-mem', `${w.session}:${w.windowIndex} 内存 ${wMemPct.toFixed(1)}%`);
   });
 
   (snap.disks || []).forEach((d) => {

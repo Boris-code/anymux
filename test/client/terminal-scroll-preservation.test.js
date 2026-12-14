@@ -250,7 +250,7 @@ describe('real xterm.js scroll preservation regressions', () => {
       const snapWide = `\x1bc${wrappedLines}\r\nPROMPT> `;
       socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 1, cols: 120, rows: 30, historyLines: 500, historyTotal: 900, text: snapWide }) });
       socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 1, cols: 40, rows: 15, text: 'other pane' }) });
-      await waitFor(() => session.panes.get('%1')?.hydrated && session.panes.get('%2')?.hydrated);
+      await waitFor(() => Boolean(session.panes.get('%1')?.hydrated && session.panes.get('%2')?._pendingSnapshot));
 
       const entry1 = session.panes.get('%1');
       const term1 = entry1.term;
@@ -261,12 +261,12 @@ describe('real xterm.js scroll preservation regressions', () => {
       term1.scrollToLine(preSwitchBaseY - 1);
       expect(term1.buffer.active.viewportY).toBe(preSwitchBaseY - 1);
 
-      // Switch to %2 in Cockpit mode: %1 is detached & unzoomed to 40x15 (reflowing baseY much larger)
+      // Switch to %2 in Cockpit mode: %1 is detached and skips offstage layout resize (stays 120x30)
       session.selectPane('%2');
       sendLayout(socket, { windowCols: 120, windowRows: 30, zoomed: true, activePaneId: '%2' });
       expect(entry1.el.isConnected).toBe(false);
-      expect(term1.cols).toBe(40);
-      expect(term1.rows).toBe(15);
+      expect(term1.cols).toBe(120);
+      expect(term1.rows).toBe(30);
 
       // Switch back to %1: sends Snapshot #1 (40x15 unmute) then Snapshot #2 (120x30 zoom)
       socket.sent.length = 0;

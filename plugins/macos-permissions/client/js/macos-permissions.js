@@ -12,8 +12,7 @@
     {
       id: 'full-disk-access',
       title: '完全磁盘访问权限',
-      recommended: true,
-      desc: '授予 Anymux 一次权限，即可让其下运行的 Claude / Codex / agy 访问桌面、文稿、下载及其他应用数据而不再反复弹窗。',
+      desc: '允许终端内 Agent 访问桌面、文稿、下载与应用数据。',
       primaryLabel: '打开系统设置',
       showFdaBadge: true,
       showReveal: true,
@@ -21,34 +20,34 @@
     {
       id: 'files-and-folders',
       title: '文件和文件夹',
-      desc: '若不开启完全磁盘访问，可在此单独放行桌面、文稿与下载目录。',
+      desc: '未开启完全磁盘访问时按目录单独放行。',
       primaryLabel: '打开系统设置',
     },
     {
       id: 'local-network',
       title: '本地网络',
-      desc: '允许终端与 Agent 连接本地开发服务与局域网设备（首次可点击「请求授权」向系统登记 Anymux）。',
+      desc: '允许访问本地开发服务与局域网设备。',
       primaryLabel: '打开系统设置',
       requestable: true,
     },
     {
       id: 'automation',
       title: '自动化（Apple Events）',
-      desc: 'macOS 自动化列表不支持手动 + 添加，首次需先点击「请求授权」触发系统确认框，Anymux 才会出现在系统设置中。',
+      desc: '首次需点击「请求授权」触发系统登记。',
       primaryLabel: '打开系统设置',
       requestable: true,
     },
     {
       id: 'accessibility',
       title: '辅助功能',
-      desc: '允许自动化工具或辅助脚本注入按键与读取窗口状态。',
+      desc: '允许自动化脚本注入按键与读取窗口状态。',
       primaryLabel: '打开系统设置',
       requestable: true,
     },
     {
       id: 'screen',
       title: '屏幕录制',
-      desc: '允许本地截图与视觉自动化检查工具读取屏幕内容。',
+      desc: '允许本地截图与视觉检查工具读取屏幕。',
       primaryLabel: '打开系统设置',
       requestable: true,
     },
@@ -253,31 +252,27 @@
     var fdaEntry = data.permissions && data.permissions['full-disk-access'];
     var fdaStatus = fdaEntry ? fdaEntry.status : data.tmuxFda;
     if (attr.state === 'unified' && fdaStatus === 'granted') {
-      var panelNote = data.panelFda !== 'granted' ? ' 面板 Node 进程独立运行，不影响终端内 Agent 使用。' : '';
-      return '<div class="macos-perm-banner is-ok"><div class="macos-perm-banner-copy">'
-        + '<strong>权限与签名身份已就绪</strong>'
-        + '<p>Anymux 与运行中的 tmux 共享同一个签名身份（' + esc(attr.live?.identifier || 'com.anymux.app') + '），并已获得完全磁盘访问权限。' + panelNote + '</p>'
-        + '</div></div>';
+      return '';
     }
     if (attr.state === 'restart_required') {
       return '<div class="macos-perm-banner"><div class="macos-perm-banner-copy">'
-        + '<strong>新版签名 tmux 助手已安装，待重启 tmux 后接管</strong>'
-        + '<p>为保护当前正在运行的会话，面板不会自动强行重启 tmux（PID ' + esc(attr.livePid || '') + '）。点击右侧按钮先保存快照并重启一次 tmux 服务，之后只需在系统设置中为 Anymux 勾选一次完全磁盘访问权限即可。</p>'
+        + '<strong>新版签名 tmux 助手已就绪，需重启 tmux 生效</strong>'
+        + '<p>当前 tmux（PID ' + esc(attr.livePid || '') + '）仍使用旧身份，保存快照并重启后即可接管。</p>'
         + '</div>'
         + '<div class="macos-perm-banner-actions"><button type="button" class="ms-btn primary" data-mp-restart-tmux="1">保存快照并重启 tmux</button></div>'
         + '</div>';
     }
     if (attr.state === 'unified' && (fdaStatus === 'denied' || data.tmuxFda === 'denied')) {
       return '<div class="macos-perm-banner"><div class="macos-perm-banner-copy">'
-        + '<strong>当前尚未授予完全磁盘访问权限</strong>'
-        + '<p>签名身份已统一为 Anymux（<code>' + esc(attr.live?.identifier || 'com.anymux.app') + '</code>），点击右侧按钮打开系统设置勾选 Anymux，即可让终端内运行的 Agent 继承权限而不再反复弹窗。</p>'
+        + '<strong>尚未授予完全磁盘访问权限</strong>'
+        + '<p>签名身份已统一（<code>' + esc(attr.live?.identifier || 'com.anymux.app') + '</code>），在系统设置勾选 Anymux 即可生效。</p>'
         + '</div>'
         + '<div class="macos-perm-banner-actions"><button type="button" class="ms-btn primary" data-mp-open="full-disk-access">打开完全磁盘访问权限</button></div>'
         + '</div>';
     }
     return '<div class="macos-perm-banner"><div class="macos-perm-banner-copy">'
-      + '<strong>授予完全磁盘访问权限即可告别反复弹窗</strong>'
-      + '<p>在 macOS 中，终端内运行的 Agent 会继承宿主进程的系统隐私权限。点击下方「打开系统设置」将 Anymux 加入「完全磁盘访问权限」后，重新打开会话即可生效。</p>'
+      + '<strong>将 Anymux 加入完全磁盘访问权限</strong>'
+      + '<p>授权后终端内 Agent 继承宿主权限，不再反复弹出系统确认框。</p>'
       + '</div></div>';
   }
 
@@ -291,9 +286,6 @@
     var rows = PERMISSION_ROWS.map(function (row) {
       var item = permissions[row.id] || (row.showFdaBadge ? { status: data.tmuxFda || 'unknown', detail: '' } : { status: 'unknown', detail: '' });
       var badge = badgeForPermission(item, row.id);
-      if (row.recommended && item.status !== 'granted' && item.status !== 'covered') {
-        badge += '<span class="ms-badge muted">推荐</span>';
-      }
       var extraBtns = '';
       if (row.showReveal && data.appPath) {
         extraBtns += '<button type="button" class="ms-btn" data-mp-reveal="app">在 Finder 中显示 Anymux</button>';
@@ -324,8 +316,7 @@
       ? '<span class="ms-badge muted">独立进程未授权</span>'
       : badgeForFda(data.panelFda);
 
-    return '<div class="intro"><h2>系统权限</h2>'
-      + '<p>统一管理 Anymux 与内置 tmux 的 macOS 系统隐私授权，避免 Agent 在使用过程中反复弹出系统权限确认框。</p></div>'
+    return '<div class="intro"><h2>系统权限</h2></div>'
       + '<div class="macos-perm-section">'
       + renderBanner(data)
       + '<div class="macos-perm-summary">'
@@ -346,9 +337,23 @@
       + '</div>';
   }
 
+  function ensureNudgeStack() {
+    if (!global.document || !global.document.body) return null;
+    var stack = global.document.getElementById('macos-perm-nudge-stack');
+    if (!stack) {
+      stack = global.document.createElement('div');
+      stack.id = 'macos-perm-nudge-stack';
+      stack.className = 'macos-perm-nudge-stack';
+      global.document.body.appendChild(stack);
+    }
+    return stack;
+  }
+
   function removeNudge(id) {
     var existing = global.document && global.document.getElementById(id || 'macos-perm-nudge');
     if (existing) existing.remove();
+    var stack = global.document && global.document.getElementById('macos-perm-nudge-stack');
+    if (stack && stack.children.length === 0) stack.remove();
   }
 
   function navigateToPermissionsSettings() {
@@ -398,7 +403,8 @@
       }
     });
 
-    global.document.body.appendChild(card);
+    var stack = ensureNudgeStack();
+    if (stack) stack.appendChild(card);
   }
 
   function syncNudgeBanner(data) {
@@ -448,7 +454,8 @@
       }
     });
 
-    global.document.body.appendChild(card);
+    var stack = ensureNudgeStack();
+    if (stack) stack.appendChild(card);
   }
 
   async function mount(view) {

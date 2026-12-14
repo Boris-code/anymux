@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { SeamWindowSession, decodeWindowBinaryFrame, installTuiWheelHandler } from '../../plugins/workbench/client/seam-window-session.js';
+import { applyDomBlockFills } from '../../plugins/workbench/client/terminal/rendering.js';
+import { createWorkbench } from '../../plugins/workbench/client/index.js';
 
 const target = { serverId: 'dev', instanceId: '42:123', sessionId: '$1', windowId: '@1', clientId: 'c-test' };
 
@@ -3084,5 +3086,183 @@ describe('SeamWindowSession multi-pane workbench session', () => {
 
     session.dispose();
     f.close();
+  });
+
+  it('handles window notifications-changed and anymux:team-snapshot, avoids dead gitSlotObserver, and removes listeners on dispose', async () => {
+    const f = fixture();
+    let attention = [];
+    f.win.NotificationPanel = { needsYou: () => attention };
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      session.setStageMode('cockpit');
+
+      // Dead per-pane chromeless gitSlot MutationObserver is not mounted when chromeless is disabled
+      expect(session.panes.get('%1').gitSlotObserver).toBeNull();
+      expect(session.panes.get('%2').gitSlotObserver).toBeNull();
+
+      // notifications-changed dispatched on window updates pane attention badges
+      attention = [{ paneId: '%1', state: 'waiting' }];
+      f.win.dispatchEvent(new f.win.CustomEvent('notifications-changed'));
+      const pane1 = session.panes.get('%1');
+      expect(pane1.el.classList.contains('is-needs-you')).toBe(true);
+      expect(pane1.statusBadge.hidden).toBe(false);
+      expect(pane1.statusBadge.textContent).toContain('等待确认');
+
+      // anymux:team-snapshot dispatched on window triggers spatial card refresh
+      const refreshSpy = vi.spyOn(session, '_refreshSpatialCards');
+      f.win.dispatchEvent(new f.win.CustomEvent('anymux:team-snapshot', { detail: {} }));
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+      // dispose() tears down window listeners cleanly
+      const attentionSpy = vi.spyOn(session, 'syncAttention');
+      session.dispose();
+      refreshSpy.mockClear();
+      attentionSpy.mockClear();
+      f.win.dispatchEvent(new f.win.CustomEvent('notifications-changed'));
+      f.win.dispatchEvent(new f.win.CustomEvent('anymux:team-snapshot', { detail: {} }));
+      expect(attentionSpy).not.toHaveBeenCalled();
+      expect(refreshSpy).not.toHaveBeenCalled();
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('clears .is-locate-flash when spatial card refresh cancels active locate flash timers', async () => {
+    const f = fixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      session.setStageMode('cockpit');
+
+      expect(session.flashLocatePane('%1')).toBe(true);
+      expect(session.panes.get('%1').el.classList.contains('is-locate-flash')).toBe(true);
+      expect(session._locateFlashTimers.has('%1')).toBe(true);
+
+      f.win.dispatchEvent(new f.win.CustomEvent('pane-git-updated', { detail: { paneIds: ['%2'] } }));
+      expect(session._locateFlashTimers.size).toBe(0);
+      expect(session.panes.get('%1').el.classList.contains('is-locate-flash')).toBe(false);
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('scopes native geometry observer to layout ancestors and ignores unrelated toast or sidebar subtree mutations', async () => {
+    const dom = new JSDOM(
+      '<div class="ms-app"><aside class="ms-sidebar"><span class="sidebar-badge">0</span></aside><main class="ms-main"><div id="host"></div></main></div>'
+      + '<div class="ms-popover" id="ms-server-popover" hidden></div>'
+      + '<div class="ms-toast" id="ms-toast"></div>',
+      { url: 'https://panel.test' },
+    );
+    const win = dom.window;
+    const messages = [];
+    win.__anymuxNativeTerminal = true;
+    win.webkit = { messageHandlers: { anymuxNativeTerminal: { postMessage: (msg) => messages.push(msg) } } };
+    win.ResizeObserver = class { observe() {} disconnect() {} };
+    win.Theme = { getTerminalTheme: () => ({ background: '#000' }), supportsTransparency: () => true };
+    win.Auth = { wsTokenParam: () => 'token=secret' };
+    win.Api = { nodeUrl: (server, path) => '/n/' + server + path };
+    win.MobileUI = { isMobile: () => false };
+    const host = win.document.getElementById('host');
+    Object.defineProperties(host, { clientWidth: { configurable: true, value: 960 }, clientHeight: { configurable: true, value: 640 } });
+
+    const session = new SeamWindowSession(win, { container: host, target });
+    const flushMutations = () => new Promise((resolve) => win.setTimeout(resolve, 10));
+    try {
+      await session.ready;
+      const open = messages.find((m) => m.action === 'open');
+      const emitNative = (type, props = {}) => win.__anymuxNativeTerminalEvent({ id: open.id, type, ...props });
+      emitNative('open');
+      sendLayout({ onmessage: ({ data }) => emitNative('message', { data }) });
+      await flushMutations();
+
+      const scheduleSpy = vi.spyOn(session, '_scheduleNativeGeometry');
+      scheduleSpy.mockClear();
+
+      // Unrelated toast & deep sidebar mutations must NOT trigger geometry scheduling
+      const toast = win.document.getElementById('ms-toast');
+      toast.className = 'ms-toast show';
+      toast.style.opacity = '1';
+      toast.textContent = 'Copied';
+      const badge = win.document.querySelector('.sidebar-badge');
+      badge.className = 'sidebar-badge is-hot';
+      badge.style.color = 'red';
+      await flushMutations();
+      expect(scheduleSpy).not.toHaveBeenCalled();
+
+      // Persistent body overlay popover hidden toggle MUST schedule geometry
+      const popover = win.document.getElementById('ms-server-popover');
+      popover.hidden = false;
+      await flushMutations();
+      expect(scheduleSpy).toHaveBeenCalled();
+
+      // Layout ancestor (.ms-app) class toggle MUST schedule geometry
+      scheduleSpy.mockClear();
+      win.document.querySelector('.ms-app').classList.add('sidebar-collapsed');
+      await flushMutations();
+      expect(scheduleSpy).toHaveBeenCalled();
+
+      // Dynamic body popup append/remove MUST schedule geometry
+      scheduleSpy.mockClear();
+      const popup = win.document.createElement('div');
+      popup.className = 'seam-context-menu';
+      win.document.body.append(popup);
+      await flushMutations();
+      expect(scheduleSpy).toHaveBeenCalled();
+      popup.remove();
+    } finally {
+      session.dispose();
+      win.close();
+    }
+  });
+
+  it('batches getComputedStyle reads before writes in applyDomBlockFills and removes pagehide listener on workbench dispose', () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><head><style>.c1 { color: rgb(10, 20, 30); } .c2 { color: rgb(40, 50, 60); }</style></head>'
+      + '<body><div class="xterm-rows"><div><span class="c1">████</span></div><div><span class="c2">▄▄▄</span></div></div></body></html>',
+      { url: 'https://panel.test' },
+    );
+    const win = dom.window;
+    const ops = [];
+    const origGetComputedStyle = win.getComputedStyle.bind(win);
+    win.getComputedStyle = (el) => {
+      ops.push('read');
+      return origGetComputedStyle(el);
+    };
+    const spans = [...win.document.querySelectorAll('.xterm-rows span')];
+    for (const span of spans) {
+      const origSetAttr = span.setAttribute.bind(span);
+      span.setAttribute = (...args) => {
+        ops.push('write');
+        return origSetAttr(...args);
+      };
+    }
+    applyDomBlockFills(win.document.body);
+    const firstWrite = ops.indexOf('write');
+    const lastRead = ops.lastIndexOf('read');
+    expect(lastRead).toBeGreaterThanOrEqual(0);
+    expect(firstWrite).toBeGreaterThan(lastRead);
+    expect(spans[0].style.color).toBe('transparent');
+    expect(spans[1].style.color).toBe('transparent');
+    expect(spans[0].style.backgroundImage).toContain('linear-gradient');
+    expect(spans[1].style.backgroundImage).toContain('linear-gradient');
+
+    // createWorkbench registers pagehide and dispose() removes the exact handler
+    const addSpy = vi.spyOn(win, 'addEventListener');
+    const removeSpy = vi.spyOn(win, 'removeEventListener');
+    win.Api = { nodeUrl: (server, path) => '/n/' + server + path };
+    const wb = createWorkbench(win, { storageScope: 'test-dispose' });
+    const added = addSpy.mock.calls.find(([event]) => event === 'pagehide');
+    expect(added).toBeTruthy();
+    wb.dispose();
+    const removed = removeSpy.mock.calls.find(([event, fn]) => event === 'pagehide' && fn === added[1]);
+    expect(removed).toBeTruthy();
+    win.close();
   });
 });

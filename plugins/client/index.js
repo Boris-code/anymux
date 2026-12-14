@@ -22,6 +22,7 @@ import { HttpError } from '../http/index.js';
 export const name = 'client';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
+const WALK_TTL_MS = 2_000;
 const MODULE_RE = /\.m?js$/;
 const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
@@ -52,6 +53,31 @@ function shortHash(text) {
   return createHash('sha256').update(text).digest('hex').slice(0, 10);
 }
 
+function stripWeak(tag) {
+  return tag.startsWith('W/') ? tag.slice(2) : tag;
+}
+
+/** RFC 9110 §13.1.2 weak comparison over comma-separated If-None-Match values. */
+export function etagMatches(header, etag) {
+  if (!header || typeof header !== 'string') return false;
+  const trimmed = header.trim();
+  if (trimmed === '*') return true;
+  const target = stripWeak(etag);
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i <= trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '"' && trimmed[i - 1] !== '\\') {
+      inQuotes = !inQuotes;
+    } else if ((ch === ',' || i === trimmed.length) && !inQuotes) {
+      const candidate = trimmed.slice(start, i).trim();
+      if (candidate && stripWeak(candidate) === target) return true;
+      start = i + 1;
+    }
+  }
+  return false;
+}
+
 async function walk(dir, prefix = '') {
   let items;
   try {
@@ -79,6 +105,8 @@ export default class ClientService extends Service {
     this.entries = [];
     /** absolute path → { mtimeMs, size, hash } */
     this.hashes = new Map();
+    /** root dir → { files, at } short-TTL walk cache */
+    this._walkCache = new Map();
 
     // The kernel first: /client/vendor/… must not fall into the /client/ root.
     this._addRoot('/client/vendor/cordis/', join(ROOT, 'vendor', 'cordis', 'lib'));
@@ -139,19 +167,41 @@ export default class ClientService extends Service {
   /** Maps each bare specifier and every module URL to its content-hashed URL. */
   async importMap() {
     const imports = {};
-    for (const [specifier, url] of Object.entries(BARE)) {
-      const hash = await this._hashOf(url);
+    const bareEntries = await Promise.all(
+      Object.entries(BARE).map(async ([specifier, url]) => [specifier, url, await this._hashOf(url)]),
+    );
+    for (const [specifier, url, hash] of bareEntries) {
       if (hash) imports[specifier] = `${url}?h=${hash}`;
     }
-    for (const [prefix, root] of this.roots) {
-      for (const file of await walk(root.dir)) {
-        if (!MODULE_RE.test(file)) continue;
+    const rootSnapshots = [...this.roots.entries()];
+    const walkedByRoot = await Promise.all(
+      rootSnapshots.map(async ([prefix, root]) => ({
+        prefix,
+        dir: root.dir,
+        files: await this._walkRoot(root.dir),
+      })),
+    );
+    const moduleEntries = await Promise.all(
+      walkedByRoot.flatMap(({ prefix, dir, files }) => files.map(async (file) => {
         const url = prefix + file;
         const hash = await this._hashOf(url);
-        if (hash) imports[url] = `${url}?h=${hash}`;
-      }
+        if (!hash) this._walkCache.delete(dir);
+        return [url, hash];
+      })),
+    );
+    for (const [url, hash] of moduleEntries) {
+      if (hash) imports[url] = `${url}?h=${hash}`;
     }
     return { imports };
+  }
+
+  async _walkRoot(dir) {
+    const now = Date.now();
+    const cached = this._walkCache.get(dir);
+    if (cached && now - cached.at < WALK_TTL_MS) return cached.files;
+    const files = (await walk(dir)).filter((file) => MODULE_RE.test(file));
+    this._walkCache.set(dir, { files, at: now });
+    return files;
   }
 
   async hashedUrl(url) {
@@ -163,6 +213,7 @@ export default class ClientService extends Service {
     const root = this.roots.get(prefix);
     if (root) root.refs += 1;
     else this.roots.set(prefix, { dir, refs: 1 });
+    this._walkCache.clear();
   }
 
   _removeRoot(prefix) {
@@ -170,6 +221,7 @@ export default class ClientService extends Service {
     if (!root) return;
     root.refs -= 1;
     if (root.refs <= 0) this.roots.delete(prefix);
+    this._walkCache.clear();
   }
 
   /** The file a URL path names, if it lies inside a served root. */
@@ -216,7 +268,7 @@ export default class ClientService extends Service {
     const etag = `"${hash}"`;
     res.setHeader('Cache-Control', url.searchParams.get('h') === hash ? IMMUTABLE : 'no-cache');
     res.setHeader('ETag', etag);
-    if (req.headers['if-none-match'] === etag) {
+    if (etagMatches(req.headers['if-none-match'], etag)) {
       res.writeHead(304);
       res.end();
       return;

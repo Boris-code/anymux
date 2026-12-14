@@ -306,11 +306,11 @@ var AgentHub = (function () {
     return '<div class="ah-source-grid">' + agents.map(function (agent) {
       var profile = currentProfile(agent);
       var selected = agent.id === state.selectedAgent;
-      return '<button type="button" class="ah-source-card ' + agent.id + (selected ? ' selected' : '') + '" data-agent-id="' + agent.id + '">'
+      return '<button type="button" class="ah-source-card ' + agent.id + (selected ? ' selected' : '') + '" data-agent-id="' + agent.id + '" aria-pressed="' + (selected ? 'true' : 'false') + '">'
         + '<div class="ah-source-head"><span class="ah-agent-mark">' + esc(agent.mark) + '</span><div><h3>' + esc(agent.name) + '</h3>'
         + '<p>' + esc(profile ? profile.name : (agent.installed ? '未识别运行身份' : '尚未发现')) + '</p></div>'
         + '<span class="ms-badge ' + (profile ? 'green' : (agent.installed ? 'yellow' : 'muted')) + '">' + (profile ? '当前' : (agent.installed ? '待配置' : '离线')) + '</span></div>'
-        + '<div class="ah-card-route"><small>下一次启动</small><strong>' + esc(profile ? profileTypeLabel(profile) : '—') + '</strong><span>' + esc(primaryQuota(profile)) + '</span></div>'
+        + '<div class="ah-card-route"><strong>' + esc(profile ? profileTypeLabel(profile) : '—') + '</strong><span>' + esc(primaryQuota(profile)) + '</span></div>'
         + '<div class="ah-source-stats">' + agent.consumption.map(function (item) {
           return '<span><strong>' + esc(item.value) + '</strong> ' + esc(item.label) + '</span>';
         }).join('') + '</div></button>';
@@ -320,11 +320,11 @@ var AgentHub = (function () {
   function renderCurrentProfile(agent) {
     var profile = currentProfile(agent);
     if (!profile) {
-      return '<div class="ah-current-profile unknown"><div><small>当前运行身份</small><strong>未识别</strong><span>无法确定下一次启动会使用哪个身份。</span></div></div>';
+      return '<div class="ah-current-profile unknown"><div><small>当前运行身份</small><strong>未识别</strong></div></div>';
     }
     return '<div class="ah-current-profile"><div class="ah-current-main"><small>当前运行身份</small><strong>' + esc(profile.name) + '</strong>'
       + '<span>' + esc(agent.name) + ' · ' + esc(profileTypeLabel(profile)) + (profile.detail ? ' · ' + esc(profile.detail) : '') + '</span></div>'
-      + '<div class="ah-current-next"><small>生效范围</small><strong>新会话</strong><span>运行中的会话保持原身份</span></div></div>';
+      + '<div class="ah-current-next"><small>生效范围</small><strong>新会话</strong></div></div>';
   }
 
   function renderEnterprisePools(agent) {
@@ -339,7 +339,7 @@ var AgentHub = (function () {
         + '</strong><span>' + statusLabel + '</span></div>'
         + (pool.usage ? quotaBar('月 Credits', pool.usage) : '<p class="ah-enterprise-status">' + esc(pool.reason || '暂未获得额度数据') + '</p>')
         + (needsAuthorization ? '<p class="ah-enterprise-help">若 macOS 弹出证书或私钥访问提示，请选择“允许”后重试。</p>' : '')
-        + '<button class="ms-btn ghost compact" data-ah-action="refresh-enterprise-quota">重新读取额度</button></article>';
+        + '<button type="button" class="ms-btn ghost compact" data-ah-action="refresh-enterprise-quota">重新读取额度</button></article>';
     }).join('');
   }
 
@@ -369,39 +369,41 @@ var AgentHub = (function () {
     function card(profile) {
       var managed = profile.switchAction === 'activate-managed';
       var controls = [];
-      if (profile.externalApp) controls.push('<button class="ms-btn ghost compact" data-ah-action="open-enterprise-app" data-app="'
+      if (profile.externalApp) controls.push('<button type="button" class="ms-btn ghost compact" data-ah-action="open-enterprise-app" data-app="'
         + esc(profile.externalApp) + '">' + esc(profile.externalLabel || '打开应用') + '</button>');
       if (profile.configureAction) {
-        controls.push('<span class="ms-badge green">当前</span><button class="ms-btn ghost compact" data-ah-action="configure-qoder">配置额度</button>');
+        controls.push('<span class="ms-badge green">当前</span><button type="button" class="ms-btn ghost compact" data-ah-action="configure-qoder">配置额度</button>');
       } else if (profile.current) {
         controls.push('<span class="ms-badge green">当前</span>');
       } else if (profile.switchable) {
         var idAttr = profile.switchAction === 'activate-account' ? ' data-account-id="' : ' data-provider-id="';
-        controls.push('<button class="ms-btn ghost compact" data-ah-action="' + esc(profile.switchAction) + '" data-agent-id="' + esc(profile.agentId || 'codex') + '" data-target-name="' + esc(profile.name) + '"'
+        controls.push('<button type="button" class="ms-btn ghost compact" data-ah-action="' + esc(profile.switchAction) + '" data-agent-id="' + esc(profile.agentId || 'codex') + '" data-target-name="' + esc(profile.name) + '"'
           + idAttr + esc(profile.id) + '">切换</button>');
       } else {
         controls.push('<span class="ms-badge muted">只读</span>');
       }
       var warmupKey = (profile.warmupTarget || 'account') + ':' + profile.id;
       var warmupIdAttr = profile.warmupTarget === 'provider' ? ' data-provider-id="' : ' data-account-id="';
-      if (profile.warmupAction) controls.push('<button class="ms-btn ghost compact" data-ah-action="warmup-' + esc(profile.warmupTarget || 'account') + '"'
+      if (profile.warmupAction) controls.push('<button type="button" class="ms-btn ghost compact" data-ah-action="warmup-' + esc(profile.warmupTarget || 'account') + '"'
         + warmupIdAttr + esc(profile.id) + '" data-target-name="' + esc(profile.name) + '"' + (state.warmingProfileKey === warmupKey ? ' disabled' : '') + '>'
         + (state.warmingProfileKey === warmupKey ? '暖号中…' : '暖号') + '</button>');
-      if (profile.warmupAction) controls.push('<button class="ms-btn ' + (profile.autoWarmupEnabled ? 'primary' : 'ghost')
+      if (profile.warmupAction) controls.push('<button type="button" class="ms-btn ' + (profile.autoWarmupEnabled ? 'primary' : 'ghost')
         + ' compact" data-ah-action="toggle-auto-warmup"' + warmupIdAttr + esc(profile.id)
         + '" data-target-name="' + esc(profile.name) + '" data-enabled="' + (profile.autoWarmupEnabled ? 'true' : 'false') + '"'
         + (state.updatingAutoProfileKey === warmupKey ? ' disabled' : '') + '>'
         + (state.updatingAutoProfileKey === warmupKey ? '保存中…' : ('自动：' + (profile.autoWarmupEnabled ? '开' : '关'))) + '</button>');
       var control = '<div class="ah-card-controls">' + controls.join('') + '</div>';
+      var footMeta = profile.lastWarmupAt
+        ? '最近' + (profile.lastWarmupMode === 'automatic' ? '自动' : '') + '暖号 ' + esc(relative(profile.lastWarmupAt))
+        : (profile.expiresAt
+          ? '订阅至 ' + esc(profile.expiresAt.slice(0, 10))
+          : (profile.lastUsedAt ? '最近使用 ' + esc(relative(profile.lastUsedAt)) : ''));
       return '<article class="ah-profile-card' + (managed ? ' ah-managed-profile' : '') + (profile.current ? ' active' : '') + '"><div class="ah-account-top"><div>'
         + '<div class="ah-profile-type">' + esc(profileTypeLabel(profile)) + '</div><div class="ah-account-name">' + esc(profile.name) + '</div>'
         + '<div class="ah-account-meta">' + esc(profile.detail || '') + (profile.secondary ? ' · ' + esc(profile.secondary) : '') + '</div></div>' + control + '</div>'
         + (managed ? '' : renderProfileQuota(profile))
         + (profile.capabilityNote ? '<p class="ah-capability-note">' + esc(profile.capabilityNote) + '</p>' : '')
-        + (managed ? '' : '<div class="ah-account-foot"><span>' + (profile.current ? '新会话将使用此身份' : (profile.switchable ? '切换不影响运行中的会话' : '当前仅查看，暂不支持面板内切换')) + '</span>'
-        + (profile.lastWarmupAt ? '<span>最近' + (profile.lastWarmupMode === 'automatic' ? '自动' : '') + '暖号 ' + esc(relative(profile.lastWarmupAt)) + '</span>'
-          : (profile.expiresAt ? '<span>订阅至 ' + esc(profile.expiresAt.slice(0, 10)) + '</span>' : (profile.lastUsedAt ? '<span>最近使用 ' + esc(relative(profile.lastUsedAt)) + '</span>' : '')))
-        + '</div>') + '</article>';
+        + (!managed && footMeta ? '<div class="ah-account-foot"><span>' + footMeta + '</span></div>' : '') + '</article>';
     }
     var managed = agent.profiles.filter(function (profile) { return profile.switchAction === 'activate-managed'; });
     var regular = agent.profiles.filter(function (profile) { return profile.switchAction !== 'activate-managed'; });
@@ -479,13 +481,12 @@ var AgentHub = (function () {
     var agents = normalizeAgents();
     var agent = selectedAgent(agents);
     var error = state.error ? '<div class="ah-error">部分数据刷新失败：' + esc(state.error) + '</div>' : '';
-    root.innerHTML = '<div class="ah-actions"><span>切换 Agent 查看其运行身份、额度与会话</span><div><button class="ms-btn ghost" data-ah-action="refresh">刷新</button>'
+    root.innerHTML = '<div class="ah-actions"><div><button type="button" class="ms-btn ghost" data-ah-action="refresh">刷新</button>'
       + '</div></div>'
       + error + renderAgentCards(agents) + renderCurrentProfile(agent)
-      + '<div class="ah-binding-note"><span><strong>额度</strong> 跟随运行身份</span><span><strong>消耗</strong> 从会话汇总</span><span><strong>切换</strong> 只影响新会话</span></div>'
-      + '<section><div class="section-head"><h3>' + esc(agent.name) + ' 运行身份</h3><span>官方订阅与 API 服务使用同一个切换入口</span></div>' + renderProfiles(agent) + '</section>'
-      + '<section><div class="section-head"><h3>额度与消耗</h3><span>两类数据不混算</span></div>' + renderUsage(agent) + '</section>'
-      + '<section><div class="section-head"><h3>' + esc(agent.name) + ' 会话</h3><span>会话身份未被日志记录时保持未知</span></div>' + renderSessions(agent) + '</section>';
+      + '<section><div class="section-head"><h3>' + esc(agent.name) + ' 运行身份</h3></div>' + renderProfiles(agent) + '</section>'
+      + '<section><div class="section-head"><h3>额度与消耗</h3></div>' + renderUsage(agent) + '</section>'
+      + '<section><div class="section-head"><h3>' + esc(agent.name) + ' 会话</h3></div>' + renderSessions(agent) + '</section>';
   }
 
   function load() {

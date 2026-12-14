@@ -71,6 +71,28 @@ describe('panel plugin lifecycle and MCP', () => {
     expect((await request(app).post('/api/plugins/unknown/install').set('Authorization', 'Bearer test-token')).status).toBe(400);
     expect((await manager.list())[0].installed).toBe(false);
   });
+
+  it('evicts rejected runtime Promises from PluginManager.runtime cache so retries recover', async () => {
+    const configDir = await temp();
+    const manager = new PluginManager({ configDir, catalogDir: repoPath('catalog'), dependencies: {} });
+    await manager.load();
+    await manager.change('tmux-agent', 'install');
+
+    const originalPath = manager.path.bind(manager);
+    let failOnce = true;
+    manager.path = (id) => {
+      if (failOnce) {
+        failOnce = false;
+        return join(configDir, 'missing-generation-dir');
+      }
+      return originalPath(id);
+    };
+
+    await expect(manager.getRuntime('tmux-agent')).rejects.toThrow();
+    expect(manager.runtime.has('tmux-agent')).toBe(false);
+    const runtime = await manager.getRuntime('tmux-agent');
+    expect(runtime).toBeTruthy();
+  });
 });
 
 describe('project-managed resources', () => {

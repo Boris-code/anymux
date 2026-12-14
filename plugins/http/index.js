@@ -94,6 +94,7 @@ export default class HttpService extends Service {
     this.localServer = null;
     this.localWss = null;
     this.redirectServer = null;
+    this._wroteLocalEndpoint = false;
 
     const app = express();
     app.disable('x-powered-by');
@@ -174,6 +175,14 @@ export default class HttpService extends Service {
     await writeFile(tempPath, payload, { mode: 0o600 });
     await chmod(tempPath, 0o600).catch(() => {});
     await replaceFile(tempPath, targetPath);
+    this._wroteLocalEndpoint = true;
+  }
+
+  async _cleanupLocalEndpointFile() {
+    if (!this._wroteLocalEndpoint) return;
+    this._wroteLocalEndpoint = false;
+    const targetPath = this._localEndpointFile();
+    if (targetPath) await unlink(targetPath).catch(() => {});
   }
 
   async [Service.init]() {
@@ -210,16 +219,27 @@ export default class HttpService extends Service {
       new Promise((resolve) => {
         for (const client of this.wss.clients) client.close(1001, 'Server shutting down');
         this.wss.close();
-        this.redirectServer?.close();
         this.server.close(() => resolve());
         this.server.closeAllConnections();
       }),
+      this.redirectServer ? new Promise((resolve) => {
+        const redirect = this.redirectServer;
+        this.redirectServer = null;
+        if (!redirect.listening) {
+          try { redirect.close(); } catch { /* not listening */ }
+          resolve();
+          return;
+        }
+        redirect.close(() => resolve());
+        redirect.closeAllConnections?.();
+      }) : Promise.resolve(),
       this.localServer ? new Promise((resolve) => {
         for (const client of this.localWss?.clients || []) client.close(1001, 'Server shutting down');
         this.localWss?.close();
         this.localServer.close(() => resolve());
         this.localServer.closeAllConnections();
       }) : Promise.resolve(),
+      this._cleanupLocalEndpointFile(),
     ]);
   }
 
@@ -237,9 +257,16 @@ export default class HttpService extends Service {
   _startRedirect(httpPort) {
     const target = this.port;
     const server = createServer((req, res) => {
-      const host = String(req.headers.host || '').replace(/:.*/, '');
+      const host = parseRedirectHost(req.headers.host);
+      if (!host) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
       const portSuffix = target === 443 ? '' : `:${target}`;
-      res.writeHead(301, { Location: `https://${host}${portSuffix}${req.url}` });
+      const rawUrl = String(req.url || '/').replace(/[\r\n]/g, '');
+      const targetPath = '/' + rawUrl.replace(/^\/+/, '');
+      res.writeHead(301, { Location: `https://${host}${portSuffix}${targetPath}` });
       res.end();
     });
     server.on('error', (error) => {
@@ -311,7 +338,16 @@ export default class HttpService extends Service {
     return this.upgrade(path, ({ req, socket, head, url, params, wss }) => {
       (wss || this.wss).handleUpgrade(req, socket, head, (ws) => {
         req[UPGRADED_SOCKET] = ws;
-        handler({ ws, req, url, params });
+        Promise.resolve()
+          .then(() => handler({ ws, req, url, params }))
+          .catch((error) => {
+            this.ctx.logger.error(error);
+            try {
+              if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) {
+                ws.close(1011, 'Internal error');
+              }
+            } catch { /* already closed */ }
+          });
       });
     });
   }
@@ -362,9 +398,21 @@ export default class HttpService extends Service {
         if (route.kind === 'mount') {
           if (!matchPath(route.scope, url.pathname)) continue;
           const passed = await new Promise((resolve, reject) => {
-            route.router(req, res, (error) => (error ? reject(error) : resolve(true)));
-            res.once('finish', () => resolve(false));
-            res.once('close', () => resolve(false));
+            const cleanup = () => {
+              res.off('finish', onEnd);
+              res.off('close', onEnd);
+            };
+            const onEnd = () => {
+              cleanup();
+              resolve(false);
+            };
+            res.once('finish', onEnd);
+            res.once('close', onEnd);
+            route.router(req, res, (error) => {
+              cleanup();
+              if (error) reject(error);
+              else resolve(true);
+            });
           });
           if (!passed || res.headersSent) return;
           continue;
@@ -440,6 +488,16 @@ export default class HttpService extends Service {
       this.ctx.logger.error(error);
       refuse(500, 'Internal Server Error');
     }
+  }
+}
+
+export function parseRedirectHost(rawHost) {
+  const value = String(rawHost || '').trim();
+  if (!value || /[\r\n\s/@\\]/.test(value)) return '';
+  try {
+    return new URL(`http://${value}`).hostname;
+  } catch {
+    return '';
   }
 }
 

@@ -3,7 +3,7 @@ import express from 'express';
 import http from 'node:http';
 import { AgentEventService, agentEventDedupeKey, extractTmuxServerPid, normalizeAgentEvent } from '../../lib/agent-events.js';
 import { createAgentEventsRouter } from '../../lib/api/agent-events.js';
-import { createTmuxEventValidator } from '../../plugins/agent-events/index.js';
+import { createTmuxEventValidator, pruneSessionPaneMap } from '../../plugins/agent-events/index.js';
 
 function makeStore() {
   return {
@@ -590,5 +590,36 @@ describe('agent events API', () => {
       status: 'working',
       asyncAttention: false,
     });
+  });
+
+  it('coalesces concurrent validator cache misses via single-flight and prunes/caps sessionPaneMap', async () => {
+    let release;
+    const getServerInstance = vi.fn(() => new Promise((resolve) => {
+      release = () => resolve('18130:1795755662');
+    }));
+    const validator = createTmuxEventValidator({
+      getTmux: () => ({ getServerInstance }),
+      cacheTtlMs: 2000,
+    });
+
+    const p1 = validator.validate({ tmuxServerPid: '18130' });
+    const p2 = validator.validate({ tmuxServerPid: '18130' });
+    const p3 = validator.validate({ tmuxServerPid: '99999' });
+    await vi.waitFor(() => expect(getServerInstance).toHaveBeenCalledTimes(1));
+    release();
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(getServerInstance).toHaveBeenCalledTimes(1);
+    expect(r1).toEqual({ ignore: false, patch: { serverInstance: '18130:1795755662' } });
+    expect(r2).toEqual({ ignore: false, patch: { serverInstance: '18130:1795755662' } });
+    expect(r3).toEqual({ ignore: true, reason: 'tmux_server_mismatch' });
+
+    const map = new Map([
+      ['s1', '%1'],
+      ['s2', '%2'],
+      ['s3', '%3'],
+      ['s4', '%4'],
+    ]);
+    pruneSessionPaneMap(map, [{ paneId: '%2' }, { paneId: '%3' }, { paneId: '%4' }], 2);
+    expect([...map.entries()]).toEqual([['s3', '%3'], ['s4', '%4']]);
   });
 });

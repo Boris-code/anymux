@@ -1,7 +1,7 @@
 {
   "serve": ["."],
   "body": [
-    { "order": 390, "script": "/js/git-graph-layout.js" },
+    { "order": 395, "script": "/js/git-graph-layout.js" },
     { "order": 400, "script": "/js/git-block.js" }
   ]
 }

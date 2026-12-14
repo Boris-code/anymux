@@ -9,8 +9,18 @@ import { createFilesRouter } from '../../../lib/api/files.js';
 import { getArchiveType } from '../../../lib/api/archive.js';
 
 const tempDirs = [];
+const openServers = [];
+
+async function listenLocal(app) {
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  openServers.push(srv);
+  return srv;
+}
 
 afterEach(async () => {
+  await Promise.all(openServers.splice(0).map((srv) => new Promise((resolve) => srv.close(resolve))));
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -22,9 +32,10 @@ describe('files info API', () => {
     await writeFile(file, '# live\n');
     const expected = await stat(file);
 
-    const app = express();
-    app.use(express.json());
-    app.use('/api/files', createFilesRouter([root]));
+    const expressApp = express();
+    expressApp.use(express.json());
+    expressApp.use('/api/files', createFilesRouter([root]));
+    const app = await listenLocal(expressApp);
     const res = await request(app).get('/api/files/info').query({ path: file });
 
     expect(res.status).toBe(200);
@@ -49,9 +60,10 @@ describe('files info API', () => {
     await writeFile(largeTxt, 'x');
     await truncate(largeTxt, 2.5 * 1024 * 1024);
 
-    const app = express();
-    app.use(express.json({ limit: '16mb' }));
-    app.use('/api/files', createFilesRouter([root]));
+    const expressApp = express();
+    expressApp.use(express.json({ limit: '16mb' }));
+    expressApp.use('/api/files', createFilesRouter([root]));
+    const app = await listenLocal(expressApp);
 
     for (const filePath of [largeHtml, largeHtm]) {
       const info = await request(app).get('/api/files/info').query({ path: filePath });
@@ -89,8 +101,9 @@ describe('files exists API', () => {
     tempDirs.push(root);
     await writeFile(join(root, 'a.txt'), 'a');
     await writeFile(join(root, '.env'), 'SECRET=1');
-    const app = express();
-    app.use('/api/files', createFilesRouter([root]));
+    const expressApp = express();
+    expressApp.use('/api/files', createFilesRouter([root]));
+    const app = await listenLocal(expressApp);
     // Repeated `path` parameters, as the page sends them.
     const ask = (...paths) => request(app).get('/api/files/exists?' + new URLSearchParams(paths.map((path) => ['path', path])));
     return { root, ask };
@@ -126,8 +139,9 @@ describe('video streaming API', () => {
     tempDirs.push(root);
     const file = join(root, filename);
     await writeFile(file, '0123456789');
-    const app = express();
-    app.use('/api/files', createFilesRouter([root]));
+    const expressApp = express();
+    expressApp.use('/api/files', createFilesRouter([root]));
+    const app = await listenLocal(expressApp);
     return { root, file, app };
   }
 
@@ -215,9 +229,10 @@ describe('Markdown task API', () => {
     tempDirs.push(root);
     const file = join(root, filename);
     await writeFile(file, content);
-    const app = express();
-    app.use(express.json());
-    app.use('/api/files', createFilesRouter([root]));
+    const expressApp = express();
+    expressApp.use(express.json());
+    expressApp.use('/api/files', createFilesRouter([root]));
+    const app = await listenLocal(expressApp);
     return { root, file, app };
   }
 
@@ -398,9 +413,10 @@ describe('files archive API', () => {
   async function setup() {
     const root = await mkdtemp(join(tmpdir(), 'anymux-arch-'));
     tempDirs.push(root);
-    const app = express();
-    app.use(express.json());
-    app.use('/api/files', createFilesRouter([root]));
+    const expressApp = express();
+    expressApp.use(express.json());
+    expressApp.use('/api/files', createFilesRouter([root]));
+    const app = await listenLocal(expressApp);
     return { root, app };
   }
 
@@ -468,5 +484,48 @@ describe('files archive API', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.isArchive).toBe(true);
     expect(res.body.data.isText).toBe(false);
+  });
+});
+
+describe('file save atomic write & same-origin guard', () => {
+  it('saves >100KB text files atomically without leaving temp files and rejects cross-origin writes', async () => {
+    const { readdir } = await import('node:fs/promises');
+    const root = await mkdtemp(join(tmpdir(), 'anymux-save-atomic-'));
+    tempDirs.push(root);
+    const file = join(root, 'large.md');
+    await writeFile(file, '# Initial\n- [ ] task\n', { mode: 0o640 });
+    const rev = await stat(file);
+
+    const expressApp = express();
+    expressApp.use(express.json({ limit: '3mb' }));
+    expressApp.use('/api/files', createFilesRouter([root]));
+    const srv = await new Promise((resolve) => {
+      const s = expressApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const crossPut = await request(srv)
+        .put('/api/files/content')
+        .set('Host', 'panel.test')
+        .set('Origin', 'https://evil.test')
+        .send({ path: file, content: 'x', expectedMtimeMs: rev.mtimeMs, expectedSize: rev.size });
+      expect(crossPut.status).toBe(403);
+
+      const crossPatch = await request(srv)
+        .patch('/api/files/markdown-task')
+        .set('Host', 'panel.test')
+        .set('Origin', 'https://evil.test')
+        .send({ path: file, line: 1, checked: true, expectedLine: '- [ ] task', expectedMtimeMs: rev.mtimeMs, expectedSize: rev.size });
+      expect(crossPatch.status).toBe(403);
+
+      const bigBody = '# Big Doc\n' + 'x'.repeat(220 * 1024) + '\n';
+      const save = await request(srv)
+        .put('/api/files/content')
+        .send({ path: file, content: bigBody, expectedMtimeMs: rev.mtimeMs, expectedSize: rev.size });
+      expect(save.status).toBe(200);
+      expect(await readFile(file, 'utf8')).toBe(bigBody);
+      expect(await readdir(root)).toEqual(['large.md']);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
   });
 });

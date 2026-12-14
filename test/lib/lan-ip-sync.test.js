@@ -107,4 +107,23 @@ describe('lan-ip-sync service', () => {
     release();
     await p3;
   });
+
+  it('attaches an error listener to the filesystem watcher so watcher errors do not crash Node', async () => {
+    const { EventEmitter } = await import('node:events');
+    const watcher = Object.assign(new EventEmitter(), { close: vi.fn(), unref: vi.fn() });
+    const warn = vi.fn();
+    const svc = new LanIpSyncService({
+      configDir: '/cfg',
+      env: { DUCKDNS_CONFIG: '/cfg/duckdns.env' },
+      watchConfigPath: '/fake/sysconfig',
+      logger: { info: vi.fn(), warn },
+      exists: () => true,
+      watchDir: () => watcher,
+      execFile: vi.fn(async () => ({ stdout: '', stderr: '' })),
+    });
+    expect(svc.start()).toBe(true);
+    expect(() => watcher.emit('error', new Error('EMFILE'))).not.toThrow();
+    expect(warn).toHaveBeenCalled();
+    svc.stop();
+  });
 });

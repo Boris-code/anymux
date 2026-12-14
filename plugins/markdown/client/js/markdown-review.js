@@ -318,9 +318,7 @@
       title.textContent = '批注 · ' + notes.length;
 
       var headActions = document.createElement('div');
-      headActions.style.display = 'inline-flex';
-      headActions.style.alignItems = 'center';
-      headActions.style.gap = '4px';
+      headActions.className = 'fp-md-review-rail-actions';
 
       var sendAllBtn = document.createElement('button');
       sendAllBtn.type = 'button';
@@ -359,19 +357,24 @@
       cardsEl.className = 'fp-md-review-cards';
 
       notes.forEach(function (note) {
+        var lineLabel = formatLineLabel(note.startLine, note.endLine);
         var card = document.createElement('div');
         card.className = 'fp-md-review-card';
+        card.setAttribute('role', 'button');
+        card.setAttribute('tabindex', '0');
+        card.setAttribute('aria-label', '跳转到 ' + lineLabel);
 
         var meta = document.createElement('div');
         meta.className = 'fp-md-review-card-meta';
 
         var lineSpan = document.createElement('span');
-        lineSpan.textContent = formatLineLabel(note.startLine, note.endLine);
+        lineSpan.textContent = lineLabel;
 
         var delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'fp-md-cap-btn';
+        delBtn.className = 'fp-md-cap-btn fp-md-review-del';
         delBtn.setAttribute('aria-label', '删除批注');
+        delBtn.title = '删除批注';
         delBtn.textContent = '✕';
         delBtn.addEventListener('click', function (e) {
           e.stopPropagation();
@@ -399,9 +402,18 @@
         commentEl.textContent = note.comment || '';
         card.appendChild(commentEl);
 
-        card.addEventListener('click', function () {
+        function jumpToNote() {
           var target = findTargetBlockForLine(wrap, note.startLine);
           if (target) flashJumpTarget(target);
+        }
+
+        card.addEventListener('click', jumpToNote);
+        card.addEventListener('keydown', function (e) {
+          if (e.target !== card) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            jumpToNote();
+          }
         });
 
         cardsEl.appendChild(card);
@@ -438,6 +450,8 @@
 
       var pop = document.createElement('div');
       pop.className = 'fp-md-note-popover';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', '添加批注');
       pop.setAttribute('data-fp-hold-refresh', '1');
 
       var info = document.createElement('div');
@@ -673,8 +687,27 @@
       scheduleSelectionCheck();
     }
 
+    function isCapsuleVisible() {
+      return !!(capsuleEl && !capsuleEl.hidden && capsuleEl.parentNode);
+    }
+
     function onSelectionChange() {
-      if (popoverEl) return;
+      if (disposed || popoverEl) return;
+      var sel = getCurrentSelection();
+      var anchor = sel ? sel.anchorNode : null;
+      if (!anchor && sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        try { anchor = sel.getRangeAt(0).startContainer; } catch (_) { anchor = null; }
+      }
+      if (!sel || sel.isCollapsed || !nodeInContainer(wrap, anchor)) {
+        if (selectionTimer) {
+          clearTimeout(selectionTimer);
+          selectionTimer = null;
+        }
+        if (isCapsuleVisible()) {
+          hideCapsule();
+        }
+        return;
+      }
       scheduleSelectionCheck();
     }
 

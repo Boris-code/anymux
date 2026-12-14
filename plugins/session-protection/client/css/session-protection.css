@@ -1,29 +1,196 @@
-/* session-protection's styles, moved out of the shell's style.css (plugins/ui/client/css).
- * They load right after it (page.json order 50.7), each rule in its old
- * order and @media, so the cascade is what it was. */
+/* session-protection's styles, loaded right after plugins/ui/client/css/style.css. */
 
 /* Server page "会话": session protection, history, tmux settings. */
 
-.sp-page { display: grid; gap: 12px; max-width: 860px; }
+.sp-page {
+  display: grid;
+  gap: 12px;
+  max-width: 100%;
+}
 
-.sp-card { padding: 16px 18px; }
+.sp-card {
+  padding: 16px 18px;
+}
 
-.sp-switch, .sp-choice { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.sp-card > p {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--workspace-muted, var(--text-muted));
+}
 
-.sp-switch { margin-top: 12px; }
+.sp-switch,
+.sp-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
 
-.sp-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px 18px; margin-top: 12px; }
+.sp-switch {
+  margin-top: 12px;
+}
 
-.sp-facts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; font-size: 11px; }
+.sp-switch strong,
+.sp-choice strong {
+  font-size: 13px;
+}
 
-.sp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sp-switch small,
+.sp-choice small {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--workspace-muted, var(--text-muted));
+}
 
-.sp-notice { margin-top: 12px; padding: 9px 11px; border-radius: 6px; font-size: 11px; line-height: 1.5; background: var(--ms-yellow-tint); color: var(--text-primary); }
+.sp-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px 18px;
+  margin-top: 12px;
+}
 
-.sp-notice.ok { background: var(--ms-green-tint); }
+.sp-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--workspace-muted, var(--text-secondary));
+  font-variant-numeric: tabular-nums;
+}
 
-.sp-notice.error { background: var(--ms-red-tint); color: var(--accent-red); }
+.sp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 
-.sp-snapshot { margin-top: 10px; border-top: 1px solid var(--border-subtle); padding-top: 8px; }
+.sp-page .ms-btn.danger {
+  color: var(--accent-red);
+  border-color: color-mix(in srgb, var(--accent-red) 42%, var(--workspace-line, var(--border)));
+  background: color-mix(in srgb, var(--accent-red) 8%, transparent);
+}
 
-.sp-needs { margin: 10px 0 0; padding-left: 18px; font-size: 11px; line-height: 1.7; }
+.sp-page .ms-btn.danger:hover,
+.sp-page .ms-btn.danger:focus-visible {
+  color: var(--accent-red);
+  border-color: var(--accent-red);
+  background: color-mix(in srgb, var(--accent-red) 15%, transparent);
+}
+
+.sp-notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent-yellow) 36%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--accent-yellow) 12%, transparent);
+  color: var(--workspace-text, var(--text-primary));
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-notice.ok {
+  border-color: color-mix(in srgb, var(--accent-green) 36%, transparent);
+  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
+}
+
+.sp-notice.error {
+  border-color: color-mix(in srgb, var(--accent-red) 40%, transparent);
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
+  color: var(--accent-red);
+}
+
+.sp-snapshot {
+  margin-top: 10px;
+  border-top: 1px solid var(--workspace-line, var(--border-subtle));
+  padding-top: 8px;
+}
+
+.sp-snapshot summary {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-snapshot summary small,
+.sp-snapshot li small {
+  font-size: 11.5px;
+  color: var(--workspace-muted, var(--text-muted));
+}
+
+.sp-snapshot li strong {
+  font-size: 12.5px;
+}
+
+.sp-base-details {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--workspace-line, var(--border-subtle));
+}
+
+.sp-base-details > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--workspace-muted, var(--text-secondary));
+  user-select: none;
+}
+
+.sp-base-details[open] > summary {
+  color: var(--workspace-text, var(--text-primary));
+}
+
+.sp-base-details p {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--workspace-muted, var(--text-muted));
+}
+
+.sp-needs {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--workspace-text, var(--text-secondary));
+}
+
+.sp-base-cta {
+  margin-top: 10px;
+}
+
+@media (max-width: 767px) {
+  .sp-switch,
+  .sp-choice {
+    min-height: 44px;
+    align-items: center;
+  }
+  .sp-facts {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sp-actions {
+    width: 100%;
+  }
+  .sp-actions .ms-btn,
+  .sp-snapshot li .ms-btn,
+  .sp-base-cta .ms-btn {
+    min-height: 44px;
+  }
+  .sp-actions .ms-btn {
+    flex: 1 1 auto;
+  }
+  .sp-snapshot summary,
+  .sp-base-details > summary {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+  }
+  .sp-snapshot li {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+}

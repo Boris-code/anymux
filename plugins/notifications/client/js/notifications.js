@@ -4,6 +4,8 @@ var NotificationPanel = (function () {
   var _notifications = [];
   var _isOpen = false;
   var _loaded = false;
+  var _deferredRerender = false;
+  var MAX_NOTIFICATIONS = 200;
   var DOCUMENT_KEY = 'anymux_document_notifications_v1';
   var _documentOpeners = Object.create(null);
   var _documents = [];
@@ -175,6 +177,9 @@ var NotificationPanel = (function () {
         }
       }
     }
+    if (_notifications.length > MAX_NOTIFICATIONS) {
+      _notifications.length = MAX_NOTIFICATIONS;
+    }
     _updateBadge();
     _syncAttention();
     if (_isOpen) _rerenderPanel();
@@ -220,7 +225,7 @@ var NotificationPanel = (function () {
     _updateBadge();
     _syncAttention();
     _serverClearAll();
-    if (_isOpen) _rerenderPanel();
+    if (_isOpen) _rerenderPanel(true);
   }
 
   function unreadCount() {
@@ -333,6 +338,7 @@ var NotificationPanel = (function () {
     if (_anchor) _anchor.setAttribute('aria-expanded', 'false');
     _anchor = null;
     _isOpen = false;
+    _deferredRerender = false;
     clearTimeout(_closeTimer);
     if (_closeHandler) document.removeEventListener('click', _closeHandler);
     _closeHandler = null;
@@ -370,9 +376,51 @@ var NotificationPanel = (function () {
     return parts.join(' · ');
   }
 
-  function _rerenderPanel() {
+  function _commandName(command) {
+    return String(command || '').replace(/\\\\/g, '\\').split(/[\\/]/).pop().replace(/\.exe$/i, '');
+  }
+
+  function _formatPaneLabel(n) {
+    if (!n) return '';
+    var serverId = n.serverId || (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
+    var workspace = window.AppShell && AppShell.workspace ? AppShell.workspace(serverId) : null;
+    var pane = null;
+    if (n.paneId && workspace && Array.isArray(workspace.sessions)) {
+      for (var si = 0; si < workspace.sessions.length && !pane; si++) {
+        var wins = workspace.sessions[si].windows || [];
+        for (var wi = 0; wi < wins.length && !pane; wi++) {
+          var panes = wins[wi].panes || [];
+          for (var pi = 0; pi < panes.length; pi++) {
+            if (panes[pi] && panes[pi].id === n.paneId) { pane = panes[pi]; break; }
+          }
+        }
+      }
+    }
+    if (pane) {
+      var tag = pane.label ? '[' + pane.label + '] ' : '';
+      var idx = Number.isInteger(pane.index) && pane.index >= 0 ? pane.index + ':' : '';
+      var app = _commandName(pane.command) || n.source || '窗格';
+      return tag + idx + app;
+    }
+    if (n.source) return n.source;
+    return '';
+  }
+
+  function _hasFocusedReplyInput(panel) {
+    var active = document.activeElement;
+    return Boolean(panel && active && panel.contains(active)
+      && active.classList && active.classList.contains('notification-reply-input'));
+  }
+
+  function _rerenderPanel(force) {
     var panel = document.getElementById('notification-panel');
-    if (panel) _renderInto(panel, false);
+    if (!panel) return;
+    if (!force && _hasFocusedReplyInput(panel)) {
+      _deferredRerender = true;
+      return;
+    }
+    _deferredRerender = false;
+    _renderInto(panel, false);
   }
 
   function render(event, anchor) {
@@ -395,13 +443,22 @@ var NotificationPanel = (function () {
       var panel = document.createElement('div');
       panel.id = 'notification-panel';
       panel.className = 'notification-panel notification-mobile-sheet';
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-label', '通知');
+      panel.setAttribute('aria-modal', 'true');
       _renderInto(panel, false);
 
       document.body.appendChild(overlay);
       document.body.appendChild(panel);
+      var mobileBell = anchor || (event && event.currentTarget);
+      if (mobileBell && typeof mobileBell.setAttribute === 'function' && mobileBell !== document) {
+        _anchor = mobileBell;
+        mobileBell.setAttribute('aria-expanded', 'true');
+      }
       _isOpen = true;
 
       overlay.addEventListener('click', _closePanel);
+      document.addEventListener('keydown', _onKeydown);
     } else {
       // Toggle: if already open, close it
       var existing = document.getElementById('notification-panel');
@@ -413,6 +470,8 @@ var NotificationPanel = (function () {
       var panel = document.createElement('div');
       panel.id = 'notification-panel';
       panel.className = 'notification-panel';
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-label', '通知');
       _renderInto(panel, false);
       document.body.appendChild(panel);
 
@@ -452,31 +511,44 @@ var NotificationPanel = (function () {
   }
 
   function _renderInto(container, isMobile) {
+    var drafts = Object.create(null);
+    var prevList = container.querySelector('.notification-list');
+    var prevScrollTop = prevList ? prevList.scrollTop : 0;
+    container.querySelectorAll('.notification-reply-form').forEach(function (form) {
+      var rid = form.getAttribute('data-reply-id');
+      var inp = form.querySelector('.notification-reply-input');
+      if (rid && inp && inp.value) drafts[rid] = inp.value;
+    });
+
+    var esc = typeof escapeHtml === 'function' ? escapeHtml : function (v) { return String(v == null ? '' : v); };
+    var waitingList = needsYou();
+    var isEmpty = _notifications.length === 0 && waitingList.length === 0;
+    var disabledAttr = isEmpty ? ' disabled' : '';
+
     var html = '';
     if (isMobile) {
       html += '<div class="notification-mobile-header">';
       html += '<button class="notification-back-btn" onclick="navigate(\'windows\')">&larr; 通知</button>';
-      html += '<button type="button" class="notification-clear-btn">全部清除</button>';
+      html += '<button type="button" class="notification-clear-btn"' + disabledAttr + '>全部清除</button>';
       html += '</div>';
     } else {
       html += '<div class="notification-panel-header">';
       html += '<span class="notification-panel-title"><svg class="notification-title-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg> 通知 <span class="notification-bell-count" style="' +
         (unreadCount() > 0 ? '' : 'display:none') + '">' + unreadCount() + '</span></span>';
-      html += '<button type="button" class="notification-clear-btn">全部清除</button>';
+      html += '<button type="button" class="notification-clear-btn"' + disabledAttr + '>全部清除</button>';
       html += '</div>';
     }
 
-    var esc = typeof escapeHtml === 'function' ? escapeHtml : function (v) { return String(v == null ? '' : v); };
-    var waitingList = needsYou();
-
-    if (_notifications.length === 0 && waitingList.length === 0) {
+    if (isEmpty) {
       html += '<div class="notification-empty">暂无通知</div>';
     } else {
       if (waitingList.length > 0) {
         html += '<div class="notification-needs-you" aria-label="待处理 Agent">';
         html += '<div class="notification-needs-you-head"><span>◆ 待处理 (' + waitingList.length + ')</span></div>';
         waitingList.forEach(function (n) {
-          var label = (n.windowName || n.session || n.source || 'agent') + (n.paneId ? ' · ' + n.paneId : '');
+          var baseName = n.windowName || n.session || n.source || 'Agent';
+          var paneLabel = _formatPaneLabel(n);
+          var label = (paneLabel && paneLabel !== baseName) ? (baseName + ' · ' + paneLabel) : baseName;
           html += '<div class="notification-needs-you-item" data-notif-id="' + esc(n.id) + '">';
           html += '<div class="notification-needs-you-row">';
           html += '<span class="notification-needs-you-target">' + esc(label) + '</span>';
@@ -487,7 +559,7 @@ var NotificationPanel = (function () {
           html += '<div class="notification-needs-you-msg">' + esc(_notificationText(n)) + '</div>';
           if (n.paneId) {
             html += '<form class="notification-reply-form" data-reply-id="' + esc(n.id) + '">';
-            html += '<input type="text" class="notification-reply-input" placeholder="预填回复（不自动回车）" aria-label="预填回复到 ' + esc(n.paneId) + '">';
+            html += '<input type="text" class="notification-reply-input" placeholder="输入回复…" aria-label="回复到 ' + esc(label) + '">';
             html += '<button type="submit" class="notification-reply-btn">填入</button>';
             html += '</form>';
           }
@@ -507,7 +579,7 @@ var NotificationPanel = (function () {
           var hasWindowIndex = n.windowIndex !== '' && n.windowIndex !== null && n.windowIndex !== undefined;
           var displayName = n.windowName
             ? (hasWindowIndex ? n.windowIndex + ': ' : '') + n.windowName
-            : (hasWindowIndex ? 'window ' + n.windowIndex : (n.session || n.source || 'agent'));
+            : (hasWindowIndex ? '窗口 ' + n.windowIndex : (n.session || n.source || 'Agent'));
           html += '<span class="notification-item-target">' + esc(displayName) + '</span>';
           html += '<span class="notification-item-time">' + _relativeTime(n.timestamp) + '</span>';
           html += '</div>';
@@ -525,10 +597,13 @@ var NotificationPanel = (function () {
     };
 
     container.innerHTML = html;
+    var nextList = container.querySelector('.notification-list');
+    if (nextList && prevScrollTop > 0) nextList.scrollTop = prevScrollTop;
     container.querySelector('.notification-clear-btn').addEventListener('click', function (event) {
       // Rerender replaces the clicked node. Keep the outside-click listener
       // from mistaking that detached target for a click outside the panel.
       event.stopPropagation();
+      if (isEmpty) return;
       clearAll();
     });
 
@@ -560,22 +635,30 @@ var NotificationPanel = (function () {
         }
         if (!notice._ephemeral) markRead(notice.id);
         _updateBadge();
-        if (_isOpen) _rerenderPanel();
+        if (_isOpen) _rerenderPanel(true);
       });
     });
 
     container.querySelectorAll('.notification-reply-form').forEach(function (form) {
+      var rid = form.getAttribute('data-reply-id');
+      var input = form.querySelector('.notification-reply-input');
+      if (rid && input && drafts[rid]) input.value = drafts[rid];
+      if (input) {
+        input.addEventListener('blur', function () {
+          if (_deferredRerender && _isOpen) _rerenderPanel(true);
+        });
+      }
       form.addEventListener('click', function (event) { event.stopPropagation(); });
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         event.stopPropagation();
         var id = form.getAttribute('data-reply-id');
         var notice = findNoticeById(id);
-        var input = form.querySelector('.notification-reply-input');
         var text = input ? input.value : '';
         if (!notice || !text.trim()) return;
         _prefillReply(notice, text).then(function (ok) {
           if (ok && input) input.value = '';
+          if (_deferredRerender && _isOpen) _rerenderPanel(true);
         });
       });
     });
@@ -664,7 +747,8 @@ var NotificationPanel = (function () {
     }).then(function (res) {
       if (!res.ok) throw new Error('填入失败');
       _jumpToNotice(notice);
-      if (window.AppShell && AppShell.toast) AppShell.toast('已填入窗格 ' + notice.paneId + '，请在终端按回车发送');
+      var targetLabel = _formatPaneLabel(notice) || notice.windowName || '窗格';
+      if (window.AppShell && AppShell.toast) AppShell.toast('已填入 ' + targetLabel + '，请在终端按回车发送');
       return true;
     }).catch(function (err) {
       if (window.AppShell && AppShell.toast) AppShell.toast('填入失败：' + (err && err.message ? err.message : '未知错误'));

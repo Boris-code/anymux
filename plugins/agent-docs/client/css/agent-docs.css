@@ -4,8 +4,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-height: 36px;
+  justify-content: center;
   padding: 3px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--fp-line, var(--border-subtle)) 72%, transparent);
+  border-bottom: 1px solid var(--fp-line, var(--border-subtle));
   background: transparent;
   color: var(--fp-muted, var(--text-secondary));
   font: 11px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -25,9 +27,10 @@
 }
 .ad-source { min-width: 0; overflow-wrap: anywhere; font-family: var(--b-font-mono, 'Anymux Mono', ui-monospace, monospace); }
 .ad-btn {
+  min-height: 24px;
   padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--fp-line, var(--border-subtle)) 82%, transparent);
-  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--workspace-line-strong, var(--border, var(--fp-line, var(--border-subtle)))) 88%, transparent);
+  border-radius: 6px;
   background: transparent;
   color: var(--fp-text, var(--text-primary));
   font: inherit;
@@ -35,7 +38,14 @@
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.ad-btn:hover { background: var(--fp-hover, var(--bg-hover)); }
+.ad-btn:hover {
+  background: var(--fp-hover, var(--bg-hover));
+  border-color: var(--workspace-line-strong, var(--border, var(--fp-line)));
+}
+.ad-btn:active {
+  background: color-mix(in srgb, var(--fp-hover, var(--bg-hover)) 85%, var(--fp-accent, var(--accent-blue)) 15%);
+}
+.ad-btn:disabled { opacity: 0.45; cursor: default; }
 .ad-btn:focus-visible { outline: 2px solid var(--fp-accent, var(--accent-blue)); outline-offset: 1px; }
 @media (min-width: 768px) {
   .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) {
@@ -50,10 +60,10 @@
     display: flex;
     flex-direction: row;
     align-items: center;
-    min-height: 36px;
+    min-height: 44px;
     padding: 0 10px 0 12px;
     background: var(--fp-panel);
-    border-bottom: 1px solid color-mix(in srgb, var(--fp-line, var(--border-subtle)) 72%, transparent);
+    border-bottom: 1px solid var(--fp-line, var(--border-subtle));
   }
   .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) > .ad-bar::after {
     content: '';
@@ -63,7 +73,7 @@
     width: 1px;
     height: 14px;
     transform: translateY(-50%);
-    background: color-mix(in srgb, var(--fp-line, var(--border-subtle)) 80%, transparent);
+    background: var(--workspace-line-strong, var(--fp-line, var(--border-subtle)));
   }
   .fp-overlay.fp-side .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) > .ad-bar,
   html:is([data-native-transparency], [data-wallpaper-active]) .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) > .ad-bar {
@@ -72,8 +82,12 @@
   .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) > .fp-header {
     grid-column: 2;
     grid-row: 1;
-    min-height: 36px;
+    min-height: 44px;
     padding-left: 6px;
+  }
+  .fp-overlay.fp-side .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) > .ad-bar,
+  .fp-overlay.fp-side .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) > .fp-header {
+    min-height: 36px;
   }
   .fp-modal.fp-has-ad-bar:not(.fp-has-ad-proposal) > .fp-body {
     grid-column: 1 / -1;
@@ -122,4 +136,7 @@
   border-color: var(--fp-accent, var(--accent-blue));
   color: var(--fp-accent, var(--accent-blue));
   font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ad-btn { transition: none; }
 }

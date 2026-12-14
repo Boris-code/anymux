@@ -613,20 +613,36 @@ describe('a hub that stopped asking', () => {
 describe('who may open a mosh session', () => {
   const NODE_TOKEN = 'n'.repeat(64);
   const SESSION = '11111111-1111-1111-1111-111111111111';
+  const openServers = [];
+  afterEach(async () => {
+    while (openServers.length) {
+      const s = openServers.pop();
+      await new Promise((resolve) => s.close(resolve));
+    }
+  });
   function app({ start } = {}) {
     const mosh = {
       start: vi.fn(start || (async ({ id: sessionId, paneId }) => ({ id: sessionId, port: 60001, key: KEY, paneId }))),
       stop: vi.fn(async () => ({ stopped: true, clean: true })),
     };
-    const server = express();
-    server.use(express.json());
-    server.use('/api/mosh', createMoshRouter({ mosh, isNodeToken: (token) => token === NODE_TOKEN }));
+    const expressApp = express();
+    expressApp.use(express.json());
+    expressApp.use('/api/mosh', createMoshRouter({ mosh, isNodeToken: (token) => token === NODE_TOKEN }));
+    return { server: expressApp, mosh };
+  }
+  async function boundApp(opts) {
+    const { server: expressApp, mosh } = app(opts);
+    // Bind explicitly to 127.0.0.1 so supertest avoids macOS :: / 127.0.0.1 port collisions.
+    const server = await new Promise((resolve) => {
+      const s = expressApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    openServers.push(server);
     return { server, mosh };
   }
   const hub = { authorization: `Bearer ${NODE_TOKEN}`, [HUB_CALL_HEADER]: '1' };
 
   it('answers the hub itself: the node token and the mark of its own calls', async () => {
-    const { server, mosh } = app();
+    const { server, mosh } = await boundApp();
     const res = await request(server).post('/api/mosh/sessions').set(hub).send({ id: SESSION, paneId: '%3' });
     expect(res.status).toBe(201);
     expect(res.body.data).toMatchObject({ port: 60001, key: KEY });
@@ -637,7 +653,7 @@ describe('who may open a mosh session', () => {
   });
 
   it('answers a hub installed before the rename, which sends only the old mark', async () => {
-    const { server } = app();
+    const { server } = await boundApp();
     const res = await request(server).post('/api/mosh/sessions')
       .set({ authorization: `Bearer ${NODE_TOKEN}`, 'x-twp-hub-call': '1' }).send({ id: SESSION, paneId: '%3' });
     expect(res.status).toBe(201);
@@ -665,7 +681,7 @@ describe('who may open a mosh session', () => {
   });
 
   it('refuses a login token, and the node token on a request a hub relayed for a browser', async () => {
-    const { server, mosh } = app();
+    const { server, mosh } = await boundApp();
     for (const headers of [{ authorization: 'Bearer login-token', [HUB_CALL_HEADER]: '1' }, { authorization: `Bearer ${NODE_TOKEN}` }, {}]) {
       const res = await request(server).post('/api/mosh/sessions').set(headers).send({ id: SESSION, paneId: '%3' });
       expect(res.status).toBe(403);
@@ -675,7 +691,7 @@ describe('who may open a mosh session', () => {
   });
 
   it('checks what it is given', async () => {
-    const { server } = app();
+    const { server } = await boundApp();
     expect((await request(server).post('/api/mosh/sessions').set(hub).send({ id: SESSION, paneId: 'main:0' })).status).toBe(400);
     expect((await request(server).post('/api/mosh/sessions').set(hub).send({ paneId: '%3' })).status).toBe(400);
     expect((await request(server).delete('/api/mosh/sessions/..%2F..').set(hub)).status).toBe(400);

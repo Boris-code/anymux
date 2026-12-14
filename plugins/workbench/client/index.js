@@ -231,7 +231,8 @@ export function createWorkbench(global, options = {}) {
       scheduleSaveStageView(currentView, localStage);
     }
   }
-  global.addEventListener?.('pagehide', () => flushPendingStageViewSaves({ keepalive: true }));
+  const onPageHide = () => flushPendingStageViewSaves({ keepalive: true });
+  global.addEventListener?.('pagehide', onPageHide);
   let promptingPaneLabel = false;
   async function promptPaneLabel(explicitLabel, { title = '新建窗格' } = {}) {
     if (explicitLabel !== undefined) {
@@ -1296,6 +1297,10 @@ export function createWorkbench(global, options = {}) {
       // Native context/exit is authoritative. A delayed workspace tree must not
       // override a prefix-driven window switch or destroy a still-live client.
     },
+    dispose() {
+      api.unmount();
+      global.removeEventListener?.('pagehide', onPageHide);
+    },
   };
   return api;
 }
@@ -1308,6 +1313,7 @@ export function apply(ctx, config = {}) {
     const unregister = registerWorkbenchShell(globalThis, api);
     return () => {
       unregister();
+      api.dispose();
       if (globalThis.Workbench === api) globalThis.Workbench = previous;
       if (globalThis.TileRegistry === TileRegistry) globalThis.TileRegistry = previousRegistry;
     };

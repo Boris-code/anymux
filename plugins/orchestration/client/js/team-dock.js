@@ -24,9 +24,89 @@
     composeDraftByPane: new Map(),
   };
 
+  var INITIAL_REFRESH_DELAY_MS = 400;
+
   var _syncing = false;
+  var _emittingSnapshot = false;
+  var _initialized = false;
+  var _disposed = false;
   var _observer = null;
+  var _observedTarget = null;
+  var _observedSubtree = false;
+  var _syncRaf = null;
+  var _syncFallbackTimer = null;
   var _refreshTimer = null;
+  var _refreshSeq = 0;
+  var _initialRefreshTimer = null;
+  var _initialRefreshIdleId = null;
+  var _initialRefreshDone = false;
+  var _pillSigByPane = new Map();
+  var _popSigByPane = new Map();
+  var _slotSigByPane = new Map();
+
+  function confirmDestructive(options) {
+    var confirmFn = global.Blocks && global.Blocks.ui && typeof global.Blocks.ui.confirmAction === 'function'
+      ? global.Blocks.ui.confirmAction
+      : null;
+    if (!confirmFn) return Promise.resolve(true);
+    return confirmFn(options);
+  }
+
+  function withBusyBtn(btn, task) {
+    if (btn) btn.disabled = true;
+    return Promise.resolve().then(task).finally(function () {
+      if (btn && btn.isConnected) btn.disabled = false;
+    });
+  }
+
+  function popoverIdFor(paneId) {
+    return 'am-roster-popover-' + String(paneId || '').replace('%', '');
+  }
+
+  function positionPopover(pop, anchorEl) {
+    if (!pop || !anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') return;
+    var vw = global.innerWidth || 1280;
+    var vh = global.innerHeight || 720;
+    var rect = anchorEl.getBoundingClientRect();
+    var hasRect = rect && (rect.width > 0 || rect.height > 0 || rect.right > 0 || rect.bottom > 0);
+    var width = Math.min(400, vw - 16);
+    var left = hasRect ? Math.max(8, Math.min(rect.right - width, vw - width - 8)) : Math.max(8, vw - width - 8);
+    pop.style.left = Math.round(left) + 'px';
+    var spaceBelow = hasRect ? (vh - rect.bottom - 12) : (vh - 48);
+    var spaceAbove = hasRect ? (rect.top - 12) : 0;
+    if (!hasRect || spaceBelow >= 200 || spaceBelow >= spaceAbove) {
+      var top = hasRect ? Math.min(vh - 84, Math.max(8, rect.bottom + 6)) : 40;
+      pop.style.top = Math.round(top) + 'px';
+      pop.style.bottom = '';
+      pop.style.maxHeight = Math.max(120, Math.min(460, Math.round(vh - top - 12))) + 'px';
+    } else {
+      var bottom = Math.max(8, vh - rect.top + 6);
+      pop.style.top = '';
+      pop.style.bottom = Math.round(bottom) + 'px';
+      pop.style.maxHeight = Math.max(120, Math.min(460, Math.round(rect.top - 18))) + 'px';
+    }
+  }
+
+  function workerSignature(w) {
+    return [
+      w.id,
+      w.name || '',
+      w.state || '',
+      w.place_mode || '',
+      w.worktree_path || '',
+      w.agent_type || '',
+      w.checkpoint_text || '',
+      w.checkpoint_status || '',
+      w.unread_attention ? 1 : 0,
+      w.agentStatus ? (w.agentStatus.status || '') + '|' + (w.agentStatus.prompt || '') + '|' + (w.agentStatus.lastMessage || '') : '',
+    ].join('\u0001');
+  }
+
+  function pendingSignature(items) {
+    return (items || []).map(function (it) {
+      return [it.kind, it.id || (it.worker && it.worker.id) || (it.gate && it.gate.id) || '', it.title || '', it.text || '', (it.options || []).join(',')].join('\u0001');
+    }).join('\u0002');
+  }
 
   function activeServerId() {
     return (typeof global.Api !== 'undefined' && global.Api.activeServerId) ? global.Api.activeServerId() : 'local';
@@ -101,9 +181,14 @@
 
   function emitSnapshot() {
     if (typeof global.dispatchEvent === 'function' && typeof global.CustomEvent === 'function') {
-      global.dispatchEvent(new global.CustomEvent('anymux:team-snapshot', {
-        detail: getSnapshot(),
-      }));
+      _emittingSnapshot = true;
+      try {
+        global.dispatchEvent(new global.CustomEvent('anymux:team-snapshot', {
+          detail: getSnapshot(),
+        }));
+      } finally {
+        _emittingSnapshot = false;
+      }
     }
   }
 
@@ -198,6 +283,7 @@
     var existing = railEl.querySelector('.am-header-pill');
     if (summary.total === 0 && summary.pendingItems.length === 0) {
       if (existing) existing.remove();
+      _pillSigByPane.delete(paneEl.dataset.paneId);
       railEl.classList.remove('has-team');
       return;
     }
@@ -205,6 +291,21 @@
     railEl.classList.add('has-team');
     var paneId = paneEl.dataset.paneId;
     var isOpen = state.openPopoverPaneId === paneId;
+    var pillSig = [
+      summary.total,
+      summary.hasAttention ? 1 : 0,
+      summary.counts.needs_you || 0,
+      summary.counts.failed || 0,
+      summary.counts.working || 0,
+      summary.counts.done || 0,
+      summary.counts.idle || 0,
+      summary.pendingItems.length,
+      isOpen ? 1 : 0,
+    ].join('|');
+    if (existing && existing.parentElement === railEl && _pillSigByPane.get(paneId) === pillSig) {
+      return;
+    }
+    _pillSigByPane.set(paneId, pillSig);
 
     var pill = doc.createElement('button');
     pill.type = 'button';
@@ -292,26 +393,46 @@
     }
   }
 
-  function renderRosterPopover(paneEl, paneWorkers, summary) {
+  function renderRosterPopover(paneEl, railEl, paneWorkers, summary) {
     var paneId = paneEl.dataset.paneId;
-    var existing = paneEl.querySelector('.am-roster-popover');
+    var popId = popoverIdFor(paneId);
+    var existing = doc.getElementById(popId);
     if (state.openPopoverPaneId !== paneId || (paneWorkers.length === 0 && summary.pendingItems.length === 0)) {
       if (existing) existing.remove();
+      _popSigByPane.delete(paneId);
       return;
     }
 
-    // Preserve active compose draft & cursor focus if user is currently typing
+    var pillEl = railEl.querySelector('.am-header-pill');
+    var ordered = Model.sortWorkers(paneWorkers, { frozenOrder: state.frozenOrder });
+    var popSig = [
+      paneId,
+      summary.hasSplit ? 1 : 0,
+      summary.counts.done || 0,
+      ordered.map(workerSignature).join('\u0002'),
+    ].join('\u0003');
+    if (existing && existing.isConnected && _popSigByPane.get(paneId) === popSig) {
+      if (pillEl) positionPopover(existing, pillEl);
+      return;
+    }
+    _popSigByPane.set(paneId, popSig);
+
+    // Preserve active compose draft, cursor selection & list scroll if user is interacting
     var prevInput = existing ? existing.querySelector('.am-compose-input') : null;
     var prevWasFocused = Boolean(prevInput && doc.activeElement === prevInput);
+    var prevSelStart = prevWasFocused ? prevInput.selectionStart : null;
+    var prevSelEnd = prevWasFocused ? prevInput.selectionEnd : null;
     if (prevInput) state.composeDraftByPane.set(paneId, prevInput.value);
+    var prevList = existing ? existing.querySelector('.am-roster-list') : null;
+    var prevScrollTop = prevList ? prevList.scrollTop : 0;
 
     var pop = doc.createElement('section');
-    pop.id = 'am-roster-popover-' + paneId.replace('%', '');
+    pop.id = popId;
     pop.className = 'am-roster-popover';
+    pop.dataset.ownerPaneId = paneId;
     pop.setAttribute('role', 'dialog');
     pop.setAttribute('aria-label', '子 Agent 团队');
 
-    var ordered = Model.sortWorkers(paneWorkers, { frozenOrder: state.frozenOrder });
     pop.addEventListener('pointerdown', function () {
       if (!state.frozenOrder) {
         state.frozenOrder = ordered.map(function (w) { return w.id; });
@@ -331,7 +452,7 @@
       breakAllBtn.className = 'am-tool-btn';
       breakAllBtn.textContent = '全部收回';
       breakAllBtn.addEventListener('click', function () {
-        performAction('break-all', { workers: paneWorkers });
+        withBusyBtn(breakAllBtn, function () { return performAction('break-all', { workers: paneWorkers }); });
       });
       tools.append(breakAllBtn);
     }
@@ -341,7 +462,7 @@
       clearDoneBtn.className = 'am-tool-btn';
       clearDoneBtn.textContent = '清已完';
       clearDoneBtn.addEventListener('click', function () {
-        performAction('clear-done', { workers: paneWorkers });
+        withBusyBtn(clearDoneBtn, function () { return performAction('clear-done', { workers: paneWorkers }); });
       });
       tools.append(clearDoneBtn);
     }
@@ -351,7 +472,15 @@
       stopAllBtn.className = 'am-tool-btn is-danger';
       stopAllBtn.textContent = '全部停止';
       stopAllBtn.addEventListener('click', function () {
-        performAction('stop-all', { workers: paneWorkers });
+        confirmDestructive({
+          title: '停止全部 ' + paneWorkers.length + ' 个子 Agent？',
+          message: '运行中的任务和后台窗格将被终止。',
+          confirmLabel: '全部停止',
+          danger: true,
+        }).then(function (ok) {
+          if (!ok) return;
+          return withBusyBtn(stopAllBtn, function () { return performAction('stop-all', { workers: paneWorkers }); });
+        });
       });
       tools.append(stopAllBtn);
     }
@@ -386,12 +515,12 @@
       var isBottom = w.place_mode === 'split-bottom';
 
       var rightBtn = makeIconBtn(isRight ? 'is-active' : '', '向右拉入分屏', ICONS.splitRight, function () {
-        performAction('join', { worker: w, direction: 'right', targetPaneId: paneId });
+        withBusyBtn(rightBtn, function () { return performAction('join', { worker: w, direction: 'right', targetPaneId: paneId }); });
       });
       rightBtn.dataset.teamAction = 'join-right';
 
       var bottomBtn = makeIconBtn(isBottom ? 'is-active' : '', '向下拉入分屏', ICONS.splitBottom, function () {
-        performAction('join', { worker: w, direction: 'bottom', targetPaneId: paneId });
+        withBusyBtn(bottomBtn, function () { return performAction('join', { worker: w, direction: 'bottom', targetPaneId: paneId }); });
       });
       bottomBtn.dataset.teamAction = 'join-bottom';
 
@@ -399,14 +528,22 @@
 
       if (isRight || isBottom) {
         var colBtn = makeIconBtn('', '收回到后台', ICONS.collapse, function () {
-          performAction('break', { worker: w });
+          withBusyBtn(colBtn, function () { return performAction('break', { worker: w }); });
         });
         colBtn.dataset.teamAction = 'break';
         rowBtns.append(colBtn);
       }
 
       var stopBtn = makeIconBtn('', '停止并关闭', ICONS.stop, function () {
-        performAction('stop', { worker: w });
+        confirmDestructive({
+          title: '停止并关闭 ' + (w.name || w.id) + '？',
+          message: '该子 Agent 及其窗格将被终止。',
+          confirmLabel: '停止并关闭',
+          danger: true,
+        }).then(function (ok) {
+          if (!ok) return;
+          return withBusyBtn(stopBtn, function () { return performAction('stop', { worker: w }); });
+        });
       });
       stopBtn.dataset.teamAction = 'stop';
       rowBtns.append(stopBtn);
@@ -430,14 +567,14 @@
         allowBtn.className = 'am-btn is-primary';
         allowBtn.textContent = '允许';
         allowBtn.addEventListener('click', function () {
-          performAction('approve', { worker: w, allow: true });
+          withBusyBtn(allowBtn, function () { return performAction('approve', { worker: w, allow: true }); });
         });
         var denyBtn = doc.createElement('button');
         denyBtn.type = 'button';
         denyBtn.className = 'am-btn';
         denyBtn.textContent = '拒绝';
         denyBtn.addEventListener('click', function () {
-          performAction('approve', { worker: w, allow: false });
+          withBusyBtn(denyBtn, function () { return performAction('approve', { worker: w, allow: false }); });
         });
         bar.append(allowBtn, denyBtn);
         row.append(bar);
@@ -450,6 +587,7 @@
     compose.className = 'am-compose';
     var sel = doc.createElement('select');
     sel.className = 'am-compose-select';
+    sel.setAttribute('aria-label', '收件人');
     var allOpt = doc.createElement('option');
     allOpt.value = '@all';
     allOpt.textContent = '@all';
@@ -468,7 +606,8 @@
     var input = doc.createElement('input');
     input.type = 'text';
     input.className = 'am-compose-input';
-    input.placeholder = '给团队发消息…';
+    input.placeholder = '发消息…';
+    input.setAttribute('aria-label', '发送消息给团队');
     input.value = state.composeDraftByPane.get(paneId) || '';
     input.addEventListener('input', function () {
       state.composeDraftByPane.set(paneId, input.value);
@@ -485,23 +624,31 @@
       if (!text) return;
       state.composeDraftByPane.set(paneId, '');
       input.value = '';
-      performAction('send-mail', {
-        to: sel.value || '@all',
-        fromPaneId: paneId,
-        body: text,
+      withBusyBtn(sendBtn, function () {
+        return performAction('send-mail', {
+          to: sel.value || '@all',
+          fromPaneId: paneId,
+          body: text,
+        });
       });
     });
 
     compose.append(sel, input, sendBtn);
     pop.append(head, list, compose);
 
-    if (existing) {
+    if (existing && existing.parentNode === doc.body) {
       existing.replaceWith(pop);
     } else {
-      paneEl.append(pop);
+      if (existing) existing.remove();
+      doc.body.append(pop);
     }
+    if (pillEl) positionPopover(pop, pillEl);
+    if (prevScrollTop > 0) list.scrollTop = prevScrollTop;
     if (prevWasFocused) {
-      input.focus();
+      input.focus({ preventScroll: true });
+      if (prevSelStart != null && prevSelEnd != null && typeof input.setSelectionRange === 'function') {
+        try { input.setSelectionRange(prevSelStart, prevSelEnd); } catch {}
+      }
     }
   }
 
@@ -511,6 +658,7 @@
     var items = summary.pendingItems || [];
     if (!items.length) {
       if (existing) existing.remove();
+      _slotSigByPane.delete(paneId);
       return;
     }
 
@@ -518,6 +666,11 @@
     if (idx >= items.length) idx = 0;
     state.activePendingIndexByPane.set(paneId, idx);
     var item = items[idx];
+    var slotSig = idx + '|' + pendingSignature(items);
+    if (existing && existing.parentElement === paneEl && _slotSigByPane.get(paneId) === slotSig) {
+      return;
+    }
+    _slotSigByPane.set(paneId, slotSig);
 
     var slot = doc.createElement('div');
     slot.className = 'am-footer-slot' + (item.kind === 'gate' ? ' is-gate' : '');
@@ -608,26 +761,63 @@
     }
   }
 
+  function cancelScheduledSync() {
+    if (_syncRaf !== null) {
+      if (typeof global.cancelAnimationFrame === 'function') global.cancelAnimationFrame(_syncRaf);
+      _syncRaf = null;
+    }
+    if (_syncFallbackTimer !== null) {
+      global.clearTimeout(_syncFallbackTimer);
+      _syncFallbackTimer = null;
+    }
+  }
+
+  function scheduleSyncDom() {
+    if (_disposed || _syncing || _syncRaf !== null || _syncFallbackTimer !== null) return;
+    if (typeof global.requestAnimationFrame === 'function') {
+      _syncRaf = global.requestAnimationFrame(function () {
+        _syncRaf = null;
+        if (!_disposed) syncDom();
+      });
+    } else {
+      _syncFallbackTimer = global.setTimeout(function () {
+        _syncFallbackTimer = null;
+        if (!_disposed) syncDom();
+      }, 16);
+    }
+  }
+
   function syncDom(root) {
     if (!doc || !Model) return;
     if (_syncing) return;
+    cancelScheduledSync();
     _syncing = true;
     try {
       var container = root || doc;
       var panes = container.querySelectorAll('.seam-pane[data-pane-id]');
+      var seenPanes = new Set();
       panes.forEach(function (paneEl) {
-        if (paneEl.closest('.am-roster-popover')) return;
+        if (paneEl.closest('.am-roster-popover') || paneEl.closest('.seam-stage-ghost')) return;
         var paneId = paneEl.dataset.paneId;
         var railEl = paneEl.querySelector(':scope > .seam-rail');
         if (!paneId || !railEl) return;
+        seenPanes.add(paneId);
 
         var paneWorkers = workersForPane(paneId);
         var paneGates = gatesForPane(paneId, paneWorkers);
         var summary = Model.summarizeTeam(paneWorkers, paneGates);
 
         renderHeaderPill(paneEl, railEl, paneWorkers, summary);
-        renderRosterPopover(paneEl, paneWorkers, summary);
+        renderRosterPopover(paneEl, railEl, paneWorkers, summary);
         renderFooterSlot(paneEl, summary);
+      });
+      // Clean up any portaled popover whose pane is gone or no longer active.
+      doc.querySelectorAll('body > .am-roster-popover').forEach(function (pop) {
+        var owner = pop.dataset.ownerPaneId;
+        if (!owner || !seenPanes.has(owner) || state.openPopoverPaneId !== owner) {
+          pop.remove();
+          if (owner) _popSigByPane.delete(owner);
+        }
       });
       _observer?.takeRecords?.();
     } finally {
@@ -655,12 +845,53 @@
     return { workers: workers, gates: gates };
   }
 
+  function cancelInitialRefresh() {
+    if (_initialRefreshTimer !== null) {
+      global.clearTimeout(_initialRefreshTimer);
+      _initialRefreshTimer = null;
+    }
+    if (_initialRefreshIdleId !== null && typeof global.cancelIdleCallback === 'function') {
+      global.cancelIdleCallback(_initialRefreshIdleId);
+      _initialRefreshIdleId = null;
+    }
+  }
+
+  function runInitialRefresh() {
+    cancelInitialRefresh();
+    if (_disposed || _initialRefreshDone) return;
+    if (doc && doc.visibilityState === 'hidden') return;
+    _initialRefreshDone = true;
+    refresh();
+  }
+
+  function scheduleInitialRefresh() {
+    if (_disposed || _initialRefreshDone || _initialRefreshTimer !== null || _initialRefreshIdleId !== null) return;
+    if (doc && doc.visibilityState === 'hidden') return;
+    _initialRefreshTimer = global.setTimeout(function () {
+      _initialRefreshTimer = null;
+      if (_disposed || _initialRefreshDone) return;
+      if (doc && doc.visibilityState === 'hidden') return;
+      if (typeof global.requestIdleCallback === 'function') {
+        _initialRefreshIdleId = global.requestIdleCallback(function () {
+          _initialRefreshIdleId = null;
+          runInitialRefresh();
+        }, { timeout: INITIAL_REFRESH_DELAY_MS });
+      } else {
+        runInitialRefresh();
+      }
+    }, INITIAL_REFRESH_DELAY_MS);
+  }
+
   function refresh() {
+    cancelInitialRefresh();
+    _initialRefreshDone = true;
     if (typeof global.fetch !== 'function') return Promise.resolve(getSnapshot());
+    var seq = ++_refreshSeq;
     return Promise.all([
       requestJson('GET', '/api/orchestration/workers').catch(function () { return null; }),
       requestJson('GET', '/api/orchestration/gates?status=pending').catch(function () { return null; }),
     ]).then(function (pair) {
+      if (_disposed || seq !== _refreshSeq) return getSnapshot();
       var nextWorkers = pair[0] && Array.isArray(pair[0].workers) ? pair[0].workers : state.workers;
       var nextGates = pair[1] && Array.isArray(pair[1].gates) ? pair[1].gates : state.gates;
       setSnapshot({ workers: nextWorkers, gates: nextGates });
@@ -678,7 +909,7 @@
 
   function onDocumentClick(e) {
     if (!state.openPopoverPaneId) return;
-    if (e.target && e.target.closest && (e.target.closest('.am-roster-popover') || e.target.closest('.am-header-pill') || e.target.closest('#ms-needs-you-pill'))) {
+    if (e.target && e.target.closest && (e.target.closest('.am-roster-popover') || e.target.closest('.am-header-pill') || e.target.closest('#ms-needs-you-pill') || e.target.closest('.blk-dialog-overlay'))) {
       return;
     }
     state.openPopoverPaneId = null;
@@ -686,48 +917,182 @@
     syncDom();
   }
 
-  function init() {
-    if (!doc) return;
-    if (!_observer && typeof global.MutationObserver === 'function' && doc.body) {
-      _observer = new global.MutationObserver(function (mutations) {
-        if (_syncing) return;
-        var isTeamNode = function (node) {
-          if (!node || !node.classList) return false;
-          return node.classList.contains('am-header-pill') ||
-            node.classList.contains('am-roster-popover') ||
-            node.classList.contains('am-footer-slot');
-        };
-        var relevant = mutations.some(function (m) {
-          var target = m.target;
-          if (target && target.closest && (target.closest('.am-roster-popover') || target.closest('.am-footer-slot') || target.closest('.am-header-pill'))) {
-            return false;
-          }
-          var nodes = [].concat(Array.from(m.addedNodes || []), Array.from(m.removedNodes || []));
-          if (nodes.length > 0 && nodes.every(isTeamNode)) {
-            return false;
-          }
-          return true;
-        });
-        if (relevant) syncDom();
-      });
-      _observer.observe(doc.body, { childList: true, subtree: true });
+  function onDocumentKeydown(e) {
+    if (!state.openPopoverPaneId || e.key !== 'Escape' || e.defaultPrevented) return;
+    if (doc.querySelector('.blk-dialog-overlay')) return;
+    var ownerPaneId = state.openPopoverPaneId;
+    e.preventDefault();
+    e.stopPropagation();
+    state.openPopoverPaneId = null;
+    state.frozenOrder = null;
+    syncDom();
+    var pill = Array.from(doc.querySelectorAll('.am-header-pill')).find(function (p) { return p.dataset.paneId === ownerPaneId; });
+    if (pill && typeof pill.focus === 'function') pill.focus({ preventScroll: true });
+  }
+
+  function onViewportChange() {
+    if (!state.openPopoverPaneId || !doc) return;
+    var pop = doc.getElementById(popoverIdFor(state.openPopoverPaneId));
+    if (!pop) return;
+    var pill = Array.from(doc.querySelectorAll('.am-header-pill')).find(function (p) { return p.dataset.paneId === state.openPopoverPaneId; });
+    if (pill) positionPopover(pop, pill);
+  }
+
+  function isIgnoredMutationTarget(target) {
+    if (!target || target.nodeType !== 1 || !target.closest) return false;
+    return Boolean(
+      target.closest('.pane-body, .xterm, .am-roster-popover, .am-footer-slot, .am-header-pill, .blk-dialog-overlay, .seam-stage-ghost, .fp-dock, .fp-overlay, .blk-frame, .perf-panel, #ms-sidebar, #ms-toast, #ms-modal')
+    );
+  }
+
+  function nodeHasStageOrPane(node) {
+    if (!node || node.nodeType !== 1) return false;
+    var cl = node.classList;
+    if (cl) {
+      if (
+        cl.contains('am-header-pill') ||
+        cl.contains('am-roster-popover') ||
+        cl.contains('am-footer-slot') ||
+        cl.contains('blk-dialog-overlay') ||
+        cl.contains('seam-stage-ghost')
+      ) {
+        return false;
+      }
+      if (cl.contains('seam-pane') || cl.contains('seam-rail') || cl.contains('seam-stage')) return true;
     }
+    if (node.id === 'ms-view') return true;
+    return Boolean(node.querySelector && node.querySelector('.seam-pane[data-pane-id], .seam-stage'));
+  }
+
+  function resolveObserveTarget() {
+    if (!doc) return null;
+    var stages = doc.querySelectorAll('.seam-stage');
+    if (stages.length === 1) return { target: stages[0], subtree: true };
+    var msView = doc.getElementById('ms-view');
+    if (msView) return { target: msView, subtree: true };
+    if (stages.length > 1) return { target: stages[0].parentElement || doc.body, subtree: true };
+    if (doc.body) return { target: doc.body, subtree: false };
+    return null;
+  }
+
+  function onDomMutations(mutations) {
+    if (_disposed || _syncing) return;
+    var relevant = false;
+    var stageChanged = false;
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (isIgnoredMutationTarget(m.target)) continue;
+      var added = m.addedNodes;
+      for (var a = 0; added && a < added.length; a++) {
+        var an = added[a];
+        if (!an || an.nodeType !== 1) continue;
+        if ((an.classList && an.classList.contains('seam-stage')) || an.id === 'ms-view') {
+          stageChanged = true;
+        }
+        if (nodeHasStageOrPane(an)) {
+          relevant = true;
+          if (!stageChanged && an.querySelector && an.querySelector('.seam-stage')) stageChanged = true;
+        }
+      }
+      var removed = m.removedNodes;
+      for (var r = 0; removed && r < removed.length; r++) {
+        var rn = removed[r];
+        if (!rn || rn.nodeType !== 1) continue;
+        if (rn.classList && rn.classList.contains('seam-stage')) stageChanged = true;
+        if (nodeHasStageOrPane(rn)) relevant = true;
+      }
+      if (relevant && stageChanged) break;
+    }
+    if (stageChanged) attachObserver();
+    if (relevant) scheduleSyncDom();
+  }
+
+  function attachObserver() {
+    if (!doc || typeof global.MutationObserver !== 'function') return;
+    var next = resolveObserveTarget();
+    if (!next || !next.target) return;
+    if (_observer && _observedTarget === next.target && _observedTarget.isConnected && _observedSubtree === next.subtree) {
+      return;
+    }
+    if (!_observer) {
+      _observer = new global.MutationObserver(onDomMutations);
+    } else {
+      _observer.disconnect();
+    }
+    _observedTarget = next.target;
+    _observedSubtree = next.subtree;
+    _observer.observe(_observedTarget, next.subtree ? { childList: true, subtree: true } : { childList: true });
+  }
+
+  function onWorkbenchContextChange() {
+    if (_disposed) return;
+    attachObserver();
+    scheduleSyncDom();
+  }
+
+  function onExternalSnapshot() {
+    if (_disposed || _emittingSnapshot) return;
+    attachObserver();
+    scheduleSyncDom();
+  }
+
+  function onVisibilityChange() {
+    if (_disposed || !doc || doc.visibilityState === 'hidden') return;
+    if (!_initialRefreshDone) {
+      scheduleInitialRefresh();
+    }
+  }
+
+  function init() {
+    if (!doc || _initialized) return;
+    _initialized = true;
+    _disposed = false;
+    attachObserver();
     doc.addEventListener('click', onDocumentClick);
+    doc.addEventListener('keydown', onDocumentKeydown, true);
+    doc.addEventListener('visibilitychange', onVisibilityChange);
+    global.addEventListener?.('resize', onViewportChange);
+    global.addEventListener?.('scroll', onViewportChange, { capture: true, passive: true });
     global.addEventListener?.('anymux:orchestration-event', scheduleRefresh);
-    refresh();
+    global.addEventListener?.('workbench-focus-changed', onWorkbenchContextChange);
+    global.addEventListener?.('terminal-context-changed', onWorkbenchContextChange);
+    global.addEventListener?.('workbench-panes-changed', onWorkbenchContextChange);
+    global.addEventListener?.('anymux:team-snapshot', onExternalSnapshot);
+    scheduleInitialRefresh();
   }
 
   function dispose() {
+    _initialized = false;
+    _disposed = true;
+    cancelScheduledSync();
+    cancelInitialRefresh();
+    _initialRefreshDone = false;
     if (_observer) {
       _observer.disconnect();
       _observer = null;
     }
+    _observedTarget = null;
+    _observedSubtree = false;
     if (_refreshTimer) {
       global.clearTimeout(_refreshTimer);
       _refreshTimer = null;
     }
-    if (doc) doc.removeEventListener('click', onDocumentClick);
+    if (doc) {
+      doc.removeEventListener('click', onDocumentClick);
+      doc.removeEventListener('keydown', onDocumentKeydown, true);
+      doc.removeEventListener('visibilitychange', onVisibilityChange);
+      doc.querySelectorAll('body > .am-roster-popover').forEach(function (pop) { pop.remove(); });
+    }
+    _pillSigByPane.clear();
+    _popSigByPane.clear();
+    _slotSigByPane.clear();
+    global.removeEventListener?.('resize', onViewportChange);
+    global.removeEventListener?.('scroll', onViewportChange, true);
     global.removeEventListener?.('anymux:orchestration-event', scheduleRefresh);
+    global.removeEventListener?.('workbench-focus-changed', onWorkbenchContextChange);
+    global.removeEventListener?.('terminal-context-changed', onWorkbenchContextChange);
+    global.removeEventListener?.('workbench-panes-changed', onWorkbenchContextChange);
+    global.removeEventListener?.('anymux:team-snapshot', onExternalSnapshot);
   }
 
   var api = {

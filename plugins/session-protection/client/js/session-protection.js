@@ -38,8 +38,9 @@
     return '<span class="ms-badge ' + tone + '">' + esc(text) + '</span>';
   }
 
-  function button(label, action, extra, primary) {
-    return '<button type="button" class="ms-btn' + (primary ? ' primary' : '') + '" data-sp="' + action + '"' + (extra || '') + '>' + esc(label) + '</button>';
+  function button(label, action, extra, variant) {
+    var cls = 'ms-btn' + (variant === true ? ' primary' : (variant ? ' ' + variant : ''));
+    return '<button type="button" class="' + cls + '" data-sp="' + action + '"' + (extra || '') + '>' + esc(label) + '</button>';
   }
 
   // --- cards ---
@@ -47,7 +48,7 @@
   function protectionCard(s) {
     if (s.mode === 'unavailable') {
       return '<div class="ms-card sp-card"><div class="capability-head"><strong>会话保护</strong>' + badge('不可用', 'red') + '</div>'
-        + '<p>这台机器上没有可用的 tmux，装好 tmux 后这里会自动可用。</p></div>';
+        + '<p>未检测到可用的 tmux。</p></div>';
     }
     var external = s.mode === 'external';
     var head = external ? badge('由你的 tmux 配置负责', 'muted')
@@ -56,30 +57,28 @@
     var body = '';
     if (external) {
       body += s.external && s.external.continuum
-        ? '<p>你在 ~/.tmux.conf 里配置了 tmux-continuum，自动保存和恢复由它负责，面板不重复做。</p>'
-        : '<p>你在 ~/.tmux.conf 里加载了 tmux-resurrect，但没有自动保存：只有按 prefix + Ctrl-s 时才会保存。'
-          + '去掉那段配置后，面板会接管：自动保存，并在 tmux 重新启动后自动恢复。</p>';
+        ? '<p>已由 ~/.tmux.conf 中的 tmux-continuum 接管自动保存与恢复。</p>'
+        : '<p>检测到 ~/.tmux.conf 加载了 tmux-resurrect，移除后可由面板自动托管。</p>';
     } else {
       body += '<label class="sp-switch"><input type="checkbox" data-sp="enabled"' + (s.enabled ? ' checked' : '') + '>'
-        + '<span><strong>自动保存会话，tmux 重新启动后自动恢复</strong>'
-        + '<small>例如重启电脑之后。每 ' + esc(s.intervalMinutes) + ' 分钟保存一次窗口、窗格、所在目录和正在运行的程序；'
-        + '没有会话时不保存，以免覆盖上一次的记录。</small></span></label>';
+        + '<span><strong>自动保存与恢复会话</strong>'
+        + '<small>每 ' + esc(s.intervalMinutes) + ' 分钟保存一次快照，空会话时不覆盖。</small></span></label>';
     }
     if (s.autoRestore) {
-      body += '<div class="sp-notice ok">tmux 在 ' + esc(clock(s.tmux.startedAt || s.autoRestore.at)) + ' 重新启动，面板已自动恢复 '
-        + esc(s.autoRestore.sessions) + ' 个会话' + (s.autoRestore.from ? '（来自 ' + esc(clock(s.autoRestore.from)) + ' 的保存）' : '') + '。</div>';
+      body += '<div class="sp-notice ok">tmux 在 ' + esc(clock(s.tmux.startedAt || s.autoRestore.at)) + ' 重启，面板已自动恢复 '
+        + esc(s.autoRestore.sessions) + ' 个会话' + (s.autoRestore.from ? '（来自 ' + esc(clock(s.autoRestore.from)) + '）' : '') + '。</div>';
     } else if (!s.tmux.running && s.enabled && !external) {
-      body += '<div class="sp-notice">tmux 现在没有运行。它启动后，面板会自动恢复上次保存的会话。</div>';
+      body += '<div class="sp-notice">tmux 未运行，启动后自动恢复上次快照。</div>';
     }
     if (s.lastSave && !s.lastSave.ok) {
-      body += '<div class="sp-notice error">' + esc(clock(s.lastSave.at)) + ' 的自动保存失败：' + esc(s.lastSave.error || '原因未知') + '</div>';
+      body += '<div class="sp-notice error">' + esc(clock(s.lastSave.at)) + ' 保存失败：' + esc(s.lastSave.error || '原因未知') + '</div>';
     }
     var saved = s.lastSave && s.lastSave.ok ? s.lastSave.at : s.latest && s.latest.at;
     var facts = saved
       ? '上次保存：' + esc(clock(saved)) + '（' + esc(ago(saved)) + '）' + (s.latest ? ' · ' + esc(counts(s.latest)) : '')
-      : '还没有保存过';
+      : '尚无保存记录';
     body += '<div class="sp-facts"><span>' + facts + '</span>'
-      + (s.tmux.running ? '<span class="sp-actions">' + button('立即保存', 'save') + button('保存并重启 tmux', 'restart-tmux') + '</span>' : '') + '</div>';
+      + (s.tmux.running ? '<span class="sp-actions">' + button('立即保存', 'save') + button('保存并重启 tmux', 'restart-tmux', '', 'danger') + '</span>' : '') + '</div>';
     return '<div class="ms-card sp-card"><div class="capability-head"><strong>会话保护</strong>' + head + '</div>' + body + '</div>';
   }
 
@@ -91,7 +90,7 @@
         + '<small>' + esc(choice.detail) + '</small></span></label>';
     }).join('');
     return '<div class="ms-card sp-card"><div class="capability-head"><strong>恢复时重新打开的程序</strong></div>'
-      + '<p class="muted">没有勾选的程序不会重新运行，窗格回到 shell，停在原来的目录。窗格里出现过的其他程序也会列在这里，默认不重新运行。</p>'
+      + '<p class="muted">勾选的程序将在恢复后自动重启，其余窗格仅保留目录。</p>'
       + '<div class="sp-choices">' + rows + '</div></div>';
   }
 
@@ -106,38 +105,36 @@
       body = list.slice(0, 20).map(function (snapshot, index) {
         var sessions = snapshot.list.map(function (session) {
           return '<li><div><strong>' + esc(session.name) + '</strong><small>' + esc(session.windows.filter(Boolean).join('、') || (session.windows.length + ' 个窗口'))
-            + '</small></div>' + button('恢复这个会话', 'restore', ' data-id="' + esc(snapshot.id) + '" data-session="' + esc(session.name) + '"') + '</li>';
+            + '</small></div>' + button('恢复会话', 'restore', ' data-id="' + esc(snapshot.id) + '" data-session="' + esc(session.name) + '"') + '</li>';
         }).join('');
         return '<details class="sp-snapshot"' + (index === 0 ? ' open' : '') + '><summary><span>' + esc(clock(snapshot.at)) + '</span>'
           + '<small>' + esc(counts(snapshot)) + '</small></summary><ul>' + sessions + '</ul></details>';
       }).join('');
     }
     return '<div class="ms-card sp-card"><div class="capability-head"><strong>找回会话</strong></div>'
-      + '<p class="muted">内容有变化的每次保存都会留下一份，保留 30 天。恢复的会话作为新会话打开，不影响正在运行的会话；'
-      + '名字已被占用时会加上“恢复”。</p>' + body + '</div>';
+      + '<p class="muted">保留近 30 天快照；恢复会新建会话，不影响运行中的会话。</p>' + body + '</div>';
   }
 
   function baseCard(s) {
     var base = s.base;
     if (!base) return '';
-    var needs = '<ul class="sp-needs"><li>开启鼠标：在网页里拖动选中复制、滚轮翻看输出</li>'
-      + '<li>每个窗格保留 5 万行输出历史</li><li>没有会话时 tmux 也继续运行，重新启动后才能恢复会话</li></ul>';
-    var head;
-    var tail = '';
-    if (base.packaged) {
-      head = badge('已生效', 'green');
-      tail = '<p class="muted">桌面客户端自带的 tmux 已经使用这些设置。</p>';
-    } else if (base.linked) {
-      head = badge('已生效', 'green');
-      tail = '<p class="muted">由 ' + esc(base.userPath) + ' 末尾的一行引用加载。</p>';
-    } else {
-      head = badge('未生效', 'yellow');
-      tail = '<p class="muted">会在 ' + esc(base.userPath) + ' 末尾加一行引用，你自己的设置保持不变；修改前会先备份。</p>'
-        + button('写入 ' + (base.file || '.tmux.conf'), 'link-base', '', true);
+    var needs = '<ul class="sp-needs"><li>开启鼠标选中复制与滚轮翻阅</li>'
+      + '<li>每窗格保留 50,000 行滚动历史</li><li>空会话保活（exit-empty off）以支持重启恢复</li></ul>';
+    var active = Boolean(base.packaged || base.linked);
+    var head = active ? badge('已生效', 'green') : badge('未生效', 'yellow');
+    var extra = base.extraLines
+      ? '<p class="muted">已保留原有 ' + esc(base.extraLines) + ' 行自定义设置（' + esc(base.path) + '）。</p>'
+      : '';
+    if (active) {
+      var sourceNote = base.packaged
+        ? '<p class="muted">使用桌面客户端内置配置。</p>'
+        : '<p class="muted">已由 ' + esc(base.userPath) + ' 引用加载。</p>';
+      return '<div class="ms-card sp-card"><div class="capability-head"><strong>面板需要的 tmux 设置</strong>' + head + '</div>'
+        + '<details class="sp-base-details"><summary>查看配置项与路径</summary>' + needs + sourceNote + extra + '</details></div>';
     }
-    if (base.extraLines) {
-      tail += '<p class="muted">另外还包含你之前手写的 ' + esc(base.extraLines) + ' 行设置，仍然生效（' + esc(base.path) + '）。</p>';
-    }
+    var tail = '<p class="muted">将在 ' + esc(base.userPath) + ' 末尾追加一行引用（修改前自动备份）。</p>'
+      + extra
+      + '<div class="sp-base-cta">' + button('写入 ' + (base.file || '.tmux.conf'), 'link-base', '', true) + '</div>';
     return '<div class="ms-card sp-card"><div class="capability-head"><strong>面板需要的 tmux 设置</strong>' + head + '</div>'
       + needs + tail + '</div>';
   }

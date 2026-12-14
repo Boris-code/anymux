@@ -79,12 +79,16 @@ describe('renderPaneLayout', () => {
     expect(parseFloat(boxes[1].style.width)).toBeCloseTo(33.33, 1);
   });
 
-  it('calls onPaneClick with correct pane id', () => {
+  it('calls onPaneClick with correct pane id via click and keyboard activation', () => {
     const onClick = vi.fn();
     dom.window.renderPaneLayout(container, samplePanes, null, onClick);
     const boxes = container.querySelectorAll('.pane-box');
+    expect(boxes[1].getAttribute('role')).toBe('button');
+    expect(boxes[1].tabIndex).toBe(0);
     boxes[1].click();
     expect(onClick).toHaveBeenCalledWith(11);
+    boxes[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(onClick).toHaveBeenCalledWith(10);
   });
 
   it('shows pane index and command in each box', () => {
@@ -226,14 +230,19 @@ describe('pane context menu (label)', () => {
     el.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
   }
 
-  it('opens a menu with 设置标签 (+ 关闭窗格 when >1 pane) on right-click', () => {
+  it('opens a clean keyboard-dismissible menu with 设置标签 (+ 关闭窗格 when >1 pane) on right-click', () => {
     dom.window.renderPanePills(container, samplePanes, null, null);
     rightClick(container.querySelector('.pane-pill'));
     const menu = dom.window.document.querySelector('.pane-context-menu');
     expect(menu).not.toBeNull();
-    const actions = Array.from(menu.querySelectorAll('.context-menu-item')).map((i) => i.getAttribute('data-action'));
+    expect(menu.getAttribute('role')).toBe('menu');
+    const items = Array.from(menu.querySelectorAll('.context-menu-item'));
+    const actions = items.map((i) => i.getAttribute('data-action'));
     expect(actions).toContain('label');
     expect(actions).toContain('close');
+    expect(items.map((i) => i.textContent)).toEqual(['设置标签', '关闭窗格']);
+    dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(dom.window.document.querySelector('.pane-context-menu')).toBeNull();
   });
 
   it('omits 关闭窗格 with a single pane', () => {

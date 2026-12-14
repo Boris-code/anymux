@@ -378,4 +378,83 @@ describe('per-pane Git rail & worktree-aware Git preview', () => {
     await flush();
     expect(events).toEqual([{ paneIds: ['%1', '%2'] }, { paneIds: ['%1'] }]);
   });
+
+  it('skips DOM rebuild on unchanged refreshes, restores empty slots, isolates servers, and prunes closed panes', async () => {
+    let activeServer = 'local';
+    let activePanes = null;
+    const payloadsByServer = {
+      local: {
+        panes: {
+          '%1': { cwd: '/Users/me/proj/app-main', repos: [{ root: '/Users/me/proj/app-main', repoName: 'app-main', branch: 'main', dirtyCount: 1, source: 'cwd' }] },
+          '%2': { cwd: '/Users/me/proj/sdk', repos: [{ root: '/Users/me/proj/sdk', repoName: 'sdk', branch: 'dev', dirtyCount: 0, source: 'cwd' }] },
+        },
+      },
+      remote: {
+        panes: {
+          '%1': { cwd: '/srv/remote-api', repos: [{ root: '/srv/remote-api', repoName: 'remote-api', branch: 'prod', dirtyCount: 3, source: 'cwd' }] },
+        },
+      },
+    };
+    const { win, rail1, rail2, slot1, slot2 } = setupEnv({
+      paneReposAnswer: () => payloadsByServer[activeServer],
+    });
+    activePanes = [
+      { paneId: '%1', cwd: '/Users/me/proj/app-main', slotEl: slot1, railEl: rail1 },
+      { paneId: '%2', cwd: '/Users/me/proj/sdk', slotEl: slot2, railEl: rail2 },
+    ];
+    win.Api.activeServerId = () => activeServer;
+    win.Workbench = {
+      focusedSession: () => ({
+        target: { serverId: activeServer, windowId: '@0' },
+        getPaneRailSlots: () => ({
+          serverId: activeServer,
+          windowId: '@0',
+          panes: activePanes,
+        }),
+      }),
+    };
+
+    // 1. First refresh renders chips
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    const chip1Before = slot1.querySelector('.pane-rail-git-chip');
+    expect(chip1Before).not.toBeNull();
+    expect(chip1Before.textContent).toContain('app-main');
+    expect(win.Blocks._paneGit.get('%2')).toEqual(payloadsByServer.local.panes['%2'].repos);
+
+    // 2. Identical refresh MUST NOT rebuild slot DOM
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    expect(slot1.querySelector('.pane-rail-git-chip')).toBe(chip1Before);
+
+    // 3. Emptying target slot forces rebuild even when signature is unchanged
+    slot1.replaceChildren();
+    slot1.hidden = true;
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    expect(slot1.hidden).toBe(false);
+    expect(slot1.querySelector('.pane-rail-git-chip').textContent).toContain('app-main');
+
+    // 4. Switching to another server with the same paneId (%1) never collides with local cache
+    activeServer = 'remote';
+    activePanes = [
+      { paneId: '%1', cwd: '/srv/remote-api', slotEl: slot1, railEl: rail1 },
+    ];
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    expect(slot1.querySelector('.pane-rail-git-chip').textContent).toContain('remote-api');
+    expect(win.Blocks._paneGit.get('%1')).toEqual(payloadsByServer.remote.panes['%1'].repos);
+    expect(win.Blocks._paneGit.get('%1', 'local')).toEqual(payloadsByServer.local.panes['%1'].repos);
+
+    // 5. Returning to local with %2 closed restores local chip and prunes stale %2 key
+    activeServer = 'local';
+    activePanes = [
+      { paneId: '%1', cwd: '/Users/me/proj/app-main', slotEl: slot1, railEl: rail1 },
+    ];
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    expect(slot1.querySelector('.pane-rail-git-chip').textContent).toContain('app-main');
+    expect(win.Blocks._paneGit.get('%1', 'local')).toEqual(payloadsByServer.local.panes['%1'].repos);
+    expect(win.Blocks._paneGit.get('%2', 'local')).toBeNull();
+  });
 });

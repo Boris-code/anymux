@@ -122,7 +122,8 @@ function createBrowserTile(host, ctx) {
   const bar = el(doc, 'form', 'seam-tile-bar');
   const input = el(doc, 'input', 'seam-tile-input');
   input.type = 'url';
-  input.placeholder = '输入 https:// 或 http:// 地址…';
+  input.placeholder = 'https://…';
+  input.setAttribute('aria-label', '网页地址');
   const goBtn = el(doc, 'button', 'seam-tile-btn is-primary', '前往');
   goBtn.type = 'submit';
   const refreshBtn = btn(doc, '刷新', () => {
@@ -158,7 +159,7 @@ function createBrowserTile(host, ctx) {
     input.value = raw || '';
     if (!safe) {
       iframe = null;
-      const msg = raw ? '仅支持 http:// 或 https:// 安全网页地址' : '在上方输入网页 URL 并按回车打开';
+      const msg = raw ? '仅支持 http:// 或 https:// 地址' : '未打开网页';
       body.replaceChildren(el(doc, 'div', 'seam-tile-empty', msg));
       return;
     }
@@ -240,7 +241,7 @@ function createDiffTile(host, ctx) {
   const wrap = el(doc, 'div', 'seam-tile seam-tile-diff');
   const bar = el(doc, 'div', 'seam-tile-bar');
   const title = el(doc, 'span', 'seam-tile-title', 'Git 工作区变更');
-  const openSidebarBtn = btn(doc, '在侧栏打开 Git', () => {
+  const openSidebarBtn = btn(doc, '在侧栏打开', () => {
     ctx.global.BlockHost?.open?.('git', { path: ctx.payloadData?.path || '.' });
   });
   const refreshBtn = btn(doc, '刷新', () => load());
@@ -307,7 +308,7 @@ function createDocTile(host, ctx) {
     title.textContent = filePath || '文档预览';
     openBtn.disabled = !filePath;
     if (!filePath) {
-      body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '未指定文件路径（payload.path）'));
+      body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '未指定文件路径'));
       return;
     }
     if (typeof ctx.global.FilePreview?.renderInto === 'function') {
@@ -338,7 +339,7 @@ function createWorktreesTile(host, ctx) {
   let disposed = false;
   const wrap = el(doc, 'div', 'seam-tile seam-tile-worktrees');
   const bar = el(doc, 'div', 'seam-tile-bar');
-  bar.append(el(doc, 'span', 'seam-tile-title', 'Git Worktrees'), btn(doc, '刷新', () => load()));
+  bar.append(el(doc, 'span', 'seam-tile-title', '工作树'), btn(doc, '刷新', () => load()));
   const body = el(doc, 'div', 'seam-tile-body');
   wrap.append(bar, body);
   host.replaceChildren(wrap);
@@ -351,7 +352,7 @@ function createWorktreesTile(host, ctx) {
       const data = await apiGet(ctx.global, ctx.serverId, '/api/worktrees' + qs);
       if (disposed) return;
       const items = Array.isArray(data?.worktrees) ? data.worktrees : [];
-      if (!items.length) { body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '暂无 worktree')); return; }
+      if (!items.length) { body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '暂无工作树')); return; }
       const list = el(doc, 'div', 'seam-tile-list');
       for (const wt of items) {
         const row = el(doc, 'div', 'seam-tile-row');
@@ -363,7 +364,7 @@ function createWorktreesTile(host, ctx) {
       }
       body.replaceChildren(list);
     } catch (err) {
-      if (!disposed) body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '读取 worktree 失败: ' + err.message));
+      if (!disposed) body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '读取工作树失败：' + err.message));
     }
   }
 
@@ -376,7 +377,7 @@ function createSessionsTile(host, ctx) {
   let disposed = false;
   const wrap = el(doc, 'div', 'seam-tile seam-tile-sessions');
   const bar = el(doc, 'div', 'seam-tile-bar');
-  bar.append(el(doc, 'span', 'seam-tile-title', 'AI 会话归档 (只读)'), btn(doc, '刷新', () => load()));
+  bar.append(el(doc, 'span', 'seam-tile-title', '会话归档'), btn(doc, '刷新', () => load()));
   const body = el(doc, 'div', 'seam-tile-body');
   wrap.append(bar, body);
   host.replaceChildren(wrap);
@@ -387,7 +388,7 @@ function createSessionsTile(host, ctx) {
       const data = await apiGet(ctx.global, ctx.serverId, '/api/session-vault/sessions?limit=30');
       if (disposed) return;
       const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
-      if (!sessions.length) { body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '暂未扫描到历史会话')); return; }
+      if (!sessions.length) { body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '暂无历史会话')); return; }
       const list = el(doc, 'div', 'seam-tile-list');
       for (const item of sessions) {
         const row = el(doc, 'div', 'seam-tile-row');
@@ -399,7 +400,7 @@ function createSessionsTile(host, ctx) {
       }
       body.replaceChildren(list);
     } catch (err) {
-      if (!disposed) body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '读取会话归档失败: ' + err.message));
+      if (!disposed) body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '读取会话归档失败：' + err.message));
     }
   }
 
@@ -412,7 +413,7 @@ function createAutomationsTile(host, ctx) {
   let disposed = false;
   const wrap = el(doc, 'div', 'seam-tile seam-tile-automations');
   const bar = el(doc, 'div', 'seam-tile-bar');
-  bar.append(el(doc, 'span', 'seam-tile-title', 'Cron 自动化任务'), btn(doc, '刷新', () => load()));
+  bar.append(el(doc, 'span', 'seam-tile-title', '自动化任务'), btn(doc, '刷新', () => load()));
   const body = el(doc, 'div', 'seam-tile-body');
   wrap.append(bar, body);
   host.replaceChildren(wrap);
@@ -430,13 +431,13 @@ function createAutomationsTile(host, ctx) {
         row.append(
           el(doc, 'span', 'seam-tile-badge', job.schedule || job.cron || ''),
           el(doc, 'span', 'seam-tile-name', job.name || job.id),
-          btn(doc, '立即运行', () => apiPost(ctx.global, ctx.serverId, '/api/automations/' + encodeURIComponent(job.id) + '/run', {}).then(load).catch(() => {})),
+          btn(doc, '运行', () => apiPost(ctx.global, ctx.serverId, '/api/automations/' + encodeURIComponent(job.id) + '/run', {}).then(load).catch(() => {})),
         );
         list.append(row);
       }
       body.replaceChildren(list);
     } catch (err) {
-      if (!disposed) body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '读取自动化任务失败: ' + err.message));
+      if (!disposed) body.replaceChildren(el(doc, 'div', 'seam-tile-empty', '读取自动化任务失败：' + err.message));
     }
   }
 
@@ -449,10 +450,10 @@ function createFallbackTile(host, ctx) {
   const wrap = el(doc, 'div', 'seam-tile seam-tile-fallback');
   const bar = el(doc, 'div', 'seam-tile-bar');
   const badge = el(doc, 'span', 'seam-tile-badge', ctx.kind || 'unknown');
-  const title = el(doc, 'span', 'seam-tile-title', '未知富窗格类型');
+  const title = el(doc, 'span', 'seam-tile-title', '不支持的窗格类型');
   const actions = el(doc, 'div', 'seam-tile-actions');
-  if (ctx.onConvertToTerminal) actions.append(btn(doc, '切换回终端', () => ctx.onConvertToTerminal()));
-  if (ctx.onClose) actions.append(btn(doc, '关闭窗格', () => ctx.onClose()));
+  if (ctx.onConvertToTerminal) actions.append(btn(doc, '转为终端', () => ctx.onConvertToTerminal()));
+  if (ctx.onClose) actions.append(btn(doc, '关闭', () => ctx.onClose()));
   bar.append(badge, title, actions);
   const pre = el(doc, 'pre', 'seam-tile-pre', typeof ctx.payload === 'string' && ctx.payload ? ctx.payload : JSON.stringify(ctx.payloadData || {}, null, 2));
   const body = el(doc, 'div', 'seam-tile-body');
@@ -497,7 +498,7 @@ export function createTileRegistry() {
   registry.register('browser', { title: '网页浏览器', render: createBrowserTile });
   registry.register('diff', { title: 'Git 变更', render: createDiffTile });
   registry.register('doc', { title: '文档预览', render: createDocTile });
-  registry.register('worktrees', { title: 'Worktrees', render: createWorktreesTile });
+  registry.register('worktrees', { title: '工作树', render: createWorktreesTile });
   registry.register('sessions', { title: '会话归档', render: createSessionsTile });
   registry.register('automations', { title: '自动化任务', render: createAutomationsTile });
   return registry;

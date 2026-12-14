@@ -35,8 +35,12 @@ final class AppModel: ObservableObject {
 
     private weak var webView: WKWebView?
     private var pendingNavigation: NativeNotificationPayload?
-    private var statusTimer: Timer?
+    nonisolated(unsafe) private var statusTimer: Timer?
     private var desktopObservation: AnyCancellable?
+    private var lifecycleCancellables: Set<AnyCancellable> = []
+    private var isAppBackgrounded = false
+    private var lastServiceRefreshAt: Date?
+    private var hasRefreshedPermissionsForSetup = false
     private var pendingHandoffToken: String?
     private var hasAttemptedExternalFallback = false
 
@@ -47,14 +51,93 @@ final class AppModel: ObservableObject {
         usesIsolatedWebData = renderer != nil && SourceInstall.environmentValue("DATA_DIR", in: environment) != nil
             && SourceInstall.environmentValue("URL", in: environment) != nil
         nativeTerminalEnabled = renderer.map { $0 == "metal" } ?? UserDefaults.standard.bool(forKey: Self.terminalPreference)
+        permissions.shouldRefreshOnActivate = { [weak self] in
+            guard let self else { return false }
+            return self.desktop.needsSetup || (self.desktop.isPresented && self.desktop.selectedSection == .permissions)
+        }
         desktopObservation = desktop.$revision.dropFirst().sink { [weak self] _ in
             self?.applyDesktopState()
+            self?.syncPermissionsForSetup()
         }
+        desktop.$isChecking
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.syncPermissionsForSetup()
+            }
+            .store(in: &lifecycleCancellables)
         NativeNotificationCenter.shared.activationHandler = { [weak self] payload in
             self?.openNotification(payload)
         }
+        installLifecycleObservers()
         refreshServices()
         refreshNotificationStatus()
+        syncPermissionsForSetup()
+        syncStatusTimer()
+    }
+
+    deinit {
+        statusTimer?.invalidate()
+        statusTimer = nil
+    }
+
+    private func syncPermissionsForSetup() {
+        if !desktop.isChecking && desktop.needsSetup {
+            if !hasRefreshedPermissionsForSetup {
+                hasRefreshedPermissionsForSetup = true
+                permissions.refresh()
+            }
+        } else {
+            hasRefreshedPermissionsForSetup = false
+        }
+    }
+
+    private func installLifecycleObservers() {
+        let center = NotificationCenter.default
+        center.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(false)
+            }
+            .store(in: &lifecycleCancellables)
+        center.publisher(for: NSApplication.didResignActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(true)
+            }
+            .store(in: &lifecycleCancellables)
+        center.publisher(for: NSApplication.didHideNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(true)
+            }
+            .store(in: &lifecycleCancellables)
+        center.publisher(for: NSApplication.didUnhideNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setAppBackgrounded(!(NSApp?.isActive ?? true))
+            }
+            .store(in: &lifecycleCancellables)
+    }
+
+    func setAppBackgrounded(_ backgrounded: Bool) {
+        guard isAppBackgrounded != backgrounded else { return }
+        isAppBackgrounded = backgrounded
+        syncStatusTimer()
+        if !backgrounded {
+            refreshNotificationStatus()
+            if lastServiceRefreshAt.map({ Date().timeIntervalSince($0) >= 2 }) ?? true {
+                refreshServices()
+            }
+        }
+    }
+
+    private func syncStatusTimer() {
+        guard !usesIsolatedWebData, !isAppBackgrounded else {
+            statusTimer?.invalidate()
+            statusTimer = nil
+            return
+        }
+        guard statusTimer == nil else { return }
         statusTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshServices() }
         }
@@ -181,7 +264,7 @@ final class AppModel: ObservableObject {
     }
 
     func toggleFullScreen() {
-        webView?.window?.toggleFullScreen(nil)
+        (webView?.window ?? NSApp.keyWindow)?.toggleFullScreen(nil)
     }
 
     func openInBrowser() {
@@ -198,6 +281,7 @@ final class AppModel: ObservableObject {
 
     func refreshServices() {
         guard !usesIsolatedWebData else { return }
+        lastServiceRefreshAt = Date()
         Task {
             if desktop.isManaged {
                 await desktop.refresh()
@@ -229,27 +313,99 @@ final class AppModel: ObservableObject {
     private func openNotification(_ payload: NativeNotificationPayload) {
         pendingNavigation = payload
         NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first(where: { $0.canBecomeKey })?.makeKeyAndOrderFront(nil)
+        (webView?.window ?? NSApp.windows.first(where: { $0.canBecomeKey }))?.makeKeyAndOrderFront(nil)
         navigateIfNeeded()
     }
+
+    static let notificationNavigationScript = """
+    const target = payload || {};
+    if (window.NotificationPanel && typeof window.NotificationPanel.openNativeTarget === 'function') {
+      const handled = await window.NotificationPanel.openNativeTarget(target);
+      if (handled !== false) return true;
+    }
+    if (window.Router && typeof window.Router.go === 'function') {
+      const serverId = target.serverId
+        || (window.Api && typeof window.Api.activeServerId === 'function' ? window.Api.activeServerId() : null)
+        || 'local';
+      let sessionId = target.sessionId || '';
+      let windowId = target.windowId || '';
+      const paneId = target.paneId || '';
+      if ((!sessionId || !windowId) && window.AppShell && typeof window.AppShell.workspace === 'function') {
+        let workspace = window.AppShell.workspace(serverId);
+        if (!workspace && window.MsApp && typeof window.MsApp.refreshWorkspace === 'function') {
+          try { workspace = await window.MsApp.refreshWorkspace(serverId, { shared: true }); } catch (_) {}
+        }
+        const sessions = (workspace && Array.isArray(workspace.sessions)) ? workspace.sessions : [];
+        let matchedSession = null;
+        let matchedWindow = null;
+        if (paneId) {
+          for (const s of sessions) {
+            for (const w of (s.windows || [])) {
+              if ((w.panes || []).some((p) => p && p.id === paneId)) {
+                matchedSession = s;
+                matchedWindow = w;
+                break;
+              }
+            }
+            if (matchedWindow) break;
+          }
+        }
+        if (!matchedWindow) {
+          matchedSession = sessions.find((s) =>
+            (sessionId && s.id === sessionId) || (target.session && s.name === target.session)
+          ) || null;
+          if (matchedSession) {
+            matchedWindow = (matchedSession.windows || []).find((w) =>
+              (windowId && w.id === windowId)
+              || (target.windowIndex !== '' && target.windowIndex != null && String(w.index) === String(target.windowIndex))
+            ) || null;
+          }
+        }
+        if (matchedSession && matchedWindow) {
+          sessionId = matchedSession.id;
+          windowId = matchedWindow.id;
+        }
+      }
+      if (sessionId && windowId) {
+        if (target.id && window.NotificationPanel && typeof window.NotificationPanel.markRead === 'function') {
+          window.NotificationPanel.markRead(target.id);
+        }
+        const params = { serverId, sessionId, windowId };
+        if (paneId) params.paneId = paneId;
+        window.Router.go({ name: 'terminal', params });
+        if (paneId && window.Workbench && typeof window.Workbench.selectPane === 'function') {
+          window.Workbench.selectPane(paneId);
+        }
+        return true;
+      }
+    }
+    if (typeof navigate === 'function' && target.session && target.windowIndex) {
+      navigate('terminal', {
+        currentSession: target.session,
+        currentWindow: target.windowIndex,
+        currentPane: target.paneId || null,
+      });
+      return true;
+    }
+    return false;
+    """
 
     private func navigateIfNeeded() {
         guard webState == .ready,
               let webView,
               let payload = pendingNavigation else { return }
 
-        let options: [String: Any] = [
-            "currentSession": payload.session,
-            "currentWindow": payload.windowIndex,
-            "currentPane": NSNull(),
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: options),
-              let json = String(data: data, encoding: .utf8) else { return }
-
-        let script = "typeof navigate === 'function' ? (navigate('terminal', \(json)), true) : false"
-        webView.evaluateJavaScript(script) { [weak self] result, _ in
-            Task { @MainActor in
-                if (result as? Bool) == true { self?.pendingNavigation = nil }
+        let arguments: [String: Any] = ["payload": payload.jsPayload()]
+        Task { @MainActor [weak self, weak webView] in
+            guard let webView else { return }
+            let result = try? await webView.callAsyncJavaScript(
+                Self.notificationNavigationScript,
+                arguments: arguments,
+                in: nil,
+                contentWorld: .page
+            )
+            if (result as? Bool) == true, self?.pendingNavigation == payload {
+                self?.pendingNavigation = nil
             }
         }
     }

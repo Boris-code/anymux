@@ -397,5 +397,18 @@ describe('/api/appearance HTTP routes', () => {
     const delRes = await fetch(`${base}/api/appearance/wallpapers/${wp.id}`, { method: 'DELETE' });
     expect(delRes.status).toBe(200);
     expect((await fetch(`${base}${wp.url}`)).status).toBe(404);
+
+    // Cross-origin writes are rejected with 403.
+    const crossPut = await fetch(`${base}/api/appearance`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ themes: { web: { updatedAt: 999, themeId: 'oyster' } } }),
+    });
+    expect(crossPut.status).toBe(403);
+    const crossDel = await fetch(`${base}/api/appearance/wallpapers/${wp.id}`, {
+      method: 'DELETE',
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(crossDel.status).toBe(403);
   });
 });

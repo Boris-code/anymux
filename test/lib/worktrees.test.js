@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import {
   checkRemoveWorktree,
   createWorktree,
+  linkSharedDirectories,
   listWorktrees,
   readWorktreeConfig,
   removeWorktree,
@@ -131,5 +132,11 @@ describe('Git Worktrees service', () => {
     expect(created.copiedIncludes).toContain('.env.local');
     expect(created.copiedIncludes).toContain('config/local.json');
     expect(await readFile(join(wtDest, '.env.local'), 'utf8')).toBe('SECRET_MODE=dev\n');
+
+    // linkSharedDirectories accepts a pre-parsed config without re-reading disk config
+    const wtDest2 = join(base, 'wt-preparsed');
+    await mkdir(wtDest2, { recursive: true });
+    const linked = await linkSharedDirectories(repo, wtDest2, [], { sharedDirectories: ['shared-cache'] });
+    expect(linked).toEqual(['shared-cache']);
   });
 });

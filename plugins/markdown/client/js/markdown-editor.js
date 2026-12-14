@@ -112,7 +112,7 @@
       core.TableCell,
       core.TaskList,
       core.TaskItem.configure({ nested: true }),
-      core.Placeholder.configure({ placeholder: '开始编写，输入 / 插入块，输入 [[ 引用仓库文档…' }),
+      core.Placeholder.configure({ placeholder: '输入 / 插入块，[[ 引用文档' }),
       core.Markdown,
     ];
   }
@@ -252,6 +252,8 @@
     var docFilesPromise = null;
     var mermaidTimer = null;
     var mermaidSeq = 0;
+    var viewportRafId = null;
+    var viewportRafFallback = false;
 
     // --- DOM scaffold ---------------------------------------------------------
     body.innerHTML = '';
@@ -261,23 +263,28 @@
     var bar = makeEl('div', 'fp-md-editor-bar');
     var titleBox = makeEl('div', 'fp-md-editor-title');
     var titleName = makeEl('strong', '', fileName);
-    var dirtyBadge = makeEl('span', 'fp-md-editor-dirty is-dirty', ' • 未保存');
-    dirtyBadge.hidden = true;
-    titleBox.append(titleName, dirtyBadge);
+    titleName.title = filePath || fileName;
+    titleBox.append(titleName);
 
     var seg = makeEl('div', 'fp-md-editor-seg');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', '编辑模式');
     var visualBtn = makeEl('button', 'fp-md-editor-seg-btn is-active', '所见即所得');
     visualBtn.type = 'button';
     visualBtn.setAttribute('data-mode', 'visual');
+    visualBtn.setAttribute('aria-pressed', 'true');
     var sourceBtn = makeEl('button', 'fp-md-editor-seg-btn', '源码');
     sourceBtn.type = 'button';
     sourceBtn.setAttribute('data-mode', 'source');
+    sourceBtn.setAttribute('aria-pressed', 'false');
     seg.append(visualBtn, sourceBtn);
 
     var reasonEl = makeEl('span', 'fp-md-editor-reason');
     reasonEl.hidden = true;
 
-    var statusEl = makeEl('span', 'fp-md-editor-status', '无损回写');
+    var statusEl = makeEl('span', 'fp-md-editor-status', '已保存');
+    statusEl.setAttribute('role', 'status');
+    statusEl.setAttribute('aria-live', 'polite');
 
     var actions = makeEl('div', 'fp-md-editor-actions');
     var cancelBtn = ui.button('取消', onCancel, { className: 'blk-btn-ghost blk-btn-small' });
@@ -288,7 +295,17 @@
 
     var host = makeEl('div', 'fp-md-editor-host');
     var fmCapsule = makeEl('details', 'fp-md-editor-fm');
-    var fmSummary = makeEl('summary', '', 'YAML Frontmatter 已保留（所见模式仅编辑正文，切到「源码」可修改）');
+    var fmSummary = makeEl('summary', 'fp-md-editor-fm-head');
+    var fmLabel = makeEl('span', 'fp-md-editor-fm-label', '文档属性');
+    var fmEditBtn = makeEl('button', 'fp-md-editor-fm-action', '源码编辑');
+    fmEditBtn.type = 'button';
+    fmEditBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (mode === 'source' || destroyed) return;
+      mountSourceMode(computeVisualContent());
+    });
+    fmSummary.append(fmLabel, fmEditBtn);
     var fmPre = makeEl('pre', '', '');
     fmCapsule.append(fmSummary, fmPre);
     fmCapsule.hidden = true;
@@ -297,12 +314,20 @@
 
     // Floating popovers (position: fixed, kept inside wrap for clean DOM lifecycle)
     var bubbleEl = makeEl('div', 'fp-md-edit-bubble');
+    bubbleEl.setAttribute('role', 'toolbar');
+    bubbleEl.setAttribute('aria-label', '文本格式');
     bubbleEl.hidden = true;
     var slashEl = makeEl('div', 'fp-md-slash-menu');
+    slashEl.setAttribute('role', 'listbox');
+    slashEl.setAttribute('aria-label', '插入内容块');
     slashEl.hidden = true;
     var doclinkEl = makeEl('div', 'fp-md-doclink-menu');
+    doclinkEl.setAttribute('role', 'listbox');
+    doclinkEl.setAttribute('aria-label', '引用仓库文档');
     doclinkEl.hidden = true;
     var tableGhostLayer = makeEl('div', 'fp-md-table-ghost-layer');
+    tableGhostLayer.setAttribute('role', 'toolbar');
+    tableGhostLayer.setAttribute('aria-label', '表格操作');
     tableGhostLayer.hidden = true;
 
     wrap.append(bubbleEl, slashEl, doclinkEl, tableGhostLayer);
@@ -312,23 +337,27 @@
 
     function setDirty(nextDirty) {
       dirty = !!nextDirty;
-      dirtyBadge.hidden = !dirty;
+      statusEl.classList.toggle('is-dirty', dirty);
       if (dirty) {
         statusEl.classList.remove('is-error');
-        statusEl.textContent = mode === 'visual' ? '无损回写 • 待保存' : '源码模式 • 待保存';
+        statusEl.textContent = '未保存';
       } else if (!statusEl.classList.contains('is-error')) {
-        statusEl.textContent = '无损回写';
+        statusEl.textContent = '已保存';
       }
     }
 
     function setStatus(text, isError) {
       statusEl.textContent = text;
       statusEl.classList.toggle('is-error', !!isError);
+      if (isError) statusEl.classList.remove('is-dirty');
     }
 
     function updateModeButtons() {
-      visualBtn.classList.toggle('is-active', mode === 'visual');
-      sourceBtn.classList.toggle('is-active', mode === 'source');
+      var isVisual = mode === 'visual';
+      visualBtn.classList.toggle('is-active', isVisual);
+      visualBtn.setAttribute('aria-pressed', isVisual ? 'true' : 'false');
+      sourceBtn.classList.toggle('is-active', !isVisual);
+      sourceBtn.setAttribute('aria-pressed', !isVisual ? 'true' : 'false');
     }
 
     function syncFmCapsule() {
@@ -385,6 +414,7 @@
         var btn = makeEl('button', 'fp-md-cap-btn', def.label);
         btn.type = 'button';
         btn.title = def.title;
+        btn.setAttribute('aria-pressed', 'false');
         btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
         btn.addEventListener('click', function () {
           if (!editor || destroyed) return;
@@ -487,7 +517,9 @@
         return;
       }
       bubbleButtons.forEach(function (entry) {
-        entry.btn.classList.toggle('is-active', !!entry.def.active(editor));
+        var active = !!entry.def.active(editor);
+        entry.btn.classList.toggle('is-active', active);
+        entry.btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
       bubbleEl.hidden = false;
       positionPopupNearCaret(bubbleEl, sel.from, true);
@@ -502,8 +534,11 @@
         return;
       }
       state.items.forEach(function (item, idx) {
-        var btn = makeEl('button', 'fp-md-menu-opt' + (idx === state.selected ? ' is-selected' : ''));
+        var selected = idx === state.selected;
+        var btn = makeEl('button', 'fp-md-menu-opt' + (selected ? ' is-selected' : ''));
         btn.type = 'button';
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', selected ? 'true' : 'false');
         var labelSpan = makeEl('span', '', item.label || item.name || item);
         var hintSpan = makeEl('span', 'fp-md-menu-hint', getSubLabel(item));
         btn.append(labelSpan, hintSpan);
@@ -658,9 +693,6 @@
         var btn = makeEl('button', 'fp-md-table-ghost-btn', def.label);
         btn.type = 'button';
         btn.title = def.title;
-        btn.style.position = 'static';
-        btn.style.padding = '2px 7px';
-        btn.style.height = '22px';
         btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
         btn.addEventListener('click', function () {
           if (!editor || destroyed) return;
@@ -670,8 +702,6 @@
         });
         tableGhostLayer.appendChild(btn);
       });
-      tableGhostLayer.style.display = 'flex';
-      tableGhostLayer.style.gap = '4px';
     }
 
     function updateTableGhosts() {
@@ -809,6 +839,7 @@
     // --- mount visual / source modes ------------------------------------------
 
     function destroyVisualEditor() {
+      cancelViewportRaf();
       if (mermaidTimer) {
         clearTimeout(mermaidTimer);
         mermaidTimer = null;
@@ -849,7 +880,7 @@
         }
       });
       host.appendChild(sourceArea);
-      if (!dirty) setStatus('源码模式');
+      if (!dirty) setStatus('已保存', false);
       sourceArea.focus();
     }
 
@@ -893,7 +924,7 @@
 
       baseCanonical = getEditorMarkdown(editor);
       suppressUpdates = false;
-      if (!dirty) setStatus('无损回写');
+      if (!dirty) setStatus('已保存', false);
       renderMermaidPreviews();
       updateMenusAndHandles();
       focusEditor();
@@ -980,8 +1011,8 @@
         }
         fileObj.rawContent = finalContent;
         setDirty(false);
-        setStatus(mode === 'visual' ? '已保存（无损补丁）' : '已保存', false);
-        ui.toast(mode === 'visual' ? '已保存（无损补丁）' : '已保存 ' + fileName);
+        setStatus('已保存', false);
+        ui.toast('已保存 ' + fileName);
         destroy();
         if (typeof refresh === 'function') refresh();
       }).catch(function (err) {
@@ -1060,33 +1091,77 @@
       }
     }
 
-    function onViewportChange() {
+    function cancelViewportRaf() {
+      if (viewportRafId == null) return;
+      if (viewportRafFallback) {
+        clearTimeout(viewportRafId);
+      } else if (typeof root.cancelAnimationFrame === 'function') {
+        root.cancelAnimationFrame(viewportRafId);
+      }
+      viewportRafId = null;
+      viewportRafFallback = false;
+    }
+
+    function runViewportChange() {
       if (destroyed || mode !== 'visual') return;
       updateBubble();
       updateTableGhosts();
     }
 
+    function onViewportChange() {
+      if (destroyed || mode !== 'visual' || viewportRafId != null) return;
+      if (typeof root.requestAnimationFrame === 'function') {
+        viewportRafFallback = false;
+        viewportRafId = root.requestAnimationFrame(function () {
+          viewportRafId = null;
+          runViewportChange();
+        });
+      } else {
+        viewportRafFallback = true;
+        viewportRafId = setTimeout(function () {
+          viewportRafId = null;
+          viewportRafFallback = false;
+          runViewportChange();
+        }, 16);
+      }
+    }
+
+    var ownerDoc = body.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    var ownerWin = (ownerDoc && ownerDoc.defaultView) || (typeof window !== 'undefined' ? window : null);
+
     wrap.addEventListener('keydown', onWrapKeyDownCapture, true);
-    document.addEventListener('keydown', onDocumentKeyDown, true);
-    host.addEventListener('scroll', onViewportChange);
-    window.addEventListener('resize', onViewportChange);
+    if (ownerDoc) ownerDoc.addEventListener('keydown', onDocumentKeyDown, true);
+    host.addEventListener('scroll', onViewportChange, { passive: true });
+    if (ownerWin) ownerWin.addEventListener('resize', onViewportChange);
 
     var unmountObserver = null;
     if (typeof MutationObserver !== 'undefined') {
       unmountObserver = new MutationObserver(function () {
         if (!wrap.isConnected) destroy();
       });
-      unmountObserver.observe(body, { childList: true, subtree: true });
+      var obsTarget = body;
+      var stopBody = ownerDoc ? ownerDoc.body : null;
+      var stopHtml = ownerDoc ? ownerDoc.documentElement : null;
+      while (obsTarget && (obsTarget.nodeType === 1 || obsTarget.nodeType === 11)) {
+        unmountObserver.observe(obsTarget, { childList: true });
+        if (obsTarget === stopBody || obsTarget === stopHtml) break;
+        obsTarget = obsTarget.parentNode;
+      }
     }
 
     function destroy() {
       if (destroyed) return;
       destroyed = true;
+      cancelViewportRaf();
       destroyVisualEditor();
       wrap.removeEventListener('keydown', onWrapKeyDownCapture, true);
-      document.removeEventListener('keydown', onDocumentKeyDown, true);
+      if (ownerDoc && typeof ownerDoc.removeEventListener === 'function') {
+        ownerDoc.removeEventListener('keydown', onDocumentKeyDown, true);
+      }
       host.removeEventListener('scroll', onViewportChange);
-      window.removeEventListener('resize', onViewportChange);
+      if (ownerWin && typeof ownerWin.removeEventListener === 'function') {
+        ownerWin.removeEventListener('resize', onViewportChange);
+      }
       if (unmountObserver) {
         unmountObserver.disconnect();
         unmountObserver = null;

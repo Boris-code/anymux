@@ -183,4 +183,61 @@ describe('command palette destinations and focus', () => {
     expect(doc.querySelectorAll('[role="option"]')).toHaveLength(0);
     palette.close();
   });
+
+  it('removes clutter copy, supports clickable mode exit, async file loading state, and pointer-delta mousemove guard', async () => {
+    const { win, doc, palette } = setup();
+    win.eval(router);
+    win.eval(store);
+    win.Store.setServers([{ id: 'local', name: '本机' }]);
+    win.Store.setWorkspace('local', {
+      sessions: [{
+        id: '$0',
+        name: 'work',
+        windows: [
+          { id: '@1', name: 'alpha', panes: [{ id: '%1', command: 'zsh' }] },
+          { id: '@2', name: 'beta', panes: [{ id: '%2', command: 'node' }] },
+        ],
+      }],
+    });
+    let resolveIndex;
+    win.Blocks = {
+      fileIndex: () => new Promise((resolve) => { resolveIndex = resolve; }),
+    };
+
+    palette.open(doc.getElementById('opener'));
+    expect(doc.querySelector('.cmd-palette-heading').textContent).toBe('搜索工作区');
+    expect(doc.querySelector('.cmd-palette-status').classList.contains('is-sr-only')).toBe(true);
+    expect(doc.querySelector('.cmd-palette-footer').textContent).toContain('Esc');
+    expect(doc.querySelector('.cmd-palette-footer').textContent).not.toContain('esc');
+
+    // Stationary pointer coordinates do not hijack keyboard selection
+    const rows = doc.querySelectorAll('[role="option"]');
+    rows[1].dispatchEvent(new win.MouseEvent('mousemove', { clientX: 100, clientY: 120, bubbles: true }));
+    expect(rows[1].getAttribute('aria-selected')).toBe('true');
+    key(win, doc.querySelector('[role="combobox"]'), 'ArrowUp');
+    expect(rows[0].getAttribute('aria-selected')).toBe('true');
+    rows[1].dispatchEvent(new win.MouseEvent('mousemove', { clientX: 100, clientY: 120, bubbles: true }));
+    expect(rows[0].getAttribute('aria-selected')).toBe('true');
+
+    // Enter file mode via '/' -> shows loading indicator, clickable mode chip exits mode
+    search(win, doc, '/');
+    const chip = doc.querySelector('.cmd-palette-mode');
+    expect(chip.tagName).toBe('BUTTON');
+    expect(chip.hidden).toBe(false);
+    expect(doc.querySelector('.cmd-palette-loading')).not.toBeNull();
+    expect(doc.querySelector('.cmd-palette-status').classList.contains('is-sr-only')).toBe(false);
+    resolveIndex({ root: '/repo', files: ['src/app.js'], truncated: false, open: vi.fn() });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(doc.querySelector('.cmd-palette-loading')).toBeNull();
+    expect(doc.querySelector('[role="option"]').textContent).toContain('app.js');
+
+    chip.click();
+    expect(chip.hidden).toBe(true);
+    expect(doc.activeElement).toBe(doc.querySelector('[role="combobox"]'));
+
+    // Empty hint is concise
+    search(win, doc, 'zzz-no-match');
+    expect(doc.querySelector('.cmd-palette-empty').textContent).toBe('无匹配结果');
+    palette.close();
+  });
 });

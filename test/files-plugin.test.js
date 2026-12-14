@@ -20,5 +20,10 @@ describe('the files plugin', () => {
     const quiet = fakeContext();
     apply(quiet, { roots: ['/srv'] });
     expect(quiet.logger.warn).not.toHaveBeenCalled();
+    expect(quiet.http.mount).toHaveBeenCalledWith(
+      '/api/files',
+      expect.any(Function),
+      { json: { limit: '3mb' } },
+    );
   });
 });

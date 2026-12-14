@@ -27,7 +27,7 @@ export function apply(ctx, config) {
     ctx.logger.warn('"uploadDir" is no longer read here: set it as the upload plugin\'s "dir" (- id: upload, config: { dir: ... })');
   }
   const roots = config?.roots ??(IS_WINDOWS ? [...msysHomeRoots(), '/tmp'] : [homedir(), '/tmp']);
-  ctx.http.mount('/api/files', createFilesRouter(roots));
+  ctx.http.mount('/api/files', createFilesRouter(roots), { json: { limit: '3mb' } });
   if (!ctx.get?.('launch')?.nodeOnly) {
     const htmlPreviewStore = createHtmlPreviewStore();
     const getRemoteContext = () => {

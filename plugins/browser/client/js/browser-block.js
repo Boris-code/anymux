@@ -150,14 +150,14 @@
     var root = el('div', 'browser-block');
     var bar = el('form', 'blk-toolbar browser-bar');
     var back = iconButton('chevronLeft', '后退', function () { go(index - 1); });
-    var forward = iconButton('chevronRight', '前进', function () { go(index + 1); });
+    var forward = iconButton('chevronRight', '前进', function () { go(index + 1); }, 'browser-nav-forward');
     var reload = iconButton('refresh', '重新加载', function () { reloadFrame(); });
     var homeBtn = iconButton('plug', '本机服务与首页', function () { toggleStartView(); });
     var field = el('div', 'browser-url');
     field.innerHTML = icon('browser');
     var input = el('input', 'browser-input');
     input.type = 'text';
-    input.placeholder = '输入网址或端口，例如 3000';
+    input.placeholder = '网址或端口，如 3000';
     input.setAttribute('aria-label', '网址');
     input.spellcheck = false;
     input.autocomplete = 'off';
@@ -165,7 +165,7 @@
     field.appendChild(input);
 
     var viewportIndex = 0;
-    var viewportBtn = button(VIEWPORTS[0].label, function () { cycleViewport(); }, { className: 'blk-btn browser-viewport-btn' });
+    var viewportBtn = button(VIEWPORTS[0].label, function () { cycleViewport(); }, { className: 'browser-viewport-btn' });
     viewportBtn.title = VIEWPORTS[0].title;
     viewportBtn.setAttribute('aria-label', VIEWPORTS[0].title);
 
@@ -173,7 +173,7 @@
       var target = history[index];
       if (target) window.open(target, '_blank', 'noopener');
     });
-    var grabBtn = iconButton('code', '抓取元素上下文到终端 (Zero-Enter)', function () { grabElementToTerminal(); });
+    var grabBtn = iconButton('code', '抓取元素上下文到终端', function () { grabElementToTerminal(); });
     bar.append(back, forward, reload, homeBtn, field, viewportBtn, grabBtn, external);
 
     var stage = el('div', 'browser-stage');
@@ -221,7 +221,7 @@
       }
       banner.appendChild(el('span', 'browser-banner-text', message));
       if (actionLabel && onAction) {
-        banner.appendChild(button(actionLabel, onAction, { className: 'blk-btn browser-banner-btn' }));
+        banner.appendChild(button(actionLabel, onAction, { className: 'browser-banner-btn' }));
       }
       banner.hidden = false;
     }
@@ -244,14 +244,18 @@
       frameWrap.style.transform = scale < 0.999 ? 'scale(' + scale.toFixed(4) + ')' : '';
     }
 
+    var resizeObserver = null;
     if (typeof window.ResizeObserver === 'function') {
-      new window.ResizeObserver(applyViewportScale).observe(stage);
+      resizeObserver = new window.ResizeObserver(applyViewportScale);
+      resizeObserver.observe(stage);
     }
 
     function cycleViewport() {
       viewportIndex = (viewportIndex + 1) % VIEWPORTS.length;
       var preset = VIEWPORTS[viewportIndex];
-      viewportBtn.textContent = preset.label;
+      var labelNode = viewportBtn.querySelector('.blk-btn-label');
+      if (labelNode) labelNode.textContent = preset.label;
+      else viewportBtn.textContent = preset.label;
       viewportBtn.title = preset.title;
       viewportBtn.setAttribute('aria-label', preset.title);
       applyViewportScale();
@@ -300,9 +304,11 @@
       reload.disabled = external.disabled = index < 0;
       var current = history[index];
       var showHome = showingStart || !current;
+      grabBtn.disabled = showHome;
       start.hidden = !showHome;
       frameWrap.hidden = showHome;
       homeBtn.classList.toggle('is-active', showHome);
+      homeBtn.setAttribute('aria-pressed', String(showHome));
       if (current && !showHome) {
         input.value = current;
         var host = current.replace(/^https?:\/\//, '').split('/')[0];
@@ -367,7 +373,7 @@
       box.appendChild(head);
 
       if (!ports.length) {
-        box.appendChild(el('div', 'browser-ports-empty blk-muted', '暂未检测到用户空间监听端口，可直接在上方输入端口号。'));
+        box.appendChild(ui.emptyState('browser', '未检测到监听端口', ''));
         return;
       }
 
@@ -383,7 +389,7 @@
             if (window._copyToClipboard) window._copyToClipboard(forwardCmd);
             else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(forwardCmd).catch(function () {});
             toast('已复制端口转发命令：' + forwardCmd);
-          }, { className: 'blk-btn browser-port-ssh' });
+          }, { className: 'browser-port-ssh' });
           copyBtn.title = forwardCmd;
           row.appendChild(copyBtn);
         }
@@ -408,8 +414,6 @@
       var ctx = currentContext();
       var serverId = ctx.serverId;
       start.replaceChildren();
-      var head = ui.emptyState('browser', '在终端旁边预览网页', '输入网址或端口号（如 3000），或点击下方监听服务。');
-      start.appendChild(head);
       var box = el('div', 'browser-ports');
       var cached = livePortsData && livePortsData.serverId === serverId ? livePortsData.data : null;
       var initialPorts = mergePortSources(detectedPorts(serverId), cached, serverId);
@@ -424,6 +428,7 @@
     input.addEventListener('focus', function () { input.select(); });
 
     function grabElementToTerminal() {
+      if (showingStart || !history[index]) return;
       var ctx = currentContext();
       var paneId = ctx.paneId;
       var serverId = ctx.serverId;
@@ -444,23 +449,35 @@
           }
         }
       } catch { /* cross-origin iframe: fall back to manual prompt */ }
-      if (!payload.selector && !payload.text && typeof window.prompt === 'function') {
-        var manual = window.prompt('跨域页面无法直接读取 DOM；输入 CSS 选择器或要点描述：', '');
-        if (manual === null) return;
-        payload.selector = manual.trim();
-      }
-      client.post('/api/browser/grab-format', payload).then(function (res) {
-        var note = res?.note || '';
-        if (!note) return;
-        if (paneId) {
-          return client.post('/api/agent-docs/prefill', { paneId: paneId, text: note }).then(function () {
-            toast('已将元素上下文填入终端（未发送回车）');
-          });
-        }
-        window._copyToClipboard?.(note);
-        toast('未检测到目标终端，已复制到剪贴板');
+
+      var ready = (!payload.selector && !payload.text && typeof ui.promptText === 'function')
+        ? ui.promptText({
+            title: '补充元素上下文',
+            message: '跨域页面无法直接读取 DOM，请输入 CSS 选择器或要点描述。',
+            placeholder: '例如 #submit-btn',
+            confirmLabel: '发送到终端',
+          }).then(function (manual) {
+            if (manual === null) return null;
+            payload.selector = String(manual).trim();
+            return payload;
+          })
+        : Promise.resolve(payload);
+
+      ready.then(function (finalPayload) {
+        if (!finalPayload) return null;
+        return client.send('POST', '/api/browser/grab-format', finalPayload).then(function (res) {
+          var note = res?.note || '';
+          if (!note) return;
+          if (paneId) {
+            return client.send('POST', '/api/agent-docs/prefill', { paneId: paneId, text: note }).then(function () {
+              toast('已将元素上下文填入终端');
+            });
+          }
+          window._copyToClipboard?.(note);
+          toast('未检测到目标终端，已复制到剪贴板');
+        });
       }).catch(function (err) {
-        toast('抓取失败：' + errorText(err));
+        toast('抓取失败：' + errorText(err), { error: true });
       });
     }
 
@@ -470,6 +487,10 @@
       toolbar: bar,
       update: function (params) { if (params && params.url) navigate(params.url); },
       onShow: function () { if (showingStart || index < 0) renderStart({ refresh: true }); },
+      dispose: function () {
+        if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+        if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+      },
     };
   }
 

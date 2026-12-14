@@ -17,6 +17,12 @@ final class NativeTerminalWorkspace {
         var maskToken: UInt64 = 0
     }
 
+    nonisolated static func indexTransitions(
+        _ transitions: [NativeTerminalBridgePolicy.NativeTerminalPaneTransition]
+    ) -> [String: NativeTerminalBridgePolicy.NativeTerminalPaneTransition] {
+        Dictionary(transitions.map { ($0.paneId, $0) }, uniquingKeysWith: { _, latest in latest })
+    }
+
     private static let transitionAnimationKey = "anymux.stageTransition"
 
     private static func layerTransform(tx: CGFloat, ty: CGFloat, scale: CGFloat, pivot: CGPoint) -> CATransform3D {
@@ -207,8 +213,8 @@ final class NativeTerminalWorkspace {
         let font = body["typography"] as? [String: Any] ?? [:]
         let focusedPaneId = body["focusedPaneId"] as? String
         let transition = (!blocked && !obscured) ? NativeTerminalBridgePolicy.parseTransition(body["transition"], scale: scale) : nil
-        let incomingById = Dictionary(uniqueKeysWithValues: (transition?.incoming ?? []).map { ($0.paneId, $0) })
-        let outgoingById = Dictionary(uniqueKeysWithValues: (transition?.outgoing ?? []).map { ($0.paneId, $0) })
+        let incomingById = Self.indexTransitions(transition?.incoming ?? [])
+        let outgoingById = Self.indexTransitions(transition?.outgoing ?? [])
         stream.active = panes.contains { $0["visible"] as? Bool == true }
         var currentMaskToken = stream.maskToken
         if let transition {

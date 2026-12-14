@@ -194,9 +194,9 @@ var Theme = (function () {
       ui: {
         '--bg-primary': '#191923', '--bg-deep': '#22212e', '--bg-card': '#292736',
         '--bg-hover': '#363345', '--border': '#655e7b', '--border-subtle': '#403a51',
-        '--text-primary': '#e8e5f2', '--text-secondary': '#aca8be', '--text-muted': '#aca8be',
+        '--text-primary': '#e8e5f2', '--text-secondary': '#beb9d0', '--text-muted': '#948fa8',
         '--accent-blue': '#a6a5f8', '--accent-green': '#a7c7ad', '--accent-red': '#ef9ba9',
-        '--accent-yellow': '#e7c78e', '--accent-purple': '#c4a4e8',
+        '--accent-yellow': '#e7c78e', '--accent-purple': '#c4a4e8', '--accent-orange': '#efa57b',
       },
       workspace: { '--workspace-accent': '#b9a6ee' },
       terminal: {
@@ -213,9 +213,9 @@ var Theme = (function () {
       ui: {
         '--bg-primary': '#141414', '--bg-deep': '#1c1c1c', '--bg-card': '#252525',
         '--bg-hover': '#303030', '--border': '#62625e', '--border-subtle': '#393937',
-        '--text-primary': '#e9e9e6', '--text-secondary': '#b0b0aa', '--text-muted': '#b0b0aa',
+        '--text-primary': '#e9e9e6', '--text-secondary': '#c2c2bc', '--text-muted': '#94948e',
         '--accent-blue': '#a8bdd5', '--accent-green': '#a9c7a4', '--accent-red': '#e8a0a0',
-        '--accent-yellow': '#dbc58d', '--accent-purple': '#c5adcf',
+        '--accent-yellow': '#dbc58d', '--accent-purple': '#c5adcf', '--accent-orange': '#e0a875',
       },
       workspace: { '--workspace-accent': '#c9c7bf' },
       terminal: {
@@ -230,11 +230,11 @@ var Theme = (function () {
       name: 'Deep Current', description: '深海青底 · 暖铜强调',
       defaultWallpaper: 'deep-current-abyss',
       ui: {
-        '--bg-primary': '#101b1e', '--bg-deep': '#173b40', '--bg-card': '#223236',
-        '--bg-hover': '#2b4549', '--border': '#526b6a', '--border-subtle': '#344f51',
-        '--text-primary': '#e5efeb', '--text-secondary': '#a1b7b5', '--text-muted': '#a1b7b5',
+        '--bg-primary': '#101b1e', '--bg-deep': '#152b30', '--bg-card': '#1f3338',
+        '--bg-hover': '#294348', '--border': '#526b6a', '--border-subtle': '#344f51',
+        '--text-primary': '#e5efeb', '--text-secondary': '#b4cac7', '--text-muted': '#89a4a1',
         '--accent-blue': '#7aa2f7', '--accent-green': '#9ece6a', '--accent-red': '#f7768e',
-        '--accent-yellow': '#e0af68', '--accent-purple': '#bb9af7',
+        '--accent-yellow': '#e0af68', '--accent-purple': '#bb9af7', '--accent-orange': '#f2a266',
       },
       workspace: { '--workspace-accent': '#edbd8b' },
       terminal: {
@@ -251,9 +251,9 @@ var Theme = (function () {
       ui: {
         '--bg-primary': '#121d17', '--bg-deep': '#1a2920', '--bg-card': '#24332a',
         '--bg-hover': '#304237', '--border': '#617c65', '--border-subtle': '#354a3b',
-        '--text-primary': '#e2ebde', '--text-secondary': '#afc3ac', '--text-muted': '#afc3ac',
+        '--text-primary': '#e2ebde', '--text-secondary': '#bdd0ba', '--text-muted': '#8fa68d',
         '--accent-blue': '#a1b9ca', '--accent-green': '#baca84', '--accent-red': '#e49c8b',
-        '--accent-yellow': '#ddc48e', '--accent-purple': '#c2acd0',
+        '--accent-yellow': '#ddc48e', '--accent-purple': '#c2acd0', '--accent-orange': '#e2a673',
       },
       workspace: { '--workspace-accent': '#baca84' },
       terminal: {
@@ -282,6 +282,7 @@ var Theme = (function () {
         '--accent-red': '#f7768e',
         '--accent-yellow': '#e0af68',
         '--accent-purple': '#bb9af7',
+        '--accent-orange': '#ff9e64',
       },
       terminal: {
         background: '#1a1b26',
@@ -316,7 +317,7 @@ var Theme = (function () {
         '--bg-card': '#3b4252',
         '--bg-hover': '#434c5e',
         '--border': '#4c566a',
-        '--border-subtle': '#3b4252',
+        '--border-subtle': '#475063',
         '--text-primary': '#eceff4',
         '--text-secondary': '#d8dee9',
         '--text-muted': '#616e88',
@@ -325,7 +326,9 @@ var Theme = (function () {
         '--accent-red': '#bf616a',
         '--accent-yellow': '#ebcb8b',
         '--accent-purple': '#b48ead',
+        '--accent-orange': '#d08770',
       },
+      workspace: { '--workspace-accent': '#88c0d0' },
       terminal: {
         background: '#2e3440',
         foreground: '#d8dee9',
@@ -359,7 +362,7 @@ var Theme = (function () {
         '--bg-card': '#3c3836',
         '--bg-hover': '#504945',
         '--border': '#665c54',
-        '--border-subtle': '#3c3836',
+        '--border-subtle': '#4d4642',
         '--text-primary': '#ebdbb2',
         '--text-secondary': '#d5c4a1',
         '--text-muted': '#928374',
@@ -368,7 +371,9 @@ var Theme = (function () {
         '--accent-red': '#fb4934',
         '--accent-yellow': '#fabd2f',
         '--accent-purple': '#d3869b',
+        '--accent-orange': '#fe8019',
       },
+      workspace: { '--workspace-accent': '#fabd2f' },
       terminal: {
         background: '#282828',
         foreground: '#ebdbb2',
@@ -399,9 +404,9 @@ var Theme = (function () {
       ui: {
         '--bg-primary': '#f4f1eb', '--bg-deep': '#e9e3d9', '--bg-card': '#fcfaf6',
         '--bg-hover': '#dfd7cb', '--border': '#9a8c7c', '--border-subtle': '#d4cbbc',
-        '--text-primary': '#282522', '--text-secondary': '#63594e', '--text-muted': '#63594e',
+        '--text-primary': '#282522', '--text-secondary': '#50473e', '--text-muted': '#6a5f54',
         '--accent-blue': '#315e88', '--accent-green': '#3d603d', '--accent-red': '#a33735',
-        '--accent-yellow': '#725014', '--accent-purple': '#795184',
+        '--accent-yellow': '#725014', '--accent-purple': '#795184', '--accent-orange': '#b85d19',
       },
       workspace: { '--workspace-accent': '#a74a34' },
       terminal: {
@@ -418,25 +423,26 @@ var Theme = (function () {
       ui: {
         '--bg-primary': '#fdf6e3',
         '--bg-deep': '#eee8d5',
-        '--bg-card': '#eee8d5',
-        '--bg-hover': '#e6dfcb',
-        '--border': '#d3cbb7',
-        '--border-subtle': '#eee8d5',
-        '--text-primary': '#657b83',
-        '--text-secondary': '#586e75',
-        '--text-muted': '#93a1a1',
+        '--bg-card': '#f9f3e2',
+        '--bg-hover': '#e5dec9',
+        '--border': '#b5ad98',
+        '--border-subtle': '#dbd3be',
+        '--text-primary': '#2c3d42',
+        '--text-secondary': '#4b5f66',
+        '--text-muted': '#5e737a',
         '--accent-blue': '#268bd2',
         '--accent-green': '#859900',
         '--accent-red': '#dc322f',
         '--accent-yellow': '#b58900',
         '--accent-purple': '#6c71c4',
+        '--accent-orange': '#cb4b16',
       },
       terminal: {
         background: '#fdf6e3',
         foreground: '#657b83',
         cursor: '#586e75',
         cursorAccent: '#fdf6e3',
-        selectionBackground: '#eee8d5',
+        selectionBackground: '#ded6c0',
         black: '#073642',
         red: '#dc322f',
         green: '#859900',
@@ -461,18 +467,19 @@ var Theme = (function () {
       ui: {
         '--bg-primary': '#ffffff',
         '--bg-deep': '#f6f8fa',
-        '--bg-card': '#f6f8fa',
+        '--bg-card': '#ffffff',
         '--bg-hover': '#ebeef1',
         '--border': '#d0d7de',
-        '--border-subtle': '#e8ebef',
+        '--border-subtle': '#d8dee4',
         '--text-primary': '#1f2328',
-        '--text-secondary': '#656d76',
-        '--text-muted': '#8b949e',
+        '--text-secondary': '#4c555f',
+        '--text-muted': '#656d76',
         '--accent-blue': '#0969da',
         '--accent-green': '#1a7f37',
         '--accent-red': '#cf222e',
         '--accent-yellow': '#9a6700',
         '--accent-purple': '#8250df',
+        '--accent-orange': '#bc4c00',
       },
       terminal: {
         background: '#ffffff',
@@ -539,6 +546,27 @@ var Theme = (function () {
     return hex(end);
   }
 
+  function computeOnAccent(accents, bgHex, light) {
+    var targets = accents.filter(Boolean).map(rgb);
+    if (!targets.length) return light ? '#ffffff' : bgHex;
+    function minContrast(inkHex) {
+      var inkRgb = rgb(inkHex);
+      var lowest = Infinity;
+      for (var i = 0; i < targets.length; i++) {
+        var r = contrast(inkRgb, targets[i]);
+        if (r < lowest) lowest = r;
+      }
+      return lowest;
+    }
+    var candidates = light
+      ? ['#ffffff', '#0b0e14', '#000000']
+      : [bgHex, '#0b0e14', '#000000', '#ffffff'];
+    for (var j = 0; j < candidates.length; j++) {
+      if (minContrast(candidates[j]) >= 4.6) return candidates[j];
+    }
+    return minContrast('#ffffff') >= minContrast('#000000') ? '#ffffff' : '#000000';
+  }
+
   function normalizeHex(value) {
     if (typeof value !== 'string') return null;
     var trimmed = value.trim();
@@ -565,12 +593,15 @@ var Theme = (function () {
       '--border-subtle': hex(mix(bg, fg, 0.14)),
       '--text-primary': hex(fg),
       '--text-secondary': hex(mix(fg, bg, 0.24)),
-      '--text-muted': hex(mix(fg, bg, 0.34)),
+      '--text-muted': hex(mix(fg, bg, 0.40)),
       '--accent-blue': term.blue || (light ? '#0969da' : '#7aa2f7'),
       '--accent-green': term.green || (light ? '#1a7f37' : '#9ece6a'),
       '--accent-red': term.red || (light ? '#cf222e' : '#f7768e'),
       '--accent-yellow': term.yellow || (light ? '#9a6700' : '#e0af68'),
       '--accent-purple': term.magenta || (light ? '#8250df' : '#bb9af7'),
+      '--accent-orange': (term.red && term.yellow)
+        ? hex(mix(rgb(term.red), rgb(term.yellow), 0.5))
+        : (light ? '#bc4c00' : '#ff9e64'),
     };
   }
 
@@ -646,28 +677,59 @@ var Theme = (function () {
     };
     if (rawTheme.workspace) Object.assign(workspace, rawTheme.workspace);
 
+    if (!normalizeHex(ui['--accent-orange'])) {
+      ui['--accent-orange'] = (normalizeHex(ui['--accent-red']) && normalizeHex(ui['--accent-yellow']))
+        ? hex(mix(rgb(ui['--accent-red']), rgb(ui['--accent-yellow']), 0.5))
+        : (light ? '#bc4c00' : '#ff9e64');
+    }
+
     var safeAccent = normalizeHex(accentOverride);
     if (safeAccent) {
       workspace['--workspace-accent'] = safeAccent;
       ui['--accent-blue'] = safeAccent;
     }
 
+    var coreSurfaces = ['--workspace-bg', '--workspace-sidebar', '--workspace-panel']
+      .map(function (key) { return rgb(workspace[key]); });
     var surfaces = ['--workspace-bg', '--workspace-sidebar', '--workspace-panel', '--workspace-hover']
       .map(function (key) { return rgb(workspace[key]); });
     var backdrops = surfaces.slice();
     surfaces.forEach(function (surface) {
       backdrops.push(mix(surface, [0, 0, 0], 0.08), mix(surface, [255, 255, 255], 0.08));
     });
-    ['--workspace-text', '--workspace-muted', '--workspace-accent'].forEach(function (key) {
-      workspace[key] = readable(workspace[key], backdrops, light, 4.6);
-    });
+
+    // Preserve a distinct 3-tier readable text hierarchy: primary >= 7:1, secondary >= 5.5:1, muted >= 4.6:1.
+    var primaryText = readable(workspace['--workspace-text'], coreSurfaces, light, 7.0);
+    primaryText = readable(primaryText, backdrops, light, 4.6);
+    workspace['--workspace-text'] = primaryText;
+
+    var rawSecondary = normalizeHex(ui['--text-secondary']) || hex(mix(rgb(primaryText), rgb(workspace['--workspace-bg']), 0.24));
+    var rawMuted = normalizeHex(ui['--text-muted']) || hex(mix(rgb(primaryText), rgb(workspace['--workspace-bg']), 0.42));
+    if (rawMuted === rawSecondary) {
+      rawMuted = hex(mix(rgb(rawSecondary), rgb(workspace['--workspace-bg']), 0.25));
+    }
+    var secondaryText = readable(rawSecondary, coreSurfaces, light, 5.5);
+    var mutedText = readable(rawMuted, coreSurfaces, light, 4.6);
+
+    workspace['--workspace-muted'] = readable(workspace['--workspace-muted'], backdrops, light, 4.6);
+    workspace['--workspace-accent'] = readable(workspace['--workspace-accent'], backdrops, light, 4.6);
     workspace['--workspace-line-strong'] = readable(workspace['--workspace-line-strong'], backdrops, light, 3.1);
-    ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple'].forEach(function (key) {
-      if (ui[key]) ui[key] = readable(ui[key], backdrops, light, 4.6);
+
+    // Evaluate semantic accents against real primary/sidebar/panel surfaces without +8% white inflation.
+    ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple', '--accent-orange'].forEach(function (key) {
+      if (ui[key]) ui[key] = readable(ui[key], coreSurfaces, light, 4.55);
     });
-    ui['--text-primary'] = workspace['--workspace-text'];
-    ui['--text-secondary'] = ui['--text-muted'] = workspace['--workspace-muted'];
+
+    ui['--text-primary'] = primaryText;
+    ui['--text-secondary'] = secondaryText;
+    ui['--text-muted'] = mutedText;
     ui['--border'] = workspace['--workspace-line-strong'];
+
+    workspace['--workspace-on-accent'] = computeOnAccent([workspace['--workspace-accent']], workspace['--workspace-bg'], light);
+    var onAccentTargets = [workspace['--workspace-accent']];
+    if (ui['--accent-blue']) onAccentTargets.push(ui['--accent-blue']);
+    ui['--ui-on-accent'] = computeOnAccent(onAccentTargets, workspace['--workspace-bg'], light);
+
     Object.assign(ui, workspace);
 
     ['foreground', 'cursor'].forEach(function (key) {
@@ -1235,7 +1297,7 @@ var Theme = (function () {
         id: ct.id,
         name: ct.name,
         description: ct.description,
-        defaultWallpaper: 'obsidian-topo',
+        defaultWallpaper: ct.defaultWallpaper,
         ui: ct.ui,
         terminal: ct.terminal,
         isCustom: true,
@@ -1399,7 +1461,7 @@ var Theme = (function () {
   function applyVisualBackdrop(themeId) {
     var root = document.documentElement;
     var targetTheme = themeId || getEffectiveThemeId();
-    var activeTheme = getCompiledTheme(targetTheme, true);
+    var compiled = getCompiledTheme(targetTheme, true);
     var surf = activeSurface();
     var amount = getTransparency();
     var wpActive = isWallpaperActive();
@@ -1410,7 +1472,7 @@ var Theme = (function () {
     root.toggleAttribute('data-wallpaper-active', wpActive);
     root.toggleAttribute('data-backdrop-active', backdropActive);
 
-    var bgHex = activeTheme.ui['--bg-primary'];
+    var bgHex = compiled.ui['--bg-primary'];
     var bgRgb = rgb(bgHex);
     root.style.setProperty('--native-window-background', 'rgba(' + bgRgb.join(', ') + ', ' + (1 - amount / 100) + ')');
 
@@ -1423,7 +1485,7 @@ var Theme = (function () {
     root.style.setProperty('--anymux-wp-noise-opacity', (surf.noiseOpacity / 100).toFixed(3));
     root.style.setProperty('--anymux-sidebar-alpha', surf.sidebarTint + '%');
     root.style.setProperty('--anymux-sidebar-blur', (surf.blurRadius > 0 ? Math.max(16, Math.round(surf.blurRadius * 0.85)) : 0) + 'px');
-    root.style.setProperty('--anymux-float-blur', Math.max(22, Math.min(40, Math.round(surf.blurRadius * 1.35))) + 'px');
+    root.style.setProperty('--anymux-float-blur', (surf.blurRadius > 0 ? Math.max(22, Math.min(40, Math.round(surf.blurRadius * 1.35))) : 0) + 'px');
     root.style.setProperty('--anymux-pane-inactive-dim', typo.inactivePaneDim + '%');
     root.style.setProperty('--terminal-pane-padding', typo.panePadding + 'px');
 
@@ -1452,7 +1514,7 @@ var Theme = (function () {
     try {
       var surf = state.surfaces.native;
       if (hasRichNativeEngine() || forceRich === true) {
-        var activeTheme = getCompiledTheme(getEffectiveThemeId(), true);
+        var compiled = getCompiledTheme(getEffectiveThemeId(), true);
         var nativeMode = (surf.mode === 'desktop' && surf.transparency > 0) ? 'desktop' : 'none';
         var engine = surf.nativeEngine;
         if ((engine === 'liquid-regular' || engine === 'liquid-clear') && !supportsLiquidGlass()) {
@@ -1465,9 +1527,9 @@ var Theme = (function () {
           blurRadius: surf.blurRadius,
           saturation: Number((surf.saturation / 100).toFixed(2)),
           brightness: Number(((surf.brightness - 100) / 100).toFixed(2)),
-          tintHex: activeTheme.ui['--bg-primary'],
+          tintHex: compiled.ui['--bg-primary'],
           tintAlpha: Number(((100 - surf.transparency) / 100).toFixed(2)),
-          colorScheme: activeTheme.colorScheme,
+          colorScheme: compiled.colorScheme,
         });
       } else {
         handler.postMessage({ glassIntensity: surf.glassIntensity });

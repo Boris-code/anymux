@@ -15,15 +15,13 @@ export function openHistory(global, input, { title = '终端', returnFocus = glo
   header.append(heading, closeButton);
   const meta = doc.createElement('div'); meta.className = 'wb-history-meta';
   const status = doc.createElement('p'); status.className = 'wb-history-status'; status.setAttribute('role', 'status');
-  const hint = doc.createElement('p'); hint.className = 'wb-history-hint'; hint.textContent = '历史随终端输出滚动，刷新读取最新记录。';
-  meta.append(status, hint);
+  meta.append(status);
   const content = doc.createElement('pre'); content.className = 'wb-history-content'; content.tabIndex = 0; content.setAttribute('aria-label', '当前历史页');
   const footer = doc.createElement('footer'); footer.className = 'wb-history-footer';
   const footerActions = doc.createElement('div'); footerActions.className = 'wb-history-footer-actions';
   const earlier = doc.createElement('button'); earlier.type = 'button'; earlier.className = 'wb-button wb-history-btn'; earlier.textContent = '更早 500 行';
   const refresh = doc.createElement('button'); refresh.type = 'button'; refresh.className = 'wb-button wb-history-btn'; refresh.textContent = '刷新最新';
-  const footerClose = doc.createElement('button'); footerClose.type = 'button'; footerClose.className = 'wb-button wb-history-btn'; footerClose.textContent = '关闭';
-  footerActions.append(earlier, refresh); footer.append(footerActions, footerClose);
+  footerActions.append(earlier, refresh); footer.append(footerActions);
   shell.append(header, meta, content, footer); dialog.append(shell); doc.body.append(dialog);
   let disposed = false, controller, request, nextBefore = null;
   function close() {
@@ -50,7 +48,7 @@ export function openHistory(global, input, { title = '终端', returnFocus = glo
         || !(result.nextBefore === null || Number.isSafeInteger(result.nextBefore) && result.nextBefore >= 0 && result.nextBefore < result.before)) throw new Error('历史记录的来源或分页信息无效');
       nextBefore = result.nextBefore;
       content.textContent = result.lines.join('\n'); content.scrollTop = 0;
-      status.textContent = result.lines.length ? (result.before - result.lines.length + 1) + '–' + result.before + ' / ' + result.total + ' 行' : '暂无更多历史，当前屏幕仍显示在终端中。';
+      status.textContent = result.lines.length ? (result.before - result.lines.length + 1) + '–' + result.before + ' / ' + result.total + ' 行' : '暂无更多历史';
     }).catch((error) => { if (!disposed) status.textContent = '读取失败：' + error.message; }).finally(() => {
       request = null;
       if (!disposed) { dialog.setAttribute('aria-busy', 'false'); earlier.disabled = nextBefore == null; refresh.disabled = false; }
@@ -58,7 +56,7 @@ export function openHistory(global, input, { title = '终端', returnFocus = glo
     return request;
   }
   const api = { dialog, target, close, refresh: () => load(), loadEarlier: () => nextBefore == null ? Promise.resolve() : load(nextBefore) };
-  closeButton.addEventListener('click', close); footerClose.addEventListener('click', close);
+  closeButton.addEventListener('click', close);
   earlier.addEventListener('click', api.loadEarlier); refresh.addEventListener('click', api.refresh);
   dialog.addEventListener('click', (event) => { if (event.target === dialog) close(); });
   dialog.addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } });

@@ -6,6 +6,7 @@
   function openPortsModal() {
     var existing = document.getElementById('ports-modal-backdrop');
     if (existing) existing.remove();
+    var prevFocus = document.activeElement;
     var ctx = window.Blocks.ui.currentContext ? window.Blocks.ui.currentContext() : {};
     var serverId = ctx.serverId || (window.Api?.activeServerId?.() || 'local');
     var client = window.Blocks.ui.client(serverId);
@@ -17,13 +18,27 @@
     modal.className = 'ms-modal ports-modal';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
-    modal.setAttribute('aria-label', '本机监听端口');
-    modal.innerHTML = '<div class="ports-head"><strong>本机 TCP 监听端口 · Dev Servers</strong><div><button type="button" class="ms-btn" data-ports-refresh>刷新</button> <button type="button" class="ms-btn" data-ports-close>关闭</button></div></div><div class="ports-list" data-ports-list>正在扫描…</div>';
+    modal.setAttribute('aria-label', '监听端口');
+    modal.innerHTML = '<div class="ports-head"><strong>监听端口</strong><div class="ports-head-actions"><button type="button" class="ms-btn" data-ports-refresh>刷新</button><button type="button" class="ms-btn" data-ports-close>关闭</button></div></div><div class="ports-list" data-ports-list>正在扫描…</div>';
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
 
-    modal.querySelector('[data-ports-close]').addEventListener('click', function () { backdrop.remove(); });
-    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) backdrop.remove(); });
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && !document.querySelector('.modal-overlay')) {
+        e.preventDefault();
+        close();
+      }
+    }
+    function close() {
+      document.removeEventListener('keydown', onKeyDown, true);
+      backdrop.remove();
+      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+    }
+    document.addEventListener('keydown', onKeyDown, true);
+    var closeBtn = modal.querySelector('[data-ports-close]');
+    closeBtn.addEventListener('click', close);
+    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
+    modal.querySelector('[data-ports-refresh]').focus();
 
     function load() {
       var listEl = modal.querySelector('[data-ports-list]');
@@ -70,7 +85,7 @@
           openBtn.className = 'ms-btn';
           openBtn.textContent = '在浏览器块打开';
           openBtn.addEventListener('click', function () {
-            backdrop.remove();
+            close();
             window.Blocks.openBrowser?.('http://localhost:' + entry.port);
           });
           actions.appendChild(openBtn);
@@ -90,7 +105,7 @@
     id: 'ports',
     order: 27,
     group: 'block',
-    title: '监听端口 · Dev Servers',
+    title: '监听端口',
     icon: 'plug',
     run: openPortsModal,
     keywords: 'ports dev server localhost lsof ss netstat 端口 预览',

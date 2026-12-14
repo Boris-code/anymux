@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { OrchestrationService } from '../../lib/orchestration/service.js';
@@ -341,5 +341,39 @@ describe('Orchestration Bidirectional Mailbox & Pointer Delivery', () => {
     });
     expect(res.body.data.relayed).toHaveLength(1);
     expect(res.body.data.messages[0].id).toBe('msg_remote_1');
+  });
+
+  it('caps MailboxNotifier waitForMessages timeout at 60s and aborts waiters cleanly on AbortSignal', async () => {
+    const svc = createSvc();
+    const notifier = new MailboxNotifier({ store: svc.mailbox });
+    cleanups.push(() => notifier.dispose());
+
+    const ac = new AbortController();
+    const waitPromise = notifier.waitForMessages({
+      addr: 'pane:%94',
+      timeoutMs: 999_999_999,
+      signal: ac.signal,
+    });
+    expect(notifier.getWaiters('pane:%94')?.size).toBe(1);
+    ac.abort();
+    const aborted = await waitPromise;
+    expect(aborted.aborted).toBe(true);
+    expect(aborted.timedOut).toBe(false);
+    expect(notifier.getWaiters('pane:%94')).toBeUndefined();
+
+    // Verify timeoutMs is capped at 60s using fake timers
+    vi.useFakeTimers();
+    try {
+      const cappedPromise = notifier.waitForMessages({
+        addr: 'pane:%95',
+        timeoutMs: 10 * 60 * 1000,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const res = await cappedPromise;
+      expect(res.timedOut).toBe(true);
+      expect(notifier.getWaiters('pane:%95')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

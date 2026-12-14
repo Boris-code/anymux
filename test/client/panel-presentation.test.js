@@ -214,4 +214,24 @@ describe('panel presentation protocol', () => {
       expect(f2.srcdoc).toBe(ignored);
     }
   });
+
+  it('null-guards missing frames and keeps prior valid hex tokens when partial payloads omit keys', () => {
+    const { win, frame, engine } = host({ native: true, transparency: 30, glass: 50 });
+    expect(() => engine.getTheme(null)).not.toThrow();
+    expect(engine.getTheme(null).appearance.material).toBe('solid');
+    expect(() => engine.mount(null, html)).not.toThrow();
+    expect(engine.snapshot(null)).toBe('');
+
+    engine.mount(frame, html);
+    const reader = child(frame.srcdoc, win);
+    const before = reader.PanelPresentation.getTheme();
+    win.Theme.apply('github-light');
+    const partial = engine.getTheme();
+    const omitted = { ...partial, tokens: { '--pp-bg': partial.tokens['--pp-bg'], '--pp-fg': partial.tokens['--pp-fg'] } };
+    deliver(reader, win, omitted);
+    const after = reader.PanelPresentation.getTheme();
+    expect(after.themeId).toBe('github-light');
+    expect(after.tokens['--pp-bg']).toBe(partial.tokens['--pp-bg']);
+    expect(after.tokens['--pp-accent']).toBe(before.tokens['--pp-accent']);
+  });
 });

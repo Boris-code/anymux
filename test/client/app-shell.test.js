@@ -2278,4 +2278,126 @@ describe('native titlebar drag regions', () => {
     expect(radarDot.hasAttribute('data-pane')).toBe(false);
     win.close();
   });
+
+  it('binds single-pane window title to window-switcher, unifies server picker & radar popover, caches recents, and preserves mobile sheet scroll', () => {
+    const dom = new JSDOM(
+      SHELL_DOM.replace(
+        '<div id="ms-server-popover" hidden></div>',
+        '<div id="ms-rail-radar"></div><div id="ms-server-popover" hidden></div><div id="ms-rail-radar-popover" hidden></div>',
+      ),
+      { url: 'http://localhost/', runScripts: 'outside-only' },
+    );
+    const win = dom.window;
+    loadSlots(win);
+    win.eval(ROUTER);
+    win.eval(STORE);
+    win.eval(SHELL);
+    win.eval(SERVERS);
+
+    seedLocalTmux(win.Store, {
+      sessions: [{
+        id: '$0',
+        name: 'Work',
+        active: true,
+        windows: [
+          { id: '@1', index: 0, name: 'zsh', active: true, panes: [{ id: '%1', index: 0, command: 'zsh', title: 'zsh', active: true }] },
+          {
+            id: '@2',
+            index: 1,
+            name: 'many',
+            active: false,
+            panes: [
+              { id: '%10', index: 0, label: 'Alpha', active: true },
+              { id: '%11', index: 1, command: 'node' },
+              { id: '%12', index: 2 },
+              { id: '%13', index: 3, label: 'Delta' },
+              { id: '%14', index: 4, label: 'Echo' },
+              { id: '%15', index: 5, label: 'Foxtrot' },
+            ],
+          },
+        ],
+      }],
+    });
+    const workspace = win.Store.getState().entities.workspaceByServerId.local;
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1', paneId: '%1' } });
+    win.AppShell.render();
+    win.AppShell.setTerminalHeader('local', workspace, { sessionId: '$0', windowId: '@1', paneId: '%1' });
+
+    // Single-pane matching window name uses window-switcher instead of 1-item pane-switcher
+    const titleBtn = win.document.querySelector('#ms-page-title button');
+    expect(titleBtn.dataset.action).toBe('window-switcher');
+    expect(titleBtn.getAttribute('aria-label')).toBe('切换窗口，当前 zsh');
+    expect(titleBtn.hasAttribute('data-pane')).toBe(false);
+
+    // .tree-view-toggle uses type="button", aria-label="按目录分组", SVG icon
+    const wtBtn = win.document.querySelector('.tree-view-toggle');
+    expect(wtBtn.getAttribute('type')).toBe('button');
+    expect(wtBtn.getAttribute('aria-label')).toBe('按目录分组');
+    expect(wtBtn.title).toBe('按目录分组');
+    expect(wtBtn.querySelector('svg.ms-icon')).not.toBeNull();
+    expect(wtBtn.textContent).not.toContain('⎇');
+
+    // Unified showServerPicker uses .is-crumb-menu / .crumb-option / .crumb-popover-footer and focuses current option
+    const anchor = win.document.querySelector('.sidebar-toggle');
+    win.AppShell.showServerPicker(anchor);
+    const popover = win.document.getElementById('ms-server-popover');
+    expect(popover.classList.contains('is-crumb-menu')).toBe(true);
+    const serverOpt = popover.querySelector('.crumb-option.server-option');
+    expect(serverOpt).not.toBeNull();
+    expect(serverOpt.getAttribute('type')).toBe('button');
+    expect(win.document.activeElement).toBe(serverOpt);
+    expect(popover.querySelector('.crumb-popover-footer .crumb-popover-action[data-route="#/servers"]')).not.toBeNull();
+    expect(popover.querySelector('[style*="padding:7px"]')).toBeNull();
+    win.AppShell.hideServerPicker();
+
+    // Radar dot omits duplicate title, includes aria-describedby, and radar popover renders clickable buttons + overflow count
+    const radarDot = win.document.querySelector('#ms-rail-radar .radar-dot-btn');
+    expect(radarDot.hasAttribute('title')).toBe(false);
+    expect(radarDot.getAttribute('aria-describedby')).toBe('ms-rail-radar-popover');
+    win.AppShell.showRailRadarPopover(radarDot, 'local', '$0', '@2');
+    const radarPop = win.document.getElementById('ms-rail-radar-popover');
+    const radarRows = [...radarPop.querySelectorAll('button.rail-radar-row')];
+    expect(radarRows).toHaveLength(4);
+    expect(radarRows[0].dataset.route).toContain('%2510');
+    expect(radarRows[2].textContent.trim()).toBe('窗格 2');
+    expect(radarPop.querySelector('.rail-radar-more')?.textContent).toBe('+2 个窗格');
+
+    // Active settings nav item has aria-current="page" and type="button"
+    win.Store.setRoute({ name: 'settings', params: {} });
+    win.AppShell.render();
+    const activeSetting = win.document.querySelector('.settings-nav-item.selected');
+    expect(activeSetting.getAttribute('aria-current')).toBe('page');
+    expect(activeSetting.getAttribute('type')).toBe('button');
+
+    // _recentAll caches localStorage reads in memory and invalidates on storage event
+    const getSpy = vi.spyOn(win.Storage.prototype, 'getItem');
+    win.AppShell._recentCache = null;
+    win.AppShell.recentPaneFor('local', '@1');
+    win.AppShell.recentPaneFor('local', '@2');
+    win.AppShell.recentTargets();
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    win.dispatchEvent(new win.Event('storage'));
+    win.AppShell.recentTargets();
+    expect(getSpy).toHaveBeenCalledTimes(2);
+    getSpy.mockRestore();
+
+    // Mobile workspace sheet omits filler subtitle, diffs tree HTML, and preserves scrollTop
+    Object.defineProperty(win, 'innerWidth', { value: 375, configurable: true });
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1', paneId: '%1' } });
+    win.AppShell.openMobileWorkspaceSheet();
+    const sheet = win.document.getElementById('ms-mobile-workspace-sheet');
+    expect(sheet.textContent).not.toContain('选择窗口，继续工作');
+    const mTree = win.document.getElementById('ms-mobile-workspace-tree');
+    const firstRow = mTree.querySelector('.tree-window-row');
+    mTree.scrollTop = 120;
+    win.AppShell.render();
+    expect(mTree.querySelector('.tree-window-row')).toBe(firstRow);
+    expect(mTree.scrollTop).toBe(120);
+
+    // Empty sidebar tree offers direct + 新建会话 CTA
+    seedLocalTmux(win.Store, { sessions: [] });
+    win.AppShell.render();
+    expect(win.document.querySelector('#ms-server-context .workspace-missing [data-action="new-session"]')).not.toBeNull();
+    win.close();
+  });
 });

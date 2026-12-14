@@ -29,6 +29,32 @@ describe('terminal toolbar controls', () => {
     expect(styles).toContain('background: color-mix(in srgb, var(--accent-blue) 14%, transparent);');
     expect(styles).toContain('.terminal-tool-icon');
   });
+
+  it('maintains light-theme contrast, localization, and accessibility in terminal.html, terminal.css, and terminal.js', () => {
+    const standaloneHtml = readFileSync('plugins/terminal/client/terminal.html', 'utf8');
+    const terminalCss = readFileSync('plugins/terminal/client/css/terminal.css', 'utf8');
+
+    expect(standaloneHtml).toContain('<html lang="zh-CN">');
+    expect(standaloneHtml).not.toContain('#c0caf5');
+    expect(standaloneHtml).toContain('缺少窗格参数');
+    expect(standaloneHtml).toContain("'终端 — ' + paneId");
+    expect(standaloneHtml).toContain('[连接已关闭]');
+    expect(standaloneHtml).toContain('@media (prefers-reduced-motion: reduce)');
+
+    expect(terminalCss).toMatch(/\.terminal-reconnect-overlay\s*\{[^}]*color-mix\(in srgb,\s*var\(--workspace-bg,\s*var\(--bg-primary\)\)\s*74%,\s*transparent\)/);
+    expect(terminalCss).toMatch(/\.terminal-reconnect-box\s*\{[^}]*background:\s*var\(--workspace-panel,\s*var\(--bg-card\)\)/);
+    expect(terminalCss).not.toContain('width: 36px !important');
+    expect(terminalCss).toMatch(/\.fab-drawer-mount\s*\{[^}]*height:\s*40vh;\s*height:\s*40dvh;/);
+    expect(terminalCss.match(/^\.pane-box\s*\{/gm)).toHaveLength(1);
+    expect(terminalCss.match(/^\.upload-toast\s*\{/gm)).toHaveLength(1);
+
+    expect(terminalSource).toContain("btn.textContent = '复制'");
+    expect(terminalSource).not.toContain("_showToast('Copied')");
+    expect(terminalSource).toContain("btn.addEventListener('click', handleCopy)");
+    expect(terminalSource).toContain("popup.setAttribute('role', 'menu')");
+    expect(terminalSource).toContain("expandBtn.className = 'terminal-status-expand'");
+    expect(terminalSource).toContain('暂无可用窗格');
+  });
 });
 
 

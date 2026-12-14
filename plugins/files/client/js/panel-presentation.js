@@ -17,19 +17,42 @@
     '--pp-purple': '--accent-purple',
   };
 
+  function normalizeHex(raw) {
+    if (typeof raw !== 'string') return null;
+    var value = raw.trim();
+    if (/^#[\da-f]{6}$/i.test(value)) return value;
+    var shortHex = /^#([\da-f])([\da-f])([\da-f])$/i.exec(value);
+    if (shortHex) {
+      return '#' + shortHex[1] + shortHex[1] + shortHex[2] + shortHex[2] + shortHex[3] + shortHex[3];
+    }
+    var rgb = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})(?:\s*[,/]\s*1(?:\.0*)?)?\s*\)$/i.exec(value);
+    if (rgb) {
+      var parts = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+      if (parts.every(function (n) { return n >= 0 && n <= 255; })) {
+        return '#' + parts.map(function (n) { return n.toString(16).padStart(2, '0'); }).join('');
+      }
+    }
+    return null;
+  }
+
+  function isInDock(frame) {
+    return !!(frame && typeof frame.closest === 'function' && frame.closest('.fp-dock'));
+  }
+
   function getTheme(frame) {
     var root = global.document.documentElement;
     var css = global.getComputedStyle(root);
     var tokens = {};
     Object.keys(COLORS).forEach(function (name) {
-      var value = css.getPropertyValue(COLORS[name]).trim();
-      if (/^#[\da-f]{6}$/i.test(value)) tokens[name] = value;
+      var hex = normalizeHex(css.getPropertyValue(COLORS[name]));
+      if (hex) tokens[name] = hex;
     });
     var theme = global.Theme;
+    var inDock = isInDock(frame);
     var transparency = frame && theme && theme.supportsTransparency() ? theme.getTransparency() : 0;
     var glassIntensity = frame && theme && theme.supportsGlassIntensity() ? theme.getGlassIntensity() : 0;
     var wallpaperGlass = false;
-    if (transparency === 0 && frame && theme && typeof theme.isWallpaperActive === 'function' && theme.isWallpaperActive() && frame.closest('.fp-dock')) {
+    if (transparency === 0 && inDock && theme && typeof theme.isWallpaperActive === 'function' && theme.isWallpaperActive()) {
       var g = typeof theme.getGlass === 'function' ? theme.getGlass() : { terminalTint: 66, blurRadius: 22 };
       transparency = Math.max(1, Math.min(50, Math.round((100 - (g.terminalTint || 66)) * 0.6)));
       glassIntensity = Math.max(0, Math.min(100, Math.round(((g.blurRadius || 22) / 48) * 100)));
@@ -39,7 +62,7 @@
       colorScheme: root.getAttribute('data-color-scheme') === 'light' ? 'light' : 'dark', tokens: tokens,
       appearance: {
         // Modal readers and portable snapshots keep an opaque reading surface.
-        material: (transparency > 0 || wallpaperGlass) && frame.closest('.fp-dock') ? 'native-glass' : 'solid',
+        material: (transparency > 0 || wallpaperGlass) && inDock ? 'native-glass' : 'solid',
         transparency: transparency, glassIntensity: glassIntensity,
       } };
   }
@@ -59,11 +82,22 @@
         || !Number.isFinite(appearance.glassIntensity) || appearance.glassIntensity < 0 || appearance.glassIntensity > 100
         || (appearance.material === 'native-glass' && appearance.transparency === 0)) return;
       var tokens = {};
+      var validCount = 0;
+      var prevTokens = (current && current.tokens) || initial.tokens || {};
       for (var i = 0; i < names.length; i++) {
-        var value = theme.tokens[names[i]];
+        var key = names[i];
+        var value = theme.tokens[key];
+        if (value === undefined) {
+          if (typeof prevTokens[key] === 'string' && /^#[\da-f]{6}$/i.test(prevTokens[key])) {
+            tokens[key] = prevTokens[key];
+          }
+          continue;
+        }
         if (typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) return;
-        tokens[names[i]] = value;
+        tokens[key] = value;
+        validCount++;
       }
+      if (names.length > 0 && validCount === 0) return;
       var root = document.documentElement;
       names.forEach(function (name) { root.style.setProperty(name, tokens[name]); });
       var glass = appearance.material === 'native-glass';
@@ -135,7 +169,7 @@
   }
 
   function send(frame) {
-    if (frame.contentWindow) frame.contentWindow.postMessage(getTheme(frame), '*'); // opaque sandbox origin
+    if (frame && frame.contentWindow) frame.contentWindow.postMessage(getTheme(frame), '*'); // opaque sandbox origin
   }
 
   function attach(frame) {
@@ -148,6 +182,7 @@
   }
 
   function mount(frame, content) {
+    if (!frame) return;
     var html = prepare(content, frame);
     if (html !== content) {
       frame.__panelPresentationSource = content;
@@ -162,6 +197,7 @@
 
   global.PanelPresentation = { getTheme: getTheme, prepare: prepare, attach: attach, mount: mount, sync: sync,
     snapshot: function (frame) {
-      return frame.__panelPresentationSource !== undefined ? prepare(frame.__panelPresentationSource) : frame.srcdoc;
+      if (!frame) return '';
+      return frame.__panelPresentationSource !== undefined ? prepare(frame.__panelPresentationSource) : (frame.srcdoc || '');
     } };
 })(window);

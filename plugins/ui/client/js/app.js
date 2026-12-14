@@ -2,6 +2,47 @@
 
 // === Modal Dialog ===
 
+var _modalIdSeq = 0;
+
+function _getModalFocusables(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
+  return Array.prototype.slice.call(container.querySelectorAll('*')).filter(function (node) {
+    if (node.hidden || (node.closest && node.closest('[hidden]'))) return false;
+    if (node.matches && node.matches('button,input,select,textarea')) return !node.disabled;
+    return Boolean(node.matches && node.matches('a[href],summary,[tabindex]:not([tabindex="-1"])'));
+  });
+}
+
+function _trapModalTab(e, container) {
+  if (e.key !== 'Tab') return false;
+  var items = _getModalFocusables(container);
+  if (!items.length) {
+    e.preventDefault();
+    return true;
+  }
+  var first = items[0];
+  var last = items[items.length - 1];
+  var active = document.activeElement;
+  if (e.shiftKey) {
+    if (active === first || !container.contains(active)) {
+      e.preventDefault();
+      last.focus();
+      return true;
+    }
+  } else if (active === last || !container.contains(active)) {
+    e.preventDefault();
+    first.focus();
+    return true;
+  }
+  return false;
+}
+
+function _restoreModalFocus(prev) {
+  if (prev && prev.isConnected && typeof prev.focus === 'function') {
+    try { prev.focus(); } catch (_e) { /* ignore focus errors */ }
+  }
+}
+
 /**
  * Show a styled prompt dialog.
  * @param {object} opts
@@ -14,15 +55,20 @@
  */
 function showPrompt(opts) {
   return new Promise(function (resolve) {
+    var prevFocus = document.activeElement;
+    var titleId = 'modal-title-' + (++_modalIdSeq);
+
     var overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
 
     var box = document.createElement('div');
     box.className = 'modal-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', titleId);
 
     var titleEl = document.createElement('div');
+    titleEl.id = titleId;
     titleEl.className = 'modal-title';
     titleEl.textContent = opts.title || '';
     box.appendChild(titleEl);
@@ -61,6 +107,8 @@ function showPrompt(opts) {
         e.preventDefault();
         e.stopPropagation();
         close(null);
+      } else if (e.key === 'Tab') {
+        _trapModalTab(e, box);
       }
     }
     function close(val) {
@@ -68,6 +116,7 @@ function showPrompt(opts) {
       settled = true;
       document.removeEventListener('keydown', onDocKeyDown, true);
       overlay.remove();
+      _restoreModalFocus(prevFocus);
       resolve(val);
     }
 
@@ -108,6 +157,10 @@ function showPrompt(opts) {
  */
 function showConfirm(opts) {
   return new Promise(function (resolve) {
+    var prevFocus = document.activeElement;
+    var seq = ++_modalIdSeq;
+    var titleId = 'modal-title-' + seq;
+
     var overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
     overlay.dataset.modalKind = 'confirm';
@@ -116,16 +169,21 @@ function showConfirm(opts) {
     box.className = 'modal-box';
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', titleId);
 
     var titleEl = document.createElement('div');
+    titleEl.id = titleId;
     titleEl.className = 'modal-title';
     titleEl.textContent = opts.title || '';
     box.appendChild(titleEl);
 
     if (opts.message) {
+      var msgId = 'modal-desc-' + seq;
       var msgEl = document.createElement('div');
+      msgEl.id = msgId;
       msgEl.className = 'modal-message';
       msgEl.textContent = opts.message;
+      box.setAttribute('aria-describedby', msgId);
       box.appendChild(msgEl);
     }
 
@@ -158,6 +216,8 @@ function showConfirm(opts) {
         e.preventDefault();
         e.stopPropagation();
         close(document.activeElement === cancelBtn ? false : true);
+      } else if (e.key === 'Tab') {
+        _trapModalTab(e, box);
       }
     }
 
@@ -166,6 +226,7 @@ function showConfirm(opts) {
       settled = true;
       document.removeEventListener('keydown', onDocKeyDown, true);
       overlay.remove();
+      _restoreModalFocus(prevFocus);
       resolve(val);
     }
 
@@ -190,35 +251,62 @@ function showConfirm(opts) {
  */
 function showAlert(opts) {
   return new Promise(function (resolve) {
+    var prevFocus = document.activeElement;
+    var seq = ++_modalIdSeq;
+    var titleId = 'modal-title-' + seq;
+
     var overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
 
     var box = document.createElement('div');
     box.className = 'modal-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', titleId);
 
     var titleEl = document.createElement('div');
+    titleEl.id = titleId;
     titleEl.className = 'modal-title';
     titleEl.textContent = opts.title || '';
     box.appendChild(titleEl);
 
     if (opts.message) {
+      var msgId = 'modal-desc-' + seq;
       var msgEl = document.createElement('div');
+      msgEl.id = msgId;
       msgEl.className = 'modal-message';
       msgEl.textContent = opts.message;
+      box.setAttribute('aria-describedby', msgId);
       box.appendChild(msgEl);
     }
 
     var actions = document.createElement('div');
     actions.className = 'modal-actions';
     var confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
     confirmBtn.className = 'modal-btn modal-btn-primary modal-confirm';
     confirmBtn.textContent = '确定';
     actions.appendChild(confirmBtn);
     box.appendChild(actions);
     overlay.appendChild(box);
 
+    var settled = false;
+    function onDocKeyDown(e) {
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      } else if (e.key === 'Tab') {
+        _trapModalTab(e, box);
+      }
+    }
     function close() {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('keydown', onDocKeyDown, true);
       overlay.remove();
+      _restoreModalFocus(prevFocus);
       resolve();
     }
 
@@ -226,9 +314,7 @@ function showAlert(opts) {
     overlay.addEventListener('click', function (e) {
       if (e.target === overlay) close();
     });
-    document.addEventListener('keydown', function handler(e) {
-      if (e.key === 'Enter' || e.key === 'Escape') { document.removeEventListener('keydown', handler); close(); }
-    });
+    document.addEventListener('keydown', onDocKeyDown, true);
 
     document.body.appendChild(overlay);
     confirmBtn.focus();

@@ -58,13 +58,15 @@ export function apply(ctx) {
   router.get('/window-capability', handle(() => pool.windowStreamCapability()));
   router.get('/stage-views', handle(async (req) => {
     await stageViewStore.load();
-    const instanceId = typeof ctx.tmux?.getServerInstance === 'function'
-      ? await ctx.tmux.getServerInstance().catch(() => null)
-      : null;
-    if (instanceId) await stageViewStore.setServerInstance(instanceId);
     const ws = typeof ctx.workspace?.getWorkspace === 'function'
       ? await ctx.workspace.getWorkspace().catch(() => null)
       : null;
+    const instanceId = (typeof ws?.instanceId === 'string' && ws.instanceId)
+      ? ws.instanceId
+      : (typeof ctx.tmux?.getServerInstance === 'function'
+        ? await ctx.tmux.getServerInstance().catch(() => null)
+        : null);
+    if (instanceId) await stageViewStore.setServerInstance(instanceId);
     if (ws && ws.complete === true && typeof ws.instanceId === 'string' && ws.instanceId) {
       const live = new Set();
       const metaById = new Map();

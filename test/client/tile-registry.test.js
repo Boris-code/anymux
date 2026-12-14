@@ -64,20 +64,26 @@ describe('TileRegistry & mixed rich Seam panes', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(host.textContent).toContain('src/app.js');
 
+    registry.mount('doc', host, { global: win, serverId: 'local', payload: '' });
+    expect(host.querySelector('.seam-tile-empty')?.textContent).toBe('未指定文件路径');
+
     registry.mount('doc', host, { global: win, serverId: 'local', payload: '{"path":"/repo/README.md"}' });
     await new Promise((r) => setTimeout(r, 10));
     expect(host.textContent).toContain('# Readme');
 
     registry.mount('worktrees', host, { global: win, serverId: 'local', payload: '{"path":"/repo"}' });
     await new Promise((r) => setTimeout(r, 10));
+    expect(host.querySelector('.seam-tile-title')?.textContent).toBe('工作树');
     expect(host.textContent).toContain('feat/tile');
 
     registry.mount('sessions', host, { global: win, serverId: 'local', payload: '' });
     await new Promise((r) => setTimeout(r, 10));
+    expect(host.querySelector('.seam-tile-title')?.textContent).toBe('会话归档');
     expect(host.textContent).toContain('Build stage 4');
 
     registry.mount('automations', host, { global: win, serverId: 'local', payload: '' });
     await new Promise((r) => setTimeout(r, 10));
+    expect(host.querySelector('.seam-tile-title')?.textContent).toBe('自动化任务');
     expect(host.textContent).toContain('Nightly test');
 
     const convert = vi.fn();

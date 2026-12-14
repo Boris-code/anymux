@@ -260,7 +260,7 @@ describe('Direct .svg preview via _renderImage', () => {
     expect(img.getAttribute('data-fp-svg-data')).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
 
     // Fit scale on 984x624 stage (960x600 usable) for 1920x1080 is 0.5 -> 50%
-    expect(pct.textContent).toBe('Fit');
+    expect(pct.textContent).toBe('适应');
     expect(img.style.transform).toContain('scale(0.5000)');
 
     // zoomOut from Fit should step down from 50% -> 40%, not jump to 80%

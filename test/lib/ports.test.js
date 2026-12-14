@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import express from 'express';
+import request from 'supertest';
 import { parseSsOutput, filterPortsForPid } from '../../lib/ports.js';
+import { createPortsRouter } from '../../plugins/ports/index.js';
 
 describe('parseSsOutput', () => {
   it('returns empty array for empty input', () => {
@@ -120,5 +123,71 @@ describe('filterPortsForPid', () => {
     ];
     const result = filterPortsForPid(allPorts, 1234, new Set());
     expect(result).toEqual([3000]);
+  });
+});
+
+describe('ports plugin router caching and parallelism', () => {
+  it('runs probes in parallel, coalesces concurrent requests, and caches for 2s TTL', async () => {
+    let currentNow = 10_000;
+    let portsStarted = false;
+    let treeStarted = false;
+    let procStarted = false;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+
+    const listPorts = vi.fn(async () => {
+      portsStarted = true;
+      await gate;
+      return [{ port: 3000, pid: 200 }];
+    });
+    const getWorkspace = vi.fn(async () => {
+      treeStarted = true;
+      await gate;
+      return {
+        sessions: [{ id: '$1', name: 'main', windows: [{ id: '@1', name: 'dev', panes: [{ id: '%1', pid: 100, command: 'node' }] }] }],
+      };
+    });
+    const getProcessTree = vi.fn(async () => {
+      procStarted = true;
+      await gate;
+      return new Map([[100, [200]]]);
+    });
+
+    const app = express();
+    app.use('/api/ports', createPortsRouter({
+      workspace: { getWorkspace },
+      listPorts,
+      getProcessTree,
+      now: () => currentNow,
+    }));
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const p1 = request(server).get('/api/ports').then((r) => r);
+      const p2 = request(server).get('/api/ports').then((r) => r);
+      await vi.waitFor(() => expect(portsStarted && treeStarted && procStarted).toBe(true));
+      release();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r1.body.data.byPane['%1'].ports).toEqual([3000]);
+      // Parallel + single-flight: each probe ran exactly once
+      expect(listPorts).toHaveBeenCalledTimes(1);
+      expect(getWorkspace).toHaveBeenCalledTimes(1);
+      expect(getProcessTree).toHaveBeenCalledTimes(1);
+
+      // Within 2s TTL -> cache hit
+      currentNow += 1_500;
+      await request(server).get('/api/ports').expect(200);
+      expect(listPorts).toHaveBeenCalledTimes(1);
+
+      // After 2s TTL -> cache miss
+      currentNow += 1_000;
+      await request(server).get('/api/ports').expect(200);
+      expect(listPorts).toHaveBeenCalledTimes(2);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

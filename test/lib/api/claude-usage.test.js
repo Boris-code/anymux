@@ -299,5 +299,19 @@ describe('GET /api/claude-usage', () => {
     expect(data.totalLinesAdded).toBe(20);
     expect(data.totalLinesRemoved).toBe(5);
     expect(data.totalCommits).toBe(1);
+    expect(mockFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('exposes dispose() to clear the background polling interval', async () => {
+    mockReadFile.mockRejectedValue(new Error('ENOENT'));
+    mockReaddir.mockResolvedValue([]);
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+    const { default: createRouter } = await import('../../../lib/api/claude-usage.js');
+    const router = createRouter();
+    expect(typeof router.dispose).toBe('function');
+    router.dispose();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    router.dispose(); // idempotent
+    expect(clearSpy).toHaveBeenCalledTimes(1);
   });
 });

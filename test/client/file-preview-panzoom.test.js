@@ -36,7 +36,7 @@ describe('wave 4 FilePreview pan-zoom image viewer, SVG source toggle, and Merma
     Object.defineProperty(img, 'naturalHeight', { value: 480 });
     img.dispatchEvent(new win.Event('load'));
     expect(meta.textContent).toBe('640 × 480');
-    expect(pct.textContent).toBe('Fit');
+    expect(pct.textContent).toBe('适应');
 
     findBtn('1:1').click();
     expect(pct.textContent).toBe('100%');

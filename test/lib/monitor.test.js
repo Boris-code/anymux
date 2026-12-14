@@ -1089,5 +1089,47 @@ describe('StatusMonitor', () => {
       });
       m.stop();
     });
+
+    it('batches stale panePids across all sessions into a single scanPorts call per poll and drops frames under WS backpressure', async () => {
+      const scanPorts = vi.fn(async (pidMap) => {
+        const out = new Map();
+        for (const [paneId] of pidMap) out.set(paneId, [3000]);
+        return out;
+      });
+      const m = new StatusMonitor({
+        scanProcesses: async () => new Map(),
+        scanPorts,
+      });
+
+      tmux.listSessions.mockResolvedValue([
+        { name: 'sess-a', windows: 1, attached: true, lastActivity: '1' },
+        { name: 'sess-b', windows: 1, attached: false, lastActivity: '2' },
+        { name: 'sess-c', windows: 1, attached: false, lastActivity: '3' },
+      ]);
+      tmux.listWindows.mockImplementation(async (sess) => [
+        { id: `@${sess}`, index: 0, name: 'dev', active: true, width: 80, height: 24, bell: false, activity: 1 },
+      ]);
+      tmux.listPaneCommands.mockImplementation(async (sess) => [
+        { windowIndex: 0, paneId: `%${sess}`, command: 'node', path: '/', pid: sess === 'sess-a' ? 101 : sess === 'sess-b' ? 102 : 103 },
+      ]);
+
+      const healthyWs = { readyState: 1, bufferedAmount: 1024, send: vi.fn() };
+      const congestedWs = { readyState: 1, bufferedAmount: 512 * 1024, send: vi.fn() };
+      m.subscribe(healthyWs);
+      m.subscribe(congestedWs);
+
+      await m.poll();
+
+      expect(scanPorts).toHaveBeenCalledTimes(1);
+      const passedMap = scanPorts.mock.calls[0][0];
+      expect(passedMap.size).toBe(3);
+      expect(passedMap.get('%sess-a')).toBe(101);
+      expect(passedMap.get('%sess-b')).toBe(102);
+      expect(passedMap.get('%sess-c')).toBe(103);
+      expect(healthyWs.send).toHaveBeenCalledTimes(1);
+      expect(congestedWs.send).not.toHaveBeenCalled();
+
+      m.stop();
+    });
   });
 });

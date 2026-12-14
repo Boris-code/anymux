@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Terminal</title>
+  <title>终端</title>
   <link rel="stylesheet" href="/vendor/xterm/xterm.css?v=6.0.0">
   <!-- terminal-font-preload -->
   <link rel="preload" href="/fonts/amm/amm-400-core.c21636df8e.woff2" as="font" type="font/woff2" crossorigin>
@@ -42,6 +42,19 @@
     .anymux-wp-scrim { position: absolute; inset: 0; background: var(--anymux-wp-scrim, transparent); }
     .anymux-wp-noise { position: absolute; inset: 0; opacity: var(--anymux-wp-noise-opacity, 0); mix-blend-mode: overlay; }
     #terminal { position: relative; z-index: 1; }
+    .terminal-standalone-empty {
+      padding: 24px;
+      text-align: center;
+      color: var(--text-secondary, var(--workspace-muted));
+      font-family: var(--ms-mono, 'Anymux Mono', ui-monospace, SFMono-Regular, Menlo, monospace);
+      font-size: 13px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -53,13 +66,11 @@
 
       if (!paneId) {
         document.getElementById('terminal').innerHTML =
-          '<div style="padding: 24px; text-align: center; color: #c0caf5; font-family: monospace;">' +
-          'No pane ID specified. Use ?pane=ID in the URL.' +
-          '</div>';
+          '<div class="terminal-standalone-empty" role="alert">缺少窗格参数</div>';
         return;
       }
 
-      document.title = 'Terminal — ' + paneId;
+      document.title = '终端 — ' + paneId;
 
       var typo = Theme.getTerminalTypography ? Theme.getTerminalTypography() : {};
       var term = new Terminal({
@@ -197,7 +208,7 @@
         };
 
         ws.onclose = function () {
-          term.write('\r\n\x1b[31m[Connection closed]\x1b[0m\r\n');
+          term.write('\r\n\x1b[31m[连接已关闭]\x1b[0m\r\n');
         };
       }
       fontSettled.then(connect);

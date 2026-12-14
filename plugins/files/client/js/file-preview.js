@@ -89,16 +89,12 @@ var FilePreview = (function () {
   // A dock restored as hidden is built offstage: taking space even for a moment
   // would change the terminal's size twice, and each change can mean a new attach.
   var _restoringHidden = false;
-  // openDocked builds its preview offstage and leaves the keyboard alone.
-  var _quietOpen = false;
-  // Plugins that add to a preview (agent-docs puts a bar above agent documents).
-  var _decorators = [];
-  var _persistenceSuspended = false;
   // openDocked builds its preview offstage and leaves the keyboard alone: the
   // person may be typing to the agent that wrote the document.
   var _quietOpen = false;
-  // Others' additions above a preview (the agent-docs bar): fn({ modal, body, file, paneId, source }).
+  // Plugins that add to a preview (e.g. agent-docs bar): fn({ modal, body, file, paneId, source }).
   var _decorators = [];
+  var _persistenceSuspended = false;
   var _dockContextKey = null;
   var _dockContextGeneration = 0;
   var _dockRestoreCheckedKey = null;
@@ -571,7 +567,7 @@ var FilePreview = (function () {
     grip.setAttribute('aria-label', '\u8C03\u6574\u53F3\u4FA7\u9884\u89C8\u5BBD\u5EA6');
     grip.setAttribute('aria-orientation', 'vertical');
     grip.tabIndex = 0;
-    grip.title = '调整预览宽度（方向键，Home / End）';
+    grip.title = '拖拽调整宽度（方向键，双击重置）';
     sideOverlay.insertBefore(grip, sideOverlay.firstChild);
 
     var startX = 0, startWidth = 0;
@@ -637,8 +633,18 @@ var FilePreview = (function () {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     }
+    function onDblClick(e) {
+      e.preventDefault();
+      var bounds = _sideWidthBounds();
+      var defaultWidth = _fileTabs().length === 0 ? BLOCK_SIDE_WIDTH : bounds.preferred;
+      var next = setWidth(defaultWidth);
+      _dockWidthRatio = _ratioFromWidth(next, _sideWidthBounds().available);
+      rememberBlockWidth(next, _dockWidthRatio);
+      _persistDockState(next, _dockWidthRatio);
+    }
     grip.addEventListener('pointerdown', onDown);
     grip.addEventListener('keydown', onKeydown);
+    grip.addEventListener('dblclick', onDblClick);
     var onGripContext = function (e) {
       if (!window.ContextMenu) return;
       e.preventDefault();
@@ -689,6 +695,7 @@ var FilePreview = (function () {
       _sideSetWidth = null;
       grip.removeEventListener('pointerdown', onDown);
       grip.removeEventListener('keydown', onKeydown);
+      grip.removeEventListener('dblclick', onDblClick);
       grip.removeEventListener('contextmenu', onGripContext);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -955,12 +962,18 @@ var FilePreview = (function () {
         }
         return Promise.resolve(_renderResolvedPreview(body, info, null, {
           reuseCurrent: true,
+          force: !!force,
           requestId: requestId,
           expectedFile: fileAtStart,
           expectedPath: pathAtStart,
           noticeSnapshot: noticeSnapshot,
-        })).then(function () {
+        })).then(function (didUpdate) {
           if (!_isPreviewRequestCurrent(requestId, body, fileAtStart, pathAtStart)) return false;
+          if (didUpdate === false) {
+            fileAtStart.noticeSnapshot = noticeSnapshot;
+            _acknowledgeFilePreview();
+            return false;
+          }
           _saveActiveDockTab();
           _acknowledgeFilePreview();
           return true;
@@ -969,7 +982,7 @@ var FilePreview = (function () {
       .catch(function (err) {
         if (_isPreviewRequestCurrent(requestId, body, fileAtStart, pathAtStart) && button) {
           button.classList.add('has-error');
-          button.title = '\u5237\u65B0\u5931\u8D25\uFF1A' + (err && err.message ? err.message : err);
+          button.title = '\u5237\u65B0\u5931\u8D25\uFF1A' + _errorMessage(err);
         }
         return false;
       })
@@ -983,7 +996,7 @@ var FilePreview = (function () {
   function _tabTitle(tab) {
     if (tab.block) return tab.block.title;
     var path = tab.path || '';
-    return path.split('/').filter(Boolean).pop() || path || 'Preview';
+    return path.split('/').filter(Boolean).pop() || path || '预览';
   }
 
   // What a file is, by name, for its tab's icon. What the server said wins (see _tabKind).
@@ -1102,7 +1115,8 @@ var FilePreview = (function () {
       item.classList.toggle('fp-drop-after', after);
       item.classList.toggle('fp-drop-before', !after);
     });
-    item.addEventListener('dragleave', function () {
+    item.addEventListener('dragleave', function (e) {
+      if (e.relatedTarget && item.contains(e.relatedTarget)) return;
       item.classList.remove('fp-drop-before', 'fp-drop-after');
     });
     item.addEventListener('drop', function (e) {
@@ -1161,6 +1175,7 @@ var FilePreview = (function () {
         + (tab.highlightUntil > Date.now() ? ' is-new' : '');
       item.setAttribute('data-tab-id', tab.id);
       var select = document.createElement('button');
+      select.type = 'button';
       select.className = 'fp-dock-tab';
       select.setAttribute('role', 'tab');
       select.id = 'fp-tab-' + tab.id;
@@ -1187,8 +1202,13 @@ var FilePreview = (function () {
         if (tab.block.tooltip) select.title = tab.block.tooltip;
         else if (tab.block.subtitle) select.title = tab.block.title + ' · ' + tab.block.subtitle;
         select.addEventListener('dblclick', function () { if (tab.block.onDoubleClick) tab.block.onDoubleClick(); });
-        select.addEventListener('auxclick', function (e) { if (e.button === 1) _closeDockTab(tab.id); });
       }
+      select.addEventListener('auxclick', function (e) {
+        if (e.button === 1) {
+          e.preventDefault();
+          _closeDockTab(tab.id);
+        }
+      });
       _bindTabDrag(item, tab, bar);
       item.addEventListener('contextmenu', function (e) {
         if (!window.ContextMenu) return;
@@ -1225,6 +1245,7 @@ var FilePreview = (function () {
         document.getElementById('fp-tab-' + _activeDockTabId).focus();
       });
       var closeTab = document.createElement('button');
+      closeTab.type = 'button';
       closeTab.className = 'fp-dock-tab-close';
       closeTab.setAttribute('aria-label', '\u5173\u95ED ' + _tabTitle(tab));
       closeTab.textContent = '\u00D7';
@@ -1365,6 +1386,7 @@ var FilePreview = (function () {
     var modalOpen = _overlay && _overlay !== _dockOverlay && _placement !== 'side';
     if (!modalOpen && _shareDialogClose) _shareDialogClose(false);
     _pauseVideos(_dockOverlay);
+    _disposeXlsxPopovers(_dockOverlay);
     if (!modalOpen) {
       if (document.__fpActiveMermaidDialogClose) document.__fpActiveMermaidDialogClose();
       _previewGeneration++;
@@ -1385,6 +1407,7 @@ var FilePreview = (function () {
     }
     if (!_dockRestoreButton) {
       _dockRestoreButton = document.createElement('button');
+      _dockRestoreButton.type = 'button';
       _dockRestoreButton.className = 'fp-dock-restore';
       _dockRestoreButton.setAttribute('aria-label', '\u5C55\u5F00\u53F3\u4FA7\u6587\u4EF6\u9884\u89C8');
       _dockRestoreButton.addEventListener('click', function () {
@@ -1416,6 +1439,7 @@ var FilePreview = (function () {
     var panels = _dockOverlay.querySelector('.fp-dock-panels');
     if (panels) {
       _pauseVideos(panels);
+      _disposeXlsxPopovers(panels);
       // A file preview leaves the DOM unless it hosts an iframe (e.g. PDF or capability HTML site); blocks stay attached and hidden.
       Array.prototype.slice.call(panels.children).forEach(function (child) {
         if (child.hasAttribute('data-dock-block') || child.querySelector('.fp-pdf-wrap iframe, .fp-html-wrap iframe[data-fp-preview-url]')) {
@@ -1561,6 +1585,7 @@ var FilePreview = (function () {
     var hadFocus = removed.modal.contains(focused) || (item && item.getAttribute('data-tab-id') === String(tabId));
     var wasActive = _activeDockTabId === tabId;
     var modalOpen = _overlay && _overlay !== _dockOverlay;
+    _clearTabHighlightTimer(removed);
     _pauseVideos(removed.modal);
     if (removed.block) {
       _captureBlockScroll(removed.modal);
@@ -1618,6 +1643,7 @@ var FilePreview = (function () {
       if (separateOverlay) separateOverlay.remove();
     }
     _dockTabs.forEach(function (tab) {
+      _clearTabHighlightTimer(tab);
       _pauseVideos(tab.modal);
       if (tab.block) {
         _captureBlockScroll(tab.modal);
@@ -1712,11 +1738,25 @@ var FilePreview = (function () {
 
   // --- Opening straight into the dock (`anymux open --dock`, agent documents) ---
 
-  function _highlightDocumentTab(tab) {
-    tab.highlightUntil = Date.now() + 7000;
-    window.setTimeout(function () {
+  function _clearTabHighlightTimer(tab) {
+    if (!tab || tab.highlightTimer == null) return;
+    window.clearTimeout(tab.highlightTimer);
+    tab.highlightTimer = null;
+  }
+
+  function _scheduleTabHighlightClear(tab, delayMs) {
+    if (!tab) return;
+    _clearTabHighlightTimer(tab);
+    tab.highlightTimer = window.setTimeout(function () {
+      tab.highlightTimer = null;
       if (_dockTabs.indexOf(tab) >= 0) _renderDockTabs();
-    }, 7100);
+    }, delayMs);
+  }
+
+  function _highlightDocumentTab(tab) {
+    if (!tab) return;
+    tab.highlightUntil = Date.now() + 7000;
+    _scheduleTabHighlightClear(tab, 7100);
   }
 
   function _mergeDocumentArrivals(saved, arrivals) {
@@ -1827,7 +1867,18 @@ var FilePreview = (function () {
     if (!_dockRestoreButton) return;
     var unread = _dockTabs.some(function (tab) { return tab.unread; });
     var unreadBlock = _dockTabs.some(function (tab) { return tab.block && tab.unread; });
-    _dockRestoreButton.textContent = '预览 ' + _dockTabs.length + (unread ? (unreadBlock ? ' · 新内容' : ' · 新文档') : '');
+    _dockRestoreButton.replaceChildren();
+    _dockRestoreButton.appendChild(document.createTextNode('预览 '));
+    var countEl = document.createElement('span');
+    countEl.className = 'fp-dock-restore-count';
+    countEl.textContent = String(_dockTabs.length);
+    _dockRestoreButton.appendChild(countEl);
+    if (unread) {
+      var unreadEl = document.createElement('span');
+      unreadEl.className = 'fp-dock-restore-unread';
+      unreadEl.textContent = unreadBlock ? ' · 新内容' : ' · 新文档';
+      _dockRestoreButton.appendChild(unreadEl);
+    }
     _dockRestoreButton.classList.toggle('has-unread', unread);
     _dockRestoreButton.title = unread ? (unreadBlock ? '有新内容' : '有新文档') : '';
   }
@@ -2263,6 +2314,7 @@ var FilePreview = (function () {
       entry.evictTimer = null;
     }
     (entry.tabs || []).forEach(function (tab) {
+      _clearTabHighlightTimer(tab);
       _pauseVideos(tab.modal);
       _disposePreview(tab.modal);
       if (tab.modal && tab.modal.parentNode) tab.modal.remove();
@@ -2325,7 +2377,9 @@ var FilePreview = (function () {
       ? _dockWidthRatio
       : (width > 0 && bounds.available > 0 ? _ratioFromWidth(width, bounds.available) : 0);
     fileTabs.forEach(function (tab) {
+      _clearTabHighlightTimer(tab);
       _pauseVideos(tab.modal);
+      _disposeXlsxPopovers(tab.modal);
       if (tab.modal && tab.modal.parentNode) tab.modal.remove();
     });
     var entry = {
@@ -2450,6 +2504,7 @@ var FilePreview = (function () {
       if (tab.block) {
         keptBlocks.push(tab);
       } else if (!parked) {
+        _clearTabHighlightTimer(tab);
         _pauseVideos(tab.modal);
         _disposePreview(tab.modal);
         if (tab.modal && tab.modal.parentNode) tab.modal.remove();
@@ -2484,7 +2539,12 @@ var FilePreview = (function () {
         cached.tabs.forEach(function (tab) { window.PanelPresentation.sync(tab.modal); });
       }
       cached.tabs.forEach(function (tab) {
-        if (!_findFileTab(tab.path)) _dockTabs.push(tab);
+        if (!_findFileTab(tab.path)) {
+          _dockTabs.push(tab);
+          if (tab.highlightUntil > Date.now()) {
+            _scheduleTabHighlightClear(tab, Math.max(100, tab.highlightUntil - Date.now() + 100));
+          }
+        }
       });
       _savedTabOrder = cached.order || null;
       _applySavedTabOrder();
@@ -2867,36 +2927,80 @@ var FilePreview = (function () {
 
   // --- Lazy loading ---
   var _loaded = {};
+  var SCRIPT_LOAD_TIMEOUT_MS = 10000;
+  var CSS_LOAD_TIMEOUT_MS = 3000;
+  var KATEX_LOAD_TIMEOUT_MS = 2500;
 
-  function _loadScript(url) {
+  function _loadScript(url, timeoutMs) {
+    if (!url) return Promise.reject(new Error('Missing script URL'));
     if (_loaded[url]) return _loaded[url];
+    var limit = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : SCRIPT_LOAD_TIMEOUT_MS;
     var p = new Promise(function (resolve, reject) {
+      var done = false;
       var s = document.createElement('script');
       s.src = url;
-      var timer = setTimeout(function () { reject(new Error('Timeout loading: ' + url)); }, 10000);
-      s.onload = function () { clearTimeout(timer); resolve(); };
-      s.onerror = function () { clearTimeout(timer); reject(new Error('Failed to load: ' + url)); };
+      var timer = window.setTimeout(function () {
+        if (done) return;
+        done = true;
+        s.onload = null;
+        s.onerror = null;
+        if (s.parentNode) s.parentNode.removeChild(s);
+        reject(new Error('Timeout loading: ' + url));
+      }, limit);
+      s.onload = function () {
+        if (done) return;
+        done = true;
+        s.onload = null;
+        s.onerror = null;
+        window.clearTimeout(timer);
+        resolve();
+      };
+      s.onerror = function () {
+        if (done) return;
+        done = true;
+        s.onload = null;
+        s.onerror = null;
+        window.clearTimeout(timer);
+        if (s.parentNode) s.parentNode.removeChild(s);
+        reject(new Error('Failed to load: ' + url));
+      };
       document.head.appendChild(s);
     });
     _loaded[url] = p.catch(function (err) { delete _loaded[url]; throw err; });
     return _loaded[url];
   }
 
-  function _loadScriptWithFallback(primaryUrl, fallbackUrl) {
-    if (!primaryUrl) return _loadScript(fallbackUrl);
-    return _loadScript(primaryUrl).catch(function () {
-      return _loadScript(fallbackUrl);
+  function _loadScriptWithFallback(primaryUrl, fallbackUrl, timeoutMs) {
+    if (!primaryUrl) return _loadScript(fallbackUrl, timeoutMs);
+    return _loadScript(primaryUrl, timeoutMs).catch(function () {
+      return _loadScript(fallbackUrl, timeoutMs);
     });
   }
 
-  function _loadCSS(url) {
+  function _loadCSS(url, timeoutMs) {
+    if (!url) return Promise.resolve();
     if (_loaded[url]) return _loaded[url];
+    var limit = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : CSS_LOAD_TIMEOUT_MS;
     _loaded[url] = new Promise(function (resolve) {
+      var done = false;
       var link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = url;
-      link.onload = resolve;
-      link.onerror = resolve;
+      var timer = null;
+      var finish = function () {
+        if (done) return;
+        done = true;
+        link.onload = null;
+        link.onerror = null;
+        if (timer != null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        resolve();
+      };
+      link.onload = finish;
+      link.onerror = finish;
+      timer = window.setTimeout(finish, limit);
       document.head.appendChild(link);
     });
     return _loaded[url];
@@ -2924,6 +3028,7 @@ var FilePreview = (function () {
     if (document.__fpActiveMermaidDialogClose) document.__fpActiveMermaidDialogClose();
     if (_placement === 'side') {
       _pauseVideos(_overlay);
+      _disposeXlsxPopovers(_overlay);
       _saveActiveDockTab();
     } else if (_overlay) {
       _pauseVideos(_overlay);
@@ -3009,22 +3114,22 @@ var FilePreview = (function () {
       + '<path d="M14 11a5 5 0 0 0-7.54-.54l-2 2a5 5 0 0 0 7.07 7.07l1.14-1.14"/>');
     btnShare.className += ' fp-btn-file-only';
     var copyItems = [
-        { label: '带格式复制', hint: '渲染后的富文本，保留标题、表格与图片',
+        { label: '带格式复制',
           icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
             + '<path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
           run: _copyRendered },
-        { label: '不带格式复制', hint: '无样式的纯文本',
+        { label: '不带格式复制',
           icon: '<path d="M4 7V5a1 1 0 0 1 1-1h2"/><path d="M17 4h2a1 1 0 0 1 1 1v2"/>'
             + '<path d="M20 17v2a1 1 0 0 1-1 1h-2"/><path d="M7 20H5a1 1 0 0 1-1-1v-2"/>'
             + '<path d="M8 12h8"/>',
           run: _copyPlainText },
     ];
     var downloadItems = [
-        { label: '下载原文件', hint: '服务器上的原始文件',
+        { label: '下载原文件',
           icon: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
             + '<path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>',
           run: _download },
-        { label: '导出渲染后的 HTML', hint: '当前预览效果的自包含快照',
+        { label: '导出渲染后的 HTML',
           icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
             + '<path d="M14 2v6h6"/><path d="M12 11v7"/><path d="m9 15 3 3 3-3"/>',
           run: _exportHtml },
@@ -3057,7 +3162,6 @@ var FilePreview = (function () {
         if (_nativeBrowserHandler()) {
           items.push({
             label: '在浏览器中打开',
-            hint: '在系统默认浏览器中打开当前预览',
             icon: btnNewTab.querySelector('svg').innerHTML,
             run: function () { _openNewTab(); },
           });
@@ -3178,12 +3282,28 @@ var FilePreview = (function () {
       btn.setAttribute('role', 'menuitem');
       btn.setAttribute('aria-label', item.label);
       if (item.icon) {
-        var icon = document.createElement('span');
-        icon.className = 'fp-menu-icon';
-        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
-          + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"'
-          + ' aria-hidden="true" focusable="false">' + item.icon + '</svg>';
-        btn.appendChild(icon);
+        var iconMarkup = String(item.icon);
+        if (iconMarkup.indexOf('<') < 0) {
+          if (window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.iconPaths === 'function') {
+            iconMarkup = window.Blocks.ui.iconPaths(iconMarkup) || '';
+          } else if (window.Blocks && typeof window.Blocks.icon === 'function') {
+            iconMarkup = window.Blocks.icon(iconMarkup) || '';
+          } else {
+            iconMarkup = '';
+          }
+        }
+        if (iconMarkup.indexOf('<') >= 0) {
+          var icon = document.createElement('span');
+          icon.className = 'fp-menu-icon';
+          if (/^\s*<svg\b/i.test(iconMarkup)) {
+            icon.innerHTML = iconMarkup;
+          } else {
+            icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+              + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"'
+              + ' aria-hidden="true" focusable="false">' + iconMarkup + '</svg>';
+          }
+          btn.appendChild(icon);
+        }
       }
       var text = document.createElement('span');
       text.className = 'fp-menu-text';
@@ -3368,6 +3488,8 @@ var FilePreview = (function () {
     var panel = _mermaidThemeValue(styles, '--bg-primary', '#1a1b26');
     var card = _mermaidThemeValue(styles, '--bg-card', '#24283b');
     var preferred = _mermaidThemeValue(styles, '--text-primary', '#c0caf5');
+    var defaultClusterStroke = _mermaidThemeValue(styles, '--border', '#3b4261');
+    var defaultNodeStroke = _mermaidThemeValue(styles, '--accent-blue', '#7aa2f7');
     var dark = _isDarkMermaidColor(panel);
     function solidColor(value) {
       var color = String(value || '').trim();
@@ -3397,6 +3519,14 @@ var FilePreview = (function () {
         return Math.round(88 + (value - low) / range * 112).toString(16).padStart(2, '0');
       }).join('');
     }
+
+    // Pass 1: collect all computed-style reads before writing any inline styles
+    // or attributes, avoiding interleaved style recalculations across nodes.
+    var shapeWrites = [];
+    var styleWrites = [];
+    var resolvedShapeBg = new Map();
+    var resolvedTextColor = new Map();
+
     svg.querySelectorAll('g.cluster, g.node').forEach(function (group) {
       var shape = Array.prototype.find.call(group.children, function (child) {
         return child.matches('rect,circle,ellipse,polygon,path');
@@ -3408,20 +3538,29 @@ var FilePreview = (function () {
         || (shapeStyle.fillOpacity && Number(shapeStyle.fillOpacity) < 1)) return;
       var background = solidColor(shapeStyle.fill || shape.getAttribute('fill'));
       if (!background) return;
+      var cluster = group.classList.contains('cluster');
       var adapted = dark && !_isDarkMermaidColor(background);
+      var nextFill = null;
+      var nextStroke = null;
       if (adapted) {
-        var cluster = group.classList.contains('cluster');
         var stroke = solidColor(shapeStyle.stroke || shape.getAttribute('stroke'));
-        var defaultStroke = _mermaidThemeValue(styles, cluster ? '--border' : '--accent-blue', cluster ? '#3b4261' : '#7aa2f7');
+        var defaultStroke = cluster ? defaultClusterStroke : defaultNodeStroke;
         var tint = hueTint(background, stroke && stroke.toLowerCase() !== defaultStroke.toLowerCase() ? stroke : null);
         background = tint ? mix(cluster ? panel : card, tint, cluster ? 0.14 : 0.3) : (cluster ? panel : card);
-        shape.style.setProperty('fill', background, 'important');
+        nextFill = background;
         if (stroke && _mermaidContrast(stroke, background) < 3) {
           var outline = [0.25, 0.5, 0.75, 1].map(function (amount) { return mix(stroke, preferred, amount); })
             .find(function (color) { return _mermaidContrast(color, background) >= 3; });
-          if (outline) shape.style.setProperty('stroke', outline, 'important');
+          if (outline) nextStroke = outline;
         }
       }
+      resolvedShapeBg.set(shape, background);
+      shapeWrites.push({
+        shape: shape,
+        fill: nextFill,
+        stroke: nextStroke,
+        surface: cluster ? 'group' : 'node',
+      });
       label.querySelectorAll('*').forEach(function (element) {
         var isSvg = element.namespaceURI === 'http://www.w3.org/2000/svg';
         if (isSvg && !element.matches('text,tspan')) return;
@@ -3431,11 +3570,11 @@ var FilePreview = (function () {
         var replacement = [preferred, _contrastText(background), '#000000', '#ffffff'].find(function (color) {
           return _mermaidContrast(color, background) >= 4.5;
         });
-        element.style.setProperty(property, replacement, 'important');
+        if (replacement) {
+          styleWrites.push({ el: element, prop: property, value: replacement });
+          resolvedTextColor.set(element, { prop: property, value: replacement });
+        }
       });
-      // Apply glass styling only after repairing solid fills; authored
-      // translucency and gradients keep their own appearance.
-      shape.setAttribute('data-fp-surface', group.classList.contains('cluster') ? 'group' : 'node');
     });
 
     // Enforce readable contrast on custom-styled flowchart nodes/clusters even in light mode.
@@ -3445,24 +3584,44 @@ var FilePreview = (function () {
           ? node.querySelector('rect')
           : node.querySelector('.label-container:not(g), .label-container :not(g)');
         if (!shape) return;
-        var st = window.getComputedStyle(shape);
-        var bg = solidColor(st.fill || shape.getAttribute('fill'));
-        if (!bg || (st.fillOpacity && Number(st.fillOpacity) < 1) || (st.opacity && Number(st.opacity) < 1)) return;
+        var bg = resolvedShapeBg.has(shape) ? resolvedShapeBg.get(shape) : null;
+        if (!bg) {
+          var st = window.getComputedStyle(shape);
+          bg = solidColor(st.fill || shape.getAttribute('fill'));
+          if (!bg || (st.fillOpacity && Number(st.fillOpacity) < 1) || (st.opacity && Number(st.opacity) < 1)) return;
+        }
         var best = _mermaidContrast(preferred, bg) >= _mermaidContrast(panel, bg)
           ? { color: preferred, ratio: _mermaidContrast(preferred, bg) }
           : { color: panel, ratio: _mermaidContrast(panel, bg) };
         node.querySelectorAll('text, tspan, .nodeLabel, .nodeLabel *').forEach(function (el) {
           if (el.closest('.node, .cluster') !== node) return;
           var isSvg = el.localName === 'text' || el.localName === 'tspan';
+          var prop = isSvg ? 'fill' : 'color';
           var lst = window.getComputedStyle(el);
           if (!isSvg && solidColor(lst.backgroundColor) !== null) return;
-          var cur = solidColor(isSvg ? lst.fill : lst.color);
+          var planned = resolvedTextColor.get(el);
+          var cur = (planned && planned.prop === prop) ? planned.value : solidColor(isSvg ? lst.fill : lst.color);
           var ratio = cur ? _mermaidContrast(cur, bg) : 0;
           if (ratio < 4.5 && best.ratio > ratio) {
-            el.style.setProperty(isSvg ? 'fill' : 'color', best.color, 'important');
+            styleWrites.push({ el: el, prop: prop, value: best.color });
+            resolvedTextColor.set(el, { prop: prop, value: best.color });
           }
         });
       });
+    }
+
+    // Pass 2: apply all style and attribute writes in one batch.
+    for (var s = 0; s < shapeWrites.length; s++) {
+      var sw = shapeWrites[s];
+      if (sw.fill) sw.shape.style.setProperty('fill', sw.fill, 'important');
+      if (sw.stroke) sw.shape.style.setProperty('stroke', sw.stroke, 'important');
+      // Apply glass styling only after repairing solid fills; authored
+      // translucency and gradients keep their own appearance.
+      sw.shape.setAttribute('data-fp-surface', sw.surface);
+    }
+    for (var w = 0; w < styleWrites.length; w++) {
+      var tw = styleWrites[w];
+      tw.el.style.setProperty(tw.prop, tw.value, 'important');
     }
   }
 
@@ -3795,6 +3954,15 @@ var FilePreview = (function () {
           if (doc.__fpActiveMermaidDialogClose === closeViewer) doc.__fpActiveMermaidDialogClose = null;
         }
 
+        function notify(msg) {
+          if (win.AppShell && typeof win.AppShell.toast === 'function') {
+            win.AppShell.toast(msg);
+          } else if (typeof win.showToast === 'function') {
+            win.showToast(msg, 'error');
+          } else if (typeof win.alert === 'function') {
+            win.alert(msg);
+          }
+        }
         minus.addEventListener('click', function () { applyScale(scale / 1.2); });
         plus.addEventListener('click', function () { applyScale(scale * 1.2); });
         fitButton.addEventListener('click', function () { applyScale(fitScale()); });
@@ -3808,7 +3976,7 @@ var FilePreview = (function () {
                 embed.getAttribute('data-fp-export-name') || 'mermaid-diagram.png');
             })
             .catch(function (err) {
-              win.alert('\u4E0B\u8F7D\u5931\u8D25: ' + (err && err.message ? err.message : err));
+              notify('\u4E0B\u8F7D\u5931\u8D25: ' + (err && err.message ? err.message : err));
             })
             .finally(function () {
               exportButton.disabled = false;
@@ -3825,7 +3993,7 @@ var FilePreview = (function () {
             })
             .catch(function (err) {
               copyButton.textContent = '\u590D\u5236';
-              win.alert('\u590D\u5236\u5931\u8D25: ' + (err && err.message ? err.message : err));
+              notify('\u590D\u5236\u5931\u8D25: ' + (err && err.message ? err.message : err));
             })
             .finally(function () { copyButton.disabled = false; });
         });
@@ -3904,8 +4072,21 @@ var FilePreview = (function () {
     });
   }
 
+  function _disposeXlsxPopovers(root) {
+    if (!root) return;
+    if (root.matches && root.matches('.fp-xlsx-wrap') && typeof root.__fpXlsxDispose === 'function') {
+      root.__fpXlsxDispose();
+    }
+    if (root.querySelectorAll) {
+      root.querySelectorAll('.fp-xlsx-wrap').forEach(function (wrap) {
+        if (typeof wrap.__fpXlsxDispose === 'function') wrap.__fpXlsxDispose();
+      });
+    }
+  }
+
   function _disposePreview(root) {
     _disposeMermaid(root);
+    _disposeXlsxPopovers(root);
     if (!root) return;
     root.__fpRender = null;
     root.__fpMarkdownLive = false;
@@ -3994,7 +4175,7 @@ var FilePreview = (function () {
   // theme — including light themes — the user has switched to.
   function _rootVars() {
     var keys = ['--bg-primary', '--bg-secondary', '--bg-card', '--bg-deep', '--bg-hover', '--border-subtle',
-      '--text-primary', '--text-secondary', '--text-muted', '--accent-blue', '--accent-red', '--accent-green', '--accent-purple',
+      '--text-primary', '--text-secondary', '--text-muted', '--accent-blue', '--accent-red', '--accent-green', '--accent-yellow', '--accent-purple',
       '--fp-panel', '--fp-bg', '--fp-hover', '--fp-text', '--fp-muted', '--fp-accent', '--fp-line'];
     var rootStyles = window.getComputedStyle(document.documentElement);
     var cs = _overlay ? window.getComputedStyle(_overlay) : rootStyles;
@@ -4046,18 +4227,20 @@ var FilePreview = (function () {
       '.fp-md-wrap .fp-fm-row+.fp-fm-row{border-top:1px solid var(--border-subtle);}',
       '.fp-md-wrap .fp-fm-key{flex:0 0 110px;color:var(--text-muted);font-weight:600;}',
       '.fp-md-wrap .fp-fm-val{flex:1 1 auto;min-width:0;word-break:break-word;}',
-      '.fp-md-wrap mark.fp-hl{background:rgba(255,213,0,0.28);color:inherit;padding:0 2px;border-radius:2px;}',
+      '.fp-md-wrap mark.fp-hl{background:color-mix(in srgb,var(--accent-yellow) 28%,transparent);color:inherit;padding:0 2px;border-radius:2px;}',
       '.fp-md-wrap .fp-wikilink{color:var(--accent-blue);border-bottom:1px dashed var(--accent-blue);}',
       '.fp-md-wrap .fp-embed{color:var(--text-muted);font-style:italic;}',
+      '.fp-md-wrap .fp-embed-icon{display:inline-block;vertical-align:-2px;margin-right:3px;}',
       '.fp-md-wrap .fp-embed-img{max-width:100%;border-radius:6px;}',
       '.fp-md-wrap .fp-tag{display:inline-block;background:var(--bg-primary);color:var(--accent-blue);font-size:0.78rem;padding:0 7px;border-radius:10px;border:1px solid var(--border-subtle);line-height:1.5;white-space:nowrap;}',
-      '.fp-md-wrap .fp-callout{border-left:4px solid var(--accent-blue);border-radius:6px;margin:1em 0;padding:10px 16px;color:var(--text-primary);background:color-mix(in srgb,var(--accent-blue) 10%,transparent);}',
+      '.fp-md-wrap .fp-callout{--co-color:var(--accent-blue);border:1px solid color-mix(in srgb,var(--co-color) 30%,var(--fp-line,var(--border-subtle)));border-radius:8px;margin:1em 0;padding:10px 16px;color:var(--text-primary);background:color-mix(in srgb,var(--co-color) 8%,transparent);}',
       '.fp-md-wrap .fp-callout>p:last-child{margin-bottom:0;}',
-      '.fp-md-wrap .fp-callout-title{display:flex;align-items:center;gap:8px;font-weight:600;margin-bottom:6px;}',
-      '.fp-md-wrap .fp-callout-tip,.fp-md-wrap .fp-callout-success,.fp-md-wrap .fp-callout-done{border-left-color:#3fb950;background:color-mix(in srgb,#3fb950 10%,transparent);}',
-      '.fp-md-wrap .fp-callout-warning,.fp-md-wrap .fp-callout-caution,.fp-md-wrap .fp-callout-important{border-left-color:#d29922;background:color-mix(in srgb,#d29922 12%,transparent);}',
-      '.fp-md-wrap .fp-callout-danger,.fp-md-wrap .fp-callout-error,.fp-md-wrap .fp-callout-bug,.fp-md-wrap .fp-callout-failure{border-left-color:#f85149;background:color-mix(in srgb,#f85149 12%,transparent);}',
-      '.fp-md-wrap .fp-callout-question,.fp-md-wrap .fp-callout-help,.fp-md-wrap .fp-callout-example{border-left-color:#a371f7;background:color-mix(in srgb,#a371f7 12%,transparent);}',
+      '.fp-md-wrap .fp-callout-title{display:flex;align-items:center;gap:8px;font-weight:600;margin-bottom:6px;color:var(--co-color);}',
+      '.fp-md-wrap .fp-callout-icon{flex:0 0 auto;display:inline-flex;align-items:center;}.fp-md-wrap .fp-callout-icon svg{width:15px;height:15px;}',
+      '.fp-md-wrap .fp-callout-tip,.fp-md-wrap .fp-callout-hint,.fp-md-wrap .fp-callout-success,.fp-md-wrap .fp-callout-check,.fp-md-wrap .fp-callout-done{--co-color:var(--accent-green);}',
+      '.fp-md-wrap .fp-callout-warning,.fp-md-wrap .fp-callout-caution,.fp-md-wrap .fp-callout-attention,.fp-md-wrap .fp-callout-important{--co-color:var(--accent-yellow);}',
+      '.fp-md-wrap .fp-callout-danger,.fp-md-wrap .fp-callout-error,.fp-md-wrap .fp-callout-bug,.fp-md-wrap .fp-callout-failure,.fp-md-wrap .fp-callout-fail,.fp-md-wrap .fp-callout-missing{--co-color:var(--accent-red);}',
+      '.fp-md-wrap .fp-callout-question,.fp-md-wrap .fp-callout-help,.fp-md-wrap .fp-callout-faq,.fp-md-wrap .fp-callout-example{--co-color:var(--accent-purple);}',
       '.fp-md-wrap .katex-display{overflow-x:auto;padding:4px 0;}',
       '.fp-md-wrap .fp-md-section:first-of-type>:first-child{margin-top:0;}',
       '.fp-mermaid-embed{position:relative;margin:1.2em 0;border:1px solid var(--border-subtle);border-radius:10px;background:var(--bg-primary);overflow:hidden;}',
@@ -4066,13 +4249,13 @@ var FilePreview = (function () {
       '.fp-mermaid-embed svg{display:block;max-width:none!important;height:auto;flex:none;}',
       '.fp-mermaid-open{position:absolute;top:8px;right:8px;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border-subtle);border-radius:7px;background:var(--bg-card);color:var(--text-secondary);cursor:pointer;opacity:.72;}',
       '.fp-mermaid-open:hover{opacity:1;color:var(--text-primary);}.fp-mermaid-open svg{width:17px;height:17px;}',
-      '.fp-mermaid-dialog{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;padding:2vh 2vw;background:rgba(0,0,0,.72);}',
+      '.fp-mermaid-dialog{position:fixed;inset:0;z-index:12800;display:flex;align-items:center;justify-content:center;padding:2vh 2vw;background:rgba(0,0,0,.72);}',
       '.fp-mermaid-dialog-panel{width:96vw;height:94vh;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border-subtle);border-radius:12px;background:var(--bg-card);box-shadow:0 24px 80px rgba(0,0,0,.58);}',
       '.fp-mermaid-dialog-panel:fullscreen{width:100vw;height:100vh;border:0;border-radius:0;}',
-      '.fp-mermaid-dialog-header{display:flex;align-items:center;gap:14px;min-height:54px;padding:8px 10px 8px 16px;border-bottom:1px solid var(--border-subtle);background:var(--bg-primary);}',
-      '.fp-mermaid-dialog-title{flex:1;min-width:0;font-size:.9rem;}.fp-mermaid-dialog-tools{display:flex;align-items:center;gap:4px;}',
-      '.fp-mermaid-tool{height:34px;min-width:34px;padding:0 10px;border:1px solid var(--border-subtle);border-radius:7px;background:var(--bg-card);color:var(--text-secondary);cursor:pointer;font-size:.8rem;}',
-      '.fp-mermaid-tool:hover{color:var(--text-primary);background:var(--bg-secondary);}.fp-mermaid-percent{min-width:58px;color:var(--text-primary);cursor:default;}',
+      '.fp-mermaid-dialog-header{display:flex;align-items:center;gap:14px;min-height:44px;padding:6px 10px 6px 16px;border-bottom:1px solid var(--border-subtle);background:var(--bg-primary);}',
+      '.fp-mermaid-dialog-title{flex:1;min-width:0;font-size:.88rem;}.fp-mermaid-dialog-tools{display:flex;align-items:center;gap:4px;}',
+      '.fp-mermaid-tool{height:28px;min-width:28px;padding:0 9px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-card);color:var(--text-secondary);cursor:pointer;font-size:.78rem;}',
+      '.fp-mermaid-tool:hover{color:var(--text-primary);background:var(--bg-secondary);}.fp-mermaid-percent{min-width:54px;color:var(--text-primary);cursor:default;font-variant-numeric:tabular-nums;}',
       '.fp-mermaid-close{font-size:1.2rem;}.fp-mermaid-dialog-viewport{flex:1;overflow:auto;padding:16px;cursor:grab;outline:none;touch-action:none;background:var(--bg-primary);}',
       '.fp-mermaid-dialog-viewport.is-dragging{cursor:grabbing;user-select:none;}.fp-mermaid-dialog-canvas{display:flex;align-items:center;justify-content:center;min-width:100%;min-height:100%;}.fp-mermaid-dialog-canvas svg{display:block;max-width:none!important;flex:none;}',
       '.fp-xlsx-wrap{min-height:100vh;}',
@@ -4124,7 +4307,7 @@ var FilePreview = (function () {
       ".fp-md-wrap .fp-md-details{border:1px solid var(--fp-line);border-radius:8px;padding:10px 14px;margin:14px 0;}",
       ".fp-md-wrap .fp-md-details>summary{cursor:pointer;font-weight:600;}",
       ".fp-md-wrap .fp-md-footnotes{margin-top:24px;padding-top:14px;border-top:1px solid var(--fp-line);font-size:0.9em;}",
-      ".fp-md-wrap .fp-callout{border-left:3px solid var(--fp-accent);border-radius:8px;padding:10px 14px;margin:14px 0;}",
+      ".fp-md-wrap .fp-callout{border-radius:8px;padding:10px 14px;margin:14px 0;}",
       ".fp-md-wrap .fp-callout-title{display:flex;align-items:center;gap:8px;font-weight:600;}",
     ].join('');
   }
@@ -4132,7 +4315,7 @@ var FilePreview = (function () {
   // Floating fullscreen toggle injected into the standalone tab. The inline
   // script runs because blob: text/html documents execute their own scripts.
   function _fullscreenWidget() {
-    return '<button class="fp-fs-btn" id="fpFs" title="全屏 / Fullscreen" aria-label="Toggle fullscreen">⛶</button>'
+    return '<button class="fp-fs-btn" id="fpFs" title="全屏" aria-label="切换全屏">⛶</button>'
       + '<script>(function(){var b=document.getElementById("fpFs");if(!b)return;'
       + 'function sync(){b.textContent=document.fullscreenElement?"\\u00d7":"\\u26f6";}'
       + 'b.addEventListener("click",function(){'
@@ -4495,7 +4678,7 @@ var FilePreview = (function () {
     if (_currentFile.isHtml && _currentFile.previewUrl) {
       if (nativeWindow && typeof nativeWindow.postMessage === 'function') {
         nativeWindow.postMessage({
-          url: _currentFile.previewUrl, title: _currentFile.filename || 'Preview', width: 1100, height: 760,
+          url: _currentFile.previewUrl, title: _currentFile.filename || '预览', width: 1100, height: 760,
         });
         return;
       }
@@ -4510,7 +4693,7 @@ var FilePreview = (function () {
         if (nativeWindow && typeof nativeWindow.postMessage === 'function') {
           _buildStandaloneDoc().then(function (out) {
             if (out) nativeWindow.postMessage({
-              html: out.html, title: _currentFile.filename || 'Preview', width: 1100, height: 760,
+              html: out.html, title: _currentFile.filename || '预览', width: 1100, height: 760,
             });
           });
           return;
@@ -4525,7 +4708,7 @@ var FilePreview = (function () {
       }
       if (nativeWindow && typeof nativeWindow.postMessage === 'function') {
         nativeWindow.postMessage({
-          url: _currentFile.rawUrl, title: _currentFile.filename || 'Preview', width: 1100, height: 760,
+          url: _currentFile.rawUrl, title: _currentFile.filename || '预览', width: 1100, height: 760,
         });
         return;
       }
@@ -4542,14 +4725,14 @@ var FilePreview = (function () {
   // Download the rendered preview as a self-contained .html file.
   function _exportHtml() {
     _buildStandaloneDoc().then(function (out) {
-      if (!out) { alert('当前文件无法导出渲染结果'); return; }
+      if (!out) { _toast('当前文件无法导出渲染结果', true); return; }
       var blobUrl = URL.createObjectURL(new Blob([out.html], { type: 'text/html;charset=utf-8' }));
       var a = document.createElement('a');
       a.href = blobUrl; a.download = out.filename; a.rel = 'noopener';
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 60000);
     }).catch(function (err) {
-      alert('导出失败: ' + (err && err.message ? err.message : err));
+      _toast('导出失败：' + _errorMessage(err), true);
     });
   }
 
@@ -4638,9 +4821,9 @@ var FilePreview = (function () {
 
     box.innerHTML =
       '<div class="fp-share-title">生成内网分享链接</div>'
-      + '<div class="fp-share-sub">把当前渲染结果冻结成一份快照,内网任何人凭链接即可查看(无需登录),到期自动失效。</div>'
+      + '<div class="fp-share-sub">免登录只读快照，到期自动失效</div>'
       + '<div class="fp-share-row">'
-      + '  <label class="fp-share-label">有效期</label>'
+      + '  <label class="fp-share-label" for="fpShareTtl">有效期</label>'
       + '  <select class="fp-share-select" id="fpShareTtl">'
       + '    <option value="' + _HOUR + '">1 小时</option>'
       + '    <option value="' + _DAY + '" selected>1 天</option>'
@@ -4649,13 +4832,13 @@ var FilePreview = (function () {
       + '    <option value="custom">自定义…</option>'
       + '  </select>'
       + '  <span class="fp-share-custom" id="fpShareCustom" style="display:none">'
-      + '    <input class="fp-share-num" id="fpShareNum" type="number" min="1" value="3">'
-      + '    <select class="fp-share-select" id="fpShareUnit"><option value="' + _HOUR + '">小时</option><option value="' + _DAY + '" selected>天</option></select>'
+      + '    <input class="fp-share-num" id="fpShareNum" type="number" min="1" value="3" aria-label="自定义时长数值">'
+      + '    <select class="fp-share-select" id="fpShareUnit" aria-label="自定义时长单位"><option value="' + _HOUR + '">小时</option><option value="' + _DAY + '" selected>天</option></select>'
       + '  </span>'
       + '</div>'
       + '<div class="fp-share-actions">'
-      + '  <button class="fp-share-btn" id="fpShareCancel">关闭</button>'
-      + '  <button class="fp-share-btn fp-share-primary" id="fpShareGen">生成链接</button>'
+      + '  <button type="button" class="fp-share-btn" id="fpShareCancel">关闭</button>'
+      + '  <button type="button" class="fp-share-btn fp-share-primary" id="fpShareGen">生成链接</button>'
       + '</div>'
       + '<div class="fp-share-result" id="fpShareResult" style="display:none"></div>'
       + '<div class="fp-share-listwrap"><div class="fp-share-listtitle">我的分享</div><div class="fp-share-list" id="fpShareList">加载中…</div></div>';
@@ -4731,8 +4914,8 @@ var FilePreview = (function () {
           row.innerHTML = '<div class="fp-share-item-main">'
             + '<div class="fp-share-item-name">' + _escapeHtml(s.filename) + '</div>'
             + '<div class="fp-share-item-meta">到期 ' + _escapeHtml(_fmtExpiry(s.expiresAt)) + '</div></div>'
-            + '<button class="fp-share-mini" data-act="copy">复制</button>'
-            + '<button class="fp-share-mini fp-share-danger" data-act="revoke">回收</button>';
+            + '<button type="button" class="fp-share-mini" data-act="copy">复制</button>'
+            + '<button type="button" class="fp-share-mini fp-share-danger" data-act="revoke">回收</button>';
           row.querySelector('[data-act="copy"]').addEventListener('click', function () {
             _copyText(url); this.textContent = '已复制'; var b = this;
             setTimeout(function () { b.textContent = '复制'; }, 1200);
@@ -4743,14 +4926,14 @@ var FilePreview = (function () {
           listEl.appendChild(row);
         });
       }).catch(function (err) {
-        listEl.innerHTML = '<div class="fp-share-empty">列表加载失败: ' + _escapeHtml(err.message) + '</div>';
+        listEl.innerHTML = '<div class="fp-share-empty">列表加载失败：' + _escapeHtml(_errorMessage(err)) + '</div>';
       });
     }
 
     genBtn.addEventListener('click', function () {
       var ttl = chosenTtl();
-      if (!ttl || ttl <= 0) { alert('请输入有效的有效期'); return; }
-      if (ttl > _MAX_TTL) { alert('有效期最长 90 天'); return; }
+      if (!ttl || ttl <= 0) { _toast('请输入有效的有效期', true); return; }
+      if (ttl > _MAX_TTL) { _toast('有效期最长 90 天', true); return; }
       genBtn.disabled = true; genBtn.textContent = '生成中…';
       _buildStandaloneDoc().then(function (out) {
         if (!out) throw new Error('当前文件无法生成快照');
@@ -4759,9 +4942,13 @@ var FilePreview = (function () {
         return _ensureLanHost().then(function () {
           var url = _shareOrigin() + data.url;
           resultEl.style.display = 'block';
-          resultEl.innerHTML = '<div class="fp-share-ok">✅ 链接已生成(到期 ' + _escapeHtml(_fmtExpiry(data.expiresAt)) + ')</div>'
-            + '<div class="fp-share-linkrow"><input class="fp-share-link" id="fpShareLink" readonly value="' + _escapeHtml(url) + '">'
-            + '<button class="fp-share-btn fp-share-primary" id="fpShareCopy">复制</button></div>';
+          resultEl.innerHTML = '<div class="fp-share-ok">'
+            + '<span class="fp-share-ok-icon" aria-hidden="true">'
+            + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+            + '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span>'
+            + '<span>链接已生成（到期 ' + _escapeHtml(_fmtExpiry(data.expiresAt)) + '）</span></div>'
+            + '<div class="fp-share-linkrow"><input class="fp-share-link" id="fpShareLink" aria-label="分享链接" readonly value="' + _escapeHtml(url) + '">'
+            + '<button type="button" class="fp-share-btn fp-share-primary" id="fpShareCopy">复制</button></div>';
           var linkInput = resultEl.querySelector('#fpShareLink');
           linkInput.focus(); linkInput.select();
           resultEl.querySelector('#fpShareCopy').addEventListener('click', function () {
@@ -4771,7 +4958,7 @@ var FilePreview = (function () {
           renderList();
         });
       }).catch(function (err) {
-        alert('生成失败: ' + (err && err.message ? err.message : err));
+        _toast('生成失败：' + _errorMessage(err), true);
       }).finally(function () {
         genBtn.disabled = false; genBtn.textContent = '生成链接';
       });
@@ -4809,7 +4996,7 @@ var FilePreview = (function () {
     if (!_currentFile || _currentFile.isDirectory) return;
     _blobDownload(_currentFile.rawUrl, _currentFile.filename)
       .catch(function (err) {
-        alert('下载失败: ' + (err && err.message ? err.message : err));
+        _toast('下载失败：' + _errorMessage(err), true);
       });
   }
 
@@ -4911,6 +5098,7 @@ var FilePreview = (function () {
     wrap.appendChild(msg);
     if (absPath) {
       var btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'fp-error-download';
       btn.textContent = '下载原文件';
       btn.addEventListener('click', function () {
@@ -4919,7 +5107,7 @@ var FilePreview = (function () {
           + (_tp ? '&' + _tp : '');
         var filename = absPath.split('/').pop();
         _blobDownload(url, filename).catch(function (err) {
-          alert('下载失败: ' + (err && err.message ? err.message : err));
+          _toast('下载失败：' + _errorMessage(err), true);
         });
       });
       wrap.appendChild(btn);
@@ -4927,16 +5115,33 @@ var FilePreview = (function () {
     body.appendChild(wrap);
   }
 
+  function _errorMessage(err, fallback) {
+    if (typeof err === 'string' && err.trim()) return err.trim();
+    if (err && typeof err === 'object') {
+      if (typeof err.message === 'string' && err.message.trim()) return err.message.trim();
+      if (typeof err.error === 'string' && err.error.trim()) return err.error.trim();
+    }
+    return fallback || '请稍后重试';
+  }
+
   // Transient popup for preview feedback — failures that must never be
   // silent even when the surface is hidden or docked, and copy confirmations.
-  function _toast(message) {
+  function _toast(message, isError) {
     try {
       if (window.AppShell && typeof window.AppShell.toast === 'function') {
         window.AppShell.toast(message);
+        return;
+      }
+      if (typeof window.showToast === 'function') {
+        window.showToast(message, isError ? 'error' : undefined);
+        return;
+      }
+      if (window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.toast === 'function') {
+        window.Blocks.ui.toast(message, { error: !!isError });
       }
     } catch (_) { /* notification must never break previewing */ }
   }
-  function _notifyFailure(message) { _toast(message); }
+  function _notifyFailure(message) { _toast(message, true); }
 
   // --- Renderers ---
 
@@ -5182,7 +5387,7 @@ var FilePreview = (function () {
     var zoomOutBtn = mkBtn('−', '缩小');
     var zoomPct = document.createElement('span');
     zoomPct.className = 'fp-panzoom-pct';
-    zoomPct.textContent = 'Fit';
+    zoomPct.textContent = '适应';
     var zoomInBtn = mkBtn('+', '放大');
     var actualBtn = mkBtn('1:1', '实际尺寸');
     var fitBtn = mkBtn('适合', '适应窗口');
@@ -5206,7 +5411,7 @@ var FilePreview = (function () {
     stage.className = 'fp-panzoom-stage';
     var img = document.createElement('img');
     if (typeof options.svgText !== 'string') img.src = url;
-    img.alt = filename || 'Preview';
+    img.alt = filename || '预览';
     var errBox = document.createElement('div');
     errBox.className = 'fp-image-error';
     errBox.hidden = true;
@@ -5251,7 +5456,7 @@ var FilePreview = (function () {
 
     function applyTransform() {
       var s = fitted ? fitScale() : scale;
-      zoomPct.textContent = fitted ? 'Fit' : Math.round(s * 100) + '%';
+      zoomPct.textContent = fitted ? '适应' : Math.round(s * 100) + '%';
       img.style.transform = 'translate3d(' + tx.toFixed(1) + 'px, ' + ty.toFixed(1) + 'px, 0) scale(' + s.toFixed(4) + ')';
     }
 
@@ -5384,14 +5589,14 @@ var FilePreview = (function () {
       scale = Math.max(0.1, Math.min(8, base * (e.deltaY > 0 ? 0.9 : 1.1)));
       applyTransform();
     });
-    stage.addEventListener('mousedown', function (e) {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      dragging = true;
-      startX = e.clientX - tx;
-      startY = e.clientY - ty;
-      stage.classList.add('is-dragging');
-    });
+    var dragListenersBound = false;
+    var unbindDragListeners = function () {
+      if (!dragListenersBound) return;
+      dragListenersBound = false;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
     var onMove = function (e) {
       if (!dragging) return;
       tx = e.clientX - startX;
@@ -5399,12 +5604,25 @@ var FilePreview = (function () {
       applyTransform();
     };
     var onUp = function () {
+      unbindDragListeners();
       if (!dragging) return;
       dragging = false;
       stage.classList.remove('is-dragging');
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    stage.addEventListener('mousedown', function (e) {
+      if (e.button !== 0 || disposed) return;
+      e.preventDefault();
+      dragging = true;
+      startX = e.clientX - tx;
+      startY = e.clientY - ty;
+      stage.classList.add('is-dragging');
+      if (!dragListenersBound) {
+        dragListenersBound = true;
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+        window.addEventListener('blur', onUp);
+      }
+    });
 
     var stageObserver = null;
     if (typeof window.ResizeObserver === 'function') {
@@ -5416,8 +5634,9 @@ var FilePreview = (function () {
 
     wrap.__fpImageDispose = function () {
       disposed = true;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      dragging = false;
+      stage.classList.remove('is-dragging');
+      unbindDragListeners();
       if (stageObserver) {
         stageObserver.disconnect();
         stageObserver = null;
@@ -5535,17 +5754,14 @@ var FilePreview = (function () {
     iframe.title = 'PDF 预览';
     var toolbar = document.createElement('div');
     toolbar.className = 'fp-document-toolbar';
-    var hint = document.createElement('span');
-    hint.textContent = '无法显示 PDF 时可下载查看';
     var download = document.createElement('button');
     download.type = 'button';
     download.textContent = '下载 PDF';
     download.addEventListener('click', function () {
       _blobDownload(url + '&download=1', filename).catch(function (err) {
-        _notifyFailure('下载失败：' + err.message);
+        _notifyFailure('下载失败：' + _errorMessage(err));
       });
     });
-    toolbar.appendChild(hint);
     toolbar.appendChild(download);
     wrap.appendChild(toolbar);
     body.appendChild(wrap);
@@ -5706,21 +5922,31 @@ var FilePreview = (function () {
         wb.eachSheet(function (ws) { sheets.push(ws); });
         if (!sheets.length) throw new Error('空工作簿');
 
+        _disposePreview(body);
         body.innerHTML = '';
         var wrap = document.createElement('div');
         wrap.className = 'fp-xlsx-wrap';
 
         var tabs = document.createElement('div');
         tabs.className = 'fp-xlsx-tabs';
+        tabs.setAttribute('role', 'tablist');
+        tabs.setAttribute('aria-label', '工作表');
         var panes = document.createElement('div');
         panes.className = 'fp-xlsx-panes';
+        var tabEls = [];
+        var activateSheet = [];
 
         sheets.forEach(function (ws, i) {
           var tab = document.createElement('button');
+          tab.type = 'button';
           tab.className = 'fp-xlsx-tab' + (i === 0 ? ' active' : '');
-          tab.textContent = ws.name || ('Sheet' + (i + 1));
+          tab.setAttribute('role', 'tab');
+          tab.setAttribute('aria-selected', i === 0 ? 'true' : 'false');
+          tab.tabIndex = i === 0 ? 0 : -1;
+          tab.textContent = ws.name || ('工作表 ' + (i + 1));
           var pane = document.createElement('div');
           pane.className = 'fp-xlsx-pane' + (i === 0 ? ' active' : '');
+          pane.setAttribute('role', 'tabpanel');
           var drawn = false;
           pane.__fpRenderSheetInto = function (target) {
             var html = _xlsxSheetTable(ws);
@@ -5736,13 +5962,35 @@ var FilePreview = (function () {
             drawn = true;
             pane.__fpRenderSheetInto(pane);
           }
-          tab.addEventListener('click', function () {
-            tabs.querySelectorAll('.fp-xlsx-tab').forEach(function (t) { t.classList.remove('active'); });
+          function selectTab() {
+            if (typeof wrap.__fpXlsxDispose === 'function') wrap.__fpXlsxDispose();
+            tabs.querySelectorAll('.fp-xlsx-tab').forEach(function (t) {
+              t.classList.remove('active');
+              t.setAttribute('aria-selected', 'false');
+              t.tabIndex = -1;
+            });
             panes.querySelectorAll('.fp-xlsx-pane').forEach(function (p) { p.classList.remove('active'); });
             tab.classList.add('active');
+            tab.setAttribute('aria-selected', 'true');
+            tab.tabIndex = 0;
             pane.classList.add('active');
             drawSheet();
+          }
+          tab.addEventListener('click', selectTab);
+          tab.addEventListener('keydown', function (e) {
+            var next = -1;
+            if (e.key === 'ArrowRight') next = (i + 1) % tabEls.length;
+            else if (e.key === 'ArrowLeft') next = (i + tabEls.length - 1) % tabEls.length;
+            else if (e.key === 'Home') next = 0;
+            else if (e.key === 'End') next = tabEls.length - 1;
+            if (next >= 0) {
+              e.preventDefault();
+              activateSheet[next]();
+              tabEls[next].focus();
+            }
           });
+          tabEls.push(tab);
+          activateSheet.push(selectTab);
           tabs.appendChild(tab);
           panes.appendChild(pane);
           if (i === 0) drawSheet();
@@ -5820,6 +6068,7 @@ var FilePreview = (function () {
     }
     html += '</tbody></table>';
 
+    _disposePreview(body);
     body.innerHTML = '';
     var wrap = document.createElement('div');
     wrap.className = 'fp-xlsx-wrap';
@@ -5853,9 +6102,18 @@ var FilePreview = (function () {
     var filters = {}; // colIndex -> Set(allowed values); absent = no filter
     var terms = [];   // global fuzzy-search terms (AND across all cells in a row)
     var openPop = null;
+    var docBindTimer = null;
+    var docListenerAttached = false;
 
     // Cache each row's lowercased full text so the search stays cheap on big tables.
     var rowText = dataRows.map(function (row) { return row.textContent.toLowerCase(); });
+
+    function clearDocBindTimer() {
+      if (docBindTimer != null) {
+        window.clearTimeout(docBindTimer);
+        docBindTimer = null;
+      }
+    }
 
     function applyFilters() {
       var shown = 0;
@@ -5887,25 +6145,67 @@ var FilePreview = (function () {
       return out.sort();
     }
 
-    function closePop() {
+    function closePop(restoreFocus) {
+      clearDocBindTimer();
+      if (docListenerAttached) {
+        document.removeEventListener('mousedown', onDoc, true);
+        docListenerAttached = false;
+      }
       if (!openPop) return;
+      var trigger = openPop._btn;
       openPop.remove(); openPop = null;
-      document.removeEventListener('mousedown', onDoc, true);
+      document.removeEventListener('keydown', onPopKey, true);
+      if (trigger) {
+        trigger.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && trigger.isConnected) trigger.focus();
+      }
     }
     function onDoc(e) {
-      if (openPop && !openPop.contains(e.target) && !e.target.classList.contains('fp-colfilter-btn')) closePop();
+      if (!openPop || !table.isConnected) {
+        closePop(false);
+        return;
+      }
+      if (!openPop.contains(e.target) && !e.target.classList.contains('fp-colfilter-btn')) closePop(false);
+    }
+    function onPopKey(e) {
+      if (!openPop || !table.isConnected) {
+        closePop(false);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closePop(true);
+      }
+    }
+
+    var disposeFilter = function () { closePop(false); };
+    table.__fpColFilterDispose = disposeFilter;
+    var xlsxWrap = table.closest ? table.closest('.fp-xlsx-wrap') : null;
+    if (xlsxWrap) {
+      if (!Array.isArray(xlsxWrap.__fpXlsxDisposers)) xlsxWrap.__fpXlsxDisposers = [];
+      xlsxWrap.__fpXlsxDisposers.push(disposeFilter);
+      xlsxWrap.__fpXlsxDispose = function () {
+        if (!Array.isArray(xlsxWrap.__fpXlsxDisposers)) return;
+        xlsxWrap.__fpXlsxDisposers.forEach(function (fn) {
+          try { fn(); } catch (_) { /* ignore */ }
+        });
+      };
     }
 
     function openFilter(col, btn) {
       var reopen = openPop && openPop._col === col;
-      closePop();
+      closePop(false);
       if (reopen) return; // clicking the same button toggles it closed
 
       var values = distinct(col);
       var allowed = filters[col] || null; // null = all selected
       var pop = document.createElement('div');
       pop.className = 'fp-colfilter-pop';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', btn.getAttribute('aria-label') || '筛选此列');
       pop._col = col;
+      pop._btn = btn;
 
       var search = document.createElement('input');
       search.className = 'fp-colfilter-search';
@@ -5962,17 +6262,38 @@ var FilePreview = (function () {
       pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
       pop.style.top = Math.min(r.bottom + 2, window.innerHeight - pop.offsetHeight - 8) + 'px';
       openPop = pop;
-      setTimeout(function () { document.addEventListener('mousedown', onDoc, true); }, 0);
+      btn.setAttribute('aria-expanded', 'true');
+      document.addEventListener('keydown', onPopKey, true);
+      clearDocBindTimer();
+      docBindTimer = window.setTimeout(function () {
+        docBindTimer = null;
+        if (!openPop || openPop !== pop || !table.isConnected) return;
+        document.addEventListener('mousedown', onDoc, true);
+        docListenerAttached = true;
+      }, 0);
       search.focus();
     }
 
     for (var c = 0; c < header.cells.length; c++) {
       (function (col) {
+        var colLabel = (header.cells[col].textContent || '').trim() || ('第 ' + (col + 1) + ' 列');
         var btn = document.createElement('span');
         btn.className = 'fp-colfilter-btn';
+        btn.setAttribute('role', 'button');
+        btn.tabIndex = 0;
+        btn.setAttribute('aria-haspopup', 'dialog');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.setAttribute('aria-label', '筛选 ' + colLabel);
         btn.textContent = '▾';
         btn.title = '筛选此列';
         btn.addEventListener('click', function (e) { e.stopPropagation(); openFilter(col, btn); });
+        btn.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            openFilter(col, btn);
+          }
+        });
         header.cells[col].appendChild(btn);
       })(c);
     }
@@ -6292,7 +6613,10 @@ var FilePreview = (function () {
     lineNums.textContent = lines.map(function (_, i) { return i + 1; }).join('\n');
     code.textContent = content;
 
-    Promise.all([_loadScript(CDN.hljs), _loadCSS(CDN.hljsCss)])
+    var mdVendor = window.AnymuxMarkdown && window.AnymuxMarkdown.VENDOR;
+    var hljsVendor = (mdVendor && mdVendor.hljs) || '/vendor/markdown/highlight.min.js';
+    _loadCSS(CDN.hljsCss).catch(function () { /* optional */ });
+    _loadScriptWithFallback(hljsVendor, CDN.hljs)
       .then(function () {
         if (!wrap.__fpCodeLive) return;
         // highlight.js logs an error for a language it lacks before throwing: ask first.
@@ -6350,7 +6674,7 @@ var FilePreview = (function () {
     if (path && lastSeg.indexOf('.') < 0) path += '.md';
     var href = path + (fragment ? '#' + fragment : '');
     return '<a class="fp-wikilink fp-wikilink-file" href="' + _escapeHtml(href) + '"'
-      + ' title="Obsidian 链接: ' + _escapeHtml(target) + '">'
+      + ' title="文档链接: ' + _escapeHtml(target) + '">'
       + _escapeHtml(display || target) + '</a>';
   }
 
@@ -6838,6 +7162,7 @@ var FilePreview = (function () {
     if (typeof document.__fpActiveSvgDialogClose === 'function') {
       document.__fpActiveSvgDialogClose();
     }
+    var opener = document.activeElement;
     var overlay = document.createElement('div');
     overlay.className = 'fp-svg-dialog';
     overlay.setAttribute('role', 'dialog');
@@ -6865,6 +7190,12 @@ var FilePreview = (function () {
     document.body.appendChild(overlay);
 
     var closed = false;
+    function focusable() {
+      return Array.prototype.filter.call(panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]'), function (el) {
+        return !el.disabled && el.tabIndex >= 0 && !el.closest('[hidden], [inert]')
+          && window.getComputedStyle(el).display !== 'none' && window.getComputedStyle(el).visibility !== 'hidden';
+      });
+    }
     function closeDialog() {
       if (closed) return;
       closed = true;
@@ -6874,12 +7205,25 @@ var FilePreview = (function () {
       if (document.__fpActiveSvgDialogClose === closeDialog) {
         document.__fpActiveSvgDialogClose = null;
       }
+      if (opener && opener.isConnected && !opener.disabled && typeof opener.focus === 'function') {
+        opener.focus();
+      }
     }
     function onKeydown(e) {
+      if (window.CommandPalette && window.CommandPalette.isOpen && window.CommandPalette.isOpen()) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         closeDialog();
+      } else if (e.key === 'Tab') {
+        var items = focusable();
+        if (!items.length) return;
+        var first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !panel.contains(document.activeElement))) {
+          e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && (document.activeElement === last || !panel.contains(document.activeElement))) {
+          e.preventDefault(); first.focus();
+        }
       }
     }
     document.__fpActiveSvgDialogClose = closeDialog;
@@ -6895,6 +7239,7 @@ var FilePreview = (function () {
       titleText || 'diagram.svg',
       typeof rawSvg === 'string' ? { svgText: rawSvg } : undefined
     );
+    closeBtn.focus();
   }
 
   function _renderMarkdownSvgBlocks(root) {
@@ -7051,7 +7396,10 @@ var FilePreview = (function () {
         if (IMG_RE.test(target) || VIDEO_RE.test(target)) {
           t.content = '<img class="fp-embed-img" src="' + esc(target) + '" alt="' + esc(label) + '">';
         } else {
-          t.content = '<span class="fp-embed" title="Obsidian 嵌入: ' + esc(target) + '">\u{1F4CE} ' + esc(label) + '</span>';
+          t.content = '<span class="fp-embed" title="嵌入文档: ' + esc(target) + '">'
+            + '<svg class="fp-embed-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            + '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>'
+            + esc(label) + '</span>';
         }
       }
       state.pos = end + 2;
@@ -7102,14 +7450,23 @@ var FilePreview = (function () {
   // rendered DOM (not markdown-it) so the result is captured by the new-tab
   // export, which clones the live .fp-md-wrap.
   function _renderCallouts(wrap) {
+    var NOTE_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7v4.2M8 4.8h.01"/></svg>';
+    var LIST_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 4.2h10M3 8h7M3 11.8h10"/></svg>';
+    var TIP_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2.2a4.3 4.3 0 0 0-2.6 7.7c.5.4.8 1 .9 1.6h3.4c.1-.6.4-1.2.9-1.6A4.3 4.3 0 0 0 8 2.2ZM6.4 13.8h3.2"/></svg>';
+    var WARN_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2.2 14.3 13.3H1.7L8 2.2ZM8 6.2v3.6M8 11.5h.01"/></svg>';
+    var CHECK_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="m5.2 8.2 1.9 1.9 3.8-4"/></svg>';
+    var HELP_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M6.4 6.2a1.7 1.7 0 1 1 2.5 1.5c-.7.4-.9.8-.9 1.5v.4M8 11.6h.01"/></svg>';
+    var ERR_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5L5.5 2ZM6 6l4 4M10 6l-4 4"/></svg>';
+    var BUG_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4.5" y="5" width="7" height="8" rx="3.5"/><path d="M6.2 5V3.4M9.8 5V3.4M2.5 7.5h2M11.5 7.5h2M2.5 11h2M11.5 11h2"/></svg>';
+    var QUOTE_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4.2 6.5h2.6v3.2H4.2V6.5Zm5 0h2.6v3.2H9.2V6.5Z"/></svg>';
     var ICONS = {
-      note: '\u{1F5C8}', abstract: '\u{1F4CB}', summary: '\u{1F4CB}', tldr: '\u{1F4CB}',
-      info: 'ℹ️', todo: '☑️', tip: '\u{1F4A1}', hint: '\u{1F4A1}',
-      important: '❗', success: '✅', check: '✅', done: '✅',
-      question: '❓', help: '❓', faq: '❓', warning: '⚠️',
-      caution: '⚠️', attention: '⚠️', failure: '❌', fail: '❌',
-      missing: '❌', danger: '\u{1F525}', error: '\u{1F525}', bug: '\u{1F41E}',
-      example: '\u{1F4DD}', quote: '❝', cite: '❝',
+      note: NOTE_SVG, abstract: LIST_SVG, summary: LIST_SVG, tldr: LIST_SVG,
+      info: NOTE_SVG, todo: CHECK_SVG, tip: TIP_SVG, hint: TIP_SVG,
+      important: WARN_SVG, success: CHECK_SVG, check: CHECK_SVG, done: CHECK_SVG,
+      question: HELP_SVG, help: HELP_SVG, faq: HELP_SVG, warning: WARN_SVG,
+      caution: WARN_SVG, attention: WARN_SVG, failure: ERR_SVG, fail: ERR_SVG,
+      missing: ERR_SVG, danger: ERR_SVG, error: ERR_SVG, bug: BUG_SVG,
+      example: LIST_SVG, quote: QUOTE_SVG, cite: QUOTE_SVG,
     };
     var bqs = wrap.querySelectorAll('blockquote');
     Array.prototype.forEach.call(bqs, function (bq) {
@@ -7129,7 +7486,7 @@ var FilePreview = (function () {
 
       var titleEl = document.createElement('div');
       titleEl.className = 'fp-callout-title';
-      titleEl.innerHTML = '<span class="fp-callout-icon">' + (ICONS[type] || '\u{1F5C8}') + '</span>'
+      titleEl.innerHTML = '<span class="fp-callout-icon">' + (ICONS[type] || NOTE_SVG) + '</span>'
         + '<span class="fp-callout-titletext">' + (titleHtml || defTitle) + '</span>';
 
       if (restHtml.trim()) { first.innerHTML = restHtml; } else { first.remove(); }
@@ -7417,8 +7774,13 @@ var FilePreview = (function () {
     }
   }
 
+  function _hasMarkdownReviewRail() {
+    return !!(window.AnymuxMarkdown && typeof window.AnymuxMarkdown.mountShellEnhancements === 'function'
+      && window.AnymuxMarkdownReview && typeof window.AnymuxMarkdownReview.mount === 'function');
+  }
+
   function _bindMarkdownReviewNotes(wrap, filePath, paneId) {
-    if (!wrap || !window.ReviewNotes) return function () {};
+    if (!wrap || !window.ReviewNotes || _hasMarkdownReviewRail()) return function () {};
     var mdScopeKey = 'md:' + String(filePath || '');
     var activeBlock = null;
     var btn = document.createElement('button');
@@ -8137,16 +8499,59 @@ var FilePreview = (function () {
     };
   }
 
-  function _renderMarkdown(body, content, filePath, paneId, readOnly, isCurrent) {
+  function _hasMarkdownMath(content) {
+    var text = String(content || '');
+    if (text.indexOf('$') < 0 && text.indexOf('\\(') < 0 && text.indexOf('\\[') < 0) {
+      return false;
+    }
+    // Strip fenced code blocks and inline code spans so shell variables ($PATH,
+    // $ anymux, $A/$B) inside code do not trigger KaTeX CDN loading.
+    var lines = text.split(/\r?\n/);
+    var out = [];
+    var fenceChar = '';
+    var fenceLen = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var m = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+      if (fenceChar) {
+        if (m && m[1].charAt(0) === fenceChar && m[1].length >= fenceLen && line.slice(m[0].length).trim() === '') {
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        continue;
+      }
+      if (m) {
+        fenceChar = m[1].charAt(0);
+        fenceLen = m[1].length;
+        continue;
+      }
+      out.push(line);
+    }
+    var stripped = out.join('\n').replace(/`+[^`\n]*`+/g, '');
+    if (stripped.indexOf('$') < 0 && stripped.indexOf('\\(') < 0 && stripped.indexOf('\\[') < 0) {
+      return false;
+    }
+    if (/(^|[^\\])\$\$(?!\s*\$\$)[\s\S]+?\$\$/.test(stripped)) return true;
+    if (/(^|[^\\$])\$(?!\s)[^$\n]*?[^\s$\\]\$(?![A-Za-z0-9])/.test(stripped)) return true;
+    if (/(^|[^\\])\\\[[\s\S]+?\\\]/.test(stripped)) return true;
+    if (/(^|[^\\])\\\([^\n]+?\\\)/.test(stripped)) return true;
+    return false;
+  }
+
+  function _renderMarkdown(body, content, filePath, paneId, readOnly, isCurrent, fileObj, hostBody) {
     isCurrent = isCurrent || function () { return true; };
     body.innerHTML = '<div class="fp-loading" role="status">正在排版文档\u2026</div>';
-    var hasMath = String(content || '').indexOf('$') >= 0;
+    var hasMath = _hasMarkdownMath(content);
     var mdVendor = window.AnymuxMarkdown && window.AnymuxMarkdown.VENDOR;
+    var markdownItVendor = (mdVendor && mdVendor.markdownIt) || '/vendor/markdown/markdown-it.min.js';
+    var hljsVendor = (mdVendor && mdVendor.hljs) || '/vendor/markdown/highlight.min.js';
+
+    // Load highlight.js theme CSS without blocking local vendored markdown-it + hljs.
+    _loadCSS(CDN.hljsCss).catch(function () { /* optional */ });
 
     return Promise.all([
-      _loadScriptWithFallback(mdVendor && mdVendor.markdownIt, CDN.markdownIt),
-      _loadScriptWithFallback(mdVendor && mdVendor.hljs, CDN.hljs),
-      _loadCSS(CDN.hljsCss),
+      _loadScriptWithFallback(markdownItVendor, CDN.markdownIt),
+      _loadScriptWithFallback(hljsVendor, CDN.hljs).catch(function () { /* hljs optional */ }),
     ])
       .then(function () {
         if (!isCurrent()) return null;
@@ -8173,15 +8578,38 @@ var FilePreview = (function () {
           window.AnymuxMarkdown.installMarkdownExtensions(md);
         }
 
-        var katexLoaded = !hasMath ? Promise.resolve() : Promise.all([
-          _loadCSS(CDN.katexCss),
-          _loadScript(CDN.katexJs),
-        ])
-          .then(function () { return _loadScript(CDN.markdownItKatex); })
-          .then(function () {
-            if (window.markdownitKatex) md.use(window.markdownitKatex);
-          })
-          .catch(function () { /* KaTeX optional */ });
+        var katexLoaded;
+        if (!hasMath) {
+          katexLoaded = Promise.resolve();
+        } else {
+          _loadCSS(CDN.katexCss).catch(function () { /* KaTeX CSS optional */ });
+          if (window.markdownitKatex) {
+            md.use(window.markdownitKatex);
+            katexLoaded = Promise.resolve();
+          } else {
+            katexLoaded = new Promise(function (resolve) {
+              var settled = false;
+              var timer = null;
+              var finishKatex = function () {
+                if (settled) return;
+                settled = true;
+                if (timer != null) {
+                  window.clearTimeout(timer);
+                  timer = null;
+                }
+                resolve();
+              };
+              timer = window.setTimeout(finishKatex, KATEX_LOAD_TIMEOUT_MS);
+              _loadScript(CDN.katexJs, KATEX_LOAD_TIMEOUT_MS)
+                .then(function () { return _loadScript(CDN.markdownItKatex, KATEX_LOAD_TIMEOUT_MS); })
+                .then(function () {
+                  if (!settled && window.markdownitKatex) md.use(window.markdownitKatex);
+                  finishKatex();
+                })
+                .catch(finishKatex);
+            });
+          }
+        }
 
         return katexLoaded.then(function () { return md; });
       })
@@ -8215,7 +8643,7 @@ var FilePreview = (function () {
           _postProcessMarkdownRoot(wrap, filePath, readOnly);
           _prepareMarkdownNavigation(wrap, filePath, paneId);
           if (!readOnly) _bindMarkdownTaskToggles(wrap, filePath);
-          if (window.ReviewNotes && !readOnly) notesDispose = _bindMarkdownReviewNotes(wrap, filePath, paneId);
+          if (window.ReviewNotes && !readOnly && !_hasMarkdownReviewRail()) notesDispose = _bindMarkdownReviewNotes(wrap, filePath, paneId);
           mermaidRunner.observeRoot(wrap);
           var singleHeadings = Array.prototype.slice.call(wrap.querySelectorAll('h1[id], h2[id], h3[id]'));
           var singleOutlineItems = singleHeadings.map(function (h) {
@@ -8236,18 +8664,22 @@ var FilePreview = (function () {
             else body.appendChild(singleShell);
             singleShell.appendChild(wrap);
           }
+          var resolveMdFile = function () {
+            return (_currentFile && _currentFile.absPath === filePath) ? _currentFile : (fileObj || _currentFile);
+          };
           var singleShellDispose = (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.mountShellEnhancements === 'function')
             ? window.AnymuxMarkdown.mountShellEnhancements({
               shell: singleShell,
               wrap: wrap,
-              body: body,
+              body: hostBody || body,
               outlineCtrl: singleOutlineCtrl,
               outlineItems: singleOutlineItems,
               filePath: filePath,
               paneId: paneId,
               readOnly: readOnly,
               rawContent: content,
-              file: _currentFile,
+              file: fileObj || _currentFile,
+              getFile: resolveMdFile,
               refresh: function () { return _refreshCurrent(true); },
             })
             : function () {};
@@ -8492,12 +8924,15 @@ var FilePreview = (function () {
         }
         _prepareMarkdownNavigation(wrap, filePath, paneId, { skipHeadingIds: true });
         if (!readOnly) _bindMarkdownTaskToggles(wrap, filePath);
-        if (window.ReviewNotes && !readOnly) notesDispose = _bindMarkdownReviewNotes(wrap, filePath, paneId);
+        if (window.ReviewNotes && !readOnly && !_hasMarkdownReviewRail()) notesDispose = _bindMarkdownReviewNotes(wrap, filePath, paneId);
+        var resolveProgMdFile = function () {
+          return (_currentFile && _currentFile.absPath === filePath) ? _currentFile : (fileObj || _currentFile);
+        };
         var progShellDispose = (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.mountShellEnhancements === 'function')
           ? window.AnymuxMarkdown.mountShellEnhancements({
             shell: progShell,
             wrap: wrap,
-            body: body,
+            body: hostBody || body,
             outlineCtrl: outlineCtrl,
             outlineItems: outlineItems,
             filePath: filePath,
@@ -8505,7 +8940,8 @@ var FilePreview = (function () {
             readOnly: readOnly,
             rawContent: content,
             mountSection: mountSection,
-            file: _currentFile,
+            file: fileObj || _currentFile,
+            getFile: resolveProgMdFile,
             refresh: function () { return _refreshCurrent(true); },
           })
           : function () {};
@@ -9575,11 +10011,14 @@ var FilePreview = (function () {
   }
 
   function _showLinkChooser(f, paneId, source) {
+    var opener = document.activeElement;
     var ov = document.createElement('div');
     ov.className = 'fp-overlay fp-chooser';
-    ov.addEventListener('click', function (e) { if (e.target === ov) ov.remove(); });
     var box = document.createElement('div');
     box.className = 'fp-chooser-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', '选择打开方式');
     var q = document.createElement('div');
     q.className = 'fp-chooser-q';
     q.textContent = f.text;
@@ -9589,16 +10028,32 @@ var FilePreview = (function () {
     var row = document.createElement('div');
     row.className = 'fp-chooser-actions';
     var web = document.createElement('button');
+    web.type = 'button';
     web.className = 'fp-btn fp-chooser-btn';
-    web.textContent = '🌐 网址';
-    web.addEventListener('click', function () {
+    web.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'
+      + '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>'
+      + '<span>网址</span>';
+    var file = document.createElement('button');
+    file.type = 'button';
+    file.className = 'fp-btn fp-chooser-btn';
+    file.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'
+      + '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>'
+      + '<span>文件</span>';
+    function closeChooser(restoreFocus) {
       ov.remove();
+      if (restoreFocus && opener && opener.isConnected && !opener.disabled && typeof opener.focus === 'function') {
+        opener.focus();
+      }
+    }
+    ov.addEventListener('click', function (e) { if (e.target === ov) closeChooser(true); });
+    web.addEventListener('click', function () {
+      closeChooser(false);
       _openWeb(f.href || (typeof LinkDetect !== 'undefined' ? LinkDetect.computeHref(f.text) : 'https://' + f.text));
     });
-    var file = document.createElement('button');
-    file.className = 'fp-btn fp-chooser-btn';
-    file.textContent = '📄 文件';
-    file.addEventListener('click', function () { ov.remove(); openFile(f.text, paneId, { source: source }); });
+    file.addEventListener('click', function () {
+      closeChooser(false);
+      openFile(f.text, paneId, { source: source });
+    });
     row.appendChild(web);
     row.appendChild(file);
     box.appendChild(q);
@@ -9607,7 +10062,16 @@ var FilePreview = (function () {
     ov.appendChild(box);
     document.body.appendChild(ov);
     web.focus();
-    ov.addEventListener('keydown', function (e) { if (e.key === 'Escape') { ov.remove(); e.stopPropagation(); } });
+    ov.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeChooser(true);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        (document.activeElement === web ? file : web).focus();
+      }
+    });
   }
 
   function _resolvePaneForAction(paneId, resolvePaneId, action) {
@@ -9978,7 +10442,7 @@ var FilePreview = (function () {
         renderText: function () { _renderCode(body, data.content, data.language, options.targetLine, true); return true; },
       });
       if (info.isMarkdown) {
-        return _renderMarkdown(body, data.content, name, options.paneId, options.readOnly, isCurrent);
+        return _renderMarkdown(body, data.content, name, options.paneId, options.readOnly, isCurrent, options.file, options.hostBody);
       }
       if (html) {
         _renderHtml(body, data.content, options.targetLine, options.htmlSource);
@@ -10073,6 +10537,7 @@ var FilePreview = (function () {
       if (!isCurrent()) return false;
       next.noticeSnapshot = options.noticeSnapshot;
       var scroll = options.reuseCurrent ? _capturePreviewScroll(body) : null;
+      var dirFocus = (options.reuseCurrent && mode === 'dir') ? _captureDirectoryFocus(body) : null;
       _replacePreviewBody(body, renderedBody);
       if (options.reuseCurrent && expectedFile) Object.assign(expectedFile, next);
       else _currentFile = next;
@@ -10080,6 +10545,7 @@ var FilePreview = (function () {
       _applyMode(mode);
       _setPreviewTitle(next.absPath);
       if (scroll) _restorePreviewScroll(body, scroll);
+      if (dirFocus) _restoreDirectoryFocus(body, dirFocus);
       _decorate(body, next);
       return true;
     }
@@ -10090,14 +10556,30 @@ var FilePreview = (function () {
         isDirectory: true,
         size: info.size,
         mtimeMs: info.mtimeMs,
+        dirSignature: null,
       };
+      var prevDirSig = (options.reuseCurrent && expectedFile && expectedFile.isDirectory)
+        ? expectedFile.dirSignature
+        : null;
       return _renderDirectory(renderedBody, info.absPath, {
         navBody: body, requestId: requestId,
         expectedFile: expectedFile, expectedPath: expectedPath,
+        force: !!options.force,
+        previousSignature: prevDirSig,
       })
         .then(function (data) {
           if (!data || !isCurrent()) return false;
+          if (data.unchanged) {
+            if (options.reuseCurrent && expectedFile) {
+              expectedFile.size = info.size;
+              expectedFile.mtimeMs = info.mtimeMs;
+              expectedFile.dirSignature = data.dirSignature;
+              expectedFile.noticeSnapshot = options.noticeSnapshot;
+            }
+            return false;
+          }
           current.absPath = data.absPath;
+          current.dirSignature = data.dirSignature || _dirEntriesSignature(data);
           if (!commit(current, 'dir')) return false;
           _dirContext = data.parent || null;
           _applyMode('dir');
@@ -10146,6 +10628,8 @@ var FilePreview = (function () {
       targetLine: targetLine,
       htmlSource: targetLine != null || !!(previousHtml && previousHtml.getAttribute('data-source-visible') === 'true'),
       gitGutter: true,
+      file: current,
+      hostBody: body,
       onContent: function (content) { current.rawContent = content; },
       onPreviewSite: function (site) {
         current.previewUrl = site.url;
@@ -10280,8 +10764,9 @@ var FilePreview = (function () {
             return keepFailedPreview();
           }
           var errorAbsPath = (res.data && res.data.absPath) ? res.data.absPath : null;
-          _showError(body, res.error, errorAbsPath);
-          _notifyFailure('预览打开失败：' + res.error);
+          var errMsg = _errorMessage(res.error);
+          _showError(body, errMsg, errorAbsPath);
+          _notifyFailure('预览打开失败：' + errMsg);
           return keepFailedPreview();
         }
         return _renderResolvedPreview(body, res.data, targetLine, {
@@ -10302,8 +10787,9 @@ var FilePreview = (function () {
       .catch(function (err) {
         if (_isPreviewRequestCurrent(requestId, body)) {
           _previewReady = false;
-          _showError(body, err.message);
-          _notifyFailure('预览打开失败：' + err.message);
+          var catchMsg = _errorMessage(err);
+          _showError(body, catchMsg);
+          _notifyFailure('预览打开失败：' + catchMsg);
           return keepFailedPreview() ? true : null;
         }
         return null;
@@ -10329,10 +10815,10 @@ var FilePreview = (function () {
   function _fmtMtime(ms) {
     if (!ms) return '';
     var diff = Date.now() - ms;
-    if (diff < 60000) return 'just now';
-    if (diff < 3600000) return Math.floor(diff / 60000) + ' min ago';
-    if (diff < 86400000) return Math.floor(diff / 3600000) + ' h ago';
-    if (diff < 7 * 86400000) return Math.floor(diff / 86400000) + ' d ago';
+    if (diff < 60000) return '刚刚';
+    if (diff < 3600000) return Math.floor(diff / 60000) + ' 分钟前';
+    if (diff < 86400000) return Math.floor(diff / 3600000) + ' 小时前';
+    if (diff < 7 * 86400000) return Math.floor(diff / 86400000) + ' 天前';
     var d = new Date(ms);
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
@@ -10353,13 +10839,13 @@ var FilePreview = (function () {
     if (_placement === 'side') return openFile(dirPath, _currentPaneId, { source: _currentSource });
     _stopAutoRefresh();
     var requestId = ++_previewGeneration;
-    var previous = _currentFile;
     _previewReady = false;
     _currentFile = {
       absPath: dirPath,
       isDirectory: true,
-      size: previous && previous.isDirectory ? previous.size : null,
-      mtimeMs: previous && previous.isDirectory ? previous.mtimeMs : null,
+      size: null,
+      mtimeMs: null,
+      dirSignature: null,
     };
     var fileAtStart = _currentFile;
     _saveActiveDockTab();
@@ -10372,6 +10858,7 @@ var FilePreview = (function () {
         if (!data || !_isPreviewRequestCurrent(requestId, body, fileAtStart, dirPath)) return;
         _replacePreviewBody(body, renderedBody);
         _currentFile.absPath = data.absPath;
+        _currentFile.dirSignature = data.dirSignature || _dirEntriesSignature(data);
         _dirContext = data.parent || null;
         _previewReady = true;
         _applyMode('dir');
@@ -10431,13 +10918,24 @@ var FilePreview = (function () {
         + '<span class="fp-dir-size">' + (child.isDir ? '' : _escapeHtml(_formatBytes(child.size))) + '</span>';
       container.appendChild(row);
       if (child.isDir) {
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
+        row.setAttribute('aria-expanded', 'true');
         var sub = document.createElement('div');
         sub.className = 'fp-arch-sub';
         container.appendChild(sub);
         _renderArchiveTree(child, sub, depth + 1);
-        row.addEventListener('click', function () {
+        var toggleDir = function () {
           sub.hidden = !sub.hidden;
           row.classList.toggle('fp-arch-collapsed', sub.hidden);
+          row.setAttribute('aria-expanded', sub.hidden ? 'false' : 'true');
+        };
+        row.addEventListener('click', toggleDir);
+        row.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleDir();
+          }
         });
       }
     });
@@ -10475,6 +10973,60 @@ var FilePreview = (function () {
       });
   }
 
+  function _dirEntriesSignature(data) {
+    if (!data) return '';
+    var entries = Array.isArray(data.entries) ? data.entries : [];
+    var parts = [
+      String(data.absPath || ''),
+      String(data.parent || ''),
+      data.truncated ? '1' : '0',
+      String(data.totalCount != null ? data.totalCount : entries.length),
+    ];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i] || {};
+      parts.push(
+        String(e.name || '') + '\u0001'
+        + String(e.type || '') + '\u0001'
+        + String(e.targetType || '') + '\u0001'
+        + String(e.size != null ? e.size : '') + '\u0001'
+        + String(e.mtime != null ? e.mtime : '') + '\u0001'
+        + (e.isHidden ? '1' : '0') + (e.unreadable ? '1' : '0')
+      );
+    }
+    return parts.join('\u0000');
+  }
+
+  function _captureDirectoryFocus(body) {
+    if (!body) return null;
+    var active = document.activeElement;
+    if (!active || !body.contains(active)) return null;
+    var row = active.closest ? active.closest('.fp-dir-row[data-fp-dir-path]') : null;
+    if (row && body.contains(row)) {
+      return { kind: 'row', path: row.getAttribute('data-fp-dir-path') };
+    }
+    var crumb = active.closest ? active.closest('.fp-dir-crumb-seg[data-fp-dir-path]') : null;
+    if (crumb && body.contains(crumb)) {
+      return { kind: 'crumb', path: crumb.getAttribute('data-fp-dir-path') };
+    }
+    return null;
+  }
+
+  function _restoreDirectoryFocus(body, focusState) {
+    if (!body || !focusState || !focusState.path || !body.isConnected) return;
+    var selector = focusState.kind === 'crumb'
+      ? '.fp-dir-crumb-seg[data-fp-dir-path]'
+      : '.fp-dir-row[data-fp-dir-path]';
+    var items = body.querySelectorAll(selector);
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].getAttribute('data-fp-dir-path') === focusState.path) {
+        if (typeof items[i].focus === 'function') {
+          try { items[i].focus({ preventScroll: true }); } catch (_) { items[i].focus(); }
+        }
+        return;
+      }
+    }
+  }
+
   function _renderDirectory(body, dirPath, options) {
     options = options || {};
     var navBody = options.navBody || body;
@@ -10499,6 +11051,16 @@ var FilePreview = (function () {
           throw new Error(res.error || '目录加载失败');
         }
         var data = res.data;
+        var dirSignature = _dirEntriesSignature(data);
+        if (!options.force && options.previousSignature && dirSignature === options.previousSignature
+          && navBody && navBody.querySelector('.fp-dir-list')) {
+          return {
+            unchanged: true,
+            absPath: data.absPath,
+            parent: data.parent,
+            dirSignature: dirSignature,
+          };
+        }
 
         var wrap = document.createElement('div');
         wrap.className = 'fp-dir-wrap';
@@ -10509,6 +11071,7 @@ var FilePreview = (function () {
         var segs = data.absPath.split('/').filter(Boolean);
         var rootLink = document.createElement('a');
         rootLink.className = 'fp-dir-crumb-seg';
+        rootLink.setAttribute('data-fp-dir-path', '/');
         rootLink.textContent = '/';
         rootLink.href = '#';
         rootLink.addEventListener('click', function (e) {
@@ -10530,6 +11093,7 @@ var FilePreview = (function () {
           } else {
             el = document.createElement('a');
             el.className = 'fp-dir-crumb-seg';
+            el.setAttribute('data-fp-dir-path', accum);
             el.textContent = seg;
             el.href = '#';
             var target = accum;
@@ -10550,11 +11114,12 @@ var FilePreview = (function () {
         if (data.parent) {
           var upRow = document.createElement('div');
           upRow.className = 'fp-dir-row fp-dir-parent';
+          upRow.setAttribute('data-fp-dir-path', '..');
           upRow.tabIndex = 0;
           upRow.setAttribute('role', 'button');
           upRow.setAttribute('aria-label', '返回上级目录');
-          upRow.innerHTML = '<span class="fp-dir-icon">↰</span>'
-            + '<span class="fp-dir-name">..</span>'
+          upRow.innerHTML = '<span class="fp-dir-icon" aria-hidden="true">↰</span>'
+            + '<span class="fp-dir-name"><span class="fp-dir-parent-dots">..</span><span class="fp-dir-parent-label">上级目录</span></span>'
             + '<span class="fp-dir-size"></span>'
             + '<span class="fp-dir-mtime"></span>';
           var parentPath = data.parent;
@@ -10585,6 +11150,7 @@ var FilePreview = (function () {
           if (entry.unreadable) row.setAttribute('aria-disabled', 'true');
 
           var fullPath = (data.absPath === '/' ? '' : data.absPath) + '/' + entry.name;
+          row.setAttribute('data-fp-dir-path', fullPath);
 
           var icon = document.createElement('span');
           icon.className = 'fp-dir-icon';
@@ -10595,8 +11161,8 @@ var FilePreview = (function () {
           var nameText = entry.name;
           if (entry.type === 'symlink') {
             var suffix = entry.targetType === 'broken'
-              ? ' → (broken)'
-              : ' → ' + (entry.targetType === 'dir' ? 'dir' : 'file');
+              ? ' → (失效)'
+              : ' → ' + (entry.targetType === 'dir' ? '目录' : '文件');
             nameText += suffix;
           }
           name.textContent = nameText;
@@ -10638,12 +11204,13 @@ var FilePreview = (function () {
         if (data.truncated) {
           var warn = document.createElement('div');
           warn.className = 'fp-dir-truncated';
-          warn.textContent = 'Showing first ' + data.entries.length + ' of ' + data.totalCount + ' entries';
+          warn.textContent = '仅显示前 ' + data.entries.length + ' 项（共 ' + data.totalCount + ' 项）';
           wrap.appendChild(warn);
         }
 
         body.innerHTML = '';
         body.appendChild(wrap);
+        data.dirSignature = dirSignature;
         return data;
       })
       ;
@@ -10994,6 +11561,8 @@ var FilePreview = (function () {
       refreshMermaidTheme: _refreshMermaidTheme,
       mermaidStandaloneScript: _mermaidStandaloneScript,
       markdownHeadingSlug: _markdownHeadingSlug,
+      hasMarkdownMath: _hasMarkdownMath,
+      loadCSS: _loadCSS,
       needsMarkdownPaging: _needsMarkdownPaging,
       canHighlightMarkdownCode: _canHighlightMarkdownCode,
       splitMarkdownSections: _splitMarkdownSections,

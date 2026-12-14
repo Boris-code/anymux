@@ -15,7 +15,7 @@
   async function mount(root) {
     if (!root) return;
     var list = panels();
-    root.innerHTML = '<div class="intro"><h2>管理中心</h2><p>管理面板所在机器的 tmux、配置、插件和 Agent Skills。</p></div>'
+    root.innerHTML = '<div class="intro"><h2>管理中心</h2></div>'
       + list.map(function (panel) { return '<div data-management-panel="' + panel.id + '"></div>'; }).join('')
       + '<p id="managed-feedback" role="status" aria-live="polite"></p>';
     var status = root.querySelector('#managed-feedback');

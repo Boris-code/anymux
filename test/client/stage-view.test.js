@@ -1428,20 +1428,38 @@ describe('LayoutPicker #lp-view-popover', () => {
     pop.querySelector('[data-vmode="cockpit"]').click();
     expect(pop.hidden).toBe(false);
     expect(pop.querySelectorAll('[data-cockpit-layout]')).toHaveLength(4);
+    expect(pop.querySelector('[data-cockpit-layout="edge"]').getAttribute('aria-label')).toBe('光轨');
     pop.querySelector('[data-cockpit-layout="both"]').click();
     expect(mockSession.setCockpitLayout).toHaveBeenCalledWith('both');
     expect(pop.hidden).toBe(false);
 
-    // Switch to Deck -> Layer 2 contains only save view button (no redundant controls)
+    // Switch to Deck -> empty .lp-params-row is hidden while #lp-save-view stays accessible in the mode bar
     pop.querySelector('[data-vmode="deck"]').click();
     expect(pop.hidden).toBe(false);
-    const paramsRowButtons = pop.querySelectorAll('.lp-params-row button');
-    expect(paramsRowButtons).toHaveLength(1);
-    expect(paramsRowButtons[0].id).toBe('lp-save-view');
+    expect(pop.querySelector('.lp-params-row')).toBeNull();
+    expect(win.document.getElementById('lp-save-view')).not.toBeNull();
 
-    // Save current view -> persists to localStorage and renders saved pill
+    // Mini preview pane is keyboard-accessible
+    const miniPane = pop.querySelector('.lp-preview-pane[data-pane-id="%2"]');
+    expect(miniPane.getAttribute('role')).toBe('button');
+    expect(miniPane.tabIndex).toBe(0);
+    miniPane.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(mockSession.selectPane).toHaveBeenCalledWith('%2');
+
+    // Save current view -> persists to localStorage, renders saved pill + delete control, and deletes cleanly
     win.document.getElementById('lp-save-view').click();
     expect(pop.querySelectorAll('[data-apply-sv]')).toHaveLength(1);
+    expect(pop.querySelectorAll('[data-del-sv]')).toHaveLength(1);
+    pop.querySelector('[data-del-sv="0"]').click();
+    expect(pop.querySelectorAll('[data-apply-sv]')).toHaveLength(0);
+
+    // Narrow viewport placement clamps popover horizontally inside [8px, innerWidth - width - 8px]
+    Object.defineProperty(win, 'innerWidth', { value: 375, configurable: true });
+    anchor.getBoundingClientRect = () => ({ left: 20, right: 56, top: 6, bottom: 38, width: 36, height: 32 });
+    pop.getBoundingClientRect = () => ({ width: 359, height: 300, left: 0, top: 0, right: 359, bottom: 300 });
+    win.dispatchEvent(new win.Event('resize'));
+    expect(parseInt(pop.style.left, 10)).toBeGreaterThanOrEqual(8);
+    expect(parseInt(pop.style.left, 10) + 359).toBeLessThanOrEqual(375 - 8);
 
     // Clicking outside closes, Escape closes
     win.document.body.click();
@@ -1451,6 +1469,93 @@ describe('LayoutPicker #lp-view-popover', () => {
     win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(pop.hidden).toBe(true);
     dom.window.close();
+  });
+
+  it('uses CSS --deck-depth instead of brightness filter, supports keyboard workplane sheets, reduced-motion ribbon scroll, and Wave 3A CSS contracts', () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test' });
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('host');
+    const p1 = makeMockEntry(doc, '%1', 0, 'Main');
+    const p2 = makeMockEntry(doc, '%2', 1, 'Worker');
+
+    renderDeckView({
+      doc,
+      host,
+      activeEntry: p1,
+      bgEntries: [p2],
+      viewportWidth: 1200,
+      getStatus: () => 'working',
+      onSelect: vi.fn(),
+    });
+    const backCard = host.querySelector('.seam-deck-back[data-pane-id="%2"]');
+    expect(backCard.style.getPropertyValue('--deck-depth')).toBe('1');
+    expect(backCard.style.filter).toBe('');
+
+    const zoomed = [];
+    const actions = [];
+    const wpState = { zoom: 1, panX: 0, panY: 0, positions: new Map() };
+    renderWorkplaneView({
+      doc,
+      host,
+      entries: [p1, p2],
+      activePaneId: '%1',
+      workplaneState: wpState,
+      getStatus: () => 'idle',
+      onZoomPane: (id) => zoomed.push(id),
+      onZoomChange: vi.fn(),
+      onReset: vi.fn(),
+      teamWorkers: [{ id: 'w1', name: 'helper', parent_pane_id: '%1', state: 'running', unread_attention: 1 }],
+      pendingGates: [{ id: 'g1', dispatch_id: 'w1', status: 'pending', question: 'Continue?' }],
+      onTeamAction: (action, payload) => actions.push({ action, payload }),
+    });
+    const sheet2 = host.querySelector('.seam-wp-sheet[data-pane-id="%2"]');
+    expect(sheet2.getAttribute('role')).toBe('button');
+    expect(sheet2.tabIndex).toBe(0);
+    sheet2.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(zoomed).toEqual(['%2']);
+
+    const workerSheet = host.querySelector('.seam-wp-sheet.is-team-worker[data-worker-id="w1"]');
+    expect(workerSheet.dataset.status).toBe('needs_you');
+    expect(workerSheet.textContent).toContain('当前');
+    const gateBtn = workerSheet.querySelector('.seam-wp-worker-btn');
+    expect(gateBtn.textContent).toBe('确认');
+    gateBtn.click();
+    expect(actions[0]).toEqual({
+      action: 'resolve-gate',
+      payload: { gate: expect.objectContaining({ id: 'g1' }), choice: '确认' },
+    });
+
+    // Reduced-motion ribbon scrolling falls back to behavior: 'auto'
+    win.matchMedia = () => ({ matches: true });
+    renderRibbonView({
+      doc,
+      host,
+      entries: [p1, p2],
+      activePaneId: '%1',
+      ribbonWidthPct: 68,
+      getStatus: () => 'idle',
+      onSelect: vi.fn(),
+    });
+    const track = host.querySelector('.seam-ribbon-track');
+    Object.defineProperty(track, 'clientWidth', { value: 800, configurable: true });
+    const col2 = host.querySelector('.seam-ribbon-col[data-pane-id="%2"]');
+    Object.defineProperty(col2, 'offsetLeft', { value: 600, configurable: true });
+    Object.defineProperty(col2, 'offsetWidth', { value: 500, configurable: true });
+    track.scrollTo = vi.fn();
+    focusRibbonPane(host, '%2', { smooth: true });
+    expect(track.scrollTo).toHaveBeenCalledWith({ left: 450, behavior: 'auto' });
+
+    const css = readFileSync(new URL('../../plugins/workbench/client/css/workbench.css', import.meta.url), 'utf8');
+    expect(css).not.toMatch(/\.seam-wing-card\s*\{[^}]*backdrop-filter:/);
+    expect(css).not.toContain('inset 2px 0 0');
+    expect(css).not.toContain('var(--font-mono');
+    expect(css).toContain('var(--agent-claude, #d97757)');
+    expect(css).toContain('.seam-tile-frame { width: 100%; height: 100%; border: 0; background: var(--workspace-bg, var(--bg-primary)); }');
+    expect(css).toMatch(/\.wb-pane-search\s*\{[^}]*max-width:\s*calc\(100% - 16px\);/);
+    expect(css).toMatch(/\.seam-edge-add\s*\{[^}]*width:\s*24px;\s*height:\s*24px;/);
+    expect(css).not.toMatch(/@keyframes seam-rail-pulse\s*\{[^}]*box-shadow:/);
+    win.close();
   });
 });
 
@@ -4184,5 +4289,295 @@ describe('collapsed pane close actions across spatial views', () => {
       session.dispose();
       f.close();
     }
+  });
+});
+
+describe('stage-view runtime performance & focus/listener hygiene', () => {
+  it('batches ribbon updatePerspective() geometry reads before style writes', () => {
+    const dom = new JSDOM('<div id="stage"></div>');
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('stage');
+    const entries = [
+      makeMockEntry(doc, '%1', 0, 'one'),
+      makeMockEntry(doc, '%2', 1, 'two'),
+      makeMockEntry(doc, '%3', 2, 'three'),
+    ];
+
+    renderRibbonView({
+      doc,
+      host,
+      entries,
+      activePaneId: '%2',
+      ribbonWidthPct: 72,
+      nativeMode: false,
+      getStatus: () => 'idle',
+      onSelect: vi.fn(),
+    });
+
+    const track = host.querySelector('.seam-ribbon-track');
+    const cols = [...host.querySelectorAll('.seam-ribbon-col[data-pane-id]')];
+    const rects = [
+      { left: -420, width: 400 },
+      { left: 250, width: 400 },
+      { left: 920, width: 400 },
+    ];
+    const ops = [];
+    track.getBoundingClientRect = () => ({ left: 0, width: 900 });
+    cols.forEach((col, i) => {
+      col.getBoundingClientRect = () => {
+        ops.push('read:' + col.dataset.paneId);
+        return rects[i];
+      };
+      const origSetProperty = col.style.setProperty.bind(col.style);
+      const trackProp = (prop) => {
+        let cur = '';
+        Object.defineProperty(col.style, prop, {
+          configurable: true,
+          get: () => cur,
+          set: (val) => {
+            cur = String(val);
+            ops.push('write:' + col.dataset.paneId + ':' + prop);
+            origSetProperty(prop, cur);
+          },
+        });
+      };
+      trackProp('transform');
+      trackProp('opacity');
+    });
+
+    focusRibbonPane(host, '%2', { smooth: false });
+
+    const lastReadIdx = ops.reduce((acc, op, idx) => (op.startsWith('read:') ? idx : acc), -1);
+    const firstWriteIdx = ops.findIndex((op) => op.startsWith('write:'));
+    expect(lastReadIdx).toBe(2);
+    expect(firstWriteIdx).toBe(3);
+    expect(lastReadIdx).toBeLessThan(firstWriteIdx);
+    expect(cols[1].style.transform).toBe('none');
+    expect(cols[1].style.opacity).toBe('1');
+    expect(cols[0].style.transform).toContain('rotateY(');
+    expect(Number(cols[0].style.opacity)).toBeLessThan(1);
+    expect(cols[2].style.transform).toContain('rotateY(');
+    expect(Number(cols[2].style.opacity)).toBeLessThan(1);
+    dom.window.close();
+  });
+
+  it('preserves wing scrollTop and keyboard focus across refreshWingContainer() updates', () => {
+    const dom = new JSDOM('<div id="stage"></div>');
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('stage');
+    const activeEntry = makeMockEntry(doc, '%1', 0, 'main');
+    const e2 = makeMockEntry(doc, '%2', 1, 'claude');
+    const e3 = makeMockEntry(doc, '%3', 2, 'codex');
+    const e4 = makeMockEntry(doc, '%4', 3, 'tests');
+
+    let statusByPane = { '%2': 'working', '%3': 'idle', '%4': 'done' };
+    renderCockpitView({
+      doc,
+      host,
+      activeEntry,
+      bgEntries: [e2, e3, e4],
+      cockpitLayout: 'right',
+      edgeOpen: false,
+      getStatus: (e) => statusByPane[e.paneId] || 'idle',
+      onSelect: vi.fn(),
+      onSplitIn: vi.fn(),
+      onClosePane: vi.fn(),
+      onAddPane: vi.fn(),
+    });
+
+    const wing = host.querySelector('.seam-cockpit-wing');
+    // Simulate real browser scroll clamping when replaceChildren() empties the scroll container.
+    const origReplaceChildren = wing.replaceChildren.bind(wing);
+    wing.replaceChildren = (...nodes) => {
+      if (nodes.length === 0) wing.scrollTop = 0;
+      return origReplaceChildren(...nodes);
+    };
+
+    const focusSpy = vi.spyOn(win.HTMLElement.prototype, 'focus');
+
+    // 1. Focused wing card preserves both scrollTop and focus with { preventScroll: true }
+    wing.scrollTop = 180;
+    const prevCard3 = wing.querySelector('.seam-wing-card[data-pane-id="%3"]');
+    prevCard3.focus();
+    focusSpy.mockClear();
+
+    statusByPane = { '%2': 'working', '%3': 'needs_you', '%4': 'done' };
+    refreshWingContainer(host, { bgEntries: [e2, e3, e4] });
+
+    const nextCard3 = wing.querySelector('.seam-wing-card[data-pane-id="%3"]');
+    expect(nextCard3).not.toBe(prevCard3);
+    expect(wing.scrollTop).toBe(180);
+    expect(doc.activeElement).toBe(nextCard3);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // 2. Focused action button inside a wing card restores focus to the matching action button
+    wing.scrollTop = 215;
+    const prevSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
+    prevSplitBtn.focus();
+    focusSpy.mockClear();
+
+    refreshWingContainer(host, { bgEntries: [e2, e3, e4] });
+
+    const nextSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
+    expect(nextSplitBtn).not.toBe(prevSplitBtn);
+    expect(wing.scrollTop).toBe(215);
+    expect(doc.activeElement).toBe(nextSplitBtn);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // 3. Focused member row inside a group wing card restores focus and scrollTop
+    const groupItem = {
+      kind: 'group',
+      groupModel: {
+        groupId: 'grp-1',
+        title: 'Group 1',
+        status: 'working',
+        isImplicit: false,
+        canDissolve: true,
+        hasTeam: false,
+        hasNeedsYou: false,
+        memberCount: 2,
+        minimapRects: [],
+        visibleMembers: [
+          { key: 'pane:%2', kind: 'pane', paneId: '%2', title: 'claude', status: 'working', excerpt: 'editing' },
+          { key: 'pane:%3', kind: 'pane', paneId: '%3', title: 'codex', status: 'done', excerpt: 'ok' },
+        ],
+        overflowCount: 0,
+      },
+    };
+    refreshWingContainer(host, { wingItems: [groupItem], onDissolveGroup: vi.fn() });
+    wing.scrollTop = 124;
+    const prevMemberRow = wing.querySelector('.seam-wing-card[data-group-id="grp-1"] .seam-group-member-row[data-pane-id="%3"]');
+    prevMemberRow.focus();
+    focusSpy.mockClear();
+
+    refreshWingContainer(host, { wingItems: [groupItem] });
+
+    const nextMemberRow = wing.querySelector('.seam-wing-card[data-group-id="grp-1"] .seam-group-member-row[data-pane-id="%3"]');
+    expect(nextMemberRow).not.toBe(prevMemberRow);
+    expect(wing.scrollTop).toBe(124);
+    expect(doc.activeElement).toBe(nextMemberRow);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // 4. Focus inside the active stage is never stolen by wing refreshes
+    activeEntry.el.tabIndex = 0;
+    activeEntry.el.focus();
+    refreshWingContainer(host, { wingItems: [groupItem] });
+    expect(doc.activeElement).toBe(activeEntry.el);
+
+    dom.window.close();
+  });
+
+  it('detaches workplane drag and pan global listeners on window blur and DOM disconnect', () => {
+    const dom = new JSDOM('<div id="stage"></div>');
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('stage');
+    const entries = [
+      makeMockEntry(doc, '%1', 0, 'one'),
+      makeMockEntry(doc, '%2', 1, 'two'),
+    ];
+    const workplaneState = { panX: 10, panY: 20, zoom: 1, positions: new Map() };
+
+    renderWorkplaneView({
+      doc,
+      host,
+      entries,
+      activePaneId: '%1',
+      workplaneState,
+      getStatus: () => 'idle',
+      onZoomPane: vi.fn(),
+      onZoomChange: vi.fn(),
+      onReset: vi.fn(),
+      teamWorkers: [{ id: 'w-1', name: 'worker-1', parent_pane_id: '%1', state: 'running' }],
+    });
+
+    const sheet1 = host.querySelector('.seam-wp-sheet[data-pane-id="%1"]');
+    const sheet2 = host.querySelector('.seam-wp-sheet[data-pane-id="%2"]');
+    const workerSheet = host.querySelector('.seam-wp-sheet[data-worker-id="w-1"]');
+    const viewport = host.querySelector('.seam-workplane-viewport');
+
+    const activeListeners = new Map();
+    const trackTarget = (target, prefix, types) => {
+      const origAdd = target.addEventListener.bind(target);
+      const origRemove = target.removeEventListener.bind(target);
+      target.addEventListener = (type, fn, opts) => {
+        if (types.includes(type)) {
+          const key = prefix + ':' + type;
+          if (!activeListeners.has(key)) activeListeners.set(key, new Set());
+          activeListeners.get(key).add(fn);
+        }
+        return origAdd(type, fn, opts);
+      };
+      target.removeEventListener = (type, fn, opts) => {
+        activeListeners.get(prefix + ':' + type)?.delete(fn);
+        return origRemove(type, fn, opts);
+      };
+    };
+    trackTarget(win, 'win', ['mousemove', 'mouseup', 'blur']);
+    trackTarget(doc, 'doc', ['visibilitychange']);
+    const countDragListeners = () => [...activeListeners.values()].reduce((sum, set) => sum + set.size, 0);
+
+    // 1. Pane sheet drag cleaned up on window blur
+    const pos1 = workplaneState.positions.get('%1');
+    const startX1 = pos1.x;
+    const startY1 = pos1.y;
+    sheet1.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 100, clientY: 100, button: 0, bubbles: true }));
+    expect(countDragListeners()).toBe(4);
+
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 140, clientY: 130 }));
+    expect(pos1).toEqual({ x: startX1 + 40, y: startY1 + 30 });
+
+    win.dispatchEvent(new win.Event('blur'));
+    expect(countDragListeners()).toBe(0);
+
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 300, clientY: 300 }));
+    expect(pos1).toEqual({ x: startX1 + 40, y: startY1 + 30 });
+
+    // 2. Team worker sheet drag cleaned up on window blur
+    const workerPos = workplaneState.positions.get('worker:w-1');
+    const wStartX = workerPos.x;
+    const wStartY = workerPos.y;
+    workerSheet.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 200, clientY: 200, button: 0, bubbles: true }));
+    expect(countDragListeners()).toBe(4);
+
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 225, clientY: 215 }));
+    expect(workerPos).toEqual({ x: wStartX + 25, y: wStartY + 15 });
+
+    win.dispatchEvent(new win.Event('blur'));
+    expect(countDragListeners()).toBe(0);
+
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 400, clientY: 400 }));
+    expect(workerPos).toEqual({ x: wStartX + 25, y: wStartY + 15 });
+
+    // 3. Workplane viewport pan cleaned up on window blur
+    viewport.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 50, clientY: 50, button: 0, bubbles: true }));
+    expect(countDragListeners()).toBe(4);
+
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 80, clientY: 70 }));
+    expect(workplaneState.panX).toBe(40);
+    expect(workplaneState.panY).toBe(40);
+
+    win.dispatchEvent(new win.Event('blur'));
+    expect(countDragListeners()).toBe(0);
+
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 200, clientY: 200 }));
+    expect(workplaneState.panX).toBe(40);
+    expect(workplaneState.panY).toBe(40);
+
+    // 4. Target sheet disconnected from DOM mid-drag detaches global listeners on next move
+    const pos2 = workplaneState.positions.get('%2');
+    const startX2 = pos2.x;
+    const startY2 = pos2.y;
+    sheet2.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 100, clientY: 100, button: 0, bubbles: true }));
+    expect(countDragListeners()).toBe(4);
+
+    host.replaceChildren();
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 260, clientY: 240 }));
+    expect(countDragListeners()).toBe(0);
+    expect(pos2).toEqual({ x: startX2, y: startY2 });
+
+    dom.window.close();
   });
 });

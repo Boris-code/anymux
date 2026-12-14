@@ -188,19 +188,29 @@ describe('Unified 5-zone ContextMenu', () => {
 
     const scrim = w.document.getElementById('seam-context-scrim');
     expect(menu.classList.contains('is-mobile-sheet')).toBe(true);
+    expect(menu.getAttribute('role')).toBe('dialog');
+    expect(menu.getAttribute('aria-modal')).toBe('true');
     expect(scrim.hidden).toBe(false);
     expect(menu.querySelector('.seam-ctx-sheet-title').textContent).toBe('窗格操作');
+    // Initial focus lands inside the mobile sheet and Tab cycles within it
+    expect(w.document.activeElement.dataset.ctxAction).toBe('split-h');
+    const focusables = [...menu.querySelectorAll('button:not(:disabled)')];
+    focusables.at(-1).focus();
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(w.document.activeElement).toBe(focusables[0]);
 
     // Drill inline into submenu without opening floating submenu
     menu.querySelector('[data-ctx-action="open-git-preview"]').click();
     expect(w.document.getElementById('seam-context-submenu')).toBeNull();
     expect(menu.querySelector('.seam-ctx-sheet-title').textContent).toBe('打开 Git 预览');
     expect(menu.querySelector('[data-ctx-action="git-replace"]')).not.toBeNull();
+    expect(w.document.activeElement.dataset.ctxAction).toBe('git-sidebar');
 
     // Navigate back to root menu level
     menu.querySelector('.seam-ctx-sheet-back').click();
     expect(menu.querySelector('.seam-ctx-sheet-title').textContent).toBe('窗格操作');
     expect(menu.querySelector('[data-ctx-action="split-h"]')).not.toBeNull();
+    expect(w.document.activeElement.dataset.ctxAction).toBe('split-h');
 
     // Drill again and select child action -> runs action and hides sheet + scrim
     menu.querySelector('[data-ctx-action="open-git-preview"]').click();
@@ -209,5 +219,7 @@ describe('Unified 5-zone ContextMenu', () => {
     expect(w.ContextMenu.isOpen()).toBe(false);
     expect(scrim.hidden).toBe(true);
     expect(menu.classList.contains('is-mobile-sheet')).toBe(false);
+    expect(menu.getAttribute('role')).toBe('menu');
+    expect(menu.hasAttribute('aria-modal')).toBe(false);
   });
 });

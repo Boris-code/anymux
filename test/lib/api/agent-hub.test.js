@@ -388,4 +388,36 @@ describe('Agent hub service', () => {
     expect(runSQLite).not.toHaveBeenCalled();
   });
 
+  it('coalesces concurrent usageFor and fetchQoderUsage requests and caches qoderSessions across short TTL', async () => {
+    const paths = await fixture();
+    await mkdir(join(paths.root, '.config', 'anymux'), { recursive: true });
+    await writeFile(paths.qoderSessionPath, JSON.stringify({ site: 'international', cookieHeader: 'session=coalesce-cookie' }));
+    const fetchImpl = vi.fn(async (url) => {
+      await new Promise((r) => setTimeout(r, 20));
+      if (url.includes('qoder.com')) {
+        return { ok: true, json: async () => ({ totalQuota: { quotaSummary: { usedValue: 10, limitValue: 100 } } }) };
+      }
+      return { ok: true, json: async () => ({ plan_type: 'plus', rate_limit: {} }) };
+    });
+    const service = createAgentHubService({
+      ...paths,
+      fetchImpl,
+      runSQLite: vi.fn().mockResolvedValue('[]'),
+    });
+
+    const [s1, s2] = await Promise.all([service.status(), service.status()]);
+    expect(s1.qoder.usage.usedCredits).toBe(10);
+    expect(s2.qoder.usage.usedCredits).toBe(10);
+    // 2 Codex accounts fetched once each (not 4), 1 Qoder credits fetch (not 2)
+    expect(fetchImpl.mock.calls.filter(([url]) => url.includes('/wham/usage'))).toHaveLength(2);
+    expect(fetchImpl.mock.calls.filter(([url]) => url.includes('big_model_credits'))).toHaveLength(1);
+
+    // Mutate Qoder session file on disk; within short TTL, cached qoderSessions serves previous count
+    await writeFile(join(paths.qoderProjectsPath, '-Users-test-work', 'session-two.jsonl'), JSON.stringify({
+      type: 'user', cwd: '/Users/test/work', sessionId: 'session-two', timestamp: '2026-09-21T10:00:00Z',
+    }));
+    const s3 = await service.status();
+    expect(s3.qoder.totalSessions).toBe(1);
+  });
+
 });

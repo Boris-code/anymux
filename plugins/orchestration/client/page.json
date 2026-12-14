@@ -2,8 +2,8 @@
   "serve": ["."],
   "head": [{ "order": 64, "style": "/css/orchestration.css" }],
   "body": [
-    { "order": 413, "script": "/js/team-dock-model.js" },
-    { "order": 414, "script": "/js/team-dock.js" },
-    { "order": 415, "script": "/js/orchestration-ui.js" }
+    { "order": 416, "script": "/js/team-dock-model.js" },
+    { "order": 417, "script": "/js/team-dock.js" },
+    { "order": 418, "script": "/js/orchestration-ui.js" }
   ]
 }

@@ -1317,7 +1317,7 @@ describe('MsApp terminal routes under load', () => {
     ctx.MsApp.refreshMetrics('local');
     ctx.MsApp.refreshServers();
     ctx.MsApp.refreshServers();
-    expect(pending.map((p) => p.path)).toEqual(['/api/metrics/current', '/api/servers']);
+    expect(pending.map((p) => p.path)).toEqual(['/api/metrics/current', '/api/metrics/history?window=300', '/api/servers']);
     ctx.win.close();
   });
 });
@@ -2482,5 +2482,212 @@ describe('MsApp closing active Seam workbench windows and sessions', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('MsApp & app.js Wave 2B performance, context menu, and accessible modals', () => {
+  it('batches refreshServers store updates into one render, skips background polls, and skips metrics polling outside status mode', async () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = loadStatusShell();
+      let renderCount = 0;
+      ctx.Store.subscribe((_state, meta) => {
+        if (meta && meta.kind === 'request') return;
+        renderCount += 1;
+      });
+      ctx.win.Api.get = vi.fn(async (path) => {
+        if (path === '/api/servers') {
+          return {
+            servers: [
+              { id: 'local', name: '本机', kind: 'local', status: { state: 'online', latencyMs: 1 } },
+              { id: 'api-linux', name: 'api-linux', kind: 'remote', status: { state: 'online', latencyMs: 12 } },
+            ],
+          };
+        }
+        return {};
+      });
+      await ctx.MsApp.refreshServers();
+      expect(renderCount).toBe(1);
+
+      // In terminal mode, polling refreshes servers only (not metrics)
+      ctx.win.Router.current = () => ({ name: 'terminal', params: { serverId: 'local' } });
+      ctx.MsApp.refreshMetrics = vi.fn(async () => {});
+      ctx.win.Api.get.mockClear();
+      ctx.MsApp._startPolling();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(ctx.win.Api.get).toHaveBeenCalledWith('/api/servers');
+      expect(ctx.MsApp.refreshMetrics).not.toHaveBeenCalled();
+
+      // When hidden, polling skips ticks and resumes on visibilitychange
+      Object.defineProperty(ctx.document, 'visibilityState', { value: 'hidden', configurable: true });
+      Object.defineProperty(ctx.document, 'hidden', { value: true, configurable: true });
+      ctx.win.Api.get.mockClear();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(ctx.win.Api.get).not.toHaveBeenCalled();
+
+      Object.defineProperty(ctx.document, 'visibilityState', { value: 'visible', configurable: true });
+      Object.defineProperty(ctx.document, 'hidden', { value: false, configurable: true });
+      ctx.document.dispatchEvent(new ctx.win.Event('visibilitychange'));
+      expect(ctx.win.Api.get).toHaveBeenCalledWith('/api/servers');
+      ctx.MsApp._stopPolling();
+      ctx.win.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not double-mount PerfPanel on #/servers after workspace/metrics resolve', async () => {
+    const perf = fakePerfPanel();
+    const ctx = loadStatusShell({ perfPanel: perf });
+    const route = { name: 'server', params: { serverId: 'local', section: 'performance' } };
+    ctx.win.Router.current = () => route;
+    await ctx.MsApp._onRoute(route);
+    expect(perf.calls.started).toEqual(['performance']);
+    expect(perf.calls.stopped).toBe(0);
+    ctx.win.close();
+  });
+
+  it('previews sidebar resize without committing on pointermove and commits once on pointerup/pointercancel', () => {
+    const ctx = loadStatusShell();
+    let rafQueue = [];
+    ctx.win.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+    ctx.win.cancelAnimationFrame = () => {};
+    ctx.MsApp._bindResizer();
+
+    const setUiSpy = vi.spyOn(ctx.Store, 'setUi');
+    const resizer = ctx.document.querySelector('.sidebar-resizer');
+    resizer.dispatchEvent(new ctx.win.MouseEvent('pointerdown', { clientX: 280, bubbles: true }));
+    setUiSpy.mockClear();
+    resizer.dispatchEvent(new ctx.win.MouseEvent('pointermove', { clientX: 310, bubbles: true }));
+    resizer.dispatchEvent(new ctx.win.MouseEvent('pointermove', { clientX: 340, bubbles: true }));
+    while (rafQueue.length) rafQueue.shift()();
+    expect(ctx.document.querySelector('.ms-app').style.getPropertyValue('--ms-sidebar-width')).toBe('340px');
+    expect(setUiSpy).not.toHaveBeenCalled();
+
+    resizer.dispatchEvent(new ctx.win.MouseEvent('pointercancel', { bubbles: true }));
+    expect(ctx.MsApp._resizing).toBe(false);
+    expect(ctx.document.querySelector('.ms-app').classList.contains('resizing-sidebar')).toBe(false);
+    expect(setUiSpy).toHaveBeenCalledWith({ sidebarWidth: 340 });
+    ctx.win.close();
+  });
+
+  it('skips per-keystroke AgentStatus.acknowledge workspace scans when server has no unread items', () => {
+    const ctx = loadStatusShell();
+    const ack = vi.fn();
+    let snap = { panes: { '%1': { status: 'idle', unread: false } }, windows: { '@1': { unread: false } } };
+    ctx.win.AgentStatus = { acknowledge: ack, getSnapshot: () => snap };
+    ctx.win.Router.current = () => ({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1', paneId: '%1' } });
+    ctx.MsApp._bindEvents();
+    const view = ctx.document.getElementById('ms-view');
+    view.classList.add('terminal-mode');
+
+    view.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    expect(ack).not.toHaveBeenCalled();
+
+    snap = { panes: { '%1': { status: 'done', unread: true } }, windows: { '@1': { unread: true } } };
+    view.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'b', bubbles: true }));
+    expect(ack).toHaveBeenCalledExactlyOnceWith('local', { windowId: '@1', paneId: '%1' });
+    ctx.win.close();
+  });
+
+  it('delegates sidebar context menu to window.ContextMenu.open when loaded', () => {
+    const ctx = loadStatusShell();
+    seedRemoteSidebarWorkspace(ctx.Store);
+    const open = vi.fn();
+    const close = vi.fn();
+    ctx.win.ContextMenu = { open, close };
+
+    const row = ctx.document.createElement('div');
+    row.className = 'tree-session-row';
+    Object.assign(row.dataset, { sidebarEntity: 'session', serverId: 'api-linux', provider: 'ssh', session: '$7', entityName: 'Work' });
+    const trigger = ctx.document.createElement('button');
+    trigger.className = 'tree-menu-button';
+    row.appendChild(trigger);
+    ctx.document.querySelector('.ms-sidebar').appendChild(row);
+
+    ctx.MsApp._showSidebarContextMenu(row, { clientX: 50, clientY: 60 });
+    expect(open).toHaveBeenCalledOnce();
+    const opts = open.mock.calls[0][0];
+    expect(opts.label).toBe('会话操作');
+    expect(opts.items.filter((i) => !i.separator).map((i) => i.id)).toEqual(['new-window', 'rename-session', 'close-session']);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    ctx.MsApp._hideSidebarContextMenu({ restoreFocus: true });
+    expect(close).toHaveBeenCalledWith({ restoreFocus: true });
+    ctx.win.close();
+  });
+
+  it('provides accessible Escape/backdrop/Tab-trap/focus-restore on MsApp.openModal and app.js dialogs', async () => {
+    const ctx = loadStatusShell();
+    const opener = ctx.document.createElement('button');
+    ctx.document.body.appendChild(opener);
+    opener.focus();
+
+    ctx.MsApp.openAddServer();
+    const backdrop = ctx.document.getElementById('ms-modal');
+    const dialog = backdrop.querySelector('.ms-modal');
+    expect(dialog.getAttribute('aria-labelledby')).toBe('ms-modal-title');
+    expect(ctx.document.getElementById('ms-modal-title').textContent).toBe('添加服务器');
+    expect(ctx.document.activeElement).toBe(ctx.document.getElementById('ms-name'));
+
+    // Tab wraps within visible controls (skipping hidden password field)
+    const submitBtn = backdrop.querySelector('[data-action="submit-server"]');
+    submitBtn.focus();
+    ctx.document.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(ctx.document.activeElement).toBe(ctx.document.getElementById('ms-name'));
+
+    // Escape closes and restores focus
+    ctx.document.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(backdrop.hidden).toBe(true);
+    expect(ctx.document.activeElement).toBe(opener);
+
+    // Backdrop click closes
+    ctx.MsApp.openAddServer();
+    backdrop.dispatchEvent(new ctx.win.MouseEvent('click', { bubbles: true }));
+    expect(backdrop.hidden).toBe(true);
+    expect(ctx.document.activeElement).toBe(opener);
+
+    // app.js showPrompt, showConfirm, showAlert semantics, Tab trap, and focus restore
+    const appSrc = readFileSync('plugins/ui/client/js/app.js', 'utf8');
+    const appDom = new JSDOM('<!DOCTYPE html><html><body><button id="origin">Open</button></body></html>', {
+      url: 'http://localhost/',
+      runScripts: 'outside-only',
+    });
+    const aw = appDom.window;
+    aw.Auth = { headers: () => ({}), wsTokenParam: () => '' };
+    aw.Api = { activeUrl: (p) => p, activeServerId: () => 'local', handleUnauthorized: async () => false };
+    aw.fetch = vi.fn(async () => ({ status: 200, ok: true, json: async () => ({}) }));
+    aw.WebSocket = class { close() {} };
+    aw.eval(appSrc);
+
+    const origin = aw.document.getElementById('origin');
+    origin.focus();
+    const promptPromise = aw.showPrompt({ title: '输入名称', value: 'demo' });
+    const promptOverlay = aw.document.querySelector('.modal-overlay');
+    const promptBox = promptOverlay.querySelector('.modal-box');
+    expect(promptOverlay.hasAttribute('role')).toBe(false);
+    expect(promptBox.getAttribute('role')).toBe('dialog');
+    expect(promptBox.getAttribute('aria-modal')).toBe('true');
+    expect(promptBox.getAttribute('aria-labelledby')).toBeTruthy();
+    const confirmBtn = promptBox.querySelector('.modal-confirm');
+    confirmBtn.focus();
+    aw.document.dispatchEvent(new aw.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(aw.document.activeElement).toBe(promptBox.querySelector('.modal-input'));
+    aw.document.dispatchEvent(new aw.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(await promptPromise).toBeNull();
+    expect(aw.document.activeElement).toBe(origin);
+
+    const alertPromise = aw.showAlert({ title: '提示', message: '完成' });
+    const alertBox = aw.document.querySelector('.modal-box');
+    expect(alertBox.getAttribute('role')).toBe('dialog');
+    expect(alertBox.getAttribute('aria-modal')).toBe('true');
+    expect(alertBox.getAttribute('aria-describedby')).toBeTruthy();
+    expect(alertBox.querySelector('.modal-confirm').getAttribute('type')).toBe('button');
+    alertBox.querySelector('.modal-confirm').click();
+    await alertPromise;
+    expect(aw.document.activeElement).toBe(origin);
+
+    appDom.window.close();
+    ctx.win.close();
   });
 });

@@ -40,7 +40,8 @@ it('offers unified agent-docs card (4 paired + 2 skill-only) and anymux card wit
   const root = win.document.getElementById('root');
   await win.ManagementPage.mount(root);
 
-  // Only the two unified skill cards appear (no standalone presentation card)
+  // Only the two unified skill cards appear (no standalone presentation card) and no redundant intro blurb
+  expect(root.querySelector('.intro p')).toBeNull();
   expect(root.textContent).toContain('Agent 文档分窗与主题适配');
   expect(root.textContent).toContain('AnyMux 技能');
   expect(root.textContent).not.toContain('信息呈现网页');

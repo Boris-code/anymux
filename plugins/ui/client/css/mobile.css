@@ -18,7 +18,7 @@
   }
   .ms-app .mobile-header {
     position:relative; top:auto; display:flex; flex:0 0 auto; align-items:center;
-    gap:2px; height:auto; min-height:calc(48px + env(safe-area-inset-top,0px));
+    gap:2px; height:auto; min-height:calc(var(--mobile-header-height,48px) + env(safe-area-inset-top,0px));
     margin:0;
     padding:env(safe-area-inset-top,0px) max(6px,env(safe-area-inset-right,0px)) 0 max(8px,env(safe-area-inset-left,0px));
     border:0; border-bottom:1px solid var(--workspace-line); border-radius:0;
@@ -27,8 +27,13 @@
   }
   .ms-app.mode-terminal .mobile-header {
     flex:0 0 auto;
-    min-height:calc(52px + env(safe-area-inset-top,0px));
+    min-height:calc(max(52px,var(--mobile-header-height,48px)) + env(safe-area-inset-top,0px));
     padding:env(safe-area-inset-top,0px) max(6px,env(safe-area-inset-right,0px)) 0 max(10px,env(safe-area-inset-left,0px));
+  }
+  html.tmux-native-titlebar:not(.tmux-native-fullscreen) { --mobile-header-height:56px; }
+  html.tmux-native-titlebar:not(.tmux-native-fullscreen) .ms-app .mobile-header {
+    min-height:var(--mobile-header-height,56px);
+    padding-left:88px;
   }
   .ms-app.mode-terminal { --mobile-nav-height:0px; --mobile-nav-occupied-height:0px; }
   .ms-app.mode-terminal .mobile-dock { display:none; }
@@ -45,7 +50,7 @@
     transition:background .16s ease,color .16s ease;
   }
   .mobile-workspace-mark svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
-  .mobile-workspace-trigger[aria-expanded="true"] .mobile-workspace-mark { background:var(--workspace-accent); color:var(--workspace-bg); }
+  .mobile-workspace-trigger[aria-expanded="true"] .mobile-workspace-mark { background:var(--workspace-accent); color:var(--ui-on-accent,var(--workspace-bg)); }
   .ms-app.mode-terminal .mobile-workspace-mark {
     display:inline-flex; align-items:center; gap:5px; flex:0 0 auto; width:auto; height:34px;
     padding:0 12px 0 9px; border-radius:999px; border:1px solid var(--workspace-line);
@@ -54,7 +59,7 @@
   .ms-app.mode-terminal .mobile-workspace-mark svg { width:16px; height:16px; }
   .ms-app.mode-terminal .mobile-workspace-mark::after { content:"会话"; font-size:13px; font-weight:500; line-height:1; }
   .ms-app.mode-terminal .mobile-workspace-trigger[aria-expanded="true"] .mobile-workspace-mark {
-    background:var(--workspace-accent); border-color:var(--workspace-accent); color:var(--workspace-bg);
+    background:var(--workspace-accent); border-color:var(--workspace-accent); color:var(--ui-on-accent,var(--workspace-bg));
   }
   .ms-app .mobile-workspace-trigger:active { background:var(--workspace-hover); }
   .ms-app .mobile-title { display:flex; flex-direction:column; gap:1px; min-width:0; flex:0 1 auto; }
@@ -68,7 +73,7 @@
   }
   .ms-app.mode-terminal .mobile-header-action,
   .ms-app.mode-terminal .wb-actions-mobile .wb-icon-button {
-    width:40px; height:40px; min-width:40px; min-height:40px; flex:0 0 40px;
+    width:44px; height:44px; min-width:44px; min-height:44px; flex:0 0 44px;
     border:0; background:transparent; border-radius:999px;
   }
   .ms-app.mode-terminal .wb-actions-mobile { gap:0; }
@@ -108,7 +113,7 @@
     gap:3px; min-width:0; min-height:44px; padding:4px; border:0; border-radius:12px;
     color:var(--workspace-muted); background:none; font-family:inherit; cursor:pointer;
   }
-  .mobile-dock button span { font-size:10px; line-height:1.3; }
+  .mobile-dock button span { font-size:11px; line-height:1.3; }
   .mobile-dock .ms-icon { width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.6; }
   .mobile-dock button.active,.mobile-dock button[aria-expanded="true"] {
     background:var(--workspace-hover); color:var(--workspace-accent);
@@ -119,7 +124,10 @@
   .mobile-keyboard-open .mobile-dock { display:none; }
   html.mobile-keyboard-open,html.status-standalone { --mobile-nav-height:0px; --mobile-nav-occupied-height:0px; }
   .status-standalone .mobile-dock { display:none; }
-  .mobile-keyboard-open .ms-app .mobile-header { min-height:42px; margin:0; padding-top:0; padding-bottom:0; border-radius:0; }
+  .mobile-keyboard-open .ms-app .mobile-header {
+    min-height:calc(42px + env(safe-area-inset-top,0px));
+    margin:0; padding-top:env(safe-area-inset-top,0px); padding-bottom:0; border-radius:0;
+  }
   .mobile-keyboard-open .mobile-title small { display:none; }
 
   /* Sessions arrive from the thumb edge, with their existing actions intact. */
@@ -174,7 +182,11 @@
     color:var(--workspace-text); background:color-mix(in srgb,var(--workspace-accent) 16%,var(--workspace-panel));
     border:1px solid color-mix(in srgb,var(--workspace-accent) 42%,transparent); box-shadow:none; font-weight:600;
   }
-  .ms-mobile-workspace-tree .tree-add-button { min-width:44px; min-height:44px; border:0; background:none; color:var(--workspace-muted); }
+  .ms-mobile-workspace-tree .tree-add-button,
+  .ms-mobile-workspace-tree .tree-view-toggle { min-width:44px; min-height:44px; width:44px; height:44px; flex:0 0 44px; border:0; background:none; color:var(--workspace-muted); }
+  .ms-mobile-workspace-tree .tree-view-toggle[aria-pressed="true"] { color:var(--workspace-accent); background:color-mix(in srgb,var(--workspace-accent) 16%,transparent); }
+  .ms-mobile-workspace-tree .preview-window-view,
+  .ms-mobile-workspace-tree .preview-window-dismiss { min-width:44px; min-height:44px; }
   .ms-mobile-workspace-tools { display:flex; flex-wrap:wrap; overflow:visible; gap:8px; border-color:var(--workspace-line); }
   .ms-mobile-workspace-tools:empty { display:none; }
   .ms-mobile-workspace-tools .terminal-header-actions { display:flex; flex-wrap:wrap; min-width:0; width:100%; gap:8px; }
@@ -196,6 +208,7 @@
   .mobile-server-operations summary::-webkit-details-marker { display:none; }
   .mobile-server-operations>div { position:absolute; z-index:35; right:0; top:48px; min-width:160px; display:grid; gap:4px; padding:8px; border:1px solid var(--workspace-line-strong); border-radius:14px; background:var(--workspace-panel); box-shadow:0 12px 36px #0003; }
   .ms-app .tabs,.mobile-settings-nav { position:sticky; top:-20px; z-index:20; display:flex; flex-wrap:nowrap; gap:4px; margin:0 0 24px; padding:8px 0; overflow-x:auto; scrollbar-width:none; background:var(--workspace-bg); border:0; }
+  .status-standalone .ms-app .tabs { top:-16px; }
   .ms-app .tab,.mobile-settings-nav button { flex:1 0 auto; min-height:44px; padding:8px 12px; border:0; border-radius:12px; background:none; color:var(--workspace-muted); font:inherit; font-size:13px; text-align:center; white-space:nowrap; }
   .ms-app .tab.active,.mobile-settings-nav button[aria-current="page"] { color:var(--workspace-accent); background:var(--workspace-hover); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--workspace-accent) 45%,transparent); font-weight:600; }
   html:is([data-wallpaper-active],[data-native-transparency]) .ms-app .tabs,
@@ -263,7 +276,8 @@
   .ms-app .ah-model-usage tbody th { grid-column:1/-1; font-size:14px; font-weight:600; }
   .ms-app .ah-model-usage td { font-size:14px; }
   .ms-app .ah-model-usage td::before { display:block; margin-bottom:4px; content:attr(data-label); color:var(--workspace-muted); font:12px/1.5 -apple-system,BlinkMacSystemFont,sans-serif; }
-  .ms-app .ms-btn,.ms-app .ms-btn.compact,.ms-app .ah-link-button { min-height:44px; }
+  .ms-app .ms-btn,.ms-app .ms-btn.compact,.ms-app .ah-link-button,.modal-btn,.appearance-seg-btn,.appearance-select,.chip,.tab,.tree-agent-row>.tree-agent-btn { min-height:44px; }
+  .accent-swatch { width:44px; height:44px; padding:9px; background-clip:content-box; }
   .ms-app .intro h2 { font-size:28px; letter-spacing:-.03em; }
   .ms-app .intro p { font-size:13px; line-height:1.7; }
   .ms-app .theme-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
@@ -272,13 +286,14 @@
   .ms-app .section-head { gap:12px; flex-wrap:wrap; }
   .ms-app .detail-row { min-width:0; gap:16px; padding:14px 0; }
   .ms-app .detail-row strong { min-width:0; overflow-wrap:anywhere; text-align:right; }
-  .ms-app input:not([type="checkbox"]):not([type="range"]),.ms-app textarea,.ms-app select,.cmd-palette-input { font-size:16px; }
+  input:not([type="checkbox"]):not([type="range"]):not([type="color"]),textarea,select,.cmd-palette-input { font-size:16px; }
   .ms-popover { max-width:calc(100vw - 24px); max-height:calc(var(--mobile-viewport-height,100dvh) - 80px); overflow:auto; }
   .ms-app :is(button,summary):focus-visible,.mobile-settings-nav button:focus-visible,.ms-mobile-workspace-sheet :is(button,summary):focus-visible { outline:2px solid var(--workspace-accent); outline-offset:2px; }
   .ms-toast { max-width:calc(100vw - 32px); bottom:calc(80px + env(safe-area-inset-bottom,0px)); }
   .notification-panel.notification-mobile-sheet {
     inset:auto max(8px,env(safe-area-inset-right,0px)) calc(100dvh - var(--mobile-viewport-height,100dvh) - var(--mobile-viewport-top,0px) + max(8px,env(safe-area-inset-bottom,0px))) max(8px,env(safe-area-inset-left,0px))!important;
     width:auto; max-width:none; height:auto; max-height:min(75dvh,calc(var(--mobile-viewport-height,100dvh) - 48px));
+    z-index:var(--z-sheet,12500);
     border-radius:24px; padding-bottom:8px; background:var(--workspace-panel); color:var(--workspace-text);
     border:1px solid var(--workspace-line); box-shadow:0 -8px 40px #0003;
   }
@@ -286,7 +301,7 @@
   .notification-mobile-sheet .notification-panel-title { display:flex; align-items:center; gap:8px; }
   .notification-mobile-sheet .notification-panel-title>svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
   .notification-mobile-sheet .notification-clear-btn { min-height:44px; }
-  .notification-sheet-overlay { position:fixed; inset:0; z-index:999; background:#0006; }
+  .notification-sheet-overlay { position:fixed; inset:0; z-index:calc(var(--z-sheet,12500) - 1); background:var(--ui-backdrop-scrim,#0006); }
 }
 /* Search stays inside the visible viewport when an IME or a landscape phone
    makes it shorter; only the results scroll. */
@@ -319,7 +334,7 @@
 .cmd-palette-is-mobile .cmd-palette-item-meta { min-width:0; max-width:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
 .cmd-palette-is-mobile .cmd-palette-item-kind { display:block; flex:none; color:var(--workspace-muted); font-size:11px; }
 .cmd-palette-is-mobile .cmd-palette-item-active { box-shadow:none; background:var(--workspace-hover); }
-.cmd-palette-is-mobile .cmd-palette-footer { display:none; }
+.cmd-palette-overlay.cmd-palette-is-mobile .cmd-palette-footer { display:none; }
 /* Keep the header geometry stable when Cancel takes focus from the IME. */
 /* A phone keyboard can make portrait viewports short; only wide viewports use this rail. */
 @media (pointer:coarse) and (min-width:768px) and (max-height:560px) and (max-width:1023px) {
@@ -330,7 +345,7 @@
   .ms-app .mobile-dock { display:flex; position:absolute; right:max(14px,env(safe-area-inset-right,0px)); top:3px; height:44px; min-height:44px; padding:0; border:0; background:none; }
   .ms-app .mobile-dock button { min-width:44px; min-height:44px; padding:4px 8px; }
   .ms-app .mobile-dock button span,.ms-app .mobile-dock button.active::after { display:none; }
-  .ms-app .mobile-header { padding-right:240px; }
+  .ms-app:not(.mode-terminal) .mobile-header { padding-right:240px; }
   .mobile-keyboard-open .ms-app .mobile-dock,.status-standalone .ms-app .mobile-dock { display:none; }
   .mobile-keyboard-open .ms-app .mobile-header { padding-right:16px; }
   .ms-app .pp-kpis { grid-template-columns:repeat(4,minmax(0,1fr)); }

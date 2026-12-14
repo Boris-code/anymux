@@ -52,8 +52,8 @@
 
   function providerBadge(workspace) {
     if (!workspace) return '';
-    if (workspace.provider === 'tmux') return '<span class="provider-badge">TMUX</span>';
-    if (workspace.provider === 'ssh') return '<span class="provider-badge">SSH</span>';
+    if (workspace.provider === 'tmux') return '<span class="provider-badge" hidden>TMUX</span>';
+    if (workspace.provider === 'ssh') return '<span class="provider-badge" hidden>SSH</span>';
     return '';
   }
 
@@ -75,6 +75,7 @@
     _crumbRollTimer: null,
     _lastAnimatedWindowId: null,
     _lastAnimatedWindowIndex: null,
+    _recentCache: null,
 
     icon: icon,
     escape: esc,
@@ -356,7 +357,7 @@
           name: 'server',
           params: { serverId: server.id, section: self.resolveStatusSection(server.id, section) },
         };
-        return '<button class="server-rail-item' + (server.id === selectedId ? ' selected' : '') + '"'
+        return '<button type="button" class="server-rail-item' + (server.id === selectedId ? ' selected' : '') + '"'
           + ' data-route="' + esc(global.Router.serialize(target)) + '"'
           + ' data-rail-server="' + esc(server.id) + '"'
           + ' title="' + esc(server.name) + '"'
@@ -373,7 +374,7 @@
       }).join('');
 
       return '<div class="tree-section-head"><span>服务器</span>'
-        + '<button class="tree-add-button" data-action="add-server" title="添加服务器"'
+        + '<button type="button" class="tree-add-button" data-action="add-server" title="添加服务器"'
         + ' aria-label="添加服务器">+</button></div>'
         + '<div class="server-rail">' + rows + '</div>';
     },
@@ -410,8 +411,10 @@
       var active = this.settingsSection(global.ServersPage ? global.ServersPage.settingsSection : null);
       return '<div class="tree-section-head"><span>设置</span></div>'
         + '<div class="settings-nav">' + this.settingsSections().map(function (entry) {
-          return '<button class="settings-nav-item' + (entry === active ? ' selected' : '') + '"'
-            + ' data-settings-section="' + esc(entry.id) + '">' + esc(entry.label) + '</button>';
+          var isActive = entry === active;
+          return '<button type="button" class="settings-nav-item' + (isActive ? ' selected' : '') + '"'
+            + ' data-settings-section="' + esc(entry.id) + '"'
+            + (isActive ? ' aria-current="page"' : '') + '>' + esc(entry.label) + '</button>';
         }).join('') + '</div>';
     },
 
@@ -456,16 +459,20 @@
       var head = activityHtml + localViews + '<div class="tree-section-head"><span>会话</span>'
         + providerBadge(workspace)
         + (actions.createSession
-          ? '<button class="tree-view-toggle" data-action="toggle-worktree-grouping"'
-            + ' title="按工作区/Worktree 分组" aria-pressed="' + (this._worktreeGrouping ? 'true' : 'false') + '">⎇</button>'
-            + '<button class="tree-add-button" data-action="new-session" title="在当前服务器新建会话"'
+          ? '<button type="button" class="tree-view-toggle" data-action="toggle-worktree-grouping"'
+            + ' title="按目录分组" aria-label="按目录分组" aria-pressed="' + (this._worktreeGrouping ? 'true' : 'false') + '">'
+            + '<svg class="ms-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg></button>'
+            + '<button type="button" class="tree-add-button" data-action="new-session" title="在当前服务器新建会话"'
             + ' aria-label="新建会话">+</button>'
           : '')
         + '</div>';
 
       if (sessions.length === 0) {
         return head + '<div class="workspace-missing"><strong>还没有会话</strong>'
-          + '<p>tmux 可用，新建会话后即可进入。</p></div>';
+          + (actions.createSession
+            ? '<div class="workspace-missing-actions"><button type="button" class="ms-btn primary" data-action="new-session">+ 新建会话</button></div>'
+            : '')
+          + '</div>';
       }
 
       if (this._worktreeGrouping) {
@@ -495,7 +502,7 @@
           + ' data-sidebar-entity="session" data-server-id="' + esc(serverId) + '"'
           + ' data-provider="' + esc(workspace.provider) + '"'
           + ' data-session="' + esc(session.id) + '" data-entity-name="' + esc(session.name) + '">'
-          + '<button class="tree-item" data-session-toggle="' + esc(session.id) + '"'
+          + '<button type="button" class="tree-item" data-session-toggle="' + esc(session.id) + '"'
           + ' data-rail-label="' + esc(String(session.name || '?').charAt(0)) + '"'
           + ' title="' + esc(session.name) + '"'
           + ' aria-expanded="' + (expanded ? 'true' : 'false') + '">'
@@ -698,9 +705,6 @@
             + ' data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"'
           : ' data-route="' + esc(global.Router.serialize(target)) + '"'
             + ' data-server-id="' + esc(serverId) + '" data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"';
-        var appKind = (entry.info && (entry.info.appKind || entry.info.agentType))
-          || (global.AgentIcons && entry.pane ? global.AgentIcons.resolveKind(entry.pane.command || entry.pane.name, entry.pane.agentType) : '');
-        var iconHtml = appKind && global.AgentIcons ? global.AgentIcons.appIcon(appKind, 'radar-' + entry.win.id) : '';
         var winNameStr = String(entry.win.name || entry.win.id || '?').trim();
         var isAsciiWin = /^[A-Za-z0-9]/.test(winNameStr);
         var badge = isAsciiWin ? winNameStr.slice(0, 2) : winNameStr.slice(0, 1);
@@ -708,7 +712,7 @@
           + navAttrs + ' data-locate="1"'
           + ' data-status="' + esc(entry.status) + '"'
           + ' aria-label="' + esc(entry.win.name + ' · ' + entry.session.name) + '"'
-          + ' title="' + esc(entry.win.name + ' · ' + entry.session.name) + '">'
+          + ' aria-describedby="ms-rail-radar-popover">'
           + '<span class="radar-window-badge">' + esc(badge) + '</span>'
           + '<span class="radar-status-dot is-' + esc(entry.status || 'current') + '" aria-hidden="true"></span></button>';
       }).join('');
@@ -725,20 +729,44 @@
       var session = this._findSession(workspace, sessionId);
       var win = this._findWindow(session, windowId);
       if (!session || !win) return;
-      var paneEntries = (global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function')
-        ? global.AgentStatus.getWindowAgentPanes(serverId, win).slice(0, 4)
-        : (win.panes || []).slice(0, 4).map(function (pane) { return { pane: pane, info: {} }; });
-      var rows = paneEntries.map(function (entry) {
+      var allEntries = (global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function')
+        ? global.AgentStatus.getWindowAgentPanes(serverId, win)
+        : (win.panes || []).map(function (pane) { return { pane: pane, info: {} }; });
+      if (!allEntries.length && (win.panes || []).length) {
+        allEntries = win.panes.map(function (pane) { return { pane: pane, info: {} }; });
+      }
+      var visibleEntries = allEntries.slice(0, 4);
+      var overflowCount = Math.max(0, allEntries.length - visibleEntries.length);
+      var windowAction = terminalViews().map(function (entry) {
+        return entry.windowAction && entry.windowAction(serverId);
+      }).find(Boolean);
+      var self = this;
+      var rows = visibleEntries.map(function (entry, idx) {
+        var pane = entry.pane || {};
         var info = entry.info || {};
         var status = info.status === 'needs_you' ? 'permission' : info.status;
-        var title = entry.pane.label || info.prompt || info.reason || info.lastMessage || info.label || entry.pane.command || '';
-        return '<div class="rail-radar-row">'
+        var rawTitle = pane.label || info.prompt || info.reason || info.lastMessage || info.label || self._paneDisplayTitle(serverId, pane) || '';
+        var title = String(rawTitle).replace(/\s+/g, ' ').trim() || ('窗格 ' + (Number.isInteger(pane.index) ? pane.index + 1 : idx + 1));
+        var target = {
+          name: 'terminal',
+          params: { serverId: serverId, sessionId: session.id, windowId: win.id, paneId: pane.id },
+        };
+        var navAttrs = windowAction
+          ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '"'
+            + ' data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"'
+            + (pane.id ? ' data-pane="' + esc(pane.id) + '"' : '')
+          : ' data-route="' + esc(global.Router.serialize(target)) + '"';
+        return '<button type="button" class="crumb-option rail-radar-row"' + navAttrs + ' data-locate="1">'
           + (global.AgentIcons ? global.AgentIcons.statusIcon(status, info.unread, { surface: 'pane', updatedAt: info.updatedAt }) : '')
-          + '<span>' + esc(String(title).replace(/\s+/g, ' ').trim()) + '</span></div>';
+          + '<span>' + esc(title) + '</span></button>';
       }).join('');
+      var moreHtml = overflowCount > 0
+        ? '<small class="rail-radar-more">+' + esc(String(overflowCount)) + ' 个窗格</small>'
+        : '';
       popover.innerHTML = '<strong>' + esc(win.name || win.id) + '</strong><small>' + esc(session.name) + '</small>'
-        + (rows ? '<div class="rail-radar-rows">' + rows + '</div>' : '');
-      popover.setAttribute('role', 'tooltip');
+        + (rows ? '<div class="rail-radar-rows">' + rows + moreHtml + '</div>' : '');
+      popover.setAttribute('role', 'region');
+      popover.setAttribute('aria-label', (win.name || win.id) + ' 窗格');
       popover.hidden = false;
       var anchorRect = anchor.getBoundingClientRect();
       var rail = el('ms-rail-radar');
@@ -945,7 +973,7 @@
         + ' data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"'
         + ' data-window-index="' + esc(String(win.index)) + '"'
         + ' data-entity-name="' + esc(win.name) + '">'
-        + '<button class="tree-item ' + (active ? 'active' : '') + stateCls + '"'
+        + '<button type="button" class="tree-item ' + (active ? 'active' : '') + stateCls + '"'
         + (windowAction ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '" data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"' : ' data-route="' + esc(global.Router.serialize(target)) + '"')
         + ' title="' + esc(win.name) + '"'
         + (active ? ' aria-current="page"' : '')
@@ -972,13 +1000,13 @@
     _renderUnavailableTree: function (serverId, health) {
       var stateTone = tone(health.state);
       var repair = health.state === 'auth_required' || health.state === 'host_key_error'
-        ? '<button class="ms-btn primary" data-route="'
+        ? '<button type="button" class="ms-btn primary" data-route="'
           + esc(global.Router.serialize({ name: 'server', params: { serverId: serverId, section: 'connection' } }))
           + '">修复连接</button>'
-        : '<button class="ms-btn primary" data-action="probe">' + icon('refresh') + '重新检测</button>';
+        : '<button type="button" class="ms-btn primary" data-action="probe">' + icon('refresh') + '重新检测</button>';
       return '<div class="tree-section-head"><span>工作区</span></div>'
         + '<div class="workspace-missing"><strong>' + esc(stateTone.label) + '</strong>'
-        + '<p>当前无法建立 tmux 或 SSH Session。</p>'
+        + '<p>当前无法连接工作区。</p>'
         + '<div class="workspace-missing-actions">' + repair + '</div></div>';
     },
 
@@ -1060,7 +1088,18 @@
       var tree = el('ms-mobile-workspace-tree');
       if (!tree) return;
       var route = global.Store.getState().route || {};
-      tree.innerHTML = this._renderTree(this.activeServerId(), route, true);
+      var nextHtml = this._renderTree(this.activeServerId(), route, true);
+      if (tree._lastMobileTreeHtml !== nextHtml) {
+        var prevScrollTop = tree.scrollTop;
+        tree._lastMobileTreeHtml = nextHtml;
+        tree.innerHTML = nextHtml;
+        tree.scrollTop = prevScrollTop;
+        if (global.AgentIcons && typeof global.AgentIcons.syncSpinnerPhases === 'function') {
+          global.AgentIcons.syncSpinnerPhases(tree);
+        }
+        var filter = el('ms-mobile-workspace-filter');
+        if (filter && filter.value) this._applyMobileWorkspaceFilter(filter.value);
+      }
       var sheet = el('ms-mobile-workspace-sheet');
       var isTerm = route.name === 'terminal' || !!terminalView(route);
       if (sheet) {
@@ -1094,8 +1133,6 @@
           existingNav.remove();
         }
       }
-      var filter = el('ms-mobile-workspace-filter');
-      if (filter) this._applyMobileWorkspaceFilter(filter.value);
     },
 
     _applyMobileWorkspaceFilter: function (rawQuery) {
@@ -1154,13 +1191,13 @@
       sheet.setAttribute('aria-label', '会话与窗口');
       var self = this;
       sheet.innerHTML = '<div class="ms-mobile-workspace-head">'
-        + '<div><strong>会话与窗口</strong><small>选择窗口，继续工作</small></div>'
-        + '<button class="icon-btn" data-action="mobile-workspace-close" aria-label="关闭菜单">×</button>'
+        + '<div><strong>会话与窗口</strong></div>'
+        + '<button type="button" class="icon-btn" data-action="mobile-workspace-close" aria-label="关闭菜单">×</button>'
         + '</div><div id="ms-mobile-workspace-tree" class="ms-mobile-workspace-tree"></div>'
         + '<div class="ms-mobile-workspace-search">'
         + '<input type="search" id="ms-mobile-workspace-filter" class="ms-mobile-workspace-filter" placeholder="筛选会话或窗口…" aria-label="筛选会话或窗口">'
         + '</div><div id="ms-mobile-workspace-tools" class="ms-mobile-workspace-tools"></div>'
-        + '<button class="ms-btn mobile-menu-server" data-action="mobile-server">切换服务器 · '
+        + '<button type="button" class="ms-btn mobile-menu-server" data-action="mobile-server">切换服务器 · '
         + esc((this.server(this.activeServerId()) || {}).name || this.activeServerId()) + '</button>';
 
       global.document.body.appendChild(overlay);
@@ -1407,26 +1444,28 @@
       if (session) parts.push({ text: session.name, kind: 'session', serverId: serverId, sessionId: session.id });
       if (win && paneName) parts.push({ text: win.name, kind: 'window', serverId: serverId, sessionId: session.id, windowId: win.id });
       this._renderCrumb(crumb, parts);
-      if (win && (win.panes || []).length > 0) {
+      if (win) {
+        var usePaneSwitcher = Boolean(paneName || (win.panes || []).length > 1);
+        var titleAction = usePaneSwitcher ? 'pane-switcher' : 'window-switcher';
         var trigger = global.document.createElement('button');
         trigger.type = 'button';
         trigger.className = 'crumb-seg crumb-pane crumb-trigger';
-        trigger.dataset.action = 'pane-switcher';
+        trigger.dataset.action = titleAction;
         trigger.dataset.serverId = serverId;
         trigger.dataset.session = session ? session.id : '';
         trigger.dataset.window = win.id;
-        trigger.dataset.pane = pane ? pane.id : '';
+        if (usePaneSwitcher) trigger.dataset.pane = pane ? pane.id : '';
         trigger.setAttribute('aria-haspopup', 'menu');
         trigger.setAttribute('aria-controls', 'ms-server-popover');
-        trigger.setAttribute('aria-expanded', previousAction === 'pane-switcher' ? 'true' : 'false');
-        trigger.setAttribute('aria-label', '切换窗格，当前 ' + titleText);
+        trigger.setAttribute('aria-expanded', previousAction === titleAction ? 'true' : 'false');
+        trigger.setAttribute('aria-label', (usePaneSwitcher ? '切换窗格，当前 ' : '切换窗口，当前 ') + titleText);
         trigger.title = titleText;
         var titleName = global.document.createElement('span');
         titleName.className = 'crumb-trigger-name';
         titleName.textContent = titleText;
         trigger.append(titleName, this._createCrumbChevron(global.document, 'crumb-trigger-chev'));
         pageTitle.replaceChildren(trigger);
-        if (previousAction === 'pane-switcher') this._serverPickerAnchor = trigger;
+        if (previousAction === titleAction) this._serverPickerAnchor = trigger;
       } else {
         pageTitle.textContent = titleText;
       }
@@ -1701,11 +1740,14 @@
     RECENT_KEY: 'tmux_recent_targets',
 
     _recentAll: function () {
+      if (this._recentCache !== null) return this._recentCache;
       try {
-        return JSON.parse(global.localStorage.getItem(this.RECENT_KEY)) || [];
+        var parsed = JSON.parse(global.localStorage.getItem(this.RECENT_KEY));
+        this._recentCache = Array.isArray(parsed) ? parsed : [];
       } catch (_e) {
-        return [];
+        this._recentCache = [];
       }
+      return this._recentCache;
     },
 
     _recentFor: function (serverId) {
@@ -1750,13 +1792,14 @@
         at: target.at || 0,
       });
       if (all.length > 24) all = all.slice(0, 24);
+      this._recentCache = all;
       try {
         global.localStorage.setItem(this.RECENT_KEY, JSON.stringify(all));
       } catch (_e) { /* storage full or blocked */ }
     },
 
     recentTargets: function () {
-      return this._recentAll();
+      return this._recentAll().slice();
     },
 
     toast: function (message) {
@@ -1796,6 +1839,10 @@
       if (top + size.height > global.innerHeight - 12) top = rect.top - size.height - 6;
       popover.style.left = Math.max(12, Math.min(rect.left, global.innerWidth - width - 12)) + 'px';
       popover.style.top = Math.max(12, Math.min(top, global.innerHeight - size.height - 12)) + 'px';
+      var initialFocus = popover.querySelector('.crumb-option.is-current:not(:disabled), .crumb-option:not(:disabled), button:not(:disabled)');
+      if (initialFocus && typeof initialFocus.focus === 'function') {
+        initialFocus.focus({ preventScroll: true });
+      }
     },
 
     _beginCrumbPopover: function (anchor) {
@@ -1891,7 +1938,7 @@
       if (!popover) return;
       var self = this;
       var activeId = this.activeServerId();
-      popover.classList.remove('is-crumb-menu');
+      popover.classList.add('is-crumb-menu');
       popover.dataset.pickerKind = 'server';
       popover.setAttribute('role', 'menu');
       popover.setAttribute('aria-label', '切换服务器');
@@ -1905,15 +1952,17 @@
           ? { name: 'server', params: { serverId: server.id, section: 'connection' } }
           : { name: 'terminal', params: { serverId: server.id } };
         var isCurrent = server.id === activeId;
-        return '<button class="server-option' + (isCurrent ? ' is-current' : '') + '" role="menuitemradio" aria-checked="' + (isCurrent ? 'true' : 'false') + '" data-route="' + esc(global.Router.serialize(route)) + '">'
-          + '<span class="dot ' + stateTone.dot + '"></span>'
-          + '<span><strong>' + esc(server.name) + '</strong>'
-          + '<small>' + esc(self._addressOf(server)) + ' · ' + esc(summary) + '</small></span>'
-          + '<span class="latency">' + esc(self._latencyOf(health)) + '</span></button>';
+        var latency = self._latencyOf(health);
+        return '<button type="button" class="crumb-option server-option' + (isCurrent ? ' is-current' : '') + '" role="menuitemradio" aria-checked="' + (isCurrent ? 'true' : 'false') + '" data-route="' + esc(global.Router.serialize(route)) + '">'
+          + '<span class="crumb-option-status" aria-hidden="true"><span class="dot ' + stateTone.dot + '"></span></span>'
+          + '<span class="crumb-option-main"><span class="crumb-option-name">' + esc(server.name) + '</span>'
+          + '<span class="crumb-option-cue">' + esc(self._addressOf(server)) + ' · ' + esc(summary) + '</span></span>'
+          + (latency && latency !== '—' ? '<span class="crumb-option-meta">' + esc(latency) + '</span>' : '')
+          + '</button>';
       }).join('')
-        + '<div style="padding:7px 8px 2px"><button class="ms-btn" style="width:100%" data-route="#/servers">状态</button></div>';
+        + '<div class="crumb-popover-footer"><button type="button" class="crumb-popover-action" data-route="#/servers">状态</button></div>';
 
-      this._positionPopover(popover, anchor, 306);
+      this._positionPopover(popover, anchor, 268);
     },
 
     showSessionPicker: function (anchor, serverId, activeSessionId) {
@@ -2185,16 +2234,18 @@
       }
     },
 
-    setSidebarWidth: function (width) {
+    setSidebarWidth: function (width, options) {
       var app = global.document.querySelector('.ms-app');
       if (!app) return;
       var clamped = Math.max(global.Store.SIDEBAR_MIN_WIDTH, Math.min(global.Store.SIDEBAR_MAX_WIDTH, Math.round(width)));
       // The shell stylesheet reads --ms-sidebar-width; the unprefixed name
       // belongs to the legacy sidebar and setting it here would do nothing.
       app.style.setProperty('--ms-sidebar-width', clamped + 'px');
-      global.Store.setUi({ sidebarWidth: clamped });
       var resizer = global.document.querySelector('.sidebar-resizer');
       if (resizer) resizer.setAttribute('aria-valuenow', String(clamped));
+      if (!options || options.commit !== false) {
+        global.Store.setUi({ sidebarWidth: clamped });
+      }
       return clamped;
     },
 
@@ -2232,7 +2283,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),#lp-view-popover:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -2271,7 +2322,7 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,#lp-view-popover,dialog';
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,dialog';
     var IGNORED_MUTATION_SUBTREE = '.seam-stage, .xterm, .wb-stage, #ms-sidebar';
     var nodeTouchesOverlay = function (list) {
       for (var j = 0; j < (list ? list.length : 0); j++) {
@@ -2332,6 +2383,12 @@
 
   global.addEventListener('resize', function () {
     AppShell.syncResponsiveSidebar();
+  });
+
+  global.addEventListener('storage', function (event) {
+    if (!event || !event.key || event.key === AppShell.RECENT_KEY) {
+      AppShell._recentCache = null;
+    }
   });
 
   global.document.addEventListener('click', function (event) {

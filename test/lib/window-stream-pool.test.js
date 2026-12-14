@@ -28,17 +28,19 @@ function makeWindowListOutput({ cols = 160, rows = 48, zoomed = false, activePan
 }
 
 class FakeControl extends EventEmitter {
-  constructor({ onSnapshot, dimsForPane } = {}) {
+  constructor({ onSnapshot, dimsForPane, sessionId = '$1', windowIdForSession = () => '@2' } = {}) {
     super();
     this.commands = [];
     this.child = { pid: 999 };
     this.onSnapshot = onSnapshot;
     this.dimsForPane = dimsForPane;
+    this.sessionId = sessionId;
+    this.windowIdForSession = windowIdForSession;
   }
   async command(text, { onResult, blocks = 1, collect = false } = {}) {
     this.commands.push(text);
     if (text.includes('#{client_pid}')) {
-      const bytes = Buffer.from('99:100|$1|441');
+      const bytes = Buffer.from(`99:100|${this.sessionId}|441`);
       onResult?.(bytes);
       return bytes;
     }
@@ -51,7 +53,7 @@ class FakeControl extends EventEmitter {
       const snap = Buffer.from(JSON.stringify({
         version: 1,
         instanceId: '99:100',
-        windowId: '@2',
+        windowId: this.windowIdForSession(this.sessionId),
         paneId,
         cols: dims.cols,
         rows: dims.rows,
@@ -68,7 +70,7 @@ class FakeControl extends EventEmitter {
   dispose() { this.disposed = true; }
 }
 
-function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs } = {}) {
+function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs, idleMs, maxSessions, windowIdForSession } = {}) {
   const controls = [];
   let windowSpec = { cols: 160, rows: 48, zoomed: false, activePaneId: '%3' };
   let clientsOutput = clients;
@@ -91,8 +93,10 @@ function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs } = {
     getOwnedClientPids: () => ownedPids,
     outputBatchMs: 0,
     paneSummaryIntervalMs,
-    createControl: () => {
-      const ctrl = new FakeControl({ dimsForPane });
+    ...(idleMs !== undefined ? { idleMs } : {}),
+    ...(maxSessions !== undefined ? { maxSessions } : {}),
+    createControl: (opts = {}) => {
+      const ctrl = new FakeControl({ dimsForPane, sessionId: opts.sessionId || '$1', windowIdForSession });
       controls.push(ctrl);
       return ctrl;
     },
@@ -540,7 +544,7 @@ describe('ControlPool multi-pane window-stream', () => {
       const captures = [];
       let output = Buffer.from('◆ WORK [AUTO]\nListening on :3000');
       control.command = async (line, options) => {
-        if (line !== 'capture-pane -p -t %4 -S -25') return command(line, options);
+        if (line !== 'capture-pane -p -J -t %4 -S -25') return command(line, options);
         captures.push(options);
         return captures.length === 1 ? output : [output];
       };
@@ -551,7 +555,7 @@ describe('ControlPool multi-pane window-stream', () => {
       expect(captures).toEqual([{ blocks: 1, collect: true }]);
       expect(summaries(focusedFrames)).toEqual([{
         type: 'pane-summary',
-        summaries: { '%4': { text: 'Listening on :3000', kindHint: 'server', url: 'http://localhost:3000', updatedAt: Date.now() } },
+        summaries: { '%4': { text: 'Listening on :3000', kindHint: 'server', url: 'http://localhost:3000', contextPct: null, updatedAt: Date.now() } },
       }]);
       expect(summaries(fullFrames)).toEqual([]);
 
@@ -563,7 +567,7 @@ describe('ControlPool multi-pane window-stream', () => {
       await vi.advanceTimersByTimeAsync(500);
       expect(summaries(focusedFrames).at(-1)).toEqual({
         type: 'pane-summary',
-        summaries: { '%4': { text: 'Build failed', kindHint: 'error', url: null, updatedAt: Date.now() } },
+        summaries: { '%4': { text: 'Build failed', kindHint: 'error', url: null, contextPct: null, updatedAt: Date.now() } },
       });
 
       await focused.setPaneFocus({ visiblePaneIds: null });
@@ -594,7 +598,7 @@ describe('ControlPool multi-pane window-stream', () => {
       const command = control.command.bind(control);
       const pending = [];
       control.command = async (line, options) => {
-        if (line !== 'capture-pane -p -t %4 -S -25') return command(line, options);
+        if (line !== 'capture-pane -p -J -t %4 -S -25') return command(line, options);
         return new Promise(resolve => pending.push(resolve));
       };
 
@@ -1496,5 +1500,120 @@ describe('ControlPool multi-pane window-stream', () => {
 
     lease.close();
     pool.dispose();
+  });
+
+  it('clears warm-entry idle timer on reuse, disposes after final disconnect, and evicts idle sessions before CONNECTION_LIMIT', async () => {
+    vi.useFakeTimers();
+    const { pool, controls, target } = makeFixture({
+      idleMs: 100,
+      maxSessions: 1,
+      windowIdForSession: sid => (sid === '$2' ? '@5' : '@2'),
+    });
+    try {
+      const lease1 = await pool.subscribeWindow(target, () => {});
+      expect(pool.entries.size).toBe(1);
+      lease1.close();
+      expect(pool.entries.size).toBe(1);
+
+      // Reuse warm entry before idleMs elapses: timer must be cleared so it does not leak.
+      await vi.advanceTimersByTimeAsync(50);
+      const lease2 = await pool.subscribeWindow(target, () => {});
+      await vi.advanceTimersByTimeAsync(200);
+      expect(controls[0].disposed).toBeFalsy();
+      expect(pool.entries.size).toBe(1);
+
+      // Closing final subscriber must still schedule idle disposal cleanly.
+      lease2.close();
+      await vi.advanceTimersByTimeAsync(110);
+      expect(controls[0].disposed).toBe(true);
+      expect(pool.entries.size).toBe(0);
+
+      // At maxSessions=1, an idle entry must be evicted when another session arrives.
+      const leaseA = await pool.subscribeWindow(target, () => {});
+      leaseA.close();
+      expect(pool.entries.size).toBe(1);
+      const entryA = [...pool.entries.values()][0];
+      expect(entryA.control.disposed).toBeFalsy();
+
+      const otherTarget = { instanceId: '99:100', sessionId: '$2', windowId: '@5' };
+      const origRun = pool.tmux.run;
+      pool.tmux.run = async (args) => {
+        const res = await origRun(args);
+        return typeof res === 'string' && args.some(a => String(a).includes('@5'))
+          ? res.replaceAll('$1', '$2').replaceAll('@2', '@5')
+          : res;
+      };
+      const leaseB = await pool.subscribeWindow(otherTarget, () => {});
+      expect(entryA.control.disposed).toBe(true);
+      expect(pool.entries.size).toBe(1);
+
+      // When all sessions are active (none idle), maxSessions still throws CONNECTION_LIMIT.
+      await expect(pool.subscribeWindow(target, () => {})).rejects.toMatchObject({ code: 'CONNECTION_LIMIT' });
+      leaseB.close();
+    } finally {
+      pool.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('cleans paneRings, programScanners, inputQueues on pane close and clears inputLedger + queued bytes on subscriber disconnect', async () => {
+    const { pool, controls, target } = makeFixture();
+    const unsubProgram = pool.onProgramStatus(() => {});
+    try {
+      const pendingSendKeys = [];
+      const lease1 = await pool.subscribeWindow(target, () => {});
+      const lease2 = await pool.subscribeWindow(target, () => {});
+      const ctrl = controls[0];
+      const origCmd = ctrl.command.bind(ctrl);
+      ctrl.command = async (line, opts) => {
+        if (line.startsWith('send-keys -H ')) {
+          ctrl.commands.push(line);
+          return new Promise((resolve) => pendingSendKeys.push({ line, resolve }));
+        }
+        return origCmd(line, opts);
+      };
+
+      const entry = [...pool.entries.values()][0];
+      const ws = entry.windowSources.get('@2');
+      ctrl.emit('output', '%4', Buffer.from('hello'));
+      expect(entry.programScanners.has('%4')).toBe(true);
+      expect(ws.paneRings.has('%4')).toBe(true);
+
+      // lease2 is the active owner: hold one send-keys in flight, queue a second, then disconnect lease2.
+      const p1 = lease2.input('%3', 'A', { clientId: 'cli-1', seq: 1 });
+      const p2 = lease2.input('%3', 'B', { clientId: 'cli-1', seq: 2 });
+      expect(ws.inputLedger.lastSeq('cli-1', '%3')).toBe(2);
+      expect(ws.inputQueues.get('%3').chunks).toHaveLength(1);
+
+      lease2.close();
+      expect(await p2).toBe(false);
+      expect(ws.inputLedger.lastSeq('cli-1', '%3')).toBeNull();
+      expect(ws.inputQueues.get('%3').chunks).toHaveLength(0);
+      expect(ws.inputQueues.get('%3').queuedBytes).toBe(0);
+
+      pendingSendKeys.shift().resolve(Buffer.alloc(0));
+      await p1;
+
+      // Simulate %4 closing in tmux layout reconciliation.
+      const origRun = pool.tmux.run;
+      pool.tmux.run = async (args) => {
+        const out = await origRun(args);
+        return out
+          .split('\n')
+          .filter((line) => !line.includes('%4'))
+          .map((line) => (line.startsWith('W=:=') ? line.replace(/\{[^}]+\}/, '120x36,0,0,3') : line))
+          .join('\n');
+      };
+      ctrl.emit('notification', '%layout-change @2 120x36,0,0,3');
+      await vi.waitFor(() => expect(ws.paneStates.has('%4')).toBe(false));
+      expect(ws.paneRings.has('%4')).toBe(false);
+      expect(entry.programScanners.has('%4')).toBe(false);
+      expect(ws.inputQueues.has('%4')).toBe(false);
+
+      lease1.close();
+    } finally {
+      unsubProgram();
+      pool.dispose();
+    }
   });
 });

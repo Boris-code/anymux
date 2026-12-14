@@ -7,13 +7,26 @@
   if (!global.PanelSlots) return;
 
   const esc = (text) => global.AppShell.escape(text);
-  const button = (label, action, extra = '') => '<button class="ms-btn" data-managed="' + action + '" ' + extra + '>' + esc(label) + '</button>';
+  const button = (label, action, extra = '', variant = '') => '<button type="button" class="ms-btn'
+    + (variant ? ' ' + variant : '') + '" data-managed="' + action + '"'
+    + (extra ? ' ' + extra : '') + '>' + esc(label) + '</button>';
+
+  function pluginStatusBadge(plugin) {
+    if (plugin.enabled) return '<span class="ms-badge green">已启用</span>';
+    if (plugin.installed) return '<span class="ms-badge yellow">已停用</span>';
+    return '<span class="ms-badge muted">未安装</span>';
+  }
 
   function pluginCard(plugin) {
-    return '<div class="ms-card managed-card"><h3>' + esc(plugin.name) + ' <small>v' + esc(plugin.installedVersion || plugin.version) + '</small></h3>'
-      + '<p>' + esc(plugin.description) + '</p><p>' + (plugin.enabled ? '已启用' : plugin.installed ? '已停用' : '未安装') + '</p><div class="managed-actions">'
-      + (plugin.installed ? button(plugin.enabled ? '停用' : '启用', 'plugin-' + (plugin.enabled ? 'disable' : 'enable'), 'data-id="' + esc(plugin.id) + '"')
-        + button('卸载', 'plugin-uninstall', 'data-id="' + esc(plugin.id) + '"') : button('安装并启用', 'plugin-install', 'data-id="' + esc(plugin.id) + '"'))
+    return '<div class="ms-card managed-card">'
+      + '<div class="managed-plugin-head"><h3>' + esc(plugin.name) + ' <small>v' + esc(plugin.installedVersion || plugin.version) + '</small></h3>'
+      + pluginStatusBadge(plugin) + '</div>'
+      + (plugin.description ? '<p>' + esc(plugin.description) + '</p>' : '')
+      + '<div class="managed-actions">'
+      + (plugin.installed
+        ? button(plugin.enabled ? '停用' : '启用', 'plugin-' + (plugin.enabled ? 'disable' : 'enable'), 'data-id="' + esc(plugin.id) + '"')
+          + button('卸载', 'plugin-uninstall', 'data-id="' + esc(plugin.id) + '"', 'danger')
+        : button('安装并启用', 'plugin-install', 'data-id="' + esc(plugin.id) + '"', 'primary'))
       + (plugin.enabled ? button('Agent 接入配置', 'connection', 'data-id="' + esc(plugin.id) + '"') : '')
       + (plugin.installed ? button('更新插件', 'plugin-update', 'data-id="' + esc(plugin.id) + '"') : '')
       + '</div><div data-connection="' + esc(plugin.id) + '"></div></div>';
@@ -27,7 +40,9 @@
       plugins = await global.Api.get('/api/plugins');
     } catch (error) {
       if (host.isConnected) host.innerHTML = '<p role="alert">' + esc(error.message) + '</p>' + button('重试', 'refresh');
-      host.onclick = remount;
+      host.onclick = (event) => {
+        if (event.target.closest('[data-managed="refresh"]')) remount();
+      };
       return;
     }
     if (!host.isConnected) return;
@@ -44,8 +59,8 @@
         if (action === 'connection') {
           const data = await global.Api.get('/api/plugins/' + target.dataset.id + '/connection');
           const container = host.querySelector('[data-connection="' + target.dataset.id + '"]');
-          container.innerHTML = '<p>MCP 地址（Streamable HTTP）：</p><pre>' + esc(data.url) + '</pre><pre>' + esc(JSON.stringify(data.config, null, 2))
-            + '</pre><p>启用面板认证时，需在 agent 客户端配置面板 Bearer token。此处不导出凭据。HTTPS 自签证书需在客户端建立信任。</p>'
+          container.innerHTML = '<p>MCP 地址（Streamable HTTP）</p><pre>' + esc(data.url) + '</pre><pre>' + esc(JSON.stringify(data.config, null, 2))
+            + '</pre><p>开启认证时请在客户端配置 Bearer token；此处不导出凭据。</p>'
             + button('下载 SKILL.md', 'download-skill', 'data-id="' + esc(target.dataset.id) + '"');
           container.dataset.skill = data.skill;
           return;

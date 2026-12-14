@@ -111,7 +111,7 @@ function _createFabPanel(container) {
       body: formData,
     })
       .then(function (res) {
-        if (!res.ok) return res.json().then(function (j) { throw new Error(j.error || 'Upload failed'); });
+        if (!res.ok) return res.json().then(function (j) { throw new Error(j.error || '上传失败'); });
         return res.json();
       })
       .then(function (result) {
@@ -1065,9 +1065,8 @@ function renderTerminal(container, known) {
     state.currentPane = null;
     if (typeof saveNavState === 'function') saveNavState();
     container.innerHTML =
-      '<div style="padding: 24px; text-align: center; color: var(--text-muted);">' +
-      '<p style="font-size: 1.2rem; margin-bottom: 8px;">No terminal selected</p>' +
-      '<p>Select a session and window first.</p>' +
+      '<div class="terminal-empty-state" role="status">' +
+      '<p>未选择终端窗口</p>' +
       '</div>';
     return;
   }
@@ -1110,7 +1109,7 @@ function renderTerminal(container, known) {
     '</div>' +
     '<div class="terminal-pane-switcher"></div>' +
     '<div class="terminal-container"></div>' +
-    '<button class="btn terminal-exit-fullscreen-btn" title="Exit fullscreen" style="display:none;">&times; Exit</button>' +
+    '<button type="button" class="btn terminal-exit-fullscreen-btn" title="退出全屏" aria-label="退出全屏" style="display:none;">&times; 退出全屏</button>' +
     '</div>';
 
   var view = container.querySelector('.terminal-view');
@@ -1136,7 +1135,7 @@ function renderTerminal(container, known) {
     notice.className = 'legacy-terminal-notice';
     notice.setAttribute('role', 'status');
     var msg = document.createElement('span');
-    msg.textContent = '当前为兼容终端回退视图，推荐切换到低延迟多窗格工作台';
+    msg.textContent = '当前为兼容终端视图';
     var switchBtn = document.createElement('button');
     switchBtn.type = 'button';
     switchBtn.className = 'btn btn-sm legacy-terminal-switch';
@@ -1231,33 +1230,58 @@ function renderTerminal(container, known) {
     }
 
     // Desktop: show popup to choose direction
+    var btn = e.currentTarget;
     var existing = view.querySelector('.split-popup');
-    if (existing) { existing.remove(); return; }
+    if (existing) {
+      if (typeof existing._closeSplitPopup === 'function') existing._closeSplitPopup(false);
+      else existing.remove();
+      return;
+    }
 
     var popup = document.createElement('div');
     popup.className = 'split-popup';
+    popup.setAttribute('role', 'menu');
+    popup.setAttribute('aria-label', '选择分屏方向');
     popup.innerHTML =
-      '<button class="btn split-popup-btn" data-dir="horizontal">&#x2194; 水平分割</button>' +
-      '<button class="btn split-popup-btn" data-dir="vertical">&#x2195; 垂直分割</button>';
+      '<button type="button" role="menuitem" class="btn split-popup-btn" data-dir="horizontal">&#x2194; 水平分割</button>' +
+      '<button type="button" role="menuitem" class="btn split-popup-btn" data-dir="vertical">&#x2195; 垂直分割</button>';
 
-    var btn = e.currentTarget;
+    btn.setAttribute('aria-expanded', 'true');
     btn.parentElement.appendChild(popup);
+
+    function removePopup(restoreFocus) {
+      if (!popup.isConnected) return;
+      popup.remove();
+      btn.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('click', onOutsideClick, true);
+      document.removeEventListener('keydown', onPopupKeydown, true);
+      if (restoreFocus && btn.isConnected) btn.focus({ preventScroll: true });
+    }
+    popup._closeSplitPopup = removePopup;
 
     popup.querySelectorAll('.split-popup-btn').forEach(function (b) {
       b.addEventListener('click', function () {
-        popup.remove();
+        removePopup(false);
         doSplit(b.getAttribute('data-dir'));
       });
     });
 
-    function closePopup(ev) {
+    function onOutsideClick(ev) {
       if (!popup.contains(ev.target) && ev.target !== btn) {
-        popup.remove();
-        document.removeEventListener('click', closePopup, true);
+        removePopup(false);
+      }
+    }
+    function onPopupKeydown(ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        removePopup(true);
       }
     }
     setTimeout(function () {
-      document.addEventListener('click', closePopup, true);
+      if (!popup.isConnected) return;
+      document.addEventListener('click', onOutsideClick, true);
+      document.addEventListener('keydown', onPopupKeydown, true);
     }, 0);
   });
 
@@ -1379,14 +1403,14 @@ function renderTerminal(container, known) {
         _mountTerminal(termContainer, useSplit);
       } else {
         termContainer.innerHTML =
-          '<div style="padding: 24px; text-align: center; color: var(--text-muted);">No panes available</div>';
+          '<div class="terminal-empty-state" role="status">暂无可用窗格</div>';
       }
     })
     .catch(function (err) {
       if (renderVersion !== terminalState.renderVersion || !view.isConnected) return;
       termContainer.innerHTML =
-        '<div style="padding: 24px; text-align: center; color: var(--accent-red);">' +
-        'Failed to load panes: ' + escapeHtml(err.message) +
+        '<div class="terminal-empty-state is-error" role="alert">' +
+        '加载窗格失败：' + escapeHtml(err.message) +
         '</div>';
     });
 
@@ -1765,20 +1789,26 @@ function _mountTerminal(termContainer, nozoom) {
     var existing = termContainer.querySelector('.term-copy-btn');
     if (existing) return;
     var btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'term-copy-btn';
-    btn.textContent = 'Copy';
-    btn.addEventListener('touchend', function (ev) {
+    btn.textContent = '复制';
+    btn.setAttribute('aria-label', '复制选中内容');
+    var handled = false;
+    function handleCopy(ev) {
+      if (handled) return;
+      handled = true;
       ev.stopPropagation();
       ev.preventDefault();
       var text = _getPreviewText() || term.getSelection();
       if (text) _copyToClipboard(text);
       term.clearSelection();
-      _showToast('Copied');
       longPress.active = false;
       sel.dragging = false;
       _hideCopyButton();
       _hidePreview();
-    });
+    }
+    btn.addEventListener('touchend', handleCopy);
+    btn.addEventListener('click', handleCopy);
     termContainer.appendChild(btn);
   }
 
@@ -2287,11 +2317,18 @@ function _showTerminalStatus(term, paneId, nozoom, reason, errorMessage) {
   copy.className = 'terminal-status-copy';
   var title = document.createElement('strong');
   title.textContent = takenOver ? '会话已被其他端接管' : ended ? '会话已结束' : reason === 'rejected' ? '无法连接此终端' : '终端连接已结束';
-  title.addEventListener('click', function () {
+  var expandBtn = null;
+  function expandNotice(restoreFocus) {
     if (!notice.classList.contains('is-collapsed')) return;
     notice.classList.remove('is-collapsed');
     notice.setAttribute('role', takenOver ? 'alert' : 'status');
-  });
+    if (expandBtn && expandBtn.parentNode === copy) {
+      copy.insertBefore(title, expandBtn);
+      expandBtn.remove();
+      expandBtn = null;
+    }
+    if (restoreFocus && button && button.isConnected) button.focus({ preventScroll: true });
+  }
   var detail = document.createElement('span');
   detail.textContent = takenOver ? '画面已暂停更新，终端任务继续运行。' : ended ? '已保留最后画面，可查看和复制。' : errorMessage || '画面已暂停更新，可尝试重新连接。';
   copy.append(title, detail); main.appendChild(copy);
@@ -2330,6 +2367,18 @@ function _showTerminalStatus(term, paneId, nozoom, reason, errorMessage) {
       if (terminalState.term !== term || !notice.isConnected) return;
       notice.classList.add('is-collapsed');
       notice.setAttribute('role', 'status');
+      if (!expandBtn) {
+        expandBtn = document.createElement('button');
+        expandBtn.type = 'button';
+        expandBtn.className = 'terminal-status-expand';
+        expandBtn.setAttribute('aria-label', '展开连接状态');
+        expandBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          expandNotice(true);
+        });
+        copy.insertBefore(expandBtn, title);
+        expandBtn.appendChild(title);
+      }
       button.focus({ preventScroll: true });
     });
     card.appendChild(minimize);

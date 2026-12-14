@@ -36,7 +36,8 @@ struct PanelWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: PanelBackgroundView, coordinator: Coordinator) {
-        coordinator.resetTerminals()
+        coordinator.detachTerminals()
+        coordinator.closeAllChildWindows()
         guard let webView = view.subviews.compactMap({ $0 as? WKWebView }).first else { return }
         for name in Coordinator.allHandlerNames {
             webView.configuration.userContentController.removeScriptMessageHandler(forName: name)
@@ -74,6 +75,9 @@ struct PanelWebView: NSViewRepresentable {
                 nativeTerminalHandlerName,
             ] + legacyHandlerNames.keys.sorted()
         }
+        static var childHandlerNames: [String] {
+            allHandlerNames.filter { $0 != nativeTerminalHandlerName }
+        }
         static let maximumClipboardBytes = 1_048_576
         static let maximumClipboardImageBytes = 16_777_216
         static let maximumWindowHTMLBytes = 67_108_864
@@ -85,7 +89,7 @@ struct PanelWebView: NSViewRepresentable {
         private var nativeTerminalEnabled: Bool?
         private var nativeTerminals: NativeTerminalWorkspace?
         private var childWindows: [ObjectIdentifier: NSWindowController] = [:]
-        private var appearanceConfig = NativeAppearanceConfig.default
+        private var appearanceConfig = PanelBackgroundView.initialAppearance
         private var downloadDestinations: [ObjectIdentifier: (temporary: URL, final: URL)] = [:]
 
         init(model: AppModel, endpoint: PanelEndpoint) {
@@ -139,6 +143,48 @@ struct PanelWebView: NSViewRepresentable {
         }
 
         func resetTerminals() { nativeTerminals?.reset() }
+
+        func detachTerminals() {
+            nativeTerminals?.detach()
+            nativeTerminals = nil
+        }
+
+        func closeAllChildWindows() {
+            let controllers = Array(childWindows.values)
+            childWindows.removeAll()
+            for controller in controllers {
+                if let window = controller.window {
+                    window.delegate = nil
+                    if let webView = window.contentView?.subviews.compactMap({ $0 as? WKWebView }).first {
+                        detachChildWebView(webView)
+                    }
+                }
+                controller.close()
+            }
+        }
+
+        private func detachChildWebView(_ webView: WKWebView) {
+            for name in Self.childHandlerNames {
+                webView.configuration.userContentController.removeScriptMessageHandler(forName: name)
+            }
+            webView.navigationDelegate = nil
+            webView.uiDelegate = nil
+        }
+
+        private func makeChildUserContentController() -> WKUserContentController {
+            let controller = WKUserContentController()
+            for name in Self.childHandlerNames {
+                controller.add(self, name: name)
+            }
+            var source = "document.documentElement.classList.add('tmux-native-shell')"
+            if PanelWKWebView.supportsBackgroundTransparency {
+                source += "; window.__anymuxTransparency = true; window.__tmuxPanelTransparency = true; window.__anymuxGlassEngine = 'material'"
+                if PanelBackgroundView.supportsLiquidGlass { source += "; window.__anymuxLiquidGlass = true" }
+            }
+            source += "; window.__anymuxNativeTerminal = false; window.__anymuxNativeTerminalTransitions = false"
+            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            return controller
+        }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             (webView as? PanelWKWebView)?.resetTitlebarDragRegions()
@@ -287,6 +333,7 @@ struct PanelWebView: NSViewRepresentable {
 
             let width = max(640, windowFeatures.width?.doubleValue ?? 1000)
             let height = max(480, windowFeatures.height?.doubleValue ?? 720)
+            configuration.userContentController = makeChildUserContentController()
             return makeChildWindow(
                 configuration: configuration,
                 title: "Anymux",
@@ -302,6 +349,7 @@ struct PanelWebView: NSViewRepresentable {
         func windowWillClose(_ notification: Notification) {
             guard let window = notification.object as? NSWindow,
                   let webView = window.contentView?.subviews.compactMap({ $0 as? WKWebView }).first else { return }
+            detachChildWebView(webView)
             childWindows.removeValue(forKey: ObjectIdentifier(webView))
         }
 
@@ -398,7 +446,7 @@ struct PanelWebView: NSViewRepresentable {
             let height = max(480, min(1600, (body["height"] as? NSNumber)?.doubleValue ?? 720))
             let title = String((body["title"] as? String ?? "Anymux").prefix(200))
             let configuration = WKWebViewConfiguration()
-            configuration.userContentController = primaryWebView.configuration.userContentController
+            configuration.userContentController = makeChildUserContentController()
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
             configuration.websiteDataStore = primaryWebView.configuration.websiteDataStore
 
@@ -590,6 +638,10 @@ final class PanelWKWebView: WKWebView {
         configureTransparentBackground()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     private func configureTransparentBackground() {
         underPageBackgroundColor = .clear
         // On macOS the public under-page color does not disable WebKit's page
@@ -617,6 +669,7 @@ final class PanelWKWebView: WKWebView {
         newWindow.backgroundColor = .clear
         if integratedTitlebar {
             PanelTitlebarDragView.configureIntegratedTitlebar(for: newWindow)
+            titlebarDragArea?.isHidden = newWindow.styleMask.contains(.fullScreen)
         }
         NotificationCenter.default.addObserver(
             self,
@@ -644,12 +697,14 @@ final class PanelWKWebView: WKWebView {
 
     @objc private func willEnterFullscreen() {
         if integratedTitlebar, let window {
+            titlebarDragArea?.isHidden = true
             PanelTitlebarDragView.syncIntegratedToolbar(for: window, isFullscreen: true)
         }
     }
 
     @objc private func didEnterFullscreen() {
         if integratedTitlebar, let window {
+            titlebarDragArea?.isHidden = true
             PanelTitlebarDragView.syncIntegratedToolbar(for: window, isFullscreen: true)
         }
         publishFullscreenState(true)
@@ -657,6 +712,7 @@ final class PanelWKWebView: WKWebView {
 
     @objc private func didExitFullscreen() {
         if integratedTitlebar, let window {
+            titlebarDragArea?.isHidden = false
             PanelTitlebarDragView.syncIntegratedToolbar(for: window, isFullscreen: false)
             applyTitlebarDragRegions()
         }

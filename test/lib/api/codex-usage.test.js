@@ -186,4 +186,17 @@ describe('GET /api/codex-usage', () => {
     expect(res.body).toEqual({ success: true, data: cached });
     expect(mockWriteFile).not.toHaveBeenCalled();
   });
+
+  it('unrefs and clears the background polling timer via router.dispose()', async () => {
+    mockReadFile.mockRejectedValue(new Error('missing'));
+    mockReaddir.mockResolvedValue([]);
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+    const { default: createRouter } = await import('../../../lib/api/codex-usage.js');
+    const router = createRouter({ configDir: '/desktop-data' });
+    expect(typeof router.dispose).toBe('function');
+    router.dispose();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    router.dispose();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+  });
 });

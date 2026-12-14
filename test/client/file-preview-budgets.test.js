@@ -981,4 +981,248 @@ describe('progressive Markdown budgets and lazy rendering', () => {
     expect(highlighted).not.toBeNull();
     expect(Number(highlighted.getAttribute('data-fp-source-line'))).toBeLessThanOrEqual(lineInSec7);
   });
+
+  it('passes live getFile and body to mountShellEnhancements and suppresses legacy +批注 when AnymuxMarkdownReview is active', async () => {
+    const md = '# Title\n\nParagraph text for editing.\n';
+    const rich = setupRichMarkdown();
+    const mountedOpts = [];
+    const custom = setup({
+      fetchImpl: async (url) => {
+        const parsed = new URL(url, 'https://panel.test/');
+        if (parsed.pathname.endsWith('/info')) {
+          return { status: 200, json: async () => ({ success: true, data: {
+            absPath: '/repo/edit-hook.md', isText: true, isMarkdown: true, size: md.length, mtimeMs: 42,
+          } }) };
+        }
+        if (parsed.pathname.endsWith('/content')) {
+          return { status: 200, json: async () => ({ success: true, data: { content: md, language: 'markdown' } }) };
+        }
+        throw new Error('Unexpected fetch: ' + url);
+      },
+    });
+    custom.window.markdownit = rich.window.markdownit;
+    custom.window.ReviewNotes = { addNote: vi.fn(), injectToTerminal: vi.fn(async () => true) };
+    custom.window.AnymuxMarkdownReview = { mount: vi.fn(() => () => {}) };
+    custom.window.AnymuxMarkdown = {
+      mountShellEnhancements: vi.fn((opts) => {
+        mountedOpts.push(opts);
+        return () => {};
+      }),
+    };
+
+    await custom.finish(custom.preview.openFile('/repo/edit-hook.md', '%1'));
+    expect(mountedOpts).toHaveLength(1);
+    expect(typeof mountedOpts[0].getFile).toBe('function');
+    expect(mountedOpts[0].getFile()).toMatchObject({ absPath: '/repo/edit-hook.md', rawContent: md, isMarkdown: true });
+    expect(mountedOpts[0].body).toBe(custom.window.document.querySelector('.fp-body'));
+
+    // Hovering a paragraph must NOT mount the conflicting legacy +批注 button when AnymuxMarkdownReview is present
+    const para = custom.window.document.querySelector('.fp-md-wrap p[data-fp-source-line]');
+    para.dispatchEvent(new custom.window.MouseEvent('mouseover', { bubbles: true }));
+    expect(custom.window.document.querySelector('.fp-md-note-btn')).toBeNull();
+    custom.preview.close();
+  });
+});
+
+describe('Wave 7F-5 runtime perf, offline resilience & listener cleanup', () => {
+  it('detects real math delimiters without triggering on shell vars or currency', () => {
+    const { preview } = setup();
+    const hasMath = preview._test.hasMarkdownMath;
+    expect(hasMath('Run $ anymux open and check $PATH')).toBe(false);
+    expect(hasMath('Price is $10 and $20 or $10-$20')).toBe(false);
+    expect(hasMath('Paths: $HOME/$USER and $FOO:$BAR')).toBe(false);
+    expect(hasMath('Escaped \\$x\\$ is literal')).toBe(false);
+    expect(hasMath('```bash\necho $a$ $PATH\n```\nInline `$x$` code')).toBe(false);
+
+    expect(hasMath('Inline $x$ math')).toBe(true);
+    expect(hasMath('Formula $E = mc^2$ works')).toBe(true);
+    expect(hasMath('当$n>0$时成立')).toBe(true);
+    expect(hasMath('$$\n\\sum_{i=1}^n i\n$$')).toBe(true);
+    expect(hasMath('Escaped paren \\(a + b\\) math')).toBe(true);
+    expect(hasMath('Display \\[a + b\\] math')).toBe(true);
+  });
+
+  it('resolves _loadCSS on timeout when a firewalled CDN never responds', async () => {
+    const { window, preview } = setup();
+    const start = Date.now();
+    await preview._test.loadCSS('https://firewalled.example/style.css', 25);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(15);
+    expect(window.document.querySelector('link[href="https://firewalled.example/style.css"]')).not.toBeNull();
+  });
+
+  it('renders Markdown immediately offline without blocking on external hljs CSS or false-positive KaTeX', async () => {
+    const { window, box, render } = setup();
+    window.AnymuxMarkdown = {
+      VENDOR: {
+        markdownIt: '/vendor/markdown/markdown-it.min.js',
+        hljs: '/vendor/markdown/highlight.min.js',
+      },
+    };
+    const promise = render('shell.md', '# CLI\n\nRun `$ anymux` with $PATH and $10.\n', { isMarkdown: true });
+    await tick();
+
+    // Only local vendor scripts fire load; external hljs CSS never fires load/error.
+    const scripts = [...window.document.querySelectorAll('script[src]')];
+    expect(scripts.map((s) => s.getAttribute('src'))).toEqual([
+      '/vendor/markdown/markdown-it.min.js',
+      '/vendor/markdown/highlight.min.js',
+    ]);
+    scripts.forEach((s) => s.dispatchEvent(new window.Event('load')));
+
+    await promise;
+    expect(box.querySelector('.fp-md-wrap')).not.toBeNull();
+    expect(box.textContent).toContain('$PATH');
+    expect(window.document.querySelector('script[src*="katex"]')).toBeNull();
+    expect(window.document.querySelector('link[href*="katex"]')).toBeNull();
+  });
+
+  it('bounds KaTeX loading so a dropped CDN connection never hangs Markdown rendering', async () => {
+    const { window, box, render } = setup();
+    const pendingTimers = [];
+    const origSetTimeout = window.setTimeout.bind(window);
+    const origClearTimeout = window.clearTimeout.bind(window);
+    window.setTimeout = (fn, delay) => {
+      const rec = { fn, delay, cleared: false };
+      pendingTimers.push(rec);
+      return pendingTimers.length;
+    };
+    window.clearTimeout = (id) => {
+      const rec = pendingTimers[id - 1];
+      if (rec) rec.cleared = true;
+    };
+
+    try {
+      const promise = render('math.md', 'Energy is $E = mc^2$.', { isMarkdown: true });
+      await tick();
+      window.document.querySelectorAll('script[src*="/vendor/markdown/"]').forEach((s) => {
+        s.dispatchEvent(new window.Event('load'));
+      });
+      await tick();
+
+      expect(window.document.querySelector('script[src*="katex"]')).not.toBeNull();
+      // Fire all pending bounded timers to simulate CDN timeout without load/error.
+      for (const rec of pendingTimers.slice()) {
+        if (!rec.cleared) rec.fn();
+      }
+      await promise;
+      expect(box.querySelector('.fp-md-wrap')).not.toBeNull();
+      expect(box.textContent).toContain('E = mc^2');
+    } finally {
+      window.setTimeout = origSetTimeout;
+      window.clearTimeout = origClearTimeout;
+    }
+  });
+
+  it('prefers local vendored highlight.min.js in _renderCode without blocking on external hljs CSS', async () => {
+    const { window, box, render, highlight } = setup();
+    window.AnymuxMarkdown = { VENDOR: { hljs: '/vendor/markdown/highlight.min.js' } };
+    await render('app.js', 'const x = 1;', { language: 'javascript' });
+    const script = window.document.querySelector('script[src="/vendor/markdown/highlight.min.js"]');
+    expect(script).not.toBeNull();
+    // Do NOT fire load on CDN.hljsCss — code should still highlight as soon as local hljs loads.
+    script.dispatchEvent(new window.Event('load'));
+    await tick();
+    expect(highlight).toHaveBeenCalledWith('const x = 1;', { language: 'javascript', ignoreIllegals: true });
+    expect(box.querySelector('.fp-code-wrap code')).not.toBeNull();
+  });
+
+  it('batches all getComputedStyle reads before any style.setProperty writes in _adaptMermaidPalette', () => {
+    const { window, preview } = setup();
+    const root = window.document.documentElement;
+    root.style.setProperty('--bg-primary', '#121d17');
+    root.style.setProperty('--bg-card', '#24332a');
+    root.style.setProperty('--text-primary', '#e2ebde');
+    const host = window.document.createElement('div');
+    host.innerHTML = '<svg aria-roledescription="flowchart-v2" viewBox="0 0 400 200">'
+      + '<g class="cluster"><rect style="fill:#fff9f7;stroke:#cdb1aa"/><g class="cluster-label"><text style="fill:#333333">Group</text></g></g>'
+      + '<g class="node"><rect class="label-container" style="fill:#eaf2fb;stroke:#547ca6"/><g class="label"><text style="fill:#172536">Node A</text></g></g>'
+      + '<g class="node"><rect class="label-container" style="fill:#fff0ee;stroke:#111111"/><g class="label"><text style="fill:#3c2521">Node B</text></g></g>'
+      + '</svg>';
+    window.document.body.appendChild(host);
+
+    const events = [];
+    const origGetCS = window.getComputedStyle.bind(window);
+    const origSetProp = window.CSSStyleDeclaration.prototype.setProperty;
+    window.getComputedStyle = function (...args) {
+      events.push('read');
+      return origGetCS(...args);
+    };
+    window.CSSStyleDeclaration.prototype.setProperty = function (...args) {
+      events.push('write');
+      return origSetProp.apply(this, args);
+    };
+    try {
+      preview._test.adaptMermaidPalette(host.querySelector('svg'));
+    } finally {
+      window.getComputedStyle = origGetCS;
+      window.CSSStyleDeclaration.prototype.setProperty = origSetProp;
+    }
+
+    const firstWrite = events.indexOf('write');
+    const lastRead = events.lastIndexOf('read');
+    expect(firstWrite).toBeGreaterThan(0);
+    expect(lastRead).toBeLessThan(firstWrite);
+    expect(host.querySelectorAll('rect')[1].getAttribute('data-fp-surface')).toBe('node');
+  });
+
+  it('binds window drag listeners in _renderImage only while actively dragging and cleans up on mouseup, blur, and dispose', () => {
+    const { window, box, preview } = setup();
+    // Warm up JSDOM's lazy dom-selector engine before spying on window listeners.
+    box.querySelectorAll('*');
+    const added = new Map();
+    const origAdd = window.addEventListener.bind(window);
+    const origRemove = window.removeEventListener.bind(window);
+    window.addEventListener = function (type, fn, opts) {
+      if (type === 'mousemove' || type === 'mouseup' || type === 'blur') {
+        added.set(type, (added.get(type) || 0) + 1);
+      }
+      return origAdd(type, fn, opts);
+    };
+    window.removeEventListener = function (type, fn, opts) {
+      if (type === 'mousemove' || type === 'mouseup' || type === 'blur') {
+        added.set(type, Math.max(0, (added.get(type) || 0) - 1));
+      }
+      return origRemove(type, fn, opts);
+    };
+
+    try {
+      preview._test.renderImage(box, '/api/files/raw?path=%2Ftmp%2Fpic.png', 'pic.png');
+      // Idle image tab must hold zero window drag listeners.
+      expect(added.get('mousemove') || 0).toBe(0);
+      expect(added.get('mouseup') || 0).toBe(0);
+      expect(added.get('blur') || 0).toBe(0);
+
+      const stage = box.querySelector('.fp-panzoom-stage');
+      stage.dispatchEvent(new window.MouseEvent('mousedown', { button: 0, clientX: 10, clientY: 10, bubbles: true }));
+      expect(added.get('mousemove')).toBe(1);
+      expect(added.get('mouseup')).toBe(1);
+      expect(added.get('blur')).toBe(1);
+
+      window.dispatchEvent(new window.MouseEvent('mousemove', { clientX: 40, clientY: 30 }));
+      expect(box.querySelector('img').style.transform).toContain('translate3d(30.0px, 20.0px, 0)');
+
+      window.dispatchEvent(new window.MouseEvent('mouseup'));
+      expect(added.get('mousemove')).toBe(0);
+      expect(added.get('mouseup')).toBe(0);
+      expect(added.get('blur')).toBe(0);
+
+      // Window blur also terminates drag and detaches listeners.
+      stage.dispatchEvent(new window.MouseEvent('mousedown', { button: 0, clientX: 0, clientY: 0, bubbles: true }));
+      expect(added.get('mousemove')).toBe(1);
+      window.dispatchEvent(new window.Event('blur'));
+      expect(added.get('mousemove')).toBe(0);
+      expect(stage.classList.contains('is-dragging')).toBe(false);
+
+      // Disposing mid-drag detaches all window listeners cleanly.
+      stage.dispatchEvent(new window.MouseEvent('mousedown', { button: 0, clientX: 0, clientY: 0, bubbles: true }));
+      expect(added.get('mousemove')).toBe(1);
+      preview.disposeRendered(box);
+      expect(added.get('mousemove')).toBe(0);
+      expect(added.get('mouseup')).toBe(0);
+      expect(added.get('blur')).toBe(0);
+    } finally {
+      window.addEventListener = origAdd;
+      window.removeEventListener = origRemove;
+    }
+  });
 });

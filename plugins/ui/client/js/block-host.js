@@ -22,16 +22,33 @@ var BlockHost = (function () {
   var VIEW_STORAGE_PREFIX = 'anymux_view_blocks_v1:';
   var FLOAT_MIN_W = 360;
   var FLOAT_MIN_H = 240;
+  var FLOAT_Z_BASE = 40;
+  var FLOAT_Z_MAX = 78;
+  var MAX_Z = 80;
   var COMPACT_WIDTH = 900;
 
   var kinds = {};
   var instances = [];
   var nextId = 1;
-  var zTop = 30;
+  var zTop = FLOAT_Z_BASE;
   var dockState = {}; // scope -> { active }
   var restoredScopes = {};
   var focusedId = null;
   var applyingRemote = false;
+
+  function nextFloatZ(activeInstance) {
+    if (zTop >= FLOAT_Z_MAX) {
+      var others = instances.filter(function (i) { return i !== activeInstance; })
+        .sort(function (a, b) { return (a.z || FLOAT_Z_BASE) - (b.z || FLOAT_Z_BASE); });
+      var z = FLOAT_Z_BASE;
+      others.forEach(function (i) {
+        i.z = Math.min(FLOAT_Z_MAX - 1, z++);
+        if (i.mode === 'float' && i.frame) i.frame.style.zIndex = String(i.z);
+      });
+      zTop = Math.min(FLOAT_Z_MAX - 1, z);
+    }
+    return ++zTop;
+  }
 
   // --- small DOM helpers (shared look with blocks.js) ---------------------
 
@@ -64,7 +81,7 @@ var BlockHost = (function () {
   }
 
   function iconButton(name, label, onclick, className) {
-    var b = el('button', 'blk-icon-btn' + (className ? ' ' + className : ''));
+    var b = el('button', 'blk-btn blk-icon-btn' + (className ? ' ' + className : ''));
     b.type = 'button';
     b.innerHTML = iconMarkup(name);
     b.setAttribute('aria-label', label);
@@ -320,7 +337,7 @@ var BlockHost = (function () {
       unread: !!options.unread,
       arrivalId: options.arrivalId || null,
       sheetOpened: false,
-      z: ++zTop,
+      z: nextFloatZ(null),
     };
     buildFrame(instance);
     var api = {
@@ -520,7 +537,7 @@ var BlockHost = (function () {
       if (e.button !== 0 || effectiveMode(instance) !== 'float') return;
       e.preventDefault();
       var start = { x: e.clientX, y: e.clientY, w: instance.geom.w, h: instance.geom.h };
-      document.body.classList.add('blk-resizing');
+      document.body.classList.add('blk-resizing-float');
       function move(ev) {
         instance.geom = clampGeom({ x: instance.geom.x, y: instance.geom.y, w: start.w + ev.clientX - start.x, h: start.h + ev.clientY - start.y });
         applyGeom(instance);
@@ -529,7 +546,7 @@ var BlockHost = (function () {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);
-        document.body.classList.remove('blk-resizing');
+        document.body.classList.remove('blk-resizing-float');
         persist(scopeOf(instance));
       }
       window.addEventListener('pointermove', move);
@@ -550,6 +567,7 @@ var BlockHost = (function () {
     more.setAttribute('aria-label', hasExtra ? '更多操作' : '更多窗口操作');
     more.title = hasExtra ? '更多操作' : '更多窗口操作';
     var actions = el('div', 'blk-menu');
+    var extraControls = [];
     if (hasExtra) {
       actions.appendChild(el('div', 'blk-menu-section', (instance.impl && instance.impl.dockMenuTitle) || '操作'));
       extraItems.forEach(function (item) {
@@ -563,6 +581,8 @@ var BlockHost = (function () {
           if (ico.firstChild) button.appendChild(ico.firstChild);
         }
         button.appendChild(el('span', 'blk-menu-label', item.label || ''));
+        button.disabled = typeof item.isDisabled === 'function' ? !!item.isDisabled() : !!item.disabled;
+        extraControls.push({ button: button, item: item });
         button.addEventListener('click', function () {
           menu.open = false;
           more.focus();
@@ -572,6 +592,15 @@ var BlockHost = (function () {
       });
       actions.appendChild(el('div', 'blk-menu-section', '窗口'));
     }
+    function syncExtraDisabled() {
+      extraControls.forEach(function (pair) {
+        pair.button.disabled = typeof pair.item.isDisabled === 'function' ? !!pair.item.isDisabled() : !!pair.item.disabled;
+      });
+    }
+    menu.__syncExtraDisabled = syncExtraDisabled;
+    menu.addEventListener('toggle', function () {
+      if (menu.open) syncExtraDisabled();
+    });
     [
       ['浮动窗口', function () { setMode(instance.id, 'float'); }],
       ['最大化', function () { setMode(instance.id, 'max'); }],
@@ -750,7 +779,7 @@ var BlockHost = (function () {
         frame.style.zIndex = String(instance.z);
       } else {
         frame.style.left = frame.style.top = frame.style.width = frame.style.height = '';
-        frame.style.zIndex = mode === 'max' ? '60' : '';
+        frame.style.zIndex = mode === 'max' ? String(MAX_Z) : '';
       }
       // The sidebar attaches and shows docked frames itself.
       if (mode !== 'dock') {
@@ -785,7 +814,7 @@ var BlockHost = (function () {
 
   function raise(instance) {
     if (instance.mode !== 'float') return;
-    instance.z = ++zTop;
+    instance.z = nextFloatZ(instance);
     instance.frame.style.zIndex = String(instance.z);
   }
 

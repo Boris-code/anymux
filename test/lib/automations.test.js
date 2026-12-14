@@ -49,4 +49,47 @@ describe('Croner Automations service', () => {
     expect(reloaded.list()).toHaveLength(0);
     reloaded.dispose();
   });
+
+  it('kills process groups on timeout and dispose without leaving orphaned grandchildren', async () => {
+    if (process.platform === 'win32') return;
+    const configDir = await mkdtemp(join(tmpdir(), 'anymux-auto-pgid-'));
+    dirs.push(configDir);
+
+    const svc = new AutomationsService({ configDir });
+    await svc.start();
+    const job = await svc.create({
+      name: 'slow grandchild',
+      schedule: '0 * * * *',
+      cwd: configDir,
+      command: 'sleep 30 & echo "CHILD_PID=$!"; wait',
+      timeoutMs: 1000,
+    });
+    const run = await svc.runNow(job.id);
+    expect(run.status).toBe('failed');
+    expect(run.output).toContain('[timed out]');
+    const match = run.output.match(/CHILD_PID=(\d+)/);
+    expect(match).toBeTruthy();
+    const childPid = Number(match[1]);
+    // Give the OS a brief moment to reap the terminated process group member
+    await vi.waitFor(() => {
+      let alive = true;
+      try { process.kill(childPid, 0); } catch { alive = false; }
+      expect(alive).toBe(false);
+    }, { timeout: 2000 });
+
+    // Also verify dispose() terminates an in-flight shell job immediately
+    const job2 = await svc.create({
+      name: 'dispose kill',
+      schedule: '0 * * * *',
+      cwd: configDir,
+      command: 'sleep 30 & wait',
+      timeoutMs: 30_000,
+    });
+    const pending = svc.runNow(job2.id);
+    await vi.waitFor(() => expect(svc._activeChildren.size).toBe(1), { timeout: 2000 });
+    svc.dispose();
+    const disposeRun = await pending;
+    expect(disposeRun.status).toBe('failed');
+    expect(svc._activeChildren.size).toBe(0);
+  });
 });

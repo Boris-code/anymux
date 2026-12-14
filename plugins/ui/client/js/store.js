@@ -19,6 +19,9 @@
 
   var listeners = [];
   var tokenSeq = 0;
+  var batchDepth = 0;
+  var batchDirty = false;
+  var batchHasStateChange = false;
   var state = initialState();
 
   function initialState() {
@@ -100,12 +103,34 @@
     };
   }
 
-  function notify() {
+  function notify(meta) {
+    var payload = meta || { kind: 'state' };
+    if (batchDepth > 0) {
+      batchDirty = true;
+      if (payload.kind !== 'request') batchHasStateChange = true;
+      return;
+    }
     listeners.slice().forEach(function (fn) {
       try {
-        fn(state);
+        fn(state, payload);
       } catch (_e) {}
     });
+  }
+
+  function batch(fn) {
+    if (typeof fn !== 'function') return undefined;
+    batchDepth += 1;
+    try {
+      return fn();
+    } finally {
+      batchDepth -= 1;
+      if (batchDepth === 0 && batchDirty) {
+        var kind = batchHasStateChange ? 'state' : 'request';
+        batchDirty = false;
+        batchHasStateChange = false;
+        notify({ kind: kind });
+      }
+    }
   }
 
   function patchEntities(patch) {
@@ -315,7 +340,7 @@
     var patch = {};
     patch[mapName] = next;
     patchRequests(patch);
-    notify();
+    notify({ kind: 'request' });
     return tokenSeq;
   }
 
@@ -333,6 +358,7 @@
     SIDEBAR_DEFAULT_WIDTH: SIDEBAR_DEFAULT_WIDTH,
     getState: getState,
     subscribe: subscribe,
+    batch: batch,
     setRoute: setRoute,
     setServers: setServers,
     setHealth: setHealth,

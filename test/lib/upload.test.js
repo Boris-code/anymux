@@ -51,14 +51,21 @@ describe('createUploadRouter', () => {
     try {
       const app = express();
       app.use('/api/upload', createUploadRouter(dir, { displayPath: (path) => `shown:${path}` }));
-      const res = await request(app).post('/api/upload').attach('file', Buffer.from('hello'), 'a.txt');
+      const srv = await new Promise((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      try {
+        const res = await request(srv).post('/api/upload').attach('file', Buffer.from('hello'), 'a.txt');
 
-      expect(res.status).toBe(200);
-      expect(res.body.data.path).toMatch(/^shown:/);
-      expect(readFileSync(res.body.data.path.slice('shown:'.length), 'utf8')).toBe('hello');
-      // The path a pasted image is read from is the real file, not the shown one.
-      expect(res.body.data.nativePath).toBe(nativeFilePath(res.body.data.path.slice('shown:'.length)));
-      expect(readFileSync(res.body.data.nativePath, 'utf8')).toBe('hello');
+        expect(res.status).toBe(200);
+        expect(res.body.data.path).toMatch(/^shown:/);
+        expect(readFileSync(res.body.data.path.slice('shown:'.length), 'utf8')).toBe('hello');
+        // The path a pasted image is read from is the real file, not the shown one.
+        expect(res.body.data.nativePath).toBe(nativeFilePath(res.body.data.path.slice('shown:'.length)));
+        expect(readFileSync(res.body.data.nativePath, 'utf8')).toBe('hello');
+      } finally {
+        await new Promise((resolve) => srv.close(resolve));
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -77,15 +84,66 @@ describe('createUploadRouter', () => {
     try {
       const app = express();
       app.use('/api/upload', createUploadRouter(dir));
-      // A long-running panel: a periodic tmp cleaner removed the directory
-      // after the router was created (macOS clears /tmp entries).
-      rmSync(dir, { recursive: true, force: true });
-      const res = await request(app).post('/api/upload').attach('file', Buffer.from('png'), 'paste.png');
+      const srv = await new Promise((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      try {
+        // A long-running panel: a periodic tmp cleaner removed the directory
+        // after the router was created (macOS clears /tmp entries).
+        rmSync(dir, { recursive: true, force: true });
+        const res = await request(srv).post('/api/upload').attach('file', Buffer.from('png'), 'paste.png');
 
-      expect(res.status).toBe(200);
-      expect(statSync(res.body.data.nativePath).isFile()).toBe(true);
+        expect(res.status).toBe(200);
+        expect(statSync(res.body.data.nativePath).isFile()).toBe(true);
+      } finally {
+        await new Promise((resolve) => srv.close(resolve));
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects cross-origin uploads, generates unique names, and sweeps expired uploads', async () => {
+    const { default: express } = await import('express');
+    const { default: request } = await import('supertest');
+    const { mkdtempSync, rmSync, writeFileSync, utimesSync, existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createUploadRouter } = await import('../../lib/api/upload.js');
+
+    const dir = mkdtempSync(join(tmpdir(), 'upload-hardening-'));
+    const staleFile = join(dir, '1000_old.png');
+    writeFileSync(staleFile, 'old');
+    const oldDate = new Date(Date.now() - 10_000);
+    utimesSync(staleFile, oldDate, oldDate);
+
+    const expressApp = express();
+    expressApp.use('/api/upload', createUploadRouter(dir, { ttlMs: 5000, sweepIntervalMs: 0 }));
+    const srv = await new Promise((resolve) => {
+      const s = expressApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const cross = await request(srv)
+        .post('/api/upload')
+        .set('Host', 'panel.test')
+        .set('Origin', 'https://evil.test')
+        .attach('file', Buffer.from('x'), 'a.png');
+      expect(cross.status).toBe(403);
+
+      const [r1, r2] = await Promise.all([
+        request(srv).post('/api/upload').attach('file', Buffer.from('one'), 'same.png'),
+        request(srv).post('/api/upload').attach('file', Buffer.from('two'), 'same.png'),
+      ]);
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r1.body.data.nativePath).not.toBe(r2.body.data.nativePath);
+
+      // Give background TTL sweep a brief tick to remove the expired file.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(existsSync(staleFile)).toBe(false);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

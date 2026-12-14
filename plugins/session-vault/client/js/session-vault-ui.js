@@ -6,6 +6,7 @@
   function openSessionVaultModal() {
     var existing = document.getElementById('sv-modal-backdrop');
     if (existing) existing.remove();
+    var prevFocus = document.activeElement;
     var serverId = (window.Blocks.ui.currentContext && window.Blocks.ui.currentContext().serverId) || (window.Api?.activeServerId?.() || 'local');
     var client = window.Blocks.ui.client(serverId);
 
@@ -16,27 +17,42 @@
     modal.className = 'ms-modal sv-modal';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
-    modal.setAttribute('aria-label', 'Session Vault');
-    modal.innerHTML = '<div class="sv-head"><strong>Session Vault · 只读 AI 会话档案与用量</strong><button type="button" class="ms-btn" data-sv-close>关闭</button></div>'
+    modal.setAttribute('aria-label', '会话档案');
+    modal.innerHTML = '<div class="sv-head"><strong>会话档案</strong><button type="button" class="ms-btn" data-sv-close>关闭</button></div>'
       + '<div class="sv-summary" data-sv-summary>正在汇总用量…</div>'
       + '<div class="sv-controls">'
-      + '<select class="ms-btn" data-sv-provider><option value="">全部 Agent</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="opencode">OpenCode</option></select>'
-      + '<input type="search" class="sv-search" data-sv-query placeholder="FTS5 全文搜索（支持缩写/路径/纠错）…">'
+      + '<select class="ms-btn" data-sv-provider aria-label="筛选 Agent"><option value="">全部 Agent</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="opencode">OpenCode</option></select>'
+      + '<input type="search" class="sv-search" data-sv-query placeholder="搜索会话、路径或内容…">'
       + '<button type="button" class="ms-btn" data-sv-reindex>重建索引</button>'
       + '</div>'
       + '<div class="sv-typo-banner" data-sv-typo hidden></div>'
-      + '<div class="sv-main"><div class="sv-list" data-sv-list>加载中…</div><div class="sv-detail" data-sv-detail>选择左侧会话查看只读对话记录</div></div>';
+      + '<div class="sv-main"><div class="sv-list" data-sv-list>加载中…</div><div class="sv-detail" data-sv-detail>选择左侧会话查看对话记录</div></div>';
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
 
-    modal.querySelector('[data-sv-close]').addEventListener('click', function () { backdrop.remove(); });
-    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) backdrop.remove(); });
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && !document.querySelector('.modal-overlay')) {
+        e.preventDefault();
+        close();
+      }
+    }
+    function close() {
+      document.removeEventListener('keydown', onKeyDown, true);
+      backdrop.remove();
+      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+    }
+    document.addEventListener('keydown', onKeyDown, true);
+    modal.querySelector('[data-sv-close]').addEventListener('click', close);
+    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
+
+    var searchInput = modal.querySelector('[data-sv-query]');
+    if (searchInput) searchInput.focus();
 
     var summaryEl = modal.querySelector('[data-sv-summary]');
     client.get('/api/session-vault/summary').then(function (sum) {
       summaryEl.innerHTML = '<span class="sv-chip">总会话 ' + (sum.totalSessions || 0) + '</span>'
-        + '<span class="sv-chip">Input Tokens: ' + Number(sum.totalInputTokens || 0).toLocaleString() + '</span>'
-        + '<span class="sv-chip">Output Tokens: ' + Number(sum.totalOutputTokens || 0).toLocaleString() + '</span>'
+        + '<span class="sv-chip">输入 ' + Number(sum.totalInputTokens || 0).toLocaleString() + '</span>'
+        + '<span class="sv-chip">输出 ' + Number(sum.totalOutputTokens || 0).toLocaleString() + '</span>'
         + '<span class="sv-chip">Claude ' + (sum.byProvider?.claude?.sessions || 0) + ' · Codex ' + (sum.byProvider?.codex?.sessions || 0) + ' · Gemini ' + (sum.byProvider?.gemini?.sessions || 0) + '</span>';
     }).catch(function () { summaryEl.textContent = '用量读取失败'; });
 
@@ -62,8 +78,9 @@
       client.get('/api/session-vault/sessions/' + encodeURIComponent(session.provider) + '/' + encodeURIComponent(sessionId)).then(function (data) {
         detail.replaceChildren();
         var top = document.createElement('div');
-        top.className = 'wt-card-row';
+        top.className = 'sv-detail-head';
         var info = document.createElement('span');
+        info.className = 'sv-detail-info';
         info.textContent = session.provider.toUpperCase() + ' · ' + (session.cwd || '未知目录');
         var btns = document.createElement('div');
         btns.className = 'sv-detail-actions';
@@ -117,7 +134,7 @@
           }
         }
         list.replaceChildren();
-        if (!sessions.length) { list.textContent = '没有匹配的只读会话记录。'; return; }
+        if (!sessions.length) { list.textContent = '没有匹配的会话记录。'; return; }
         sessions.forEach(function (s) {
           var item = document.createElement('button');
           item.type = 'button';
@@ -164,9 +181,9 @@
     id: 'session-vault',
     order: 26,
     group: 'block',
-    title: 'Session Vault · AI 会话档案与用量',
+    title: '会话档案',
     icon: 'history',
     run: openSessionVaultModal,
-    keywords: 'session vault transcript history usage claude codex gemini 会话 历史 用量',
+    keywords: 'session vault transcript history usage claude codex gemini 会话 历史 用量 档案',
   });
 })();

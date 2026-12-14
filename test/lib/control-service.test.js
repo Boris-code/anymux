@@ -127,4 +127,27 @@ describe('workbench pane creation', () => {
       expect(mutations.filter(args => args[5].startsWith('new-window'))).toHaveLength(1);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
+
+  it('prunes stale receipts from older instances or past TTL while preserving active-instance receipts', async () => {
+    const { readdir, writeFile, utimes } = await import('node:fs/promises');
+    const dir = await mkdtemp(join(tmpdir(), 'control-ledger-prune-'));
+    try {
+      const { service } = fixture(dir);
+      await service.createWindow(body);
+      const beforeFiles = await readdir(service.receipts);
+      expect(beforeFiles).toHaveLength(1);
+
+      // Write an old-instance receipt and an expired receipt.
+      const oldInst = join(service.receipts, 'old-instance.json');
+      await writeFile(oldInst, JSON.stringify({ signature: 'a', instanceId: '11:22', state: 'created', updatedAt: Date.now() }));
+      const expired = join(service.receipts, 'expired.json');
+      await writeFile(expired, JSON.stringify({ signature: 'b', instanceId: '77:88', state: 'created', updatedAt: Date.now() - 48 * 3600 * 1000 }));
+      const past = new Date(Date.now() - 48 * 3600 * 1000);
+      await utimes(expired, past, past);
+
+      const pruned = await service.pruneReceipts('77:88');
+      expect(pruned).toBe(2);
+      expect(await readdir(service.receipts)).toEqual(beforeFiles);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
 });

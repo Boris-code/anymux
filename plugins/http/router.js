@@ -60,18 +60,20 @@ export function matchPath(route, pathname) {
   return params;
 }
 
-export function sendJson(res, status, body) {
+export function sendJson(res, status, body, extraHeaders = null) {
   const text = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(text),
     'Cache-Control': 'no-store',
+    ...(extraHeaders || {}),
   });
   res.end(text);
 }
 
 export function sendError(res, error) {
-  sendJson(res, error.status, { error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } });
+  const extra = error.status === 413 ? { Connection: 'close' } : null;
+  sendJson(res, error.status, { error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } }, extra);
 }
 
 /** Reads a JSON request body of at most `limit` bytes. */
@@ -84,22 +86,37 @@ export function readJson(req, limit = 1024 * 1024) {
     }
     const chunks = [];
     let size = 0;
-    req.on('data', (chunk) => {
+    let settled = false;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      fn(arg);
+    };
+    const onData = (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        reject(new HttpError(413, 'PAYLOAD_TOO_LARGE', 'Request body too large'));
-        req.destroy();
+        chunks.length = 0;
+        // Pause instead of destroying the socket so the 413 response can flush
+        // cleanly before the connection closes.
+        req.pause();
+        finish(reject, new HttpError(413, 'PAYLOAD_TOO_LARGE', 'Request body too large'));
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => {
+    };
+    const onEnd = () => {
       try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null);
+        finish(resolve, chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null);
       } catch {
-        reject(new HttpError(400, 'BAD_REQUEST', 'Malformed JSON'));
+        finish(reject, new HttpError(400, 'BAD_REQUEST', 'Malformed JSON'));
       }
-    });
-    req.on('error', reject);
+    };
+    const onError = (err) => finish(reject, err);
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
 }

@@ -19,14 +19,59 @@ export const name = 'agent-events';
 
 export const inject = ['http'];
 
+export const SESSION_PANE_MAP_MAX = 500;
+
+export function pruneSessionPaneMap(sessionPaneMap, livePanes = [], maxEntries = SESSION_PANE_MAP_MAX) {
+  if (!(sessionPaneMap instanceof Map)) return;
+  if (Array.isArray(livePanes) && livePanes.length > 0) {
+    const liveIds = new Set();
+    for (const pane of livePanes) {
+      if (pane?.paneId) liveIds.add(pane.paneId);
+    }
+    for (const [sessionId, paneId] of sessionPaneMap) {
+      if (!liveIds.has(paneId)) sessionPaneMap.delete(sessionId);
+    }
+  }
+  while (sessionPaneMap.size > maxEntries) {
+    const oldest = sessionPaneMap.keys().next().value;
+    if (oldest === undefined) break;
+    sessionPaneMap.delete(oldest);
+  }
+}
+
 export function createTmuxEventValidator({ getTmux, now = () => Date.now(), cacheTtlMs = 2000 } = {}) {
   let cachedInstance = null;
   let cachedAt = 0;
+  let inFlight = null;
+  let generation = 0;
+
+  const refresh = (tmux) => {
+    if (!inFlight) {
+      const gen = generation;
+      const pending = Promise.resolve()
+        .then(() => tmux.getServerInstance())
+        .catch(() => null)
+        .then((instance) => {
+          if (gen === generation) {
+            cachedInstance = instance;
+            cachedAt = now();
+          }
+          return instance;
+        })
+        .finally(() => {
+          if (inFlight === pending) inFlight = null;
+        });
+      inFlight = pending;
+    }
+    return inFlight;
+  };
 
   return {
     invalidate() {
+      generation += 1;
       cachedInstance = null;
       cachedAt = 0;
+      inFlight = null;
     },
     async validate(body) {
       const incomingPid = extractTmuxServerPid(body);
@@ -36,17 +81,17 @@ export function createTmuxEventValidator({ getTmux, now = () => Date.now(), cach
       }
       const currentNow = now();
       const cachedPid = cachedInstance ? cachedInstance.split(':')[0] : '';
-      const staleCache = !cachedInstance || (currentNow - cachedAt >= cacheTtlMs);
+      const staleCache = !cachedInstance || (currentNow - cachedAt >= cacheTtlMs) || (currentNow < cachedAt);
       const pidMismatch = Boolean(incomingPid && cachedPid && incomingPid !== cachedPid);
+      let instance = cachedInstance;
       if (staleCache || pidMismatch) {
-        cachedInstance = await tmux.getServerInstance().catch(() => null);
-        cachedAt = now();
+        instance = await refresh(tmux);
       }
-      const livePid = cachedInstance ? cachedInstance.split(':')[0] : '';
+      const livePid = instance ? instance.split(':')[0] : '';
       if (incomingPid && (!livePid || incomingPid !== livePid)) {
         return { ignore: true, reason: 'tmux_server_mismatch' };
       }
-      return { ignore: false, patch: cachedInstance ? { serverInstance: cachedInstance } : null };
+      return { ignore: false, patch: instance ? { serverInstance: instance } : null };
     },
   };
 }
@@ -112,6 +157,13 @@ export function apply(ctx, options = {}) {
     if (check?.ignore) return check;
     const livePanes = statusMonitor?.getLivePaneDescriptors?.() || [];
     const attrPatch = livePanes.length ? resolveHookPaneAttribution(body, livePanes, sessionPaneMap) : null;
+    pruneSessionPaneMap(sessionPaneMap, livePanes);
+    if (livePanes.length > 0 && boundPaneAgents.size > 0) {
+      const liveIds = new Set(livePanes.map((p) => p?.paneId).filter(Boolean));
+      for (const paneId of boundPaneAgents.keys()) {
+        if (!liveIds.has(paneId)) boundPaneAgents.delete(paneId);
+      }
+    }
     if (!attrPatch) return check;
     return {
       ignore: false,

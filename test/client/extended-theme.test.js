@@ -227,11 +227,69 @@ describe('workbench semantic palettes', () => {
   it('keeps semantic action text readable in all palettes', () => {
     const Theme = loadTheme();
     for (const { id, colors } of Theme.getThemeList()) {
-      for (const color of ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple']) {
-        expect(contrastRatio(channels(colors[color]), channels(colors['--bg-primary'])), id + '/' + color)
-          .toBeGreaterThanOrEqual(4.5);
+      for (const color of ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple', '--accent-orange']) {
+        expect(colors[color], id + '/' + color).toMatch(/^#[0-9a-f]{6}$/i);
+        for (const surface of ['--bg-primary', '--bg-card', '--bg-deep']) {
+          expect(contrastRatio(channels(colors[color]), channels(colors[surface])), id + '/' + color + ' on ' + surface)
+            .toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
+  });
+
+  it('maintains distinct 3-tier text hierarchy, visible subtle borders, on-accent ink, and faithful accents', () => {
+    const Theme = loadTheme();
+    for (const { id, colors } of Theme.getThemeList()) {
+      const pri = colors['--text-primary'];
+      const sec = colors['--text-secondary'];
+      const mut = colors['--text-muted'];
+      expect(pri, id).not.toBe(sec);
+      expect(sec, id).not.toBe(mut);
+      expect(contrastRatio(channels(pri), channels(colors['--bg-primary'])), id + '/pri>sec')
+        .toBeGreaterThan(contrastRatio(channels(sec), channels(colors['--bg-primary'])));
+      expect(contrastRatio(channels(sec), channels(colors['--bg-primary'])), id + '/sec>mut')
+        .toBeGreaterThan(contrastRatio(channels(mut), channels(colors['--bg-primary'])));
+      for (const surface of ['--bg-primary', '--bg-card', '--bg-deep']) {
+        const bg = channels(colors[surface]);
+        expect(contrastRatio(channels(pri), bg), id + '/pri/' + surface).toBeGreaterThanOrEqual(7.0);
+        expect(contrastRatio(channels(sec), bg), id + '/sec/' + surface).toBeGreaterThanOrEqual(5.5);
+        expect(contrastRatio(channels(mut), bg), id + '/mut/' + surface).toBeGreaterThanOrEqual(4.6);
+      }
+
+      // Subtle borders must never vanish (1.00:1) against card or sidebar surfaces.
+      expect(contrastRatio(channels(colors['--border-subtle']), channels(colors['--bg-card'])), id + '/border-card')
+        .toBeGreaterThan(1.15);
+      expect(contrastRatio(channels(colors['--border-subtle']), channels(colors['--bg-deep'])), id + '/border-deep')
+        .toBeGreaterThan(1.15);
+
+      // On-accent inks must meet WCAG AA (>= 4.6) against both workspace accent and accent-blue.
+      expect(colors['--workspace-on-accent'], id).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(colors['--ui-on-accent'], id).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(contrastRatio(channels(colors['--workspace-on-accent']), channels(colors['--workspace-accent'])), id + '/ws-on-accent')
+        .toBeGreaterThanOrEqual(4.6);
+      expect(contrastRatio(channels(colors['--ui-on-accent']), channels(colors['--workspace-accent'])), id + '/ui-on-ws-accent')
+        .toBeGreaterThanOrEqual(4.6);
+      expect(contrastRatio(channels(colors['--ui-on-accent']), channels(colors['--accent-blue'])), id + '/ui-on-blue')
+        .toBeGreaterThanOrEqual(4.6);
+    }
+
+    const byId = Object.fromEntries(Theme.getThemeList().map((entry) => [entry.id, entry]));
+    // Built-in palette fixes
+    expect(byId['solarized-light'].colors['--bg-card']).toBe('#f9f3e2');
+    expect(byId['solarized-light'].colors['--border-subtle']).toBe('#dbd3be');
+    expect(byId['solarized-light'].colors['--text-primary']).toBe('#2c3d42');
+    expect(byId['solarized-light'].terminal.selectionBackground).toBe('#ded6c0');
+    expect(byId['nord'].colors['--border-subtle']).toBe('#475063');
+    expect(byId['gruvbox-dark'].colors['--border-subtle']).toBe('#4d4642');
+    expect(byId['github-light'].colors['--bg-card']).toBe('#ffffff');
+    expect(byId['github-light'].colors['--border-subtle']).toBe('#d8dee4');
+
+    // Accents avoid +8% white over-bleaching
+    expect(byId['tokyo-night'].colors['--accent-blue']).toBe('#7aa2f7');
+    expect(byId['tokyo-night'].colors['--accent-orange']).toBe('#ff9e64');
+    expect(byId['gruvbox-dark'].colors['--accent-green']).toBe('#b8bb26');
+    expect(byId['gruvbox-dark'].colors['--accent-orange']).toBe('#fe8019');
+    expect(byId['nord'].colors['--accent-green']).toBe('#a3be8c');
   });
 
   it('keeps bright text legible on classic ANSI gray backgrounds', () => {
@@ -558,7 +616,7 @@ describe('native window transparency', () => {
 
     Theme.applyWebPreset('clear');
     expect(root.style.getPropertyValue('--anymux-sidebar-blur')).toBe('0px');
-    expect(parseInt(root.style.getPropertyValue('--anymux-float-blur'), 10)).toBeGreaterThanOrEqual(22);
+    expect(root.style.getPropertyValue('--anymux-float-blur')).toBe('0px');
   });
 });
 
@@ -751,6 +809,22 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
 
     expect(Theme.deleteCustomTheme('custom-midnight-jade')).toBe(true);
     expect(Theme.getCurrent()).toBe('tokyo-night');
+
+    // Light custom themes must resolve the light default wallpaper (zen-silk), not obsidian-topo.
+    const lightCustom = Theme.importThemeJson(JSON.stringify({
+      name: 'Paper Daylight',
+      terminal: {
+        background: '#faf8f4',
+        foreground: '#22201d',
+        blue: '#1b5fa8',
+        green: '#2b6e3f',
+      },
+    }));
+    expect(lightCustom.colorScheme).toBe('light');
+    expect(lightCustom.defaultWallpaper).toBe('zen-silk');
+    expect(lightCustom.colors['--accent-orange']).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(lightCustom.colors['--ui-on-accent']).toBe('#ffffff');
+    expect(Theme.deleteCustomTheme(lightCustom.id)).toBe(true);
   });
 
   it('bounds terminal typography, syncs with server timestamps, and renders upgraded appearance settings', async () => {

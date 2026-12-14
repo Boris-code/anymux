@@ -27,7 +27,7 @@ import { moveLegacyRelayConfig } from './relay-config.js';
 
 export const name = 'ui';
 
-const ASSET_REF_RE = /(\b(?:src|href)=")(\/(?:js|css|vendor|fonts)\/[^"?#]+)(?:\?[^"#]*)?(")/g;
+const ASSET_REF_RE = /(\b(?:src|href)=")(\/(?:(?:js|css|vendor|fonts)\/[^"?#]+|app-icon\.png))(?:\?[^"#]*)?(")/g;
 const HASHED_NAME_RE = /\.[0-9a-f]{10}\.[a-z0-9]+$/;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const PAGE_RE = /^\/(?:[A-Za-z0-9_-]+\.html)?$/;
@@ -38,11 +38,6 @@ const RELAY_CONFIG = fileURLToPath(new URL('./client/js/relay-config.js', import
 
 function toPath(file) {
   return file instanceof URL || String(file).startsWith('file:') ? fileURLToPath(file) : resolve(String(file));
-}
-
-function setCacheHeaders(res, path) {
-  const hashed = HASHED_NAME_RE.test(path) || (res.req && res.req.query && typeof res.req.query.h === 'string');
-  res.setHeader('Cache-Control', hashed ? IMMUTABLE : 'no-cache');
 }
 
 export default class UiService extends Service {
@@ -57,6 +52,8 @@ export default class UiService extends Service {
     this.parts = [];
     /** absolute path → { mtimeMs, size, hash } */
     this.hashes = new Map();
+    /** decoded urlPath → { file, root } */
+    this._located = new Map();
 
     const launch = ctx.launch;
     if (launch.managedRuntime) {
@@ -97,7 +94,9 @@ export default class UiService extends Service {
     router.get(PAGE_RE, (req, res, next) => {
       this._sendPage(req, res, next).catch(next);
     });
-    router.use((req, res, next) => this._sendStatic(req, res, next));
+    router.use((req, res, next) => {
+      this._sendStatic(req, res, next).catch(next);
+    });
     ctx.http.mount('/', router, { json: false, order: 1000 });
   }
 
@@ -136,9 +135,18 @@ export default class UiService extends Service {
     if (name === 'index.html') {
       html = await this.composeIndex();
     } else {
-      const file = await this._locate(`/${name}`);
+      const urlPath = `/${name}`;
+      let file = await this._locate(urlPath);
       if (!file) return null;
-      html = await readFile(file, 'utf8');
+      try {
+        html = await readFile(file, 'utf8');
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+        this._invalidateUrlPath(urlPath, file);
+        file = await this._locate(urlPath, { bypassCache: true });
+        if (!file) return null;
+        html = await readFile(file, 'utf8');
+      }
     }
     const refs = [...new Set([...html.matchAll(ASSET_REF_RE)].map((match) => match[2]))];
     const hashes = new Map(await Promise.all(refs.map(async (ref) => [ref, await this._hashOf(ref)])));
@@ -152,18 +160,43 @@ export default class UiService extends Service {
   _add(list, item) {
     item.seq = ++this._seq;
     list.push(item);
+    if (list === this.roots) this._located.clear();
     return () => {
       const index = list.indexOf(item);
       if (index >= 0) list.splice(index, 1);
+      if (list === this.roots) this._located.clear();
     };
   }
 
-  _staticFor(dir) {
-    return express.static(dir, { etag: true, lastModified: true, maxAge: 0, setHeaders: setCacheHeaders });
+  _setCacheHeaders(res, filePath, fileStat) {
+    if (HASHED_NAME_RE.test(filePath)) {
+      res.setHeader('Cache-Control', IMMUTABLE);
+      return;
+    }
+    const qh = res.req?.query?.h;
+    if (typeof qh === 'string') {
+      const cached = this.hashes.get(filePath);
+      const matches = Boolean(
+        cached
+        && cached.hash === qh
+        && (!fileStat || (cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size)),
+      );
+      res.setHeader('Cache-Control', matches ? IMMUTABLE : 'no-cache');
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache');
   }
 
-  /** The first served file a URL path names, or null. */
-  async _locate(urlPath) {
+  _staticFor(dir) {
+    return express.static(dir, {
+      etag: true,
+      lastModified: true,
+      maxAge: 0,
+      setHeaders: (res, filePath, fileStat) => this._setCacheHeaders(res, filePath, fileStat),
+    });
+  }
+
+  _decodeUrlPath(urlPath) {
     let decoded;
     try {
       decoded = decodeURIComponent(urlPath);
@@ -171,11 +204,33 @@ export default class UiService extends Service {
       return null;
     }
     if (decoded.includes('\0') || decoded.split('/').some((part) => part.startsWith('.') && part !== '')) return null;
+    return decoded;
+  }
+
+  _invalidateUrlPath(urlPath, file = null) {
+    const decoded = this._decodeUrlPath(urlPath);
+    if (decoded) this._located.delete(decoded);
+    if (file) this.hashes.delete(file);
+  }
+
+  /** The first served `{ file, root }` a URL path names, cached until roots mutate or ENOENT. */
+  async _locateEntry(urlPath, { bypassCache = false } = {}) {
+    const decoded = this._decodeUrlPath(urlPath);
+    if (!decoded) return null;
+    if (!bypassCache) {
+      const cached = this._located.get(decoded);
+      if (cached && this.roots.includes(cached.root)) return cached;
+      if (cached) this._located.delete(decoded);
+    }
     for (const root of [...this.roots]) {
       const file = resolve(root.dir, `.${decoded}`);
       if (file !== root.dir && !file.startsWith(root.dir + sep)) continue;
       try {
-        if ((await stat(file)).isFile()) return file;
+        if ((await stat(file)).isFile()) {
+          const entry = { file, root };
+          this._located.set(decoded, entry);
+          return entry;
+        }
       } catch {
         // Not in this root.
       }
@@ -183,15 +238,40 @@ export default class UiService extends Service {
     return null;
   }
 
-  async _hashOf(urlPath) {
-    const file = await this._locate(urlPath);
-    if (!file) return null;
+  /** The first served file a URL path names, or null. */
+  async _locate(urlPath, options) {
+    const entry = await this._locateEntry(urlPath, options);
+    return entry ? entry.file : null;
+  }
+
+  async _hashFile(file) {
     const info = await stat(file);
+    if (!info.isFile()) return null;
     const cached = this.hashes.get(file);
     if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.hash;
     const hash = createHash('sha256').update(await readFile(file)).digest('hex').slice(0, 12);
     this.hashes.set(file, { mtimeMs: info.mtimeMs, size: info.size, hash });
     return hash;
+  }
+
+  async _hashOf(urlPath) {
+    const entry = await this._locateEntry(urlPath);
+    if (!entry) return null;
+    try {
+      const hash = await this._hashFile(entry.file);
+      if (hash) return hash;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    this._invalidateUrlPath(urlPath, entry.file);
+    const retry = await this._locateEntry(urlPath, { bypassCache: true });
+    if (!retry) return null;
+    try {
+      return await this._hashFile(retry.file);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
   }
 
   async _sendPage(req, res, next) {
@@ -204,7 +284,7 @@ export default class UiService extends Service {
     return undefined;
   }
 
-  _sendStatic(req, res, next) {
+  _scanRoots(req, res, next) {
     const roots = [...this.roots];
     let index = 0;
     const tryNext = (error) => {
@@ -214,5 +294,27 @@ export default class UiService extends Service {
       return root.handler(req, res, tryNext);
     };
     tryNext();
+  }
+
+  async _sendStatic(req, res, next) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const decoded = this._decodeUrlPath(req.path);
+    if (!decoded) return next();
+    // Ensure hash cache is current before express.static runs setHeaders synchronously for ?h= requests.
+    if (typeof req.query?.h === 'string') {
+      await this._hashOf(req.path);
+    }
+    const cached = this._located.get(decoded);
+    if (cached && this.roots.includes(cached.root)) {
+      cached.root.handler(req, res, (error) => {
+        if (error) return next(error);
+        this._located.delete(decoded);
+        this.hashes.delete(cached.file);
+        return this._scanRoots(req, res, next);
+      });
+      return undefined;
+    }
+    this._scanRoots(req, res, next);
+    return undefined;
   }
 }

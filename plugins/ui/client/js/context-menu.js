@@ -81,6 +81,8 @@
     if (menu) {
       menu.hidden = true;
       menu.classList.remove('is-mobile-sheet');
+      menu.setAttribute('role', 'menu');
+      menu.removeAttribute('aria-modal');
       menu.replaceChildren();
     }
     var target = returnFocusEl;
@@ -301,6 +303,8 @@
     menu.replaceChildren();
 
     if (mobileSheet) {
+      menu.setAttribute('role', 'dialog');
+      menu.setAttribute('aria-modal', 'true');
       menu.style.left = '';
       menu.style.top = '';
       menu.style.visibility = '';
@@ -312,7 +316,7 @@
       sheetBody.className = 'seam-ctx-sheet-body';
       menu.append(sheetHead, sheetBody);
 
-      var renderSheetLevel = function (levelItems, title, parentTitle) {
+      var renderSheetLevel = function (levelItems, title, parentTitle, shouldFocus) {
         sheetHead.replaceChildren();
         if (parentTitle != null) {
           var backBtn = doc.createElement('button');
@@ -321,7 +325,7 @@
           backBtn.textContent = '‹ 返回';
           backBtn.addEventListener('click', function (event) {
             event.stopPropagation();
-            renderSheetLevel(normalized, parentTitle, null);
+            renderSheetLevel(normalized, parentTitle, null, true);
           });
           sheetHead.appendChild(backBtn);
         }
@@ -344,13 +348,19 @@
           isSubmenu: parentTitle != null,
           mobileSheet: true,
           onDrill: function (entry, childItems) {
-            renderSheetLevel(childItems, entry.label, title);
+            renderSheetLevel(childItems, entry.label, title, true);
           },
         });
+        if (shouldFocus) {
+          var nextTarget = enabledItems(menu)[0] || menu.querySelector('.seam-ctx-sheet-back, .seam-ctx-sheet-close');
+          if (nextTarget) nextTarget.focus({ preventScroll: true });
+        }
       };
-      renderSheetLevel(normalized, opts.label || '操作', null);
+      renderSheetLevel(normalized, opts.label || '操作', null, false);
       menu.hidden = false;
     } else {
+      menu.setAttribute('role', 'menu');
+      menu.removeAttribute('aria-modal');
       populateMenu(menu, normalized, { isSubmenu: false });
       positionMenu(menu, opts);
     }
@@ -372,6 +382,20 @@
         return;
       }
       var active = doc.activeElement;
+      if (event.key === 'Tab') {
+        var scope = (activeSubmenu && !activeSubmenu.hidden && activeSubmenu.contains(active)) ? activeSubmenu : menu;
+        var focusables = Array.from(scope.querySelectorAll('button:not(:disabled), [tabindex]:not([tabindex="-1"]):not(:disabled)'));
+        if (focusables.length) {
+          event.preventDefault();
+          event.stopPropagation();
+          var curIdx = focusables.indexOf(active);
+          var nextIdx = curIdx < 0
+            ? (event.shiftKey ? focusables.length - 1 : 0)
+            : (curIdx + (event.shiftKey ? focusables.length - 1 : 1)) % focusables.length;
+          focusables[nextIdx].focus({ preventScroll: true });
+        }
+        return;
+      }
       if (event.key === 'ArrowRight' && menu.contains(active) && typeof active._openSubmenu === 'function') {
         event.preventDefault();
         active._openSubmenu(true);
@@ -416,10 +440,8 @@
       global.removeEventListener('blur', onResizeOrBlur);
     };
 
-    if (!mobileSheet) {
-      var first = enabledItems(menu)[0];
-      if (first) first.focus({ preventScroll: true });
-    }
+    var first = enabledItems(menu)[0] || (mobileSheet ? menu.querySelector('.seam-ctx-sheet-close') : null);
+    if (first) first.focus({ preventScroll: true });
     return menu;
   }
 

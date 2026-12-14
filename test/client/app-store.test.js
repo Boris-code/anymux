@@ -497,4 +497,35 @@ describe('Store subscribers', () => {
     expect(seen.last.entities.healthByServerId.prod).toEqual({ status: 'offline' });
     expect(seen.last).toBe(Store.getState());
   });
+
+  it('coalesces multiple mutations inside Store.batch into a single notification and tags beginRequest metadata', () => {
+    const { Store } = loadStore();
+    const metas = [];
+    Store.subscribe((_state, meta) => {
+      metas.push(meta);
+    });
+
+    Store.beginRequest('workspace', 'prod');
+    expect(metas).toEqual([{ kind: 'request' }]);
+
+    metas.length = 0;
+    Store.batch(() => {
+      Store.setServers([{ id: 'local' }, { id: 'prod' }]);
+      Store.setHealth('local', { state: 'online' });
+      Store.setHealth('prod', { state: 'degraded' });
+    });
+    expect(metas).toEqual([{ kind: 'state' }]);
+    expect(Store.getState().entities.healthByServerId.prod).toEqual({ state: 'degraded' });
+
+    // Nested batch and exception recovery still flush dirty state once.
+    metas.length = 0;
+    expect(() => {
+      Store.batch(() => {
+        Store.setHealth('local', { state: 'offline' });
+        throw new Error('abort');
+      });
+    }).toThrow('abort');
+    expect(metas).toEqual([{ kind: 'state' }]);
+    expect(Store.getState().entities.healthByServerId.local).toEqual({ state: 'offline' });
+  });
 });

@@ -474,4 +474,29 @@ describe('by-id tmux helpers', () => {
       'break-pane', '-d', '-P', '-F', '#{window_id}=:=#{pane_id}', '-s', '%21', '-t', '$9:', '-n', 'team-run_1',
     ]);
   });
+
+  it('lists all live window IDs in a single list-windows -a call and returns empty set when no server runs', async () => {
+    const { createTmuxApi } = await import('../../lib/tmux.js');
+    const calls = [];
+    const api = createTmuxApi({
+      exec: async (_cmd, args) => {
+        calls.push(args);
+        return { stdout: '@1\n@2\n@5\n', stderr: '' };
+      },
+    });
+
+    const ids = await api.listAllWindowIds();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual(['list-windows', '-a', '-F', '#{window_id}']);
+    expect([...ids]).toEqual(['@1', '@2', '@5']);
+
+    const emptyApi = createTmuxApi({
+      exec: async () => {
+        const err = new Error('no server');
+        err.stderr = 'no server running on /tmp/tmux-1000/default\n';
+        throw err;
+      },
+    });
+    expect([...(await emptyApi.listAllWindowIds())]).toEqual([]);
+  });
 });

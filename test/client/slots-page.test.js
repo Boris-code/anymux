@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
+import { findContributions, readContribution } from '../../plugins/ui/compose.js';
+import { ROOT } from '../../lib/paths.js';
 import { indexSource as composedIndex } from '../helpers/pages.js';
 
 /** The slots, a stubbed block kit, and the scripts that register commands: all, or without some. */
@@ -33,9 +36,42 @@ const scripts = [...composedIndex().matchAll(/<script[^>]*\bsrc="([^"?]+)/g)].ma
 const at = (src) => scripts.indexOf(src);
 
 describe('PanelSlots on the composed page', () => {
-  it('loads the slots before any script that registers into them', () => {
-    const first = scripts.findIndex((src) => src.startsWith('/js/'));
-    expect(scripts[first]).toBe('/js/slots.js');
+  it('loads legacy storage migration then slots before any script that registers into them', () => {
+    const appScripts = scripts.filter((src) => src.startsWith('/js/'));
+    expect(appScripts[0]).toBe('/js/legacy-storage.js');
+    expect(appScripts[1]).toBe('/js/slots.js');
+  });
+
+  it('gives every page.json part a globally unique (slot, order) and keeps render-blocking scripts out of <head>', () => {
+    const seen = new Map();
+    const duplicates = [];
+    for (const file of findContributions(join(ROOT, 'plugins'))) {
+      const { parts } = readContribution(file);
+      for (const part of parts) {
+        const key = `${part.slot}:${part.order}`;
+        const label = part.style || part.script || part.module || part.preload || part.html;
+        if (seen.has(key)) duplicates.push(`${key} (${seen.get(key)} vs ${label})`);
+        else seen.set(key, label);
+      }
+    }
+    expect(duplicates).toEqual([]);
+
+    const html = composedIndex();
+    const head = html.slice(html.indexOf('<head>'), html.indexOf('</head>'));
+    expect(head).not.toMatch(/<script\b[^>]*\bsrc=/);
+
+    const xtermScripts = [
+      '/vendor/xterm/xterm.js',
+      '/vendor/xterm/addon-fit.js',
+      '/vendor/xterm/addon-webgl.js',
+      '/vendor/xterm/addon-unicode11.js',
+      '/vendor/xterm/addon-search.js',
+    ];
+    for (const src of xtermScripts) {
+      expect(at(src)).toBeGreaterThan(-1);
+      expect(at(src)).toBeLessThan(at('/js/panes.js'));
+      expect(at(src)).toBeLessThan(at('/js/terminal.js'));
+    }
   });
 
   it('knows which plugins run here from the page, and on another server from its health', () => {

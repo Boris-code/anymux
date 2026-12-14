@@ -397,3 +397,49 @@ describe('ServersPage Mosh component management', () => {
     expect(card.querySelector('.install-log').textContent).toContain('new_internal_reason');
   });
 });
+
+describe('ServersPage Wave 2B cohesion, semantics and clutter purge', () => {
+  it('renders accessible tabs, SVG timeline icons, danger delete button, and purged settings blurbs', () => {
+    const ctx = setup();
+    const view = render(ctx, 'remote', {
+      state: 'online',
+      checkedAt,
+      capabilities: { ssh: { available: true }, tmux: { available: true, version: '3.5a' }, metrics: { available: false } },
+    }, 'connection');
+
+    const tablist = view.querySelector('.tabs[role="tablist"]');
+    expect(tablist).not.toBeNull();
+    const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+    expect(tabs.every((t) => t.getAttribute('type') === 'button')).toBe(true);
+    expect(tabs.find((t) => t.classList.contains('active')).getAttribute('aria-selected')).toBe('true');
+    expect(view.querySelectorAll('.timeline-row svg')).toHaveLength(4);
+    expect(view.querySelector('.timeline').textContent).not.toMatch(/[✓△]/);
+    expect(view.querySelector('[data-action="delete-server"]').classList.contains('danger')).toBe(true);
+    expect(view.querySelector('[data-action="delete-server"]').getAttribute('type')).toBe('button');
+    expect(view.textContent).toContain('主机');
+    expect(view.textContent).toContain('用户名');
+
+    // Local connection has no filler paragraph
+    const localView = render(ctx, 'local', { state: 'online', checkedAt, capabilities: {} }, 'connection');
+    expect(localView.textContent).not.toContain('直接读取本机运行状态');
+
+    // Settings sections drop redundant intro blurbs and poetic theme descriptions
+    for (const section of ['appearance', 'workspace', 'security', 'about']) {
+      ctx.Page.settingsSection = section;
+      ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
+      expect(ctx.doc.querySelector('#view .intro p')).toBeNull();
+    }
+    ctx.Page.settingsSection = 'appearance';
+    ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
+    expect(ctx.doc.querySelector('.theme-card-description:not([hidden])')).toBeNull();
+    expect(ctx.doc.querySelector('.theme-card')?.getAttribute('type')).toBe('button');
+    ctx.Page.updateAppearancePreview();
+    const inactiveBg = ctx.doc.querySelector('#appearance-live-preview .apv-pane.is-inactive')?.style.background || '';
+    expect(inactiveBg).not.toContain('#16161e');
+    expect(inactiveBg).not.toContain('#1a1b26');
+
+    ctx.Page.settingsSection = 'about';
+    ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
+    expect(ctx.doc.getElementById('view').textContent).not.toContain('面向移动端友好的 tmux 会话管理界面');
+  });
+});

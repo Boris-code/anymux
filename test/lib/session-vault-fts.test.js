@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import express from 'express';
+import request from 'supertest';
 import { appendFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openSessionVaultDb } from '../../lib/session-vault/db.js';
-import { indexSessionVault, normalizeSessionTitle, splitSearchIdentifiers } from '../../lib/session-vault/indexer.js';
+import { indexSessionVault, normalizeSessionTitle, readAppendedJsonlTurns, splitSearchIdentifiers } from '../../lib/session-vault/indexer.js';
 import { searchSessionVault } from '../../lib/session-vault/search.js';
 import { buildHandoffPrompt, extractCitedPaths } from '../../lib/session-vault/handoff.js';
 import { scanSessions } from '../../lib/session-vault/scanner.js';
+import { createSessionVaultRouter } from '../../lib/api/session-vault.js';
 
 const tempDirs = [];
 const dbs = [];
@@ -117,5 +120,63 @@ describe('Session Vault SQLite + FTS5 indexer, search, and handoff (Orca MIT por
     expect(handoff).toContain('Cross-Agent Handoff (claude -> codex)');
     expect(handoff).toContain('lib/session-vault/db.js');
     expect(handoff).toContain('Completed BM25 tuning.');
+  });
+
+  it('coalesces concurrent /search and /index requests via single-flight lock and reads chunked UTF-8 JSONL appends safely', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'anymux-sv-lock-'));
+    tempDirs.push(root);
+    const claudeDir = join(root, 'claude', 'proj');
+    const codexDir = join(root, 'codex');
+    const geminiDir = join(root, 'gemini');
+    const opencodeDir = join(root, 'opencode');
+    await Promise.all([
+      mkdir(claudeDir, { recursive: true }),
+      mkdir(codexDir, { recursive: true }),
+      mkdir(geminiDir, { recursive: true }),
+      mkdir(opencodeDir, { recursive: true }),
+    ]);
+
+    const transcript = join(claudeDir, 'multi.jsonl');
+    const line1 = JSON.stringify({ type: 'user', sessionId: 'multi', cwd: '/srv/app', timestamp: '2026-11-24T10:00:00Z', message: { role: 'user', content: '中文分块读取测试第一段 🚀 alphaChunkToken' } }) + '\n';
+    const line2 = JSON.stringify({ type: 'assistant', sessionId: 'multi', timestamp: '2026-11-24T10:01:00Z', message: { role: 'assistant', content: '第二段跨越缓冲区边界的回复内容 betaChunkToken' } }) + '\n';
+    await writeFile(transcript, line1 + line2);
+
+    const st = await stat(transcript);
+    const chunkedTurns = await readAppendedJsonlTurns(transcript, 0, st.size, { chunkSize: 37 });
+    expect(chunkedTurns).toHaveLength(2);
+    expect(chunkedTurns[0].text).toContain('中文分块读取测试第一段 🚀 alphaChunkToken');
+    expect(chunkedTurns[1].text).toContain('第二段跨越缓冲区边界的回复内容 betaChunkToken');
+
+    const vaultDb = openSessionVaultDb(join(root, 'vault.sqlite'));
+    dbs.push(vaultDb);
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/session-vault', createSessionVaultRouter({
+      vaultDb,
+      claudeDir: join(root, 'claude'),
+      codexDir,
+      geminiDir,
+      opencodeDir,
+    }));
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const responses = await Promise.all([
+        request(server).get('/api/session-vault/search').query({ q: 'alphaChunkToken' }),
+        request(server).post('/api/session-vault/index').send({}),
+        request(server).get('/api/session-vault/search').query({ q: 'betaChunkToken' }),
+        request(server).post('/api/session-vault/index').send({}),
+      ]);
+      for (const res of responses) {
+        expect(res.status).toBe(200);
+        expect(res.body.success).toBe(true);
+      }
+      expect(responses[0].body.data.results).toHaveLength(1);
+      expect(responses[2].body.data.results).toHaveLength(1);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

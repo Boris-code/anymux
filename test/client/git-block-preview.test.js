@@ -1547,7 +1547,7 @@ describe('Git workbench extensions (modes, filters, split diff, conflicts, stash
     const sections = [...winMenu.querySelectorAll('.blk-menu-section')].map((s) => s.textContent);
     expect(sections).toEqual(['Git 操作', '窗口']);
 
-    const fetchBtn = [...winMenu.querySelectorAll('button')].find((b) => b.textContent.includes('Fetch'));
+    const fetchBtn = [...winMenu.querySelectorAll('button')].find((b) => b.textContent.includes('获取远程更新'));
     expect(fetchBtn).toBeDefined();
     fetchBtn.click();
     await settled();
@@ -1559,10 +1559,30 @@ describe('Git workbench extensions (modes, filters, split diff, conflicts, stash
     expect(context.win.getComputedStyle(winMenu).display).toBe('none');
     expect(context.win.getComputedStyle(gitMoreBtn).display).not.toBe('none');
 
-    // Conflict file row has .git-badge.is-conflict
+    // Conflict file row has .git-badge.is-conflict with '!' glyph (disambiguated from untracked '?')
     const conflictBadge = frame.querySelector('.git-file .git-badge');
     expect(conflictBadge.classList.contains('is-conflict')).toBe(true);
     expect(conflictBadge.classList.contains('git-badge-u')).toBe(true);
+    expect(conflictBadge.textContent).toBe('!');
+    // Refresh-failed button is a direct child of .git-bar (never clipped inside .git-bar-left)
+    expect(frame.querySelector('.git-bar-left .git-refresh-failed')).toBeNull();
+    expect(frame.querySelector('.git-bar > .git-refresh-failed')).not.toBeNull();
+  });
+
+  it('disables repo controls and renders a retry button when not in a git repository, and shows ? for untracked files', async () => {
+    const errCtx = setup({ '/api/git/status': () => Promise.reject(new Error('not_a_git_repository')) });
+    await settled();
+    const errFrame = errCtx.frame();
+    expect(errFrame.querySelector('.git-branch-btn').disabled).toBe(true);
+    expect(errFrame.querySelector('.git-state button')).not.toBeNull();
+    errFrame.querySelector('.git-state button').click();
+    await settled();
+    expect(errCtx.get.mock.calls.filter(([p]) => p === '/api/git/status').length).toBeGreaterThanOrEqual(2);
+
+    const okCtx = setup();
+    await settled();
+    const untrackedBadge = okCtx.frame().querySelector('.git-file[data-path="new.txt"] .git-badge');
+    expect(untrackedBadge.textContent).toBe('?');
   });
 
   it('highlights full ancestor chain on commit hover while dimming unrelated branches without dimming pass-through SVG rails', async () => {
@@ -1803,5 +1823,152 @@ describe('Git workbench extensions (modes, filters, split diff, conflicts, stash
     const headRow = frame.querySelector('.git-log-row.is-head');
     expect(headRow).not.toBeNull();
     expect(headRow.dataset.hash).toBe(HEAD_HASH);
+  });
+
+  it('disconnects historyResize before observing a rebuilt .git-log and on dispose', async () => {
+    let logVersion = 1;
+    const context = setup({
+      '/api/git/status': (query) => ({
+        root: query.path || '/repo', branch: 'main', upstream: null, ahead: 0, behind: 0, detached: false,
+        head: { hash: 'h' + logVersion, fullHash: 'h' + logVersion, subject: 's' + logVersion },
+        files: [],
+      }),
+      '/api/git/log': () => ({
+        rows: [mk('a'.repeat(15) + logVersion, [], ['HEAD -> main'], 'Commit v' + logVersion)],
+      }),
+    });
+    await settled();
+
+    const instances = [];
+    class FakeResizeObserver {
+      constructor(cb) {
+        this.cb = cb;
+        this.observed = new Set();
+        this.disconnectCalls = 0;
+        instances.push(this);
+      }
+      observe(el) { this.observed.add(el); }
+      unobserve(el) { this.observed.delete(el); }
+      disconnect() { this.disconnectCalls += 1; this.observed.clear(); }
+    }
+    context.win.ResizeObserver = FakeResizeObserver;
+    context.win.BlockHost.open('git', { path: '/repo-ro' });
+    await settled();
+
+    const roInst = context.win.BlockHost._test.instances().find((i) => i.params.path === '/repo-ro');
+    const roFrame = roInst.frame;
+    const historyView = roFrame.querySelector('.git-history');
+    expect(instances).toHaveLength(1);
+    const observer = instances[0];
+    expect(observer.observed.has(historyView)).toBe(true);
+
+    context.press('历史', roFrame);
+    await settled();
+    const firstLog = roFrame.querySelector('.git-log');
+    expect(firstLog).not.toBeNull();
+    expect(observer.observed.has(firstLog)).toBe(true);
+    expect(observer.observed.has(historyView)).toBe(true);
+    const disconnectsAfterFirst = observer.disconnectCalls;
+    expect(disconnectsAfterFirst).toBeGreaterThanOrEqual(1);
+
+    // Refresh history with a new commit so renderHistoryData replaces .git-log
+    logVersion = 2;
+    context.win.dispatchEvent(new context.win.Event('focus'));
+    await settled();
+    const secondLog = roFrame.querySelector('.git-log');
+    expect(secondLog).not.toBeNull();
+    expect(secondLog).not.toBe(firstLog);
+    expect(observer.disconnectCalls).toBeGreaterThan(disconnectsAfterFirst);
+    expect(observer.observed.has(firstLog)).toBe(false);
+    expect(observer.observed.has(secondLog)).toBe(true);
+    expect(observer.observed.has(historyView)).toBe(true);
+
+    // Disposing the block disconnects ResizeObserver completely
+    roInst.impl.dispose();
+    expect(observer.observed.size).toBe(0);
+  });
+
+  it('ignores stale branch responses and preserves .git-branches-search value, selection, and focus across status polls', async () => {
+    let statusTick = 0;
+    const pendingBranchResolvers = [];
+    const context = setup({
+      '/api/git/status': () => ({
+        root: '/repo', branch: 'main', upstream: null, ahead: statusTick, behind: 0, detached: false,
+        head: { hash: 'aaaaaaa', subject: 'head' },
+        files: statusTick > 0 ? [{ path: 'f' + statusTick + '.txt', staged: false, unstaged: true, index: ' ', worktree: 'M' }] : [],
+      }),
+      '/api/git/branches': () => new Promise((resolve) => {
+        pendingBranchResolvers.push(resolve);
+      }),
+    });
+    await settled();
+    const frame = context.frame();
+
+    // Open Branches tab and resolve initial response
+    context.press('分支');
+    expect(pendingBranchResolvers).toHaveLength(1);
+    pendingBranchResolvers.shift()({
+      branches: [
+        { name: 'main', remote: false, current: true, date: 'now', subject: 'base', short: '1111111' },
+        { name: 'feat/search', remote: false, current: false, date: 'now', subject: 'search ui', short: '2222222' },
+        { name: 'chore/docs', remote: false, current: false, date: 'now', subject: 'docs', short: '3333333' },
+      ],
+    });
+    await settled();
+
+    const searchIn = frame.querySelector('.git-branches-search');
+    expect(searchIn).not.toBeNull();
+    // Let BlockHost's initial mount autofocus timer finish before user focuses branch search
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    searchIn.focus();
+    searchIn.value = 'feat';
+    searchIn.setSelectionRange(1, 3);
+    searchIn.dispatchEvent(new context.win.Event('input', { bubbles: true }));
+    expect([...frame.querySelectorAll('.git-branch-name')].map((n) => n.textContent)).toEqual(['feat/search']);
+
+    // Poll #1 (slow / stale response)
+    statusTick = 1;
+    context.win.dispatchEvent(new context.win.Event('focus'));
+    await settled();
+    expect(pendingBranchResolvers).toHaveLength(1);
+    const resolveStale = pendingBranchResolvers.shift();
+
+    // Poll #2 (newer response)
+    statusTick = 2;
+    context.win.dispatchEvent(new context.win.Event('focus'));
+    await settled();
+    expect(pendingBranchResolvers).toHaveLength(1);
+    const resolveLatest = pendingBranchResolvers.shift();
+
+    // Latest resolves first
+    resolveLatest({
+      branches: [
+        { name: 'main', remote: false, current: true, date: 'now', subject: 'base', short: '1111111' },
+        { name: 'feat/search', remote: false, current: false, date: 'now', subject: 'search ui', short: '2222222' },
+        { name: 'feat/new-ui', remote: false, current: false, date: 'now', subject: 'new ui', short: '4444444' },
+      ],
+    });
+    await settled();
+
+    // Stale resolves later and must be ignored
+    resolveStale({
+      branches: [
+        { name: 'main', remote: false, current: true, date: 'now', subject: 'base', short: '1111111' },
+        { name: 'feat/stale-branch', remote: false, current: false, date: 'old', subject: 'stale', short: '9999999' },
+      ],
+    });
+    await settled();
+
+    // Search input DOM node, value, selection, and focus are all preserved intact
+    const searchAfter = frame.querySelector('.git-branches-search');
+    expect(searchAfter).toBe(searchIn);
+    expect(context.doc.activeElement).toBe(searchIn);
+    expect(searchAfter.value).toBe('feat');
+    expect(searchAfter.selectionStart).toBe(1);
+    expect(searchAfter.selectionEnd).toBe(3);
+
+    // Filtered rows reflect the latest response, never the stale one
+    const names = [...frame.querySelectorAll('.git-branch-name')].map((n) => n.textContent);
+    expect(names).toEqual(['feat/search', 'feat/new-ui']);
   });
 });

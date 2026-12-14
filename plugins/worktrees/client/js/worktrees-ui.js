@@ -10,9 +10,15 @@
     return { serverId: serverId, paneId: ctx.paneId || '', cwd: (ctx.target && ctx.target.cwd) || '.', client: client };
   }
 
+  function confirmDialog(opts) {
+    if (typeof window.showConfirm === 'function') return window.showConfirm(opts);
+    return Promise.resolve(window.confirm([opts.title, opts.message].filter(Boolean).join('\n')));
+  }
+
   function openWorktreesModal() {
     var existing = document.getElementById('wt-modal-backdrop');
     if (existing) existing.remove();
+    var prevFocus = document.activeElement;
     var ctx = activeRepoContext();
     var backdrop = document.createElement('div');
     backdrop.id = 'wt-modal-backdrop';
@@ -22,12 +28,12 @@
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Git Worktrees');
-    modal.innerHTML = '<div class="wt-head"><strong>Git Worktrees · 并行分支工作树</strong><button type="button" class="ms-btn" data-wt-close>关闭</button></div>'
+    modal.innerHTML = '<div class="wt-head"><strong>Git Worktrees</strong><button type="button" class="ms-btn" data-wt-close>关闭</button></div>'
       + '<div class="wt-body">'
       + '<form class="wt-form" data-wt-form>'
       + '<input type="text" class="wt-input" name="branch" placeholder="新分支名，例如 feat/auth-fix">'
       + '<button type="button" class="ms-btn" data-wt-slug>随机分支</button>'
-      + '<label class="wt-check"><input type="checkbox" name="openWindow" checked> 同时在 tmux 中新建窗口</label>'
+      + '<label class="wt-check"><input type="checkbox" name="openWindow" checked> 同时新建 tmux 窗口</label>'
       + '<button type="submit" class="ms-btn primary">创建 Worktree</button>'
       + '</form>'
       + '<div class="wt-list" data-wt-list>正在加载…</div>'
@@ -35,9 +41,23 @@
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
 
-    function close() { backdrop.remove(); }
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && !document.querySelector('.modal-overlay')) {
+        e.preventDefault();
+        close();
+      }
+    }
+    function close() {
+      document.removeEventListener('keydown', onKeyDown, true);
+      backdrop.remove();
+      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+    }
+    document.addEventListener('keydown', onKeyDown, true);
     modal.querySelector('[data-wt-close]').addEventListener('click', close);
     backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
+
+    var branchInput = modal.querySelector('[data-wt-form] input[name="branch"]');
+    if (branchInput) branchInput.focus();
 
     var currentRepoRoot = ctx.cwd || '.';
     function renderList() {
@@ -53,6 +73,7 @@
           var row = document.createElement('div');
           row.className = 'wt-card-row';
           var left = document.createElement('div');
+          left.className = 'wt-card-left';
           var branch = document.createElement('span');
           branch.className = 'wt-branch';
           branch.textContent = (wt.branch || (wt.detached ? 'detached' : 'worktree')) + (wt.isMain ? ' (主仓库)' : '');
@@ -61,13 +82,13 @@
             var dirty = document.createElement('span');
             dirty.className = 'wt-badge is-warn';
             dirty.textContent = wt.dirtyCount + ' 处未提交';
-            left.append(' ', dirty);
+            left.appendChild(dirty);
           }
           if ((wt.activePanes || []).length > 0) {
             var active = document.createElement('span');
             active.className = 'wt-badge';
             active.textContent = wt.activePanes.length + ' 个活动窗格';
-            left.append(' ', active);
+            left.appendChild(active);
           }
           if (wt.lifecycle && !wt.isMain) {
             var lifeBadge = document.createElement('span');
@@ -84,7 +105,7 @@
               lifeBadge.className = 'wt-badge';
               lifeBadge.textContent = '受保护';
             }
-            left.append(' ', lifeBadge);
+            left.appendChild(lifeBadge);
           }
           var actions = document.createElement('div');
           actions.className = 'wt-actions';
@@ -99,18 +120,24 @@
           if (!wt.isMain) {
             var removeBtn = document.createElement('button');
             removeBtn.type = 'button';
-            removeBtn.className = 'ms-btn';
-            removeBtn.textContent = '安全移除';
+            removeBtn.className = 'ms-btn danger';
+            removeBtn.textContent = '移除';
             removeBtn.addEventListener('click', function () {
               ctx.client.post('/api/worktrees/check-remove', { path: currentRepoRoot, worktreePath: wt.path }).then(function (check) {
-                var force = false;
-                if (!check.safe) {
-                  if (!window.confirm('注意：' + check.reasons.join('；') + '。是否仍要强制移除此 Worktree？')) return;
-                  force = true;
-                }
-                return ctx.client.del('/api/worktrees?path=' + encodeURIComponent(currentRepoRoot) + '&worktreePath=' + encodeURIComponent(wt.path) + (force ? '&force=true' : '')).then(function () {
-                  if (window.MsApp?.refreshWorkspace) window.MsApp.refreshWorkspace(ctx.serverId);
-                  renderList();
+                var proceed = check.safe
+                  ? Promise.resolve({ ok: true, force: false })
+                  : confirmDialog({
+                      title: '强制移除 Worktree',
+                      message: (check.reasons || []).join('；') + '。是否仍要强制移除此 Worktree？',
+                      confirmText: '强制移除',
+                      danger: true,
+                    }).then(function (ok) { return { ok: ok, force: true }; });
+                return proceed.then(function (decision) {
+                  if (!decision.ok) return;
+                  return ctx.client.del('/api/worktrees?path=' + encodeURIComponent(currentRepoRoot) + '&worktreePath=' + encodeURIComponent(wt.path) + (decision.force ? '&force=true' : '')).then(function () {
+                    if (window.MsApp?.refreshWorkspace) window.MsApp.refreshWorkspace(ctx.serverId);
+                    renderList();
+                  });
                 });
               }).catch(function (err) { window.AppShell?.toast?.(err.message || '移除失败'); });
             });
@@ -167,7 +194,7 @@
     id: 'worktrees',
     order: 25,
     group: 'block',
-    title: 'Git Worktrees · 并行分支',
+    title: 'Git Worktrees',
     icon: 'branch',
     run: openWorktreesModal,
     keywords: 'worktree git branch parallel 并行 分支 工作树',

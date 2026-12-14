@@ -91,6 +91,22 @@ final class PanelTitlebarDragView: NSView {
         window.titlebarSeparatorStyle = .none
     }
 
+    enum TitlebarDoubleClickAction: Equatable, Sendable {
+        case zoom
+        case minimize
+        case none
+
+        nonisolated static func resolved(
+            preference: String? = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")
+        ) -> Self {
+            switch preference {
+            case "Minimize": .minimize
+            case "None": .none
+            default: .zoom
+            }
+        }
+    }
+
     var exclusions: [NSRect] = []
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
@@ -100,6 +116,7 @@ final class PanelTitlebarDragView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, window?.styleMask.contains(.fullScreen) != true else { return nil }
         let local = convert(point, from: superview)
         guard bounds.contains(local), !exclusions.contains(where: { $0.contains(local) }) else { return nil }
         return self
@@ -107,6 +124,17 @@ final class PanelTitlebarDragView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
+        if event.clickCount == 2 {
+            switch TitlebarDoubleClickAction.resolved() {
+            case .zoom:
+                window.zoom(nil)
+            case .minimize:
+                window.miniaturize(nil)
+            case .none:
+                break
+            }
+            return
+        }
         window.performDrag(with: event)
     }
 }

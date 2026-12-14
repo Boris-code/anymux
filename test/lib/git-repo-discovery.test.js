@@ -177,52 +177,64 @@ describe('git repo discovery & worktree identity', () => {
       tool_input: { file_path: join(externalRepo, 'srv.js') },
     });
 
+    const seenArgs = [];
     const tmux = {
-      run: async () => [
-        `%10\x1f${apiPath(workspaceDir)}`,
-        `%11\x1f${apiPath(wtRepo)}`,
-      ].join('\n'),
+      run: async (args) => {
+        seenArgs.push(args);
+        return [
+          `%10=:=${apiPath(workspaceDir)}=:==:=`,
+          `%11=:=${apiPath(wtRepo)}=:==:=`,
+        ].join('\n');
+      },
     };
 
-    const app = express();
-    app.use(express.json());
-    app.use('/api/git', createGitRouter({ pathGuard, tmux, paneRepoTracker: tracker, roots }));
-
-    const wtStatus = await request(app).get('/api/git/status').query({ path: apiPath(wtRepo) });
-    expect(wtStatus.status).toBe(200);
-    expect(wtStatus.body.data).toMatchObject({
-      root: apiPath(wtRepo),
-      mainRoot: apiPath(mainRepo),
-      repoName: 'app-main',
-      isWorktree: true,
-      hasWorktrees: true,
-      worktreeName: 'feat-ui',
+    const expressApp = express();
+    expressApp.use(express.json());
+    expressApp.use('/api/git', createGitRouter({ pathGuard, tmux, paneRepoTracker: tracker, roots }));
+    const srv = await new Promise((resolve) => {
+      const s = expressApp.listen(0, '127.0.0.1', () => resolve(s));
     });
+    try {
+      const wtStatus = await request(srv).get('/api/git/status').query({ path: apiPath(wtRepo) });
+      expect(wtStatus.status).toBe(200);
+      expect(wtStatus.body.data).toMatchObject({
+        root: apiPath(wtRepo),
+        mainRoot: apiPath(mainRepo),
+        repoName: 'app-main',
+        isWorktree: true,
+        hasWorktrees: true,
+        worktreeName: 'feat-ui',
+      });
 
-    const batch = await request(app).get('/api/git/pane-repos').query({ paneIds: '%10,%11' });
-    expect(batch.status).toBe(200);
-    const p10 = batch.body.data.panes['%10'].repos;
-    const p11 = batch.body.data.panes['%11'].repos;
+      const batch = await request(srv).get('/api/git/pane-repos').query({ paneIds: '%10,%11' });
+      expect(batch.status).toBe(200);
+      expect(seenArgs[0]?.at(-1)).toContain('=:=');
+      expect(seenArgs[0]?.at(-1)).not.toContain('\x1f');
+      const p10 = batch.body.data.panes['%10'].repos;
+      const p11 = batch.body.data.panes['%11'].repos;
 
-    // %10 is in workspaceDir (non-git): sees externalRepo (agent-write dirty), sdk-lib, app-main, and feat-ui worktree
-    const p10Roots = p10.map((r) => r.root);
-    expect(p10Roots).toEqual(expect.arrayContaining([
-      apiPath(externalRepo),
-      apiPath(siblingRepo),
-      apiPath(mainRepo),
-      apiPath(wtRepo),
-    ]));
-    expect(p10[0].root).toBe(apiPath(externalRepo));
-    expect(p10[0].source).toBe('agent-write');
+      // %10 is in workspaceDir (non-git): sees externalRepo (agent-write dirty), sdk-lib, app-main, and feat-ui worktree
+      const p10Roots = p10.map((r) => r.root);
+      expect(p10Roots).toEqual(expect.arrayContaining([
+        apiPath(externalRepo),
+        apiPath(siblingRepo),
+        apiPath(mainRepo),
+        apiPath(wtRepo),
+      ]));
+      expect(p10[0].root).toBe(apiPath(externalRepo));
+      expect(p10[0].source).toBe('agent-write');
 
-    // %11 is inside wtRepo: cwd worktree comes first, followed by mainRepo sibling worktree
-    expect(p11[0]).toMatchObject({
-      root: apiPath(wtRepo),
-      source: 'cwd',
-      isWorktree: true,
-      dirtyCount: 1,
-    });
-    expect(p11.some((r) => r.root === apiPath(mainRepo) && r.source === 'worktree')).toBe(true);
+      // %11 is inside wtRepo: cwd worktree comes first, followed by mainRepo sibling worktree
+      expect(p11[0]).toMatchObject({
+        root: apiPath(wtRepo),
+        source: 'cwd',
+        isWorktree: true,
+        dirtyCount: 1,
+      });
+      expect(p11.some((r) => r.root === apiPath(mainRepo) && r.source === 'worktree')).toBe(true);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
   });
 
   it('discovers workspace repos directly via discoverPaneRepos without duplicating roots', async () => {

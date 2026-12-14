@@ -8,7 +8,7 @@
     { "order": 57, "style": "/css/context-menu.css?v=1" }
   ],
   "body": [
-    { "order": 6, "script": "/js/legacy-storage.js" },
+    { "order": 4, "script": "/js/legacy-storage.js" },
     { "order": 5, "script": "/js/slots.js" },
     { "order": 30, "script": "/js/theme.js?v=7" },
     { "order": 70, "script": "/js/router.js?v=4" },

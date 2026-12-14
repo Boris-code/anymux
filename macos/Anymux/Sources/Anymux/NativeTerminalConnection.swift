@@ -39,6 +39,91 @@ private final class NativeTerminalSocketDelegate: NSObject, URLSessionWebSocketD
     }
 }
 
+struct NativeTerminalOutgoingQueue {
+    enum Item: Equatable {
+        case message(String, coalesceKey: String?)
+        case input(paneId: String, Data)
+        case ack(paneId: String, fence: UInt64, bytes: Int)
+
+        var byteCost: Int {
+            switch self {
+            case let .message(raw, _): raw.utf8.count
+            case let .input(_, data): data.count
+            case .ack: 64
+            }
+        }
+    }
+
+    let maxItems: Int
+    let maxBytes: Int
+    private(set) var items: [Item] = []
+    private(set) var pendingBytes = 0
+    private(set) var inFlightBytes = 0
+
+    var totalBytes: Int { pendingBytes + inFlightBytes }
+
+    init(maxItems: Int = 1024, maxBytes: Int = 4 * 1024 * 1024) {
+        self.maxItems = maxItems
+        self.maxBytes = maxBytes
+    }
+
+    mutating func enqueue(_ item: Item) -> Bool {
+        switch item {
+        case let .message(raw, coalesceKey: key?) where !key.isEmpty:
+            if let existingIndex = items.lastIndex(where: {
+                if case let .message(_, existingKey) = $0 { return existingKey == key }
+                return false
+            }) {
+                let previousBytes = items[existingIndex].byteCost
+                let nextBytes = raw.utf8.count
+                let delta = nextBytes - previousBytes
+                guard delta <= maxBytes - totalBytes else { return false }
+                items.remove(at: existingIndex)
+                items.append(item)
+                pendingBytes += delta
+                return true
+            }
+        case let .ack(paneId, fence, bytes):
+            if let existingIndex = items.lastIndex(where: {
+                if case let .ack(existingPane, existingFence, _) = $0 {
+                    return existingPane == paneId && existingFence == fence
+                }
+                return false
+            }), case let .ack(_, _, previousBytes) = items[existingIndex] {
+                items[existingIndex] = .ack(paneId: paneId, fence: fence, bytes: previousBytes + bytes)
+                return true
+            }
+        default:
+            break
+        }
+
+        let cost = item.byteCost
+        guard items.count < maxItems, cost <= maxBytes - totalBytes else { return false }
+        items.append(item)
+        pendingBytes += cost
+        return true
+    }
+
+    mutating func dequeue() -> Item? {
+        guard !items.isEmpty else { return nil }
+        let item = items.removeFirst()
+        let cost = item.byteCost
+        pendingBytes -= cost
+        inFlightBytes += cost
+        return item
+    }
+
+    mutating func finishInFlight(_ item: Item) {
+        inFlightBytes = max(0, inFlightBytes - item.byteCost)
+    }
+
+    mutating func clear() {
+        items.removeAll()
+        pendingBytes = 0
+        inFlightBytes = 0
+    }
+}
+
 @MainActor
 final class NativeTerminalConnection {
     enum Event {
@@ -62,25 +147,14 @@ final class NativeTerminalConnection {
         let data: String
     }
 
-    private struct VisibilityCommand: Decodable {
+    private struct ControlEnvelope: Decodable {
         let type: String
-        let visible: Bool
+        let visible: Bool?
+        let paneId: String?
     }
 
-    private enum Outgoing {
-        case message(String)
-        case input(paneId: String, Data)
-        case ack(paneId: String, fence: UInt64, bytes: Int)
-
-        var bytes: Int {
-            switch self {
-            case let .message(raw): raw.utf8.count
-            case let .input(_, data): data.count
-            case .ack: 64
-            }
-        }
-    }
-
+    nonisolated static let maxWireMessageSize = NativeTerminalWire.maxSnapshotBytes + 25
+    nonisolated static let maxQueuedItems = 1024
     private static let maxQueuedBytes = 4 * 1024 * 1024
     private static let maxCommandBytes = 512 * 1024
     private static let maxInputBytes = 1024 * 1024
@@ -95,8 +169,8 @@ final class NativeTerminalConnection {
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
     private var writer: Task<Void, Never>?
-    private var outgoing: AsyncStream<Outgoing>.Continuation?
-    private var queuedBytes = 0
+    private var writerWakeup: AsyncStream<Void>.Continuation?
+    private var sendQueue = NativeTerminalOutgoingQueue(maxItems: maxQueuedItems, maxBytes: maxQueuedBytes)
     private var opened = false
     private var wire: NativeTerminalWindowWire?
     private var ackTimer: Task<Void, Never>?
@@ -126,12 +200,13 @@ final class NativeTerminalConnection {
         }
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         let socket = session.webSocketTask(with: request)
-        socket.maximumMessageSize = NativeTerminalWire.maxSnapshotBytes + 21
+        socket.maximumMessageSize = Self.maxWireMessageSize
         self.session = session
         self.socket = socket
         wire = NativeTerminalWindowWire(target: target)
-        let (queue, continuation) = AsyncStream.makeStream(of: Outgoing.self, bufferingPolicy: .bufferingOldest(128))
-        outgoing = continuation
+        sendQueue.clear()
+        let (wakeupStream, wakeupContinuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        writerWakeup = wakeupContinuation
         socket.resume()
 
         reader = Task { [weak self] in
@@ -149,10 +224,11 @@ final class NativeTerminalConnection {
         }
         writer = Task { [weak self] in
             do {
-                for await item in queue {
-                    guard let self, self.socket === socket else { return }
-                    try await self.write(item, to: socket)
-                    if self.socket === socket { self.queuedBytes -= item.bytes }
+                for await _ in wakeupStream {
+                    while let self, self.socket === socket, let item = self.sendQueue.dequeue() {
+                        try await self.write(item, to: socket)
+                        if self.socket === socket { self.sendQueue.finishInFlight(item) }
+                    }
                 }
             } catch {
                 self?.finish(socket, error: error)
@@ -163,8 +239,8 @@ final class NativeTerminalConnection {
     func stop() {
         let closedSocket = socket
         socket = nil
-        outgoing?.finish()
-        outgoing = nil
+        writerWakeup?.finish()
+        writerWakeup = nil
         reader?.cancel()
         reader = nil
         writer?.cancel()
@@ -176,8 +252,31 @@ final class NativeTerminalConnection {
         session = nil
         wire = nil
         opened = false
-        queuedBytes = 0
+        sendQueue.clear()
         acks.removeAll()
+    }
+
+    nonisolated static func coalesceKey(forControlJSON raw: String) -> String? {
+        guard let envelope = try? JSONDecoder().decode(ControlEnvelope.self, from: Data(raw.utf8)) else {
+            return nil
+        }
+        return coalesceKey(for: envelope)
+    }
+
+    private nonisolated static func coalesceKey(for envelope: ControlEnvelope) -> String? {
+        switch envelope.type {
+        case "resize-window", "resize":
+            return "resize-window"
+        case "resize-pane-batch":
+            return "resize-pane-batch"
+        case "resize-pane-size":
+            if let paneId = envelope.paneId, !paneId.isEmpty {
+                return "resize-pane-size:\(paneId)"
+            }
+            return nil
+        default:
+            return nil
+        }
     }
 
     func send(_ data: String) {
@@ -185,12 +284,13 @@ final class NativeTerminalConnection {
             if let socket { finish(socket, message: "终端指令超过发送上限", code: 1009) }
             return
         }
-        if let command = try? JSONDecoder().decode(VisibilityCommand.self, from: Data(data.utf8)),
-           command.type == "visibility" {
-            wire?.setVisibility(command.visible)
-            if !command.visible { acks.removeAll() }
+        let envelope = try? JSONDecoder().decode(ControlEnvelope.self, from: Data(data.utf8))
+        if let envelope, envelope.type == "visibility", let visible = envelope.visible {
+            wire?.setVisibility(visible)
+            if !visible { acks.removeAll() }
         }
-        _ = enqueue(.message(data))
+        let key = envelope.flatMap(Self.coalesceKey(for:))
+        _ = enqueue(.message(data, coalesceKey: key))
     }
 
     @discardableResult
@@ -261,19 +361,19 @@ final class NativeTerminalConnection {
         }
     }
 
-    private func enqueue(_ item: Outgoing) -> Bool {
-        guard let socket, let outgoing else { return false }
-        guard item.bytes <= Self.maxQueuedBytes - queuedBytes, case .enqueued = outgoing.yield(item) else {
+    private func enqueue(_ item: NativeTerminalOutgoingQueue.Item) -> Bool {
+        guard let socket, let writerWakeup else { return false }
+        guard sendQueue.enqueue(item) else {
             finish(socket, message: "终端发送队列已满", code: 1013)
             return false
         }
-        queuedBytes += item.bytes
+        writerWakeup.yield(())
         return true
     }
 
-    private func write(_ item: Outgoing, to socket: URLSessionWebSocketTask) async throws {
+    private func write(_ item: NativeTerminalOutgoingQueue.Item, to socket: URLSessionWebSocketTask) async throws {
         switch item {
-        case let .message(raw):
+        case let .message(raw, _):
             try await socket.send(.string(raw))
         case let .input(paneId, data):
             for start in stride(from: data.startIndex, to: data.endIndex, by: Self.inputChunkBytes) {

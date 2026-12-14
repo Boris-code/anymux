@@ -26,6 +26,7 @@ export const name = 'macos-permissions';
 export const inject = ['http', 'launch', 'tmux'];
 
 export const TCC_NUDGE_MAX_AGE_MS = 30 * 60 * 1000;
+export const STATUS_CACHE_TTL_MS = 5000;
 
 export function createMacosPermissionsRouter({
   platform = process.platform,
@@ -45,13 +46,76 @@ export function createMacosPermissionsRouter({
   panelProcessPath = process.execPath,
   now = () => Date.now(),
   nudgeMaxAgeMs = TCC_NUDGE_MAX_AGE_MS,
+  cacheTtlMs = STATUS_CACHE_TTL_MS,
 } = {}) {
   const router = Router();
   router.use(requireSameOrigin);
 
   const tmuxRun = tmux?.run ? (args, opts) => tmux.run(args, opts) : null;
+  let cachedProbes = null;
+  let cachedAt = 0;
+  let inFlightProbes = null;
+  let cacheGeneration = 0;
 
-  router.get('/status', handle(async () => {
+  const invalidateProbeCache = () => {
+    cacheGeneration += 1;
+    cachedProbes = null;
+    cachedAt = 0;
+    inFlightProbes = null;
+  };
+
+  async function runProbes(forceRefresh = false) {
+    const currentNow = now();
+    const cacheFresh = !forceRefresh
+      && cacheTtlMs > 0
+      && cachedProbes !== null
+      && currentNow >= cachedAt
+      && (currentNow - cachedAt) < cacheTtlMs;
+    if (cacheFresh) return cachedProbes;
+
+    if (!forceRefresh && inFlightProbes) {
+      return inFlightProbes;
+    }
+
+    const gen = cacheGeneration;
+    const pending = (async () => {
+      const [panelFda, tmuxFda, runtimePermissions, guiSession, attribution] = await Promise.all([
+        probeFda({ platform }),
+        probeTmuxFda({ platform, tmuxRun }),
+        probeRuntimePermissions({ platform, tmuxRun }),
+        probeGuiSession({ platform, tmuxRun }),
+        inspectAttribution({ platform, tmuxBin: TMUX_BIN, runtimePath, tmuxRun, projectDir }),
+      ]);
+      const permissions = buildMacosPermissionsMatrix({
+        platform,
+        panelFda,
+        tmuxFda,
+        runtimePermissions,
+      });
+      const appPath = attribution.app?.path || await resolveInstalledAppPathAsync();
+      const tmuxInstalledPath = attribution.installed?.path || resolveInstalledTmuxPath({ tmuxBin: TMUX_BIN, runtimePath });
+      const bundle = {
+        panelFda,
+        tmuxFda,
+        permissions,
+        guiSession,
+        attribution,
+        appPath,
+        tmuxInstalledPath,
+      };
+      if (gen === cacheGeneration) {
+        cachedProbes = bundle;
+        cachedAt = now();
+      }
+      return bundle;
+    })().finally(() => {
+      if (inFlightProbes === pending) inFlightProbes = null;
+    });
+    inFlightProbes = pending;
+    return pending;
+  }
+
+  router.get('/status', handle(async (req) => {
     if (platform !== 'darwin') {
       return {
         supported: false,
@@ -76,22 +140,17 @@ export function createMacosPermissionsRouter({
       };
     }
 
-    const [panelFda, tmuxFda, runtimePermissions, guiSession, attribution] = await Promise.all([
-      probeFda({ platform }),
-      probeTmuxFda({ platform, tmuxRun }),
-      probeRuntimePermissions({ platform, tmuxRun }),
-      probeGuiSession({ platform, tmuxRun }),
-      inspectAttribution({ platform, tmuxBin: TMUX_BIN, runtimePath, tmuxRun, projectDir }),
-    ]);
-
-    const permissions = buildMacosPermissionsMatrix({
-      platform,
+    const forceRefresh = req.query?.refresh === '1' || req.query?.refresh === 'true';
+    const {
       panelFda,
       tmuxFda,
-      runtimePermissions,
-    });
-    const appPath = attribution.app?.path || await resolveInstalledAppPathAsync();
-    const tmuxInstalledPath = attribution.installed?.path || resolveInstalledTmuxPath({ tmuxBin: TMUX_BIN, runtimePath });
+      permissions,
+      guiSession,
+      attribution,
+      appPath,
+      tmuxInstalledPath,
+    } = await runProbes(forceRefresh);
+
     const promptState = store ? store.snapshot() : {
       promptCount: 0,
       lastService: null,
@@ -139,6 +198,7 @@ export function createMacosPermissionsRouter({
     const id = String(req.body?.id || '').trim();
     const target = req.body?.target ? String(req.body.target).trim() : 'finder';
     const result = await requestPermission(id, { platform, tmuxRun, target });
+    invalidateProbeCache();
     if (result?.fallbackOpenSettings) {
       await openSettings(id, { platform });
     }

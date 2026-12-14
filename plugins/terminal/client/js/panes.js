@@ -54,6 +54,10 @@ function renderPaneLayout(container, panes, activePaneId, onPaneClick) {
     box.style.top = topPct + '%';
     box.style.width = widthPct + '%';
     box.style.height = heightPct + '%';
+    box.setAttribute('role', 'button');
+    box.tabIndex = 0;
+    box.setAttribute('aria-pressed', String(p.id === activePaneId));
+    box.setAttribute('aria-label', '窗格 ' + paneIndex + ' · ' + (p.command || '终端'));
     box.setAttribute('data-pane-id', p.id);
     box.setAttribute('title', 'Pane ' + paneIndex + ': ' + (p.command || 'unknown') + ' (' + (p.width || 0) + 'x' + (p.height || 0) + ')');
 
@@ -68,8 +72,16 @@ function renderPaneLayout(container, panes, activePaneId, onPaneClick) {
     box.appendChild(label);
     box.appendChild(cmd);
 
-    // Click handler
+    // Click & keyboard handler
     box.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (typeof onPaneClick === 'function') {
+        onPaneClick(p.id);
+      }
+    });
+    box.addEventListener('keydown', function (e) {
+      if (e.target !== box || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
       e.stopPropagation();
       if (typeof onPaneClick === 'function') {
         onPaneClick(p.id);
@@ -170,7 +182,7 @@ function _bindPaneMenu(el, pane, paneCount) {
 
   function open(x, y) {
     fired = true;
-    _showPaneMenu(x, y, pane, paneCount);
+    _showPaneMenu(x, y, pane, paneCount, el);
   }
   function start(e) {
     // Only left mouse button arms the long-press; right-click goes via contextmenu.
@@ -204,43 +216,86 @@ function _bindPaneMenu(el, pane, paneCount) {
 }
 
 // Builds the per-pane action menu (reuses .context-menu styles).
-function _showPaneMenu(x, y, pane, paneCount) {
+function _showPaneMenu(x, y, pane, paneCount, returnFocusEl) {
   var existing = document.querySelector('.pane-context-menu');
-  if (existing) existing.remove();
+  if (existing) {
+    if (typeof existing._dismissPaneMenu === 'function') existing._dismissPaneMenu(false);
+    else existing.remove();
+  }
 
   var menu = document.createElement('div');
   menu.className = 'context-menu pane-context-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', '窗格操作');
   menu.style.left = x + 'px';
   menu.style.top = y + 'px';
 
   var labelItem = document.createElement('div');
   labelItem.className = 'context-menu-item';
+  labelItem.setAttribute('role', 'menuitem');
+  labelItem.tabIndex = 0;
   labelItem.setAttribute('data-action', 'label');
-  labelItem.textContent = '✏ 设置标签';
+  labelItem.textContent = '设置标签';
   menu.appendChild(labelItem);
 
   if (paneCount > 1) {
     var closeItem = document.createElement('div');
     closeItem.className = 'context-menu-item context-menu-item-danger';
+    closeItem.setAttribute('role', 'menuitem');
+    closeItem.tabIndex = 0;
     closeItem.setAttribute('data-action', 'close');
-    closeItem.textContent = '✕ 关闭窗格';
+    closeItem.textContent = '关闭窗格';
     menu.appendChild(closeItem);
   }
 
-  function dismiss() {
+  var active = true;
+  function dismiss(restoreFocus) {
+    if (!active) return;
+    active = false;
     menu.remove();
     document.removeEventListener('click', onDoc, true);
     document.removeEventListener('touchstart', onDoc, true);
+    document.removeEventListener('keydown', onKeydown, true);
+    if (restoreFocus && returnFocusEl && returnFocusEl.isConnected && typeof returnFocusEl.focus === 'function') {
+      returnFocusEl.focus({ preventScroll: true });
+    }
   }
-  function onDoc(e) { if (!menu.contains(e.target)) dismiss(); }
+  menu._dismissPaneMenu = dismiss;
+
+  function triggerItem(item) {
+    var action = item.getAttribute('data-action');
+    dismiss(false);
+    if (action === 'label') _promptSetPaneLabel(pane);
+    else if (action === 'close') _confirmClosePane(pane.id);
+  }
+
+  function onDoc(e) { if (!menu.contains(e.target)) dismiss(false); }
+  function onKeydown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      dismiss(true);
+      return;
+    }
+    var items = Array.from(menu.querySelectorAll('.context-menu-item'));
+    if (!items.length) return;
+    var cur = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(cur + 1 + items.length) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(cur - 1 + items.length) % items.length].focus();
+    } else if ((e.key === 'Enter' || e.key === ' ') && cur >= 0) {
+      e.preventDefault();
+      triggerItem(items[cur]);
+    }
+  }
 
   menu.addEventListener('click', function (e) {
     var item = e.target.closest('.context-menu-item');
     if (!item) return;
-    var action = item.getAttribute('data-action');
-    dismiss();
-    if (action === 'label') _promptSetPaneLabel(pane);
-    else if (action === 'close') _confirmClosePane(pane.id);
+    triggerItem(item);
   });
 
   document.body.appendChild(menu);
@@ -249,8 +304,10 @@ function _showPaneMenu(x, y, pane, paneCount) {
   var rect = menu.getBoundingClientRect();
   if (rect.right > window.innerWidth) menu.style.left = Math.max(0, x - rect.width) + 'px';
   if (rect.bottom > window.innerHeight) menu.style.top = Math.max(0, y - rect.height) + 'px';
+  document.addEventListener('keydown', onKeydown, true);
   // Defer the outside-click binding so the opening event doesn't dismiss it.
   setTimeout(function () {
+    if (!active) return;
     document.addEventListener('click', onDoc, true);
     document.addEventListener('touchstart', onDoc, true);
   }, 0);

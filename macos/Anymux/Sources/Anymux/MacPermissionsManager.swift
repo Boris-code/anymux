@@ -94,16 +94,26 @@ final class MacPermissionsManager: ObservableObject {
     @Published private(set) var statuses: [MacPermissionKind: MacPermissionStatus] = [:]
     @Published private(set) var isRefreshing = false
 
+    var shouldRefreshOnActivate: @MainActor () -> Bool
     private var activationCancellable: AnyCancellable?
+    private var pendingActivationRefresh = false
 
-    init() {
+    init(shouldRefreshOnActivate: @escaping @MainActor () -> Bool = { false }) {
+        self.shouldRefreshOnActivate = shouldRefreshOnActivate
         activationCancellable = NotificationCenter.default
             .publisher(for: NSApplication.didBecomeActiveNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.refresh()
+                self?.handleDidBecomeActive()
             }
+    }
+
+    @discardableResult
+    func handleDidBecomeActive() -> Bool {
+        guard pendingActivationRefresh || shouldRefreshOnActivate() else { return false }
+        pendingActivationRefresh = false
         refresh()
+        return true
     }
 
     var fullDiskAccessStatus: MacPermissionStatus {
@@ -290,6 +300,7 @@ final class MacPermissionsManager: ObservableObject {
     }
 
     func request(_ kind: MacPermissionKind) {
+        pendingActivationRefresh = true
         switch kind {
         case .accessibility:
             let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary

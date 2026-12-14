@@ -9,24 +9,31 @@ import { createDockRouter } from '../../../lib/api/dock.js';
 import { isRelayable } from '../../../lib/hub/proxy.js';
 
 const tempDirs = [];
-afterEach(() => {
+const openServers = [];
+afterEach(async () => {
+  await Promise.all(openServers.splice(0).map((s) => new Promise((resolve) => s.close(resolve))));
   while (tempDirs.length) rmSync(tempDirs.pop(), { recursive: true, force: true });
 });
 
-function setupApp({ workspace = null, instanceId = '100:1700000000' } = {}) {
+async function setupApp({ workspace = null, instanceId = '100:1700000000' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'anymux-dock-api-'));
   tempDirs.push(dir);
   const store = new DockStore(join(dir, 'dock-state.json'));
   const events = [];
-  const app = express();
-  app.use(express.json());
-  app.use('/api/dock', createDockRouter({
+  const getServerInstance = vi.fn(async () => instanceId);
+  const expressApp = express();
+  expressApp.use(express.json());
+  expressApp.use('/api/dock', createDockRouter({
     store,
     getWorkspace: () => workspace,
-    tmux: { getServerInstance: async () => instanceId },
+    tmux: { getServerInstance },
     onChange: (ev) => events.push(ev),
   }));
-  return { app, store, events };
+  const app = await new Promise((resolve) => {
+    const s = expressApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  openServers.push(app);
+  return { app, store, events, getServerInstance };
 }
 
 describe('/api/dock routes & Hub relay', () => {
@@ -39,7 +46,7 @@ describe('/api/dock routes & Hub relay', () => {
   });
 
   it('rejects cross-origin writes and invalid payloads', async () => {
-    const { app, store } = setupApp();
+    const { app, store } = await setupApp();
     await store.load();
 
     const crossOrigin = await request(app)
@@ -65,7 +72,7 @@ describe('/api/dock routes & Hub relay', () => {
         sessions: [{ id: '$1', name: 'work', windows: liveWindows }],
       }),
     };
-    const { app, store, events } = setupApp({ workspace });
+    const { app, store, events, getServerInstance } = await setupApp({ workspace });
     await store.load();
 
     const winOp = await request(app)
@@ -107,6 +114,7 @@ describe('/api/dock routes & Hub relay', () => {
     liveWindows = [{ id: '@1', index: 0, name: 'code' }];
     const snapshotRes = await request(app).get('/api/dock');
     expect(snapshotRes.status).toBe(200);
+    expect(getServerInstance).not.toHaveBeenCalled();
     expect(Object.keys(snapshotRes.body.data.windows)).toEqual(['@1']);
     expect(snapshotRes.body.data.serverBlocks.items).toHaveLength(1);
     expect(snapshotRes.body.data.notices).toHaveLength(1);

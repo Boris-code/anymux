@@ -17,6 +17,14 @@
 
   var MsApp = {
     _pollTimer: null,
+    _pollVisibilityHandler: null,
+    _missedPoll: false,
+    _sidebarContextUsingShared: false,
+    _sidebarContextClosedRow: null,
+    _sidebarContextClosedAt: 0,
+    _modalKeydownHandler: null,
+    _modalBackdropHandler: null,
+    _modalReturnFocus: null,
     /** serverId -> latest install job status from the hub. */
     _installJobs: {},
     _installPolls: {},
@@ -67,7 +75,8 @@
         this._onRoute(route).catch((err) => this._reportRouteFailure(err));
       });
 
-      global.Store.subscribe(() => {
+      global.Store.subscribe((_state, meta) => {
+        if (meta && meta.kind === 'request') return;
         global.AppShell.render();
       });
 
@@ -86,9 +95,15 @@
         try {
           const data = await global.Api.get('/api/servers');
           const servers = (data && data.servers) || [];
-          global.Store.setServers(servers);
+          const applyServers = () => {
+            global.Store.setServers(servers);
+            for (const server of servers) {
+              if (server.status) global.Store.setHealth(server.id, server.status);
+            }
+          };
+          if (typeof global.Store.batch === 'function') global.Store.batch(applyServers);
+          else applyServers();
           for (const server of servers) {
-            if (server.status) global.Store.setHealth(server.id, server.status);
             this._updateMoshCard(server.id);
           }
         } catch (err) {
@@ -176,9 +191,10 @@
     async _readMetrics(serverId) {
       const token = global.Store.beginRequest('metrics', serverId);
       try {
-        const current = await global.Api.get(global.Api.nodeUrl(serverId, '/api/metrics/current'));
-        if (!global.Store.isCurrentRequest('metrics', serverId, token)) return;
-        const history = await global.Api.get(global.Api.nodeUrl(serverId, '/api/metrics/history?window=300'));
+        const [current, history] = await Promise.all([
+          global.Api.get(global.Api.nodeUrl(serverId, '/api/metrics/current')),
+          global.Api.get(global.Api.nodeUrl(serverId, '/api/metrics/history?window=300')),
+        ]);
         if (!global.Store.isCurrentRequest('metrics', serverId, token)) return;
         global.Store.setMetrics(serverId, { ...current, historyPoints: (history && history.points) || [] });
       } catch (_err) {
@@ -309,10 +325,11 @@
         global.Store.setUi({ lastStatusServerId: serverId });
         // The performance and agent components address "the server in view".
         if (global.TerminalTarget.serverId !== serverId) global.TerminalTarget.set({ serverId });
+        const wasBasic = Boolean(global.AppShell.health(serverId).node?.installed === false);
         view.classList.remove('terminal-mode');
         view.innerHTML = global.ServersPage.renderServer(route);
         this._mountServerSection(route);
-        if (section === 'connection' || global.AppShell.health(serverId).node?.installed === false) {
+        if (section === 'connection' || wasBasic) {
           this._restoreInstallJob(serverId, route, generation);
         }
         await this.refreshWorkspace(serverId, { shared: true });
@@ -320,6 +337,16 @@
         await Promise.all(global.AppShell.servers().map((s) => this.refreshMetrics(s.id)));
         // The route may have moved on while those two were in flight.
         if (generation !== this._routeGeneration || !global.Router.isSame(global.Router.current(), route)) return;
+        const isNowBasic = Boolean(global.AppShell.health(serverId).node?.installed === false);
+        if (this._mountedSection && section !== 'connection' && wasBasic === isNowBasic) {
+          const currentHero = view.querySelector('.server-hero');
+          if (currentHero && typeof global.ServersPage.renderServerHero === 'function') {
+            const tmp = global.document.createElement('div');
+            tmp.innerHTML = global.ServersPage.renderServerHero(route);
+            if (tmp.firstElementChild) currentHero.replaceWith(tmp.firstElementChild);
+          }
+          return;
+        }
         this._unmountServerSection();
         view.innerHTML = global.ServersPage.renderServer(route);
         this._mountServerSection(route);
@@ -738,32 +765,22 @@
     },
 
     _unavailableWorkspace(serverId) {
-      const server = global.AppShell.server(serverId);
       const health = global.AppShell.health(serverId);
       const stateTone = global.AppShell.tone(health.state);
       const repair = health.state === 'auth_required' || health.state === 'host_key_error'
-        ? '<button class="ms-btn primary" data-route="'
+        ? '<button type="button" class="ms-btn primary" data-route="'
           + global.AppShell.escape(global.Router.serialize({
             name: 'server',
             params: { serverId, section: 'connection' },
           }))
           + '">修复连接</button>'
-        : '<button class="ms-btn primary" data-action="probe">重新检测</button>';
+        : '<button type="button" class="ms-btn primary" data-action="probe">重新检测</button>';
 
       return '<div class="workspace-onboarding"><div class="workspace-onboarding-card">'
         + '<div class="workspace-onboarding-icon">' + global.AppShell.icon('terminal') + '</div>'
-        + '<div class="workspace-kicker">工作区不可用</div>'
-        + '<h2>' + global.AppShell.escape(stateTone.label) + '</h2>'
-        + '<p>系统只负责检测并选择远端 tmux 或 SSH Session。当前连接条件不满足，'
-        + '因此不会创建虚假的 Session、Window 或 Pane。</p>'
-        + '<div class="workspace-facts">'
-        + '<div class="workspace-fact"><span>服务器</span><strong>'
-        + global.AppShell.escape(server ? server.name : serverId) + '</strong></div>'
-        + '<div class="workspace-fact"><span>SSH</span><strong>'
-        + global.AppShell.escape(stateTone.label) + '</strong></div>'
-        + '<div class="workspace-fact"><span>工作区</span><strong>未创建</strong></div></div>'
+        + '<h2>工作区不可用 · ' + global.AppShell.escape(stateTone.label) + '</h2>'
         + '<div class="workspace-onboarding-actions">' + repair
-        + '<button class="ms-btn" data-route="'
+        + '<button type="button" class="ms-btn" data-route="'
         + global.AppShell.escape(global.Router.serialize({ name: 'server', params: { serverId, section: 'performance' } }))
         + '">服务器详情</button></div></div></div>';
     },
@@ -771,30 +788,56 @@
     _emptyWorkspace() {
       return '<div class="workspace-onboarding"><div class="workspace-onboarding-card">'
         + '<div class="workspace-onboarding-icon">' + global.AppShell.icon('terminal') + '</div>'
-        + '<div class="workspace-kicker">tmux 工作区</div>'
-        + '<h2>还没有 Session</h2>'
-        + '<p>tmux 可用。新建 Session 后即可进入终端。</p>'
+        + '<h2>还没有会话</h2>'
         + '<div class="workspace-onboarding-actions">'
-        + '<button class="ms-btn primary" data-action="new-session">新建 Session</button></div></div></div>';
+        + '<button type="button" class="ms-btn primary" data-action="new-session">新建会话</button></div></div></div>';
+    },
+
+    _isDocumentHidden() {
+      const doc = global.document;
+      if (!doc) return false;
+      if (doc.visibilityState === 'hidden') return true;
+      return doc.hidden === true && doc.visibilityState !== 'prerender';
+    },
+
+    _pollTick() {
+      if (this._isDocumentHidden()) {
+        this._missedPoll = true;
+        return;
+      }
+      this._missedPoll = false;
+      const route = global.Router.current();
+      this.refreshServers();
+      if (global.AppShell.mode(route) === 'status') {
+        // Every rail row shows live CPU and memory.
+        global.AppShell.servers().forEach((server) => this.refreshMetrics(server.id));
+      }
     },
 
     _startPolling() {
       this._stopPolling();
+      this._missedPoll = false;
       this._pollTimer = global.setInterval(() => {
-        const route = global.Router.current();
-        this.refreshServers();
-        if (global.AppShell.mode(route) === 'status') {
-          // Every rail row shows live CPU and memory.
-          global.AppShell.servers().forEach((server) => this.refreshMetrics(server.id));
-          return;
-        }
-        this.refreshMetrics(global.AppShell.activeServerId());
+        this._pollTick();
       }, POLL_MS);
+      if (global.document && typeof global.document.addEventListener === 'function') {
+        this._pollVisibilityHandler = () => {
+          if (!this._isDocumentHidden() && this._pollTimer && this._missedPoll) {
+            this._pollTick();
+          }
+        };
+        global.document.addEventListener('visibilitychange', this._pollVisibilityHandler);
+      }
     },
 
     _stopPolling() {
       if (this._pollTimer) global.clearInterval(this._pollTimer);
       this._pollTimer = null;
+      this._missedPoll = false;
+      if (this._pollVisibilityHandler && global.document && typeof global.document.removeEventListener === 'function') {
+        global.document.removeEventListener('visibilitychange', this._pollVisibilityHandler);
+        this._pollVisibilityHandler = null;
+      }
     },
 
     _ensureSidebarContextMenu() {
@@ -822,6 +865,11 @@
     },
 
     _hideSidebarContextMenu({ restoreFocus = false } = {}) {
+      if (this._sidebarContextUsingShared && global.ContextMenu && typeof global.ContextMenu.close === 'function') {
+        this._sidebarContextUsingShared = false;
+        global.ContextMenu.close({ restoreFocus });
+        return;
+      }
       const menu = global.document.getElementById('ms-sidebar-context-menu');
       if (!menu || menu.hidden) return;
       menu.hidden = true;
@@ -888,6 +936,19 @@
       menu.style.visibility = '';
     },
 
+    _sidebarMenuIcon(action) {
+      if (action === 'new-window') {
+        return '<svg class="ms-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+      }
+      if (action === 'open-legacy-terminal') {
+        return '<svg class="ms-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>';
+      }
+      if (action.indexOf('rename-') === 0) {
+        return '<svg class="ms-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+      }
+      return '<svg class="ms-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+    },
+
     _showSidebarContextMenu(row, event) {
       this._hideSidebarContextMenu();
       global.AppShell.hideServerPicker();
@@ -897,7 +958,7 @@
       const entity = row.dataset.sidebarEntity;
       const entries = entity === 'session'
         ? [
-          actions.createWindow && ['new-window', '新建 Window', false],
+          actions.createWindow && ['new-window', '新建窗口', false],
           actions.renameSession && ['rename-session', '重命名', false],
           actions.closeSession && ['close-session', '关闭', true],
         ]
@@ -909,12 +970,81 @@
       const available = entries.filter(Boolean);
       if (available.length === 0) return;
 
+      const label = (entity === 'session' ? '会话' : '窗口') + '操作';
+      const trigger = row.querySelector('.tree-menu-button');
+
+      if (global.ContextMenu && typeof global.ContextMenu.open === 'function') {
+        const hasPoint = Boolean(
+          event
+          && Number.isFinite(event.clientX)
+          && Number.isFinite(event.clientY)
+          && (event.clientX > 0 || event.clientY > 0),
+        );
+        const contextPayload = {
+          provider: row.dataset.provider || null,
+          name: row.dataset.entityName || null,
+        };
+        const sessionId = row.dataset.session || '';
+        const windowId = row.dataset.window || '';
+        const items = [];
+        available.forEach((entry, index) => {
+          const [action, text, danger] = entry;
+          if (danger && index > 0) items.push({ separator: true });
+          items.push({
+            id: action,
+            label: text,
+            icon: this._sidebarMenuIcon(action),
+            danger: Boolean(danger),
+            action: () => {
+              const run = () => {
+                if (action === 'new-window') return this._createWindow(serverId, sessionId, contextPayload);
+                if (action === 'rename-session') return this._renameSession(serverId, sessionId, contextPayload);
+                if (action === 'close-session') return this._closeSession(serverId, sessionId, contextPayload);
+                if (action === 'open-legacy-terminal') {
+                  this.allowLegacyTerminal(serverId, sessionId, windowId);
+                  global.Router.go({ name: 'terminal', params: { serverId, sessionId, windowId } });
+                  return undefined;
+                }
+                if (action === 'rename-window') return this._renameWindow(serverId, windowId, contextPayload);
+                if (action === 'close-window') return this._closeWindow(serverId, windowId, contextPayload);
+                return undefined;
+              };
+              Promise.resolve(run()).catch((err) => {
+                global.AppShell.toast(err && err.message ? err.message : '操作失败');
+              });
+            },
+          });
+        });
+
+        this._sidebarContextOrigin = row;
+        this._sidebarContextUsingShared = true;
+        if (trigger) trigger.setAttribute('aria-expanded', 'true');
+        global.ContextMenu.open({
+          label,
+          items,
+          x: hasPoint ? Number(event.clientX) : undefined,
+          y: hasPoint ? Number(event.clientY) : undefined,
+          anchor: hasPoint ? undefined : (trigger || row),
+          returnFocus: trigger || row.querySelector('.tree-item') || row,
+          onClose: () => {
+            if (trigger) trigger.setAttribute('aria-expanded', 'false');
+            if (this._sidebarContextOrigin === row) {
+              this._sidebarContextClosedRow = row;
+              this._sidebarContextClosedAt = Date.now();
+              this._sidebarContextOrigin = null;
+            }
+            this._sidebarContextUsingShared = false;
+          },
+        });
+        return;
+      }
+
       const menu = this._ensureSidebarContextMenu();
       menu.classList.toggle('mobile-entity-menu', !!row.closest('#ms-mobile-workspace-sheet'));
-      menu.setAttribute('aria-label', (entity === 'session' ? 'Session' : 'Window') + ' 操作');
+      menu.setAttribute('aria-label', label);
       menu.innerHTML = available.map((entry) => {
         const action = entry[0];
-        const icon = action === 'new-window' ? '+' : (action.indexOf('rename-') === 0 ? '✎' : '×');
+        const icon = this._sidebarMenuIcon(action);
         return '<button type="button" role="menuitem" class="context-menu-item'
           + (entry[2] ? ' context-menu-item-danger' : '') + '" data-action="' + action + '"'
           + ' data-server-id="' + global.AppShell.escape(serverId) + '"'
@@ -926,7 +1056,7 @@
           + entry[1] + '</button>';
       }).join('');
       this._sidebarContextOrigin = row;
-      const trigger = row.querySelector('.tree-menu-button');
+      this._sidebarContextUsingShared = false;
       if (trigger) trigger.setAttribute('aria-expanded', 'true');
       this._positionSidebarContextMenu(menu, row, event);
       const first = menu.querySelector('[role="menuitem"]');
@@ -935,23 +1065,43 @@
 
     /** Single delegated listener for the whole shell. */
     _bindEvents() {
+      const hasUnreadForServer = (serverId, windowId, paneId) => {
+        if (typeof global.AgentStatus.getSnapshot !== 'function') return true;
+        const snap = global.AgentStatus.getSnapshot(serverId);
+        if (!snap) return false;
+        if (paneId && snap.panes && snap.panes[paneId]?.unread) return true;
+        if (windowId && snap.windows && snap.windows[windowId]?.unread) return true;
+        if (snap.windows) {
+          for (const key in snap.windows) {
+            if (snap.windows[key] && snap.windows[key].unread) return true;
+          }
+        }
+        if (snap.panes) {
+          for (const key in snap.panes) {
+            if (snap.panes[key] && snap.panes[key].unread) return true;
+          }
+        }
+        return false;
+      };
       const acknowledgeCurrentTerminal = () => {
         if (global.document && global.document.visibilityState === 'hidden') return;
         if (!global.AgentStatus || typeof global.AgentStatus.acknowledge !== 'function') return;
         const selected = global.Blocks?.ui?.selectedContext?.();
         if (selected && selected.onTerminal && (selected.windowId || selected.paneId)) {
-          global.AgentStatus.acknowledge(selected.serverId || 'local', {
-            windowId: selected.windowId || '',
-            paneId: selected.paneId || '',
-          });
+          const sid = selected.serverId || 'local';
+          const wid = selected.windowId || '';
+          const pid = selected.paneId || '';
+          if (!hasUnreadForServer(sid, wid, pid)) return;
+          global.AgentStatus.acknowledge(sid, { windowId: wid, paneId: pid });
           return;
         }
         const route = global.Router?.current?.();
         if (route && route.name === 'terminal' && route.params && route.params.windowId) {
-          global.AgentStatus.acknowledge(route.params.serverId || 'local', {
-            windowId: route.params.windowId,
-            paneId: global.state?.currentPane || route.params.paneId || '',
-          });
+          const sid = route.params.serverId || 'local';
+          const wid = route.params.windowId;
+          const pid = global.state?.currentPane || route.params.paneId || '';
+          if (!hasUnreadForServer(sid, wid, pid)) return;
+          global.AgentStatus.acknowledge(sid, { windowId: wid, paneId: pid });
         }
       };
       global.addEventListener('terminal-context-changed', (event) => {
@@ -1162,7 +1312,7 @@
         });
       }
       global.document.addEventListener('click', (event) => {
-        if (!event.target.closest('#ms-rail-radar-popover')) {
+        if (!event.target.closest('#ms-rail-radar-popover') || event.target.closest('#ms-rail-radar-popover .rail-radar-row')) {
           cancelRadarClose();
           global.AppShell?.hideRailRadarPopover?.();
         }
@@ -1274,24 +1424,62 @@
     _bindResizer() {
       const resizer = global.document.querySelector('.sidebar-resizer');
       if (!resizer) return;
+      let pendingWidth = null;
+      let dragWidth = null;
+      let rafId = null;
+      const flushPreview = () => {
+        rafId = null;
+        if (pendingWidth === null) return;
+        dragWidth = global.AppShell.setSidebarWidth(pendingWidth, { commit: false });
+        pendingWidth = null;
+      };
+      const schedulePreview = (clientX) => {
+        pendingWidth = clientX;
+        if (rafId !== null) return;
+        if (typeof global.requestAnimationFrame === 'function') {
+          rafId = global.requestAnimationFrame(flushPreview);
+        } else {
+          flushPreview();
+        }
+      };
+      const finishResize = (event) => {
+        if (!this._resizing) return;
+        this._resizing = false;
+        if (rafId !== null && typeof global.cancelAnimationFrame === 'function') {
+          global.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        const finalWidth = pendingWidth !== null ? pendingWidth : dragWidth;
+        pendingWidth = null;
+        dragWidth = null;
+        const app = global.document.querySelector('.ms-app');
+        if (app) app.classList.remove('resizing-sidebar');
+        if (event && event.pointerId !== undefined) {
+          try {
+            resizer.releasePointerCapture(event.pointerId);
+          } catch (_e) { /* pointer already released */ }
+        }
+        if (finalWidth !== null && Number.isFinite(finalWidth)) {
+          global.AppShell.setSidebarWidth(finalWidth, { commit: true });
+        }
+      };
       resizer.addEventListener('pointerdown', (event) => {
         if (global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768) return;
         this._resizing = true;
         global.AppShell.setSidebarCollapsed(false);
-        global.document.querySelector('.ms-app').classList.add('resizing-sidebar');
-        resizer.setPointerCapture(event.pointerId);
-        global.AppShell.setSidebarWidth(event.clientX);
+        const app = global.document.querySelector('.ms-app');
+        if (app) app.classList.add('resizing-sidebar');
+        if (typeof resizer.setPointerCapture === 'function') {
+          try { resizer.setPointerCapture(event.pointerId); } catch (_e) { /* ignore */ }
+        }
+        schedulePreview(event.clientX);
       });
       resizer.addEventListener('pointermove', (event) => {
-        if (this._resizing) global.AppShell.setSidebarWidth(event.clientX);
+        if (this._resizing) schedulePreview(event.clientX);
       });
-      resizer.addEventListener('pointerup', (event) => {
-        this._resizing = false;
-        global.document.querySelector('.ms-app').classList.remove('resizing-sidebar');
-        try {
-          resizer.releasePointerCapture(event.pointerId);
-        } catch (_e) { /* pointer already released */ }
-      });
+      resizer.addEventListener('pointerup', finishResize);
+      resizer.addEventListener('pointercancel', finishResize);
+      resizer.addEventListener('lostpointercapture', finishResize);
       resizer.addEventListener('keydown', (event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home') return;
         event.preventDefault();
@@ -1343,7 +1531,12 @@
       if (action === 'workspace-entity-menu') {
         if (row && row === this._sidebarContextOrigin) {
           this._hideSidebarContextMenu({ restoreFocus: true });
+        } else if (row && row === this._sidebarContextClosedRow && Date.now() - (this._sidebarContextClosedAt || 0) < 250) {
+          this._sidebarContextClosedRow = null;
+          const trigger = row.querySelector('.tree-menu-button');
+          if (trigger && trigger.isConnected) trigger.focus();
         } else if (row) {
+          this._sidebarContextClosedRow = null;
           this._showSidebarContextMenu(row, {});
         }
         return;
@@ -1684,7 +1877,7 @@
       const server = global.AppShell.server(serverId) || {};
       const name = await promptDialog({
         title: '在 ' + (server.name || serverId) + ' 新建 Session',
-        placeholder: 'Session 名称',
+        placeholder: '会话名称',
         confirmText: '创建',
       });
       if (!name) return;
@@ -1712,8 +1905,8 @@
     async _createWindow(serverId, sessionId, context = {}) {
       if (!sessionId) return;
       const name = await promptDialog({
-        title: '新建 Window',
-        placeholder: 'Window 名称（可留空）',
+        title: '新建窗口',
+        placeholder: '窗口名称（可留空）',
         confirmText: '创建',
       });
       if (name === null) return;
@@ -1941,7 +2134,7 @@
         + keys.map((key) => '<div class="detail-row"><span>' + global.AppShell.escape(key.algorithm) + '</span>'
           + '<strong class="mono">' + global.AppShell.escape(key.fingerprint) + '</strong></div>').join('')
         + '</div>',
-        keys.map((key) => '<button class="ms-btn primary" data-action="trust-host-key" data-fingerprint="'
+        keys.map((key) => '<button type="button" class="ms-btn primary" data-action="trust-host-key" data-fingerprint="'
           + global.AppShell.escape(key.fingerprint) + '">信任 ' + global.AppShell.escape(key.algorithm)
           + ' 并检测</button>').join(''));
     },
@@ -1980,10 +2173,10 @@
     _parsePort(raw) {
       const text = String(raw === undefined || raw === null ? '' : raw).trim();
       if (text === '') return { port: 22 };
-      if (!/^\d+$/.test(text)) return { error: 'SSH Port 必须是数字' };
+      if (!/^\d+$/.test(text)) return { error: 'SSH 端口必须是数字' };
       const port = Number(text);
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        return { error: 'SSH Port 必须在 1-65535 之间' };
+        return { error: 'SSH 端口必须在 1-65535 之间' };
       }
       return { port };
     },
@@ -1994,30 +2187,28 @@
       if (server.immutable) {
         // Only the display alias of the built-in local record is editable.
         this.openModal('编辑本机',
-          '<p>本机记录由程序合成，连接信息不可修改，只能改显示名称。</p>'
-          + '<div class="form-grid"><div class="field full"><label for="ms-edit-name">显示名称</label>'
+          '<div class="form-grid"><div class="field full"><label for="ms-edit-name">显示名称</label>'
           + '<input id="ms-edit-name" value="' + global.AppShell.escape(server.name) + '"></div></div>',
-          '<button class="ms-btn primary" data-action="submit-edit-server">保存</button>');
+          '<button type="button" class="ms-btn primary" data-action="submit-edit-server">保存</button>');
         return;
       }
 
       const address = server.address || {};
       const ssh = server.ssh || {};
       this.openModal('编辑服务器',
-        '<p>支持 SSH Agent、私钥路径或用户名密码。密码加密保存在面板所在机器。</p>'
-        + '<div class="form-grid">'
+        '<div class="form-grid">'
         + '<div class="field full"><label for="ms-edit-name">显示名称</label>'
         + '<input id="ms-edit-name" value="' + global.AppShell.escape(server.name) + '"></div>'
-        + '<div class="field"><label for="ms-edit-host">Host</label>'
+        + '<div class="field"><label for="ms-edit-host">主机地址</label>'
         + '<input id="ms-edit-host" value="' + global.AppShell.escape(address.host || '') + '"></div>'
-        + '<div class="field"><label for="ms-edit-port">SSH Port</label>'
+        + '<div class="field"><label for="ms-edit-port">SSH 端口</label>'
         + '<input id="ms-edit-port" value="' + global.AppShell.escape(address.port || 22) + '"></div>'
-        + '<div class="field full"><label for="ms-edit-user">Username</label>'
+        + '<div class="field full"><label for="ms-edit-user">用户名</label>'
         + '<input id="ms-edit-user" autocomplete="username" value="' + global.AppShell.escape(address.user || '') + '"></div>'
         + this._sshAuthFields('ms-edit', ssh)
         + this._transportFields('ms-edit', server.transport || {})
         + '</div>',
-        '<button class="ms-btn primary" data-action="submit-edit-server">保存并检测</button>');
+        '<button type="button" class="ms-btn primary" data-action="submit-edit-server">保存并检测</button>');
     },
 
     /** Which way terminals, and everything else, take to the node. SSH unless asked otherwise. */
@@ -2062,7 +2253,7 @@
       const ssh = this._readSshAuth('ms-edit', server.ssh);
       if (!ssh) return;
       if (!host) {
-        global.AppShell.toast('Host 不能为空');
+        global.AppShell.toast('主机地址不能为空');
         return;
       }
       if (parsedPort.error) {
@@ -2109,7 +2300,7 @@
       const workspace = global.AppShell.workspace(serverId);
       const session = global.AppShell._findSession(workspace, sessionId);
       const name = await promptDialog({
-        title: '重命名 Session',
+        title: '重命名会话',
         placeholder: '新名称',
         value: context.name || (session ? session.name : ''),
         confirmText: '保存',
@@ -2126,8 +2317,8 @@
       const session = global.AppShell._findSession(workspace, sessionId);
       const label = context.name || (session ? session.name : sessionId);
       if (!await confirmDialog({
-        title: '关闭 Session',
-        message: '关闭 Session“' + label + '”？其中所有 Window 都会结束。',
+        title: '关闭会话',
+        message: '关闭会话“' + label + '”？其中所有窗口都会结束。',
         confirmText: '关闭',
         danger: true,
       })) return;
@@ -2151,7 +2342,7 @@
       const session = global.AppShell._findSession(workspace, route.params && route.params.sessionId);
       const win = global.AppShell._findWindow(session, windowId);
       const name = await promptDialog({
-        title: '重命名 Window',
+        title: '重命名窗口',
         placeholder: '新名称',
         value: context.name || (win ? win.name : ''),
         confirmText: '保存',
@@ -2165,10 +2356,10 @@
     async _closeWindow(serverId, windowId, context = {}) {
       if (!windowId) return;
       const workspace = global.AppShell.workspace(serverId);
-      const label = context.name || '这个 Window';
+      const label = context.name || '这个窗口';
       if (!await confirmDialog({
         title: '关闭 Window',
-        message: '关闭“' + label + '”？其中的 Pane 都会结束。',
+        message: '关闭“' + label + '”？其中的窗格都会结束。',
         confirmText: '关闭',
         danger: true,
       })) return;
@@ -2233,15 +2424,14 @@
 
     openAddServer() {
       this.openModal('添加服务器',
-        '<p>支持 SSH Agent、私钥路径或用户名密码。密码加密保存在面板所在机器。</p>'
-        + '<div class="form-grid">'
+        '<div class="form-grid">'
         + '<div class="field full"><label for="ms-name">显示名称</label><input id="ms-name" value=""></div>'
-        + '<div class="field"><label for="ms-host">Host</label><input id="ms-host" placeholder="10.0.0.21"></div>'
-        + '<div class="field"><label for="ms-port">SSH Port</label><input id="ms-port" value="22"></div>'
-        + '<div class="field full"><label for="ms-user">Username</label><input id="ms-user" autocomplete="username" value=""></div>'
+        + '<div class="field"><label for="ms-host">主机地址</label><input id="ms-host" placeholder="10.0.0.21"></div>'
+        + '<div class="field"><label for="ms-port">SSH 端口</label><input id="ms-port" value="22"></div>'
+        + '<div class="field full"><label for="ms-user">用户名</label><input id="ms-user" autocomplete="username" value=""></div>'
         + this._sshAuthFields('ms')
         + '</div>',
-        '<button class="ms-btn primary" data-action="submit-server">保存并检测</button>');
+        '<button type="button" class="ms-btn primary" data-action="submit-server">保存并检测</button>');
     },
 
     _sshAuthFields(prefix, ssh = {}) {
@@ -2284,7 +2474,7 @@
       };
       const host = value('ms-host');
       if (!host) {
-        global.AppShell.toast('Host 不能为空');
+        global.AppShell.toast('主机地址不能为空');
         return;
       }
       const parsedPort = this._parsePort(value('ms-port'));
@@ -2312,14 +2502,41 @@
       }
     },
 
+    _modalFocusables(dialog) {
+      if (!dialog || typeof dialog.querySelectorAll !== 'function') return [];
+      return Array.from(dialog.querySelectorAll('*')).filter((node) => {
+        if (node.hidden || (node.closest && node.closest('[hidden]'))) return false;
+        if (node.matches && node.matches('button,input,select,textarea')) return !node.disabled;
+        return Boolean(node.matches && node.matches('a[href],summary,[tabindex]:not([tabindex="-1"])'));
+      });
+    },
+
+    _teardownModalListeners() {
+      const backdrop = global.document.getElementById('ms-modal');
+      if (this._modalKeydownHandler && global.document && typeof global.document.removeEventListener === 'function') {
+        global.document.removeEventListener('keydown', this._modalKeydownHandler, true);
+      }
+      this._modalKeydownHandler = null;
+      if (this._modalBackdropHandler && backdrop && typeof backdrop.removeEventListener === 'function') {
+        backdrop.removeEventListener('click', this._modalBackdropHandler);
+      }
+      this._modalBackdropHandler = null;
+    },
+
     openModal(title, bodyHtml, actionsHtml) {
       const backdrop = global.document.getElementById('ms-modal');
       if (!backdrop) return;
-      backdrop.innerHTML = '<div class="ms-modal" role="dialog" aria-modal="true">'
-        + '<h3>' + global.AppShell.escape(title) + '</h3>' + bodyHtml
-        + '<div class="ms-modal-actions"><button class="ms-btn ghost" data-action="close-modal">取消</button>'
+      this._teardownModalListeners();
+      const active = global.document.activeElement;
+      if (active && (!backdrop.contains || !backdrop.contains(active))) {
+        this._modalReturnFocus = active;
+      }
+      backdrop.innerHTML = '<div class="ms-modal" role="dialog" aria-modal="true" aria-labelledby="ms-modal-title" tabindex="-1">'
+        + '<h3 id="ms-modal-title">' + global.AppShell.escape(title) + '</h3>' + bodyHtml
+        + '<div class="ms-modal-actions"><button type="button" class="ms-btn ghost" data-action="close-modal">取消</button>'
         + (actionsHtml || '') + '</div></div>';
       backdrop.hidden = false;
+      const dialog = backdrop.querySelector('.ms-modal');
       const auth = backdrop.querySelector('[data-ssh-auth]');
       if (auth) auth.addEventListener('change', () => {
         const password = auth.value === 'password';
@@ -2334,13 +2551,62 @@
         showPassword.textContent = visible ? '隐藏密码' : '显示密码';
         showPassword.setAttribute('aria-pressed', String(visible));
       });
+      this._modalBackdropHandler = (event) => {
+        if (event.target === backdrop) this.closeModal();
+      };
+      backdrop.addEventListener('click', this._modalBackdropHandler);
+      this._modalKeydownHandler = (event) => {
+        if (backdrop.hidden) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          this.closeModal();
+          return;
+        }
+        if (event.key === 'Tab') {
+          const items = this._modalFocusables(dialog);
+          if (!items.length) {
+            event.preventDefault();
+            return;
+          }
+          const first = items[0];
+          const last = items[items.length - 1];
+          const current = global.document.activeElement;
+          if (event.shiftKey) {
+            if (current === first || !dialog.contains(current)) {
+              event.preventDefault();
+              last.focus();
+            }
+          } else if (current === last || !dialog.contains(current)) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      };
+      if (global.document && typeof global.document.addEventListener === 'function') {
+        global.document.addEventListener('keydown', this._modalKeydownHandler, true);
+      }
+      const focusables = this._modalFocusables(dialog);
+      const initial = focusables.find((node) => node.matches && node.matches('input,select,textarea'))
+        || focusables[0]
+        || dialog;
+      if (initial && typeof initial.focus === 'function') {
+        try { initial.focus(); } catch (_e) { /* ignore focus errors */ }
+      }
     },
 
     closeModal() {
       const backdrop = global.document.getElementById('ms-modal');
-      if (!backdrop) return;
-      backdrop.hidden = true;
-      backdrop.innerHTML = '';
+      this._teardownModalListeners();
+      if (backdrop) {
+        backdrop.hidden = true;
+        backdrop.innerHTML = '';
+      }
+      const prev = this._modalReturnFocus;
+      this._modalReturnFocus = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        try { prev.focus(); } catch (_e) { /* ignore focus errors */ }
+      }
     },
   };
 

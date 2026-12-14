@@ -1,15 +1,180 @@
-.wt-modal { width: min(760px, 94vw); max-height: 82dvh; display: flex; flex-direction: column; overflow: hidden; }
-.wt-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--workspace-line, var(--border)); }
-.wt-head strong { font-size: 14px; font-weight: 600; }
-.wt-body { flex: 1 1 auto; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-.wt-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid var(--workspace-line, var(--border)); border-radius: 8px; background: var(--workspace-bg, var(--bg-primary)); }
-.wt-input { flex: 1 1 180px; min-width: 0; height: 30px; padding: 0 9px; border: 1px solid var(--workspace-line-strong, var(--border)); border-radius: 6px; background: var(--workspace-panel, var(--bg-card)); color: var(--workspace-text, var(--text-primary)); font-size: 12.5px; }
-.wt-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--workspace-muted, var(--text-secondary)); }
-.wt-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--workspace-line, var(--border)); border-radius: 8px; background: var(--workspace-panel, var(--bg-card)); }
-.wt-card-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.wt-branch { font-weight: 600; font-size: 13px; color: var(--workspace-text, var(--text-primary)); }
-.wt-badge { padding: 1px 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--workspace-line, var(--border)); color: var(--workspace-muted, var(--text-secondary)); }
-.wt-badge.is-warn { color: var(--accent-yellow, #e0af68); border-color: color-mix(in srgb, var(--accent-yellow, #e0af68) 40%, transparent); }
-.wt-badge.is-ok { color: var(--accent-green, #9ece6a); border-color: color-mix(in srgb, var(--accent-green, #9ece6a) 40%, transparent); }
-.wt-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--workspace-muted, var(--text-secondary)); word-break: break-all; }
-.wt-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.ms-modal.wt-modal {
+  width: min(760px, 94vw);
+  max-height: 82dvh;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--workspace-line, var(--border));
+}
+
+.wt-head strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--workspace-text, var(--text-primary));
+}
+
+.wt-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wt-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--workspace-line, var(--border));
+  border-radius: 10px;
+  background: var(--workspace-bg, var(--bg-primary));
+}
+
+.wt-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--workspace-line-strong, var(--border));
+  border-radius: 7px;
+  background: var(--workspace-panel, var(--bg-card));
+  color: var(--workspace-text, var(--text-primary));
+  font-size: 13px;
+}
+
+.wt-input:focus-visible {
+  outline: 2px solid var(--workspace-accent, var(--accent-blue));
+  outline-offset: 1px;
+}
+
+.wt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--workspace-muted, var(--text-secondary));
+  cursor: pointer;
+}
+
+.wt-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--workspace-accent, var(--accent-blue));
+}
+
+.wt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border: 1px solid var(--workspace-line, var(--border));
+  border-radius: 10px;
+  background: var(--workspace-panel, var(--bg-card));
+}
+
+.wt-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wt-card-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wt-branch {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--workspace-text, var(--text-primary));
+}
+
+.wt-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: var(--ms-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--workspace-line, var(--border));
+  color: var(--workspace-muted, var(--text-secondary));
+}
+
+.wt-badge.is-warn {
+  color: var(--accent-yellow);
+  background: color-mix(in srgb, var(--accent-yellow) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-yellow) 40%, transparent);
+}
+
+.wt-badge.is-ok {
+  color: var(--accent-green);
+  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-green) 40%, transparent);
+}
+
+.wt-path {
+  font-family: var(--ms-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--workspace-muted, var(--text-secondary));
+  word-break: break-all;
+}
+
+.wt-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wt-modal .ms-btn.danger {
+  color: var(--accent-red);
+  border-color: color-mix(in srgb, var(--accent-red) 42%, var(--workspace-line, var(--border)));
+  background: color-mix(in srgb, var(--accent-red) 8%, transparent);
+}
+
+.wt-modal .ms-btn.danger:hover,
+.wt-modal .ms-btn.danger:focus-visible {
+  color: var(--accent-red);
+  border-color: var(--accent-red);
+  background: color-mix(in srgb, var(--accent-red) 15%, transparent);
+}
+
+@media (max-width: 767px) {
+  .wt-input {
+    height: 44px;
+    font-size: 16px;
+  }
+  .wt-check {
+    min-height: 44px;
+  }
+  .wt-modal .ms-btn {
+    min-height: 44px;
+  }
+  .wt-actions {
+    width: 100%;
+  }
+  .wt-actions .ms-btn {
+    flex: 1 1 auto;
+  }
+}

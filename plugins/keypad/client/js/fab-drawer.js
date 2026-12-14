@@ -177,19 +177,20 @@
       }
       overrideEl.classList.add('show');
 
-      overrideEl.appendChild(h('div', { class: 'mtitle' }, ['手动切换场景（误判兜底）']));
+      overrideEl.appendChild(h('div', { class: 'mtitle' }, ['切换场景']));
 
       state.scenes.forEach(function (s) {
         var isCurrent = s.id === state.currentScene;
         overrideEl.appendChild(h('button', {
           class: 'mitem' + (isCurrent ? ' current' : ''),
+          'aria-current': isCurrent ? 'true' : 'false',
           onclick: function () {
             state.currentScene = s.id;
             state.currentTab = 0;
             state.overrideMenuOpen = false;
             rerender();
           },
-        }, [s.icon + ' ' + s.name + (isCurrent ? ' ● 当前' : '')]));
+        }, [s.icon ? (s.icon + ' ' + s.name) : s.name]));
       });
 
       // Add scene entry point
@@ -223,13 +224,34 @@
 
     /* ── Scene form (add / edit) ─────────────────────────────────── */
 
+    function registerFormOverlay(overlay, onClose) {
+      var prevFocus = document.activeElement;
+      function onKeyDown(e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          cleanup();
+        }
+      }
+      function cleanup() {
+        document.removeEventListener('keydown', onKeyDown, true);
+        overlay.remove();
+        formOverlays = formOverlays.filter(function (entry) { return entry.overlay !== overlay; });
+        if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+        if (onClose) onClose();
+      }
+      document.addEventListener('keydown', onKeyDown, true);
+      overlay.addEventListener('click', function (e) { if (e.target === overlay) cleanup(); });
+      formOverlays.push({ overlay: overlay, cleanup: cleanup });
+      return cleanup;
+    }
+
     function showSceneForm(existingScene, onSave) {
       var overlay = h('div', { class: 'fab-form-overlay show' });
-      formOverlays.push(overlay);
-      var modal = h('div', { class: 'fab-form-modal' });
+      var titleText = existingScene ? '编辑场景' : '添加场景';
+      var modal = h('div', { class: 'fab-form-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': titleText });
 
       var nameInput = h('input', { type: 'text', value: existingScene ? existingScene.name : '', placeholder: '场景名称' });
-      var iconInput = h('input', { type: 'text', value: existingScene ? existingScene.icon : '🔧', placeholder: '图标 (emoji)' });
+      var iconInput = h('input', { type: 'text', value: existingScene ? (existingScene.icon || '') : '', placeholder: '图标（可选，如 ⌘）' });
       var detectInput = h('input', { type: 'text', value: existingScene ? (existingScene.detect || []).join(',') : '', placeholder: '进程名，逗号分隔 (如 python,ipython)' });
 
       var fixtureSel = h('select');
@@ -258,10 +280,7 @@
         inheritSel.appendChild(h('option', { value: opt.value }, [opt.label]));
       });
 
-      function close() {
-        overlay.remove();
-        formOverlays = formOverlays.filter(function (item) { return item !== overlay; });
-      }
+      var close = registerFormOverlay(overlay);
 
       var cancelBtn = h('button', { class: 'fab-form-btn cancel', onclick: close }, ['取消']);
       var saveBtn = h('button', { class: 'fab-form-btn save', onclick: function () {
@@ -273,7 +292,7 @@
         var def = {
           id: existingScene ? existingScene.id : ('custom-' + Date.now()),
           name: name,
-          icon: iconInput.value.trim() || '🔧',
+          icon: iconInput.value.trim() || '⌘',
           detect: detectInput.value.split(',').map(function(s) { return s.trim(); }).filter(Boolean),
           fixtures: getFixtureTemplate(fixtureSel.value),
           tabs: inheritedScene ? inheritedScene.tabs : [
@@ -288,14 +307,14 @@
         close();
       }}, ['保存']);
 
-      modal.appendChild(h('h3', {}, [existingScene ? '编辑场景' : '添加场景']));
+      modal.appendChild(h('h3', {}, [titleText]));
       modal.appendChild(h('label', {}, ['场景名']));
       modal.appendChild(nameInput);
       modal.appendChild(h('label', {}, ['图标']));
       modal.appendChild(iconInput);
       modal.appendChild(h('label', {}, ['识别进程名（逗号分隔）']));
       modal.appendChild(detectInput);
-      modal.appendChild(h('label', {}, ['Fixture 模板']));
+      modal.appendChild(h('label', {}, ['固定按键组']));
       modal.appendChild(fixtureSel);
       modal.appendChild(h('label', {}, ['继承布局自']));
       modal.appendChild(inheritSel);
@@ -459,24 +478,20 @@
 
       var heatGrid = h('div', { class: 'fab-drawer-grid' });
       top8.forEach(function (item) { heatGrid.appendChild(renderHeatBtn(item)); });
-      frag.appendChild(renderSection('常用操作', '按使用频率排序', heatGrid));
+      frag.appendChild(renderSection('常用操作', '', heatGrid));
 
       return frag;
     }
 
     function showAddItemForm(sceneId, tabKey, onDone) {
       var overlay = h('div', { class: 'fab-form-overlay show' });
-      formOverlays.push(overlay);
-      var modal = h('div', { class: 'fab-form-modal' });
+      var modal = h('div', { class: 'fab-form-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '添加快捷项' });
       var labelInput = h('input', { type: 'text', placeholder: '显示名称（如 /pua:p9）' });
       var sendInput = h('input', { type: 'text', placeholder: '发送内容（留空则同名称+回车）' });
       var hint = h('div', { style: { fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' } },
         ['\\x03=C-c  \\x1b=Esc  \\r=回车  或任意文本']);
 
-      function close() {
-        overlay.remove();
-        formOverlays = formOverlays.filter(function (item) { return item !== overlay; });
-      }
+      var close = registerFormOverlay(overlay);
       function parseEsc(s) {
         return s.replace(/\\x([0-9a-fA-F]{2})/g, function (_, hex) {
           return String.fromCharCode(parseInt(hex, 16));
@@ -550,6 +565,20 @@
       state.scenes = global.FabScene.loadScenes();
     }
 
+    function confirmDeleteItem(label, onConfirmed) {
+      var opts = {
+        title: '删除快捷项',
+        message: '确定删除「' + label + '」？',
+        confirmText: '删除',
+        danger: true,
+      };
+      if (typeof global.showConfirm === 'function') {
+        global.showConfirm(opts).then(function (ok) { if (ok) onConfirmed(); });
+      } else if (typeof global.confirm === 'function' && global.confirm(opts.message)) {
+        onConfirmed();
+      }
+    }
+
     function renderOtherTab(scene, tabKey) {
       var items = (scene.defaultItems && scene.defaultItems[tabKey]) || [];
       // Sort by heat
@@ -566,10 +595,10 @@
           lpTimer = setTimeout(function () {
             lpFired = true;
             if (navigator.vibrate) navigator.vibrate(30);
-            if (confirm('删除「' + item.label + '」？')) {
+            confirmDeleteItem(item.label, function () {
               removeItemFromScene(state.currentScene, tabKey, item.id);
               rerender();
-            }
+            });
           }, 600);
         }, { passive: true });
         btn.addEventListener('touchend', function (e) {
@@ -578,10 +607,10 @@
         });
         btn.addEventListener('contextmenu', function (e) {
           e.preventDefault();
-          if (confirm('删除「' + item.label + '」？')) {
+          confirmDeleteItem(item.label, function () {
             removeItemFromScene(state.currentScene, tabKey, item.id);
             rerender();
-          }
+          });
         });
         grid.appendChild(btn);
       });
@@ -653,7 +682,7 @@
       rerender: rerender,
       destroy: function () {
         stopRepeats();
-        formOverlays.forEach(function (overlay) { overlay.remove(); });
+        formOverlays.slice().forEach(function (entry) { entry.cleanup(); });
         formOverlays = [];
         document.removeEventListener('click', onOutsideClick);
         drawerEl.remove();

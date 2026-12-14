@@ -1,9 +1,9 @@
 {
   "serve": ["."],
   "head": [
-    { "order": 50.8, "style": "/css/macos-permissions.css" }
+    { "order": 50.9, "style": "/css/macos-permissions.css" }
   ],
   "body": [
-    { "order": 240, "script": "/js/macos-permissions.js" }
+    { "order": 245, "script": "/js/macos-permissions.js" }
   ]
 }

@@ -17,14 +17,41 @@ var PerfPanel = (function () {
   var state = {
     range: DEFAULT_RANGE,
     snapshot: null,
+    snapError: null,
     history: { points: [] },
-    drilldown: new Map(),    // windowKey → { fetchedAt, procs }
+    drilldown: new Map(),      // windowKey → { ts, procs }
+    openDrilldowns: new Set(), // windowKey currently expanded
     timers: { snap: null, hist: null, claude: null, codex: null },
+    inFlight: { snap: false, hist: false, claude: false, codex: false },
+    serverId: null,
+    mode: null,
+    mountSeq: 0,
+    pendingPaint: false,
   };
+  var mountSeq = 0;
+  var histReqSeq = 0;
+  var drillTokens = new Map();
+  var visibilityBound = false;
+  var selectionBound = false;
   // Claude state is kept identical to the old module so the verbatim paintClaude
   // call site continues to work unchanged.
   var claudeState = { data: null, loading: false };
   var codexState = { data: null, loading: false };
+
+  function currentServerId() {
+    if (window.Api && typeof window.Api.activeServerId === 'function') {
+      return window.Api.activeServerId() || 'local';
+    }
+    return 'local';
+  }
+
+  function isDocumentHidden() {
+    if (typeof document === 'undefined' || !document) return false;
+    if (document.visibilityState === 'hidden') return true;
+    if (document.hidden !== true) return false;
+    if (document.visibilityState !== 'prerender') return true;
+    return Object.prototype.hasOwnProperty.call(document, 'hidden');
+  }
 
   function escapeHtml(s) {
     if (typeof window.escapeHtml === 'function') return window.escapeHtml(s);
@@ -49,8 +76,11 @@ var PerfPanel = (function () {
   function renderSkeleton(mode) {
     var selected = panelMode(mode);
     var sections = [];
-    if (selected === 'all' || selected === 'performance') {
+    if (selected === 'all') {
       sections.push(panelSection('perf', '机器性能', '加载机器与窗口性能…'));
+    } else if (selected === 'performance') {
+      sections.push('<div class="section pp-section-single"><span class="ms-badge" id="pp-badge-perf" hidden></span>'
+        + '<div id="perf-view-root"><div class="pp-loading">加载机器与窗口性能…</div></div></div>');
     }
     if (selected === 'all' || selected === 'claude') {
       sections.push(panelSection('claude', 'Claude 用量', '加载 Claude 用量…'));
@@ -92,39 +122,35 @@ var PerfPanel = (function () {
     }).join('');
     return '<div class="pp-kpi pp-kpi-disk">' +
       '<div class="pp-kpi-row">' +
-        '<span class="pp-kpi-label">DISK</span>' +
-        '<span class="pp-kpi-count">' + count + ' mount' + (count !== 1 ? 's' : '') + '</span>' +
+        '<span class="pp-kpi-label">磁盘</span>' +
+        '<span class="pp-kpi-count">' + count + ' 个挂载点</span>' +
       '</div>' +
       '<div class="pp-disk-list">' + rows + '</div>' +
     '</div>';
   }
 
-  function renderHero(s, alerts) {
+  var RANGE_OPTIONS = [{ v: 60, l: '1分' }, { v: 600, l: '10分' }, { v: 3600, l: '1小时' }];
+  var TABLE_HEAD_HTML =
+    '<div class="pp-wt-head">' +
+      '<span>名称</span><span class="pp-r">CPU</span><span>CPU 趋势</span>' +
+      '<span class="pp-r">内存</span><span class="pp-r">IO</span><span class="pp-r">进程</span><span></span>' +
+    '</div>';
+
+  function renderHdrLeft(s, alerts) {
+    var t = s.total;
+    var alertPill = '';
+    if (alerts.critical.length > 0) {
+      alertPill = '<div class="pp-alert"><span class="pp-alert-dot"></span>' + escapeHtml(alerts.critical.length + ' 项告警 · ' + alerts.critical[0].message) + '</div>';
+    }
+    return '  <div class="pp-host-badge"><span class="pp-pulse" aria-hidden="true"></span><span class="pp-host">' + escapeHtml(t.hostname) + '</span><span class="pp-host-meta">' + t.cpuCount + ' 核 · 负载 ' + t.load1.toFixed(2) + ' · 运行 ' + U.fmtUptime(t.uptime) + '</span></div>' + alertPill;
+  }
+
+  function renderKpisInner(s) {
     var t = s.total;
     var capabilities = s.capabilities || {};
     var cpuMachinePct = Number.isFinite(t.systemCpuPercent) ? t.systemCpuPercent : null;
     var memPct = t.systemMemTotal > 0 ? (t.systemMemUsed / t.systemMemTotal) * 100 : 0;
 
-    var rangeOptions = [{v:60,l:'1分'},{v:600,l:'10分'},{v:3600,l:'1小时'}];
-
-    var alertPill = '';
-    if (alerts.critical.length > 0) {
-      alertPill = '<div class="pp-alert"><span class="pp-alert-dot"></span>' + escapeHtml(alerts.critical.length + ' 项告警 · ' + alerts.critical[0].message) + '</div>';
-    }
-
-    var html = '<div class="pp-hdr">';
-    html += '<div class="pp-hdr-l">';
-    html += '  <div class="pp-host-badge"><span class="pp-pulse"></span><span class="pp-host">' + escapeHtml(t.hostname) + '</span><span class="pp-host-meta">' + t.cpuCount + ' cores · load ' + t.load1.toFixed(2) + ' · up ' + U.fmtUptime(t.uptime) + '</span></div>';
-    html += alertPill;
-    html += '</div>';
-    html += '<div class="pp-hdr-r"><div class="pp-range">';
-    rangeOptions.forEach(function (r) {
-      html += '<button class="pp-rb' + (r.v === state.range ? ' pp-active' : '') + '" data-range="' + r.v + '">' + r.l + '</button>';
-    });
-    html += '</div></div>';
-    html += '</div>';
-
-    // KPI hero
     var historyTotals = (state.history.points || []);
     var sparkCpu = historyTotals.map(function (p) { return p.total.cpu / 100; });
     var sparkMem = historyTotals.map(function (p) { return p.total.mem / t.systemMemTotal; });
@@ -146,20 +172,33 @@ var PerfPanel = (function () {
         '</div>';
     }
 
-    html += '<div class="pp-kpis">';
+    var html = '';
     html += kpi('cpu', 'CPU', cpuMachinePct == null ? '—' : cpuMachinePct.toFixed(0), cpuMachinePct == null ? '' : '%',
                 '整机 · tmux ' + t.windowCpuPercent.toFixed(0) + '% / ' + (t.cpuCount * 100) + '%',
                 sparkCpu, 'var(--accent-red)', cpuMachinePct);
     var memSub = U.fmtBytes(t.systemMemUsed) + ' / ' + U.fmtBytes(t.systemMemTotal);
     if (Number.isFinite(t.systemMemCached)) memSub += ' · 缓存 ' + U.fmtBytes(t.systemMemCached);
     if (t.systemMemoryMetric === 'os-free-fallback') memSub += ' · 估算值';
-    html += kpi('mem',  'MEM', memPct.toFixed(0), '%', memSub,
+    html += kpi('mem',  '内存', memPct.toFixed(0), '%', memSub,
                 sparkMem, 'var(--accent-blue)', memPct);
     var ioText = ioCurrent == null ? ['—', ''] : [U.fmtBps(ioCurrent).split(' ')[0], U.fmtBps(ioCurrent).split(' ').slice(1).join(' ')];
-    html += kpi('io', 'IO', ioText[0], ioText[1],
+    html += kpi('io', '磁盘 IO', ioText[0], ioText[1],
                 ioCurrent == null ? '当前平台不可用' : '整机磁盘吞吐', sparkIo, 'var(--accent-yellow)', null);
     html += renderDiskKpi(s.disks || [], capabilities);
+    return html;
+  }
+
+  function renderHero(s, alerts) {
+    var html = '<div class="pp-hdr">';
+    html += '<div class="pp-hdr-l">' + renderHdrLeft(s, alerts) + '</div>';
+    html += '<div class="pp-hdr-r"><div class="pp-range" role="group" aria-label="统计时间范围">';
+    RANGE_OPTIONS.forEach(function (r) {
+      var active = r.v === state.range;
+      html += '<button type="button" class="pp-rb' + (active ? ' pp-active' : '') + '" data-range="' + r.v + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + r.l + '</button>';
+    });
+    html += '</div></div>';
     html += '</div>';
+    html += '<div class="pp-kpis">' + renderKpisInner(s) + '</div>';
     return html;
   }
 
@@ -193,13 +232,13 @@ var PerfPanel = (function () {
     });
     items.sort(function (a, b) { return b.score - a.score; });
     items = items.slice(0, 5);
-    if (items.length === 0) return '<div class="pp-empty">暂无活跃 window</div>';
+    if (items.length === 0) return '<div class="pp-empty">暂无活跃窗口</div>';
 
     return items.map(function (it, i) {
       return '<div class="pp-pr-row" data-rank="' + (i + 1) + '">' +
         '<span class="pp-pr-rank">' + (i + 1) + '</span>' +
         '<div class="pp-pr-main">' +
-          '<div class="pp-pr-name">' + escapeHtml(it.name) + '<span class="pp-pr-tag' + (it.ext ? ' pp-pr-tag-ext' : '') + '">' + (it.ext ? 'system' : 'tmux') + '</span></div>' +
+          '<div class="pp-pr-name">' + escapeHtml(it.name) + '<span class="pp-pr-tag' + (it.ext ? ' pp-pr-tag-ext' : '') + '">' + (it.ext ? '系统' : 'tmux') + '</span></div>' +
           '<div class="pp-pr-metrics">' +
             '<span class="pp-pr-m"><span class="pp-sw" style="background:var(--accent-red)"></span>' + it.cpu.toFixed(0) + '% CPU</span>' +
             '<span class="pp-pr-m"><span class="pp-sw" style="background:var(--accent-blue)"></span>' + U.fmtBytes(it.mem) + '</span>' +
@@ -241,8 +280,7 @@ var PerfPanel = (function () {
     svg += '</svg>';
     return svg;
   }
-  function renderTable(s) {
-    var t = s.total;
+  function buildTableRows(s) {
     var processIoAvailable = hasCapability(s, 'processIo');
     var rows = [];
     (s.windows || []).forEach(function (w) {
@@ -264,7 +302,7 @@ var PerfPanel = (function () {
       });
     });
     rows.sort(function (a, b) { return b.cpu - a.cpu; });
-    if (rows.length === 0) return '<div class="pp-empty">暂无活动 tmux 窗口</div>';
+    if (rows.length === 0) return [];
 
     var maxMem = Math.max.apply(null, rows.map(function (r) { return r.mem; })) || 1;
     var maxIO = Math.max.apply(null, rows.map(function (r) { return r.io; })) || 1;
@@ -277,135 +315,430 @@ var PerfPanel = (function () {
       });
     });
 
-    var head =
-      '<div class="pp-wt-head">' +
-        '<span>名称</span><span class="pp-r">CPU</span><span>CPU 趋势</span>' +
-        '<span class="pp-r">MEM</span><span class="pp-r">IO</span><span class="pp-r">P</span><span></span>' +
-      '</div>';
-
-    var body = rows.map(function (r) {
+    return rows.map(function (r) {
       var color = U.colorFor(r.key);
       var hist = perKeyHist[r.key] || [];
       var sp = hist.length >= 2 ? U.sparkPath(hist.slice(-20), 90, 22, { pad: 2 }) : null;
       var cpuCls = r.cpu >= 200 ? 'pp-hi' : r.cpu >= 80 ? 'pp-warn' : '';
-      return '<div class="pp-wt-row" data-key="' + escapeHtml(r.key) + '"' + (r.ext ? '' : ' data-session="' + escapeHtml(r.session) + '" data-windowindex="' + escapeHtml(String(r.windowIndex)) + '"') + '>' +
+      var summaryHtml =
         '<div class="pp-wt-name"><span class="pp-wt-icn" style="background:' + color + '"></span>' +
-          '<span class="pp-wt-txt">' + (r.ext ? '<span class="pp-wt-sess">[sys]</span>' : '<span class="pp-wt-sess">' + escapeHtml(r.sLabel) + '</span>') + escapeHtml(r.label) + '</span></div>' +
+          '<span class="pp-wt-txt">' + (r.ext ? '<span class="pp-wt-sess">[系统]</span>' : '<span class="pp-wt-sess">' + escapeHtml(r.sLabel) + '</span>') + escapeHtml(r.label) + '</span></div>' +
         '<div class="pp-wt-cpu-val ' + cpuCls + '">' + r.cpu.toFixed(0) + '%</div>' +
         (sp ? '<svg class="pp-wt-spark" viewBox="0 0 90 22" preserveAspectRatio="none"><path d="' + sp.line + '" fill="none" stroke="' + color + '" stroke-width="1.4"/></svg>' : '<span class="pp-wt-spark">—</span>') +
-        '<div class="pp-wt-bar" data-l="MEM"><div class="pp-wt-tr"><div class="pp-wt-fl" style="width:' + Math.min(100,(r.mem/maxMem)*100) + '%;background:var(--accent-blue)"></div></div><span class="pp-wt-lbl">' + U.fmtBytes(r.mem) + '</span></div>' +
-        '<div class="pp-wt-bar" data-l="IO"><div class="pp-wt-tr"><div class="pp-wt-fl" style="width:' + (processIoAvailable ? Math.min(100,(r.io/maxIO)*100) : 0) + '%;background:var(--accent-yellow)"></div></div><span class="pp-wt-lbl">' + (processIoAvailable ? U.fmtBps(r.io) : '—') + '</span></div>' +
-        '<span class="pp-wt-procs">' + r.procs + 'p</span>' +
-        '<span class="pp-wt-arrow">›</span>' +
-      '</div>';
+        '<div class="pp-wt-bar" data-l="内存"><div class="pp-wt-tr"><div class="pp-wt-fl" style="width:' + Math.min(100, (r.mem / maxMem) * 100) + '%;background:var(--accent-blue)"></div></div><span class="pp-wt-lbl">' + U.fmtBytes(r.mem) + '</span></div>' +
+        '<div class="pp-wt-bar" data-l="IO"><div class="pp-wt-tr"><div class="pp-wt-fl" style="width:' + (processIoAvailable ? Math.min(100, (r.io / maxIO) * 100) : 0) + '%;background:var(--accent-yellow)"></div></div><span class="pp-wt-lbl">' + (processIoAvailable ? U.fmtBps(r.io) : '—') + '</span></div>' +
+        '<span class="pp-wt-procs">' + r.procs + '</span>' +
+        (r.ext ? '<span class="pp-wt-arrow" aria-hidden="true"></span>' : '<span class="pp-wt-arrow" aria-hidden="true">›</span>');
+      return {
+        key: r.key,
+        ext: r.ext,
+        session: r.session,
+        windowIndex: r.windowIndex,
+        summaryHtml: summaryHtml,
+      };
+    });
+  }
+
+  function renderDrill(procs) {
+    procs = procs || [];
+    if (procs.length === 0) {
+      return '<div class="pp-wt-drill"><div class="pp-empty">暂无进程详情</div></div>';
+    }
+    var rows = procs.map(function (p) {
+      var cmdline = p.cmdline || '';
+      return '<tr>' +
+        '<td class="pp-wt-pid">' + escapeHtml(p.pid) + '</td>' +
+        '<td>' + escapeHtml(p.comm || '') + '</td>' +
+        '<td class="pp-r">' + fmtPercent(p.cpuPercent || 0) + '</td>' +
+        '<td class="pp-r">' + fmtBytes(p.memBytes || 0) + '</td>' +
+        '<td class="pp-wt-cmd" title="' + escapeHtml(cmdline) + '">' + escapeHtml(cmdline) + '</td>' +
+      '</tr>';
     }).join('');
-    return head + body;
+    return '<div class="pp-wt-drill"><div class="pp-wt-drill-scroll">' +
+      '<table><thead><tr><th>PID</th><th>进程</th><th class="pp-r">CPU</th><th class="pp-r">内存</th><th>命令</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '</div></div>';
   }
-  function bindRangeButtons() {
-    document.querySelectorAll('#perf-panel .pp-rb').forEach(function (b) {
-      b.addEventListener('click', function (e) {
-        state.range = Number(e.currentTarget.getAttribute('data-range'));
-        tickHist();
-        paintPerf();
-      });
-    });
+
+  function setDrill(row, html) {
+    var open = row.querySelector('.pp-wt-drill');
+    if (open) open.remove();
+    row.insertAdjacentHTML('beforeend', html);
+    row.classList.add('is-open');
+    row.setAttribute('aria-expanded', 'true');
   }
-  function bindTableRows() {
-    function renderDrill(procs) {
-      procs = procs || [];
-      if (procs.length === 0) {
-        return '<div class="pp-wt-drill"><div class="pp-empty">暂无进程详情</div></div>';
+
+  function findWindowRow(key) {
+    var root = document.getElementById('perf-view-root');
+    if (!root) return null;
+    var rows = root.querySelectorAll('.pp-wt-row');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute('data-key') === key) return rows[i];
+    }
+    return null;
+  }
+
+  function toggleRow(row) {
+    var key = row.getAttribute('data-key') || '';
+    var open = row.querySelector('.pp-wt-drill');
+    if (open) {
+      open.remove();
+      row.classList.remove('is-open');
+      row.setAttribute('aria-expanded', 'false');
+      if (key) {
+        state.openDrilldowns.delete(key);
+        drillTokens.delete(key);
       }
-      var rows = procs.map(function (p) {
-        return '<tr>' +
-          '<td>' + escapeHtml(p.pid) + '</td>' +
-          '<td>' + escapeHtml(p.comm || '') + '</td>' +
-          '<td class="pp-r">' + fmtPercent(p.cpuPercent || 0) + '</td>' +
-          '<td class="pp-r">' + fmtBytes(p.memBytes || 0) + '</td>' +
-          '<td class="pp-wt-cmd">' + escapeHtml(p.cmdline || '') + '</td>' +
-        '</tr>';
-      }).join('');
-      return '<div class="pp-wt-drill">' +
-        '<table><thead><tr><th>PID</th><th>comm</th><th class="pp-r">CPU</th><th class="pp-r">MEM</th><th>cmdline</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-      '</div>';
+      return;
     }
 
-    function setDrill(row, html) {
-      var open = row.querySelector('.pp-wt-drill');
-      if (open) open.remove();
-      row.insertAdjacentHTML('beforeend', html);
+    if (!key || key.indexOf('sys|') === 0) return;
+
+    var cached = state.drilldown.get(key);
+    if (cached && Date.now() - cached.ts < 5000) {
+      state.openDrilldowns.add(key);
+      setDrill(row, renderDrill(cached.procs));
+      return;
     }
 
-    document.querySelectorAll('#perf-panel .pp-wt-row').forEach(function (row) {
-      row.addEventListener('click', function () {
-        var open = row.querySelector('.pp-wt-drill');
-        if (open) { open.remove(); return; }
+    var session = row.getAttribute('data-session');
+    var windowIndex = row.getAttribute('data-windowindex');
+    if (!session || windowIndex == null) return;
 
-        var key = row.getAttribute('data-key') || '';
-        if (key.indexOf('sys|') === 0) {
-          setDrill(row, '<div class="pp-wt-drill">comm group drilldown not implemented</div>');
+    var token = Date.now() + ':' + Math.random();
+    var seq = mountSeq;
+    var reqServerId = state.serverId;
+    state.openDrilldowns.add(key);
+    drillTokens.set(key, token);
+    setDrill(row, '<div class="pp-wt-drill"><div class="pp-loading">加载进程详情…</div></div>');
+    api.get('/api/perf/drilldown?session=' + encodeURIComponent(session) + '&windowIndex=' + encodeURIComponent(windowIndex))
+      .then(function (resp) {
+        if (seq !== mountSeq) return;
+        if (drillTokens.get(key) !== token) return;
+        drillTokens.delete(key);
+        if (reqServerId !== currentServerId() || !state.openDrilldowns.has(key)) return;
+        var liveRow = findWindowRow(key);
+        if (!liveRow) return;
+        if (!resp || !resp.success) {
+          setDrill(liveRow, '<div class="pp-wt-drill"><div class="pp-empty">进程详情加载失败</div></div>');
           return;
         }
+        var procs = (resp.data && resp.data.procs) || [];
+        state.drilldown.set(key, { ts: Date.now(), procs: procs });
+        setDrill(liveRow, renderDrill(procs));
+      })
+      .catch(function () {
+        if (seq !== mountSeq) return;
+        if (drillTokens.get(key) !== token) return;
+        drillTokens.delete(key);
+        if (reqServerId !== currentServerId() || !state.openDrilldowns.has(key)) return;
+        var liveRow = findWindowRow(key);
+        if (!liveRow) return;
+        setDrill(liveRow, '<div class="pp-wt-drill"><div class="pp-empty">进程详情加载失败</div></div>');
+      });
+  }
 
-        var cached = state.drilldown.get(key);
-        if (cached && Date.now() - cached.ts < 5000) {
-          setDrill(row, renderDrill(cached.procs));
-          return;
+  function bindWindowRow(row) {
+    if (!row || row._ppRowBound) return;
+    row._ppRowBound = true;
+    row.addEventListener('click', function (e) {
+      if (e.target && e.target.closest && e.target.closest('.pp-wt-drill')) return;
+      toggleRow(row);
+    });
+    row.addEventListener('keydown', function (e) {
+      if (e.target !== row) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleRow(row);
+      }
+    });
+  }
+
+  function updateRowSummary(rowEl, summaryHtml) {
+    var drill = null;
+    for (var i = 0; i < rowEl.children.length; i++) {
+      if (rowEl.children[i].classList && rowEl.children[i].classList.contains('pp-wt-drill')) {
+        drill = rowEl.children[i];
+        break;
+      }
+    }
+    var child = rowEl.firstChild;
+    while (child) {
+      var next = child.nextSibling;
+      if (child !== drill) rowEl.removeChild(child);
+      child = next;
+    }
+    rowEl.insertAdjacentHTML('afterbegin', summaryHtml);
+  }
+
+  function restoreFocus(el) {
+    if (!el || !el.isConnected || document.activeElement === el || typeof el.focus !== 'function') return;
+    try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
+  }
+
+  function reconcileWindowTable(wtCard, s, externalFocusedKey) {
+    if (!wtCard) return;
+    var activeEl = document.activeElement;
+    var focusedInsideCard = Boolean(activeEl && wtCard.contains(activeEl));
+    var focusedRowKey = externalFocusedKey || null;
+    if (!focusedRowKey && focusedInsideCard) {
+      var focusedRow = activeEl.closest ? activeEl.closest('.pp-wt-row') : null;
+      if (focusedRow && activeEl === focusedRow) {
+        focusedRowKey = focusedRow.getAttribute('data-key');
+      }
+    }
+
+    var existingByKey = new Map();
+    var existingHead = null;
+    var existingEmpty = null;
+    for (var i = 0; i < wtCard.children.length; i++) {
+      var ch = wtCard.children[i];
+      if (!ch.classList) continue;
+      if (ch.classList.contains('pp-wt-row')) {
+        var k = ch.getAttribute('data-key');
+        if (k) {
+          existingByKey.set(k, ch);
+          if (ch.getAttribute('aria-expanded') === 'true' || ch.querySelector('.pp-wt-drill')) {
+            state.openDrilldowns.add(k);
+          }
         }
+      } else if (ch.classList.contains('pp-wt-head')) {
+        existingHead = ch;
+      } else if (ch.classList.contains('pp-empty')) {
+        existingEmpty = ch;
+      }
+    }
 
-        var session = row.getAttribute('data-session');
-        var windowIndex = row.getAttribute('data-windowindex');
-        if (!session || windowIndex == null) return;
+    var models = buildTableRows(s);
+    if (models.length === 0) {
+      if (existingHead) existingHead.remove();
+      existingByKey.forEach(function (el) { el.remove(); });
+      state.openDrilldowns.clear();
+      drillTokens.clear();
+      if (!existingEmpty) {
+        wtCard.insertAdjacentHTML('beforeend', '<div class="pp-empty">暂无活动 tmux 窗口</div>');
+      }
+      return;
+    }
 
-        var token = Date.now() + ':' + Math.random();
-        row._ppDrillToken = token;
-        setDrill(row, '<div class="pp-wt-drill"><div class="pp-loading">加载进程详情…</div></div>');
-        api.get('/api/perf/drilldown?session=' + encodeURIComponent(session) + '&windowIndex=' + encodeURIComponent(windowIndex))
-          .then(function (resp) {
-            if (row._ppDrillToken !== token || !row.querySelector('.pp-wt-drill')) return;
-            if (!resp || !resp.success) {
-              setDrill(row, '<div class="pp-wt-drill"><div class="pp-empty">进程详情加载失败</div></div>');
-              return;
-            }
-            var procs = (resp.data && resp.data.procs) || [];
-            state.drilldown.set(key, { ts: Date.now(), procs: procs });
-            setDrill(row, renderDrill(procs));
-          })
-          .catch(function () {
-            if (row._ppDrillToken !== token || !row.querySelector('.pp-wt-drill')) return;
-            setDrill(row, '<div class="pp-wt-drill"><div class="pp-empty">进程详情加载失败</div></div>');
-          });
+    if (existingEmpty) existingEmpty.remove();
+    if (!existingHead) {
+      wtCard.insertAdjacentHTML('beforeend', TABLE_HEAD_HTML);
+      existingHead = wtCard.lastElementChild;
+    }
+
+    var nextKeys = new Set();
+    models.forEach(function (m) { nextKeys.add(m.key); });
+    existingByKey.forEach(function (el, k) {
+      if (!nextKeys.has(k)) {
+        el.remove();
+        state.openDrilldowns.delete(k);
+        drillTokens.delete(k);
+      }
+    });
+    Array.from(state.openDrilldowns).forEach(function (k) {
+      if (!nextKeys.has(k)) {
+        state.openDrilldowns.delete(k);
+        drillTokens.delete(k);
+      }
+    });
+
+    var nextRowByKey = new Map();
+    var orderedRows = models.map(function (m) {
+      var rowEl = existingByKey.get(m.key);
+      if (rowEl) {
+        updateRowSummary(rowEl, m.summaryHtml);
+        if (!m.ext) {
+          rowEl.setAttribute('data-session', m.session);
+          rowEl.setAttribute('data-windowindex', String(m.windowIndex));
+          bindWindowRow(rowEl);
+        }
+      } else {
+        rowEl = document.createElement('div');
+        rowEl.setAttribute('data-key', m.key);
+        if (m.ext) {
+          rowEl.className = 'pp-wt-row pp-wt-row-sys';
+        } else {
+          rowEl.className = 'pp-wt-row is-expandable';
+          rowEl.setAttribute('tabindex', '0');
+          rowEl.setAttribute('role', 'button');
+          rowEl.setAttribute('aria-expanded', 'false');
+          rowEl.setAttribute('data-session', m.session);
+          rowEl.setAttribute('data-windowindex', String(m.windowIndex));
+        }
+        rowEl.innerHTML = m.summaryHtml;
+        if (!m.ext) bindWindowRow(rowEl);
+      }
+
+      if (!m.ext && state.openDrilldowns.has(m.key)) {
+        if (!rowEl.querySelector('.pp-wt-drill')) {
+          var cached = state.drilldown.get(m.key);
+          if (cached) {
+            setDrill(rowEl, renderDrill(cached.procs));
+          } else if (drillTokens.has(m.key)) {
+            setDrill(rowEl, '<div class="pp-wt-drill"><div class="pp-loading">加载进程详情…</div></div>');
+          } else {
+            state.openDrilldowns.delete(m.key);
+          }
+        } else {
+          rowEl.classList.add('is-open');
+          rowEl.setAttribute('aria-expanded', 'true');
+        }
+      }
+
+      nextRowByKey.set(m.key, rowEl);
+      return rowEl;
+    });
+
+    var cursor = existingHead.nextSibling;
+    for (var idx = 0; idx < orderedRows.length; idx++) {
+      var target = orderedRows[idx];
+      if (target === cursor) {
+        cursor = cursor.nextSibling;
+      } else {
+        wtCard.insertBefore(target, cursor);
+      }
+    }
+
+    if (focusedRowKey) {
+      restoreFocus(nextRowByKey.get(focusedRowKey));
+    } else if (focusedInsideCard) {
+      restoreFocus(activeEl);
+    }
+  }
+
+  function bindRangeButtons(root) {
+    (root || document).querySelectorAll('.pp-rb').forEach(function (b) {
+      if (b._ppRangeBound) return;
+      b._ppRangeBound = true;
+      b.addEventListener('click', function (e) {
+        var nextRange = Number(e.currentTarget.getAttribute('data-range'));
+        if (!Number.isFinite(nextRange)) return;
+        var changed = nextRange !== state.range;
+        state.range = nextRange;
+        tickHist(changed);
+        paintPerf({ force: true });
       });
     });
   }
 
-  function paintPerf() {
+  function nodeInRoot(root, node) {
+    if (!root || !node) return false;
+    return node === root || (typeof root.contains === 'function' && root.contains(node));
+  }
+
+  function hasActiveSelectionIn(root) {
+    if (!root || typeof window.getSelection !== 'function') return false;
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    if (nodeInRoot(root, sel.anchorNode) || nodeInRoot(root, sel.focusNode)) return true;
+    try {
+      var range = sel.getRangeAt(0);
+      if (range && (nodeInRoot(root, range.startContainer) || nodeInRoot(root, range.endContainer))) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function paintPerf(opts) {
+    var force = Boolean(opts && opts.force);
     var root = document.getElementById('perf-view-root');
     if (!root) return;
-    if (!state.snapshot) { root.innerHTML = '<div class="pp-loading">加载机器与窗口性能…</div>'; return; }
+    if (!force && hasActiveSelectionIn(root)) {
+      state.pendingPaint = true;
+      return;
+    }
+    state.pendingPaint = false;
+    if (!state.snapshot) {
+      if (state.snapError) {
+        root.innerHTML = '<div class="pp-error" role="alert"><span>性能数据读取失败：' + escapeHtml(state.snapError) + '</span>'
+          + '<button type="button" class="ms-btn" data-pp-retry>重试</button></div>';
+        var retryBtn = root.querySelector('[data-pp-retry]');
+        if (retryBtn) {
+          retryBtn.addEventListener('click', function () {
+            state.snapError = null;
+            paintPerf({ force: true });
+            tickSnap();
+            tickHist(true);
+          });
+        }
+        return;
+      }
+      root.innerHTML = '<div class="pp-loading">加载机器与窗口性能…</div>';
+      return;
+    }
     var s = state.snapshot;
     var alerts = U.detectAlerts(s);
     var pressureHint = hasCapability(s, 'processIo')
-      ? 'CPU 50% · MEM 35% · IO 15% 加权'
-      : 'CPU 59% · MEM 41% 加权 · 进程 IO 不可用';
+      ? 'CPU 50% · 内存 35% · IO 15%'
+      : 'CPU 59% · 内存 41% · 进程 IO 不可用';
+
+    var hdrL = root.querySelector('.pp-hdr-l');
+    var hdrR = root.querySelector('.pp-hdr-r');
+    var kpisEl = root.querySelector('.pp-kpis');
+    var pressureList = root.querySelector('#pp-pressure-list');
+    var pressureHintEl = root.querySelector('.pp-pressure-card .pp-hint');
+    var trendEl = root.querySelector('#pp-trend');
+    var trendHintEl = root.querySelector('.pp-trend-card .pp-hint');
+    var wtCard = root.querySelector('.pp-wt-card');
+
+    if (hdrL && hdrR && kpisEl && pressureList && trendEl && wtCard) {
+      hdrL.innerHTML = renderHdrLeft(s, alerts);
+      hdrR.querySelectorAll('.pp-rb').forEach(function (btn) {
+        var active = Number(btn.getAttribute('data-range')) === state.range;
+        btn.classList.toggle('pp-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      kpisEl.innerHTML = renderKpisInner(s);
+      if (pressureHintEl) pressureHintEl.textContent = pressureHint;
+      pressureList.innerHTML = renderPressureList(s);
+      if (trendHintEl) trendHintEl.textContent = '最近 ' + state.range + ' 秒';
+      trendEl.innerHTML = renderTrendChart();
+      reconcileWindowTable(wtCard, s);
+      return;
+    }
+
+    var focusedKey = null;
+    var activeEl = document.activeElement;
+    if (activeEl && root.contains(activeEl) && activeEl.classList && activeEl.classList.contains('pp-wt-row')) {
+      focusedKey = activeEl.getAttribute('data-key');
+    }
+    root.querySelectorAll('.pp-wt-row[aria-expanded="true"]').forEach(function (row) {
+      var k = row.getAttribute('data-key');
+      if (k) state.openDrilldowns.add(k);
+    });
+
     var html = '';
     html += renderHero(s, alerts);
     html += '<div class="pp-row-2col">';
-    html += '  <div class="pp-card pp-pressure-card"><div class="pp-card-title"><h3>⚡ Top 压力来源</h3><span class="pp-hint">' + pressureHint + '</span></div><div class="pp-pressure-list" id="pp-pressure-list">' + renderPressureList(s) + '</div></div>';
-    html += '  <div class="pp-card pp-trend-card"><div class="pp-card-title"><h3>📈 历史趋势</h3><span class="pp-hint">最近 ' + state.range + ' 秒</span></div><div class="pp-trend-legend"><span class="pp-li"><span class="pp-sw" style="background:var(--accent-red)"></span>CPU</span><span class="pp-li"><span class="pp-sw" style="background:var(--accent-blue)"></span>MEM</span><span class="pp-li"><span class="pp-sw" style="background:var(--accent-yellow)"></span>IO</span></div><div class="pp-trend" id="pp-trend">' + renderTrendChart() + '</div></div>';
+    html += '  <div class="pp-card pp-pressure-card"><div class="pp-card-title"><h3>Top 压力来源</h3><span class="pp-hint">' + pressureHint + '</span></div><div class="pp-pressure-list" id="pp-pressure-list">' + renderPressureList(s) + '</div></div>';
+    html += '  <div class="pp-card pp-trend-card"><div class="pp-card-title"><h3>历史趋势</h3><span class="pp-hint">最近 ' + state.range + ' 秒</span></div><div class="pp-trend-legend"><span class="pp-li"><span class="pp-sw" style="background:var(--accent-red)"></span>CPU</span><span class="pp-li"><span class="pp-sw" style="background:var(--accent-blue)"></span>内存</span><span class="pp-li"><span class="pp-sw" style="background:var(--accent-yellow)"></span>IO</span></div><div class="pp-trend" id="pp-trend">' + renderTrendChart() + '</div></div>';
     html += '</div>';
-    html += '<div class="pp-card pp-wt-card"><div class="pp-card-title"><h3>🪟 Windows & 系统进程</h3><span class="pp-hint">点击行展开进程详情 · 按 CPU 排序</span></div>' + renderTable(s) + '</div>';
+    html += '<div class="pp-card pp-wt-card"><div class="pp-card-title"><h3>窗口与系统进程</h3><span class="pp-hint">按 CPU 排序</span></div></div>';
     root.innerHTML = html;
-    bindRangeButtons();
-    bindTableRows();
+    bindRangeButtons(root);
+    reconcileWindowTable(root.querySelector('.pp-wt-card'), s, focusedKey);
   }
 
-  // Claude usage palettes — referenced by the verbatim paintClaude block.
+  // Claude usage palettes — theme-adaptive tokens for dark and light themes.
   var TOOL_COLORS = {
-    Bash: '#7aa2f7', Read: '#7dcfff', Edit: '#bb9af7', Write: '#9ece6a',
-    Agent: '#f6a623', Grep: '#e0af68', Glob: '#f7768e', Skill: '#73daca',
+    Bash: 'var(--accent-blue)',
+    Read: 'color-mix(in srgb, var(--accent-blue) 68%, var(--accent-green))',
+    Edit: 'var(--accent-purple)',
+    Write: 'var(--accent-green)',
+    Agent: 'var(--accent-orange)',
+    Grep: 'var(--accent-yellow)',
+    Glob: 'var(--accent-red)',
+    Skill: 'color-mix(in srgb, var(--accent-green) 70%, var(--accent-blue))',
   };
-  var MODEL_COLORS = ['#7aa2f7', '#9ece6a', '#bb9af7', '#7dcfff', '#e0af68', '#f7768e'];
+  var MODEL_COLORS = [
+    'var(--accent-blue)',
+    'var(--accent-green)',
+    'var(--accent-purple)',
+    'var(--accent-orange)',
+    'var(--accent-yellow)',
+    'var(--accent-red)',
+  ];
 
   function fmtTokens(n) {
     if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B';
@@ -465,7 +798,7 @@ var PerfPanel = (function () {
         var euCredits = u.extra_usage.used_credits || 0;
         var euLimitCents = u.extra_usage.monthly_limit || 0;
         html += '<div style="display:flex;align-items:center;gap:6px">';
-        html += '<span class="cu-extra-badge">Extra Usage</span>';
+        html += '<span class="cu-extra-badge">额外额度</span>';
         html += '<span class="cu-extra-text">$' + Math.round(euCredits) + ' / $' + Math.round(euLimitCents / 100) + '</span>';
         html += '</div>';
       }
@@ -505,7 +838,7 @@ var PerfPanel = (function () {
         var euUsed = (u.extra_usage.used_credits || 0).toFixed(2);
         var euLimit = ((u.extra_usage.monthly_limit || 0) / 100).toFixed(2);
         html += '<div class="cu-extra-meter">';
-        html += '<div class="cu-meter"><span class="cu-meter-label">Extra 本月</span>';
+        html += '<div class="cu-meter"><span class="cu-meter-label">本月额外</span>';
         html += '<div class="cu-meter-track"><div class="cu-meter-fill" style="width:' + euPct + '%;background:var(--accent-blue)"></div></div>';
         html += '<span class="cu-meter-val">' + euPct + '%</span></div>';
         html += '<div class="cu-extra-nums"><span>$' + euUsed + ' 已用</span><span>$' + euLimit + ' 上限</span></div>';
@@ -527,7 +860,7 @@ var PerfPanel = (function () {
     html += '<span style="color:var(--text-muted)">/</span>';
     html += '<span style="color:var(--accent-red);font-weight:700">-' + (d.totalLinesRemoved || 0).toLocaleString() + '</span>';
     html += '</div><div class="cu-label">代码行变更</div>';
-    html += '<div class="cu-sub">' + (d.totalCommits || 0) + ' commits</div></div>';
+    html += '<div class="cu-sub">' + (d.totalCommits || 0) + ' 次提交</div></div>';
     html += '</div>';
 
     // Model distribution + Cache efficiency
@@ -556,7 +889,7 @@ var PerfPanel = (function () {
     // Donut chart
     html += '<div class="cu-card"><div class="cu-card-label">模型分布</div><div class="cu-model-dist">';
     html += '<div class="cu-donut-wrap"><svg viewBox="0 0 100 100">';
-    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--bg-card)" stroke-width="10"/>';
+    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--workspace-line, var(--border-subtle))" stroke-width="10"/>';
     var offset = 0;
     var circ = 2 * Math.PI * 36;
     models.forEach(function (m, i) {
@@ -581,13 +914,13 @@ var PerfPanel = (function () {
     var gaugeGap = gaugeCirc - gaugeFill;
     html += '<div class="cu-card"><div class="cu-card-label">缓存效率</div><div class="cu-cache-row">';
     html += '<div class="cu-cache-gauge"><svg viewBox="0 0 100 100">';
-    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--bg-card)" stroke-width="8"/>';
+    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--workspace-line, var(--border-subtle))" stroke-width="8"/>';
     html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--accent-green)" stroke-width="8" stroke-dasharray="' + gaugeFill.toFixed(1) + ' ' + gaugeGap.toFixed(1) + '" stroke-dashoffset="0" transform="rotate(-90 50 50)" stroke-linecap="round"/>';
     html += '</svg><div class="cu-cache-gauge-text">' + cacheHitPct + '%</div></div>';
     html += '<div class="cu-cache-detail">';
-    html += '<div class="cu-cache-item"><span class="k">Read</span><span class="v">' + fmtTokens(totalCacheRead) + '</span></div>';
-    html += '<div class="cu-cache-item"><span class="k">Write</span><span class="v">' + fmtTokens(totalCacheWrite) + '</span></div>';
-    html += '<div class="cu-cache-item"><span class="k">Miss</span><span class="v">' + fmtTokens(totalInput) + '</span></div>';
+    html += '<div class="cu-cache-item"><span class="k">命中读取</span><span class="v">' + fmtTokens(totalCacheRead) + '</span></div>';
+    html += '<div class="cu-cache-item"><span class="k">写入缓存</span><span class="v">' + fmtTokens(totalCacheWrite) + '</span></div>';
+    html += '<div class="cu-cache-item"><span class="k">未命中</span><span class="v">' + fmtTokens(totalInput) + '</span></div>';
     if (d.estimatedCost) html += '<div class="cu-cache-item"><span class="k">估算费用</span><span class="v" style="color:var(--accent-yellow)">$' + d.estimatedCost + '</span></div>';
     html += '</div></div></div>';
     html += '</div>';
@@ -608,7 +941,7 @@ var PerfPanel = (function () {
       html += '<line x1="0" y1="' + (tH * 0.75) + '" x2="' + tW + '" y2="' + (tH * 0.75) + '" stroke="var(--border-subtle)" stroke-width="0.5"/>';
       var tokPts = trendData.map(function (d2, i) { return (i * step).toFixed(1) + ',' + (tH - ((d2.totalTokens || 0) / maxTok) * (tH - 4)).toFixed(1); });
       var costPts = trendData.map(function (d2, i) { return (i * step).toFixed(1) + ',' + (tH - ((d2.totalCost || 0) / maxCost) * (tH - 4)).toFixed(1); });
-      html += '<path d="M' + tokPts.join(' L') + ' L' + tW + ',' + tH + ' L0,' + tH + 'Z" fill="rgba(122,162,247,0.1)"/>';
+      html += '<path d="M' + tokPts.join(' L') + ' L' + tW + ',' + tH + ' L0,' + tH + 'Z" fill="var(--accent-blue)" fill-opacity="0.14"/>';
       html += '<polyline points="' + tokPts.join(' ') + '" fill="none" stroke="var(--accent-blue)" stroke-width="1.5"/>';
       html += '<polyline points="' + costPts.join(' ') + '" fill="none" stroke="var(--accent-orange)" stroke-width="1.2" stroke-dasharray="3,2"/>';
       html += '</svg>';
@@ -621,7 +954,7 @@ var PerfPanel = (function () {
       });
       html += '</div>';
       html += '<div class="cu-trend-legend"><div class="cu-trend-legend-item"><div class="cu-trend-legend-dot" style="background:var(--accent-blue)"></div>Tokens</div>';
-      html += '<div class="cu-trend-legend-item"><div class="cu-trend-legend-dot" style="background:var(--accent-orange)"></div>Cost</div></div>';
+      html += '<div class="cu-trend-legend-item"><div class="cu-trend-legend-dot" style="background:var(--accent-orange)"></div>费用</div></div>';
       html += '</div>';
     }
 
@@ -632,13 +965,13 @@ var PerfPanel = (function () {
     if (ccDaily && ccDaily.length > 0) {
       var recentCc = ccDaily.slice().reverse().slice(0, 14);
       html += '<div class="cu-card" style="margin-top:8px"><div class="cu-card-label">每日 Token 明细</div>';
-      html += '<table class="cu-token-table">';
+      html += '<div class="cu-table-scroll"><table class="cu-token-table">';
       html += '<colgroup><col class="col-w-date"><col class="col-w-model"><col class="col-w-num"><col class="col-w-num"><col class="col-w-num"><col class="col-w-cost"></colgroup>';
       html += '<thead><tr>';
       html += '<th class="col-date">日期</th><th>模型</th>';
-      html += '<th class="col-num">Input</th><th class="col-num">Output</th>';
-      html += '<th class="col-num col-total">Total</th>';
-      html += '<th class="col-num col-cost">Cost</th>';
+      html += '<th class="col-num">输入</th><th class="col-num">输出</th>';
+      html += '<th class="col-num col-total">总计</th>';
+      html += '<th class="col-num col-cost">费用</th>';
       html += '</tr></thead><tbody>';
       var weekCost = 0, weekTokens = 0;
       recentCc.forEach(function (day, di) {
@@ -672,14 +1005,14 @@ var PerfPanel = (function () {
         html += '<td class="col-num col-total">' + fmtTokens(ccTotals.totalTokens || 0) + '</td>';
         html += '<td class="col-num col-cost" style="color:var(--text-muted)">$' + (ccTotals.totalCost || 0).toFixed(2) + '</td></tr>';
       }
-      html += '</tfoot></table></div>';
+      html += '</tfoot></table></div></div>';
     } else {
       // Fallback: session-meta daily (no cache tokens, no model split)
       var daily = d.dailyActivity || [];
       var recentDays = daily.slice().reverse().slice(0, 14);
       if (recentDays.length > 0) {
-        html += '<div class="cu-card" style="margin-top:8px"><div class="cu-card-label">每日明细（仅 Input+Output）</div>';
-        html += '<table class="cu-token-table"><thead><tr>';
+        html += '<div class="cu-card" style="margin-top:8px"><div class="cu-card-label">每日明细（仅输入+输出）</div>';
+        html += '<div class="cu-table-scroll"><table class="cu-token-table"><thead><tr>';
         html += '<th class="col-date">日期</th>';
         html += '<th class="col-num">会话</th><th class="col-num">消息</th>';
         html += '<th class="col-num col-total">Tokens</th>';
@@ -692,7 +1025,7 @@ var PerfPanel = (function () {
           html += '<td class="col-num col-total">' + fmtTokens(day.tokens) + '</td>';
           html += '</tr>';
         });
-        html += '</tbody></table></div>';
+        html += '</tbody></table></div></div>';
       }
     }
 
@@ -728,7 +1061,7 @@ var PerfPanel = (function () {
     toolEntries.forEach(function (e) {
       var name = e[0], count = e[1];
       var pct = (count / maxTool) * 100;
-      var color = TOOL_COLORS[name] || '#7aa2f7';
+      var color = TOOL_COLORS[name] || 'var(--accent-blue)';
       html += '<div class="cu-tool-row"><span class="cu-tool-name">' + escapeHtml(name) + '</span>';
       html += '<div class="cu-tool-bar-wrap"><div class="cu-tool-bar" style="width:' + pct.toFixed(1) + '%;background:' + color + '"></div></div>';
       html += '<span class="cu-tool-count">' + count + '</span></div>';
@@ -849,7 +1182,7 @@ var PerfPanel = (function () {
     html += '<div class="cu-row-2">';
     html += '<div class="cu-card"><div class="cu-card-label">模型分布</div><div class="cu-model-dist">';
     html += '<div class="cu-donut-wrap"><svg viewBox="0 0 100 100">';
-    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--bg-card)" stroke-width="10"/>';
+    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--workspace-line, var(--border-subtle))" stroke-width="10"/>';
     var offset = 0;
     var circ = 2 * Math.PI * 36;
     models.forEach(function (m, i) {
@@ -871,14 +1204,14 @@ var PerfPanel = (function () {
     html += '<div class="cu-cache-gauge"><svg viewBox="0 0 100 100">';
     var gaugeCirc = 2 * Math.PI * 36;
     var gaugeFill = (Math.min(100, cachePct) / 100) * gaugeCirc;
-    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--bg-card)" stroke-width="8"/>';
+    html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--workspace-line, var(--border-subtle))" stroke-width="8"/>';
     html += '<circle cx="50" cy="50" r="36" fill="none" stroke="var(--accent-green)" stroke-width="8" stroke-dasharray="' + gaugeFill.toFixed(1) + ' ' + (gaugeCirc - gaugeFill).toFixed(1) + '" transform="rotate(-90 50 50)" stroke-linecap="round"/>';
     html += '</svg><div class="cu-cache-gauge-text">' + cachePct + '%</div></div>';
     html += '<div class="cu-cache-detail">';
-    html += '<div class="cu-cache-item"><span class="k">Input</span><span class="v">' + fmtTokens(totalInput) + '</span></div>';
-    html += '<div class="cu-cache-item"><span class="k">Cached</span><span class="v">' + fmtTokens(totalCached) + '</span></div>';
-    html += '<div class="cu-cache-item"><span class="k">Output</span><span class="v">' + fmtTokens(totalOutput) + '</span></div>';
-    html += '<div class="cu-cache-item"><span class="k">Reasoning</span><span class="v">' + fmtTokens(totalReasoning) + '</span></div>';
+    html += '<div class="cu-cache-item"><span class="k">输入</span><span class="v">' + fmtTokens(totalInput) + '</span></div>';
+    html += '<div class="cu-cache-item"><span class="k">缓存</span><span class="v">' + fmtTokens(totalCached) + '</span></div>';
+    html += '<div class="cu-cache-item"><span class="k">输出</span><span class="v">' + fmtTokens(totalOutput) + '</span></div>';
+    html += '<div class="cu-cache-item"><span class="k">推理</span><span class="v">' + fmtTokens(totalReasoning) + '</span></div>';
     html += '</div></div></div></div>';
 
     html += '<div class="cu-section-title">趋势</div>';
@@ -890,14 +1223,14 @@ var PerfPanel = (function () {
       var step = tW / Math.max(1, daily.length - 1);
       var pts = daily.map(function (day, i) { return (i * step).toFixed(1) + ',' + (tH - ((day.tokens || 0) / maxTok) * (tH - 4)).toFixed(1); });
       html += '<svg class="cu-trend-svg" viewBox="0 0 ' + tW + ' ' + tH + '" preserveAspectRatio="none">';
-      html += '<path d="M' + pts.join(' L') + ' L' + tW + ',' + tH + ' L0,' + tH + 'Z" fill="rgba(122,162,247,0.1)"/>';
+      html += '<path d="M' + pts.join(' L') + ' L' + tW + ',' + tH + ' L0,' + tH + 'Z" fill="var(--accent-blue)" fill-opacity="0.14"/>';
       html += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="var(--accent-blue)" stroke-width="1.5"/></svg></div>';
     }
 
     var recentDays = daily.slice().reverse().slice(0, 14);
     if (recentDays.length > 0) {
       html += '<div class="cu-card" style="margin-top:8px"><div class="cu-card-label">每日明细</div>';
-      html += '<table class="cu-token-table"><thead><tr>';
+      html += '<div class="cu-table-scroll"><table class="cu-token-table"><thead><tr>';
       html += '<th class="col-date">日期</th><th class="col-num">会话</th><th class="col-num">采样</th><th class="col-num col-total">Tokens</th><th class="col-num">工具</th>';
       html += '</tr></thead><tbody>';
       recentDays.forEach(function (day, di) {
@@ -908,7 +1241,7 @@ var PerfPanel = (function () {
         html += '<td class="col-num col-total">' + fmtTokens(day.tokens || 0) + '</td>';
         html += '<td class="col-num">' + (day.toolCalls || 0) + '</td></tr>';
       });
-      html += '</tbody></table></div>';
+      html += '</tbody></table></div></div>';
     }
 
     html += '<div class="cu-section-title">使用画像</div><div class="cu-row-2">';
@@ -933,7 +1266,7 @@ var PerfPanel = (function () {
     toolEntries.forEach(function (e) {
       var pct = (e[1] / maxTool) * 100;
       html += '<div class="cu-tool-row"><span class="cu-tool-name">' + escapeHtml(e[0]) + '</span>';
-      html += '<div class="cu-tool-bar-wrap"><div class="cu-tool-bar" style="width:' + pct.toFixed(1) + '%;background:' + (TOOL_COLORS[e[0]] || '#7aa2f7') + '"></div></div>';
+      html += '<div class="cu-tool-bar-wrap"><div class="cu-tool-bar" style="width:' + pct.toFixed(1) + '%;background:' + (TOOL_COLORS[e[0]] || 'var(--accent-blue)') + '"></div></div>';
       html += '<span class="cu-tool-count">' + e[1] + '</span></div>';
     });
     html += '</div></div></div>';
@@ -949,7 +1282,7 @@ var PerfPanel = (function () {
         html += '</div><div class="cu-session-meta">';
         html += '<span>' + (s.duration_minutes || 0) + 'm</span>';
         html += '<span>' + fmtTokens(s.tokens || 0) + '</span>';
-        html += '<span>' + (s.turns || 0) + ' turns</span>';
+        html += '<span>' + (s.turns || 0) + ' 轮</span>';
         html += '</div></div>';
       });
       html += '</div></div>';
@@ -964,25 +1297,61 @@ var PerfPanel = (function () {
   // the Authorization header, not cookies.
   function tickSnap() {
     if (!document.getElementById('perf-panel')) { stop(); return; }
+    if (isDocumentHidden()) return;
+    if (state.inFlight.snap) return;
+    var seq = mountSeq;
+    var reqServerId = state.serverId;
+    state.inFlight.snap = true;
     api.get('/api/window-stats')
       .then(function (resp) {
-        if (!resp || !resp.success) return;
+        if (seq !== mountSeq) return;
+        state.inFlight.snap = false;
+        if (reqServerId !== currentServerId()) return;
+        if (!resp || !resp.success) {
+          if (!state.snapshot) {
+            state.snapError = (resp && resp.error) || '接口返回异常';
+            paintPerf();
+          }
+          return;
+        }
+        state.snapError = null;
         state.snapshot = resp.data;
         updatePerfBadge();
         paintPerf();
       })
-      .catch(function () { /* swallow transient */ });
+      .catch(function (err) {
+        if (seq !== mountSeq) return;
+        state.inFlight.snap = false;
+        if (reqServerId !== currentServerId()) return;
+        if (!state.snapshot) {
+          state.snapError = (err && err.message) || '网络连接失败';
+          paintPerf();
+        }
+      });
   }
 
-  function tickHist() {
+  function tickHist(force) {
     if (!document.getElementById('perf-panel')) { stop(); return; }
-    api.get('/api/perf/history?window=' + state.range)
+    if (isDocumentHidden()) return;
+    if (!force && state.inFlight.hist) return;
+    var seq = mountSeq;
+    var reqServerId = state.serverId;
+    var reqRange = state.range;
+    var reqId = ++histReqSeq;
+    state.inFlight.hist = true;
+    api.get('/api/perf/history?window=' + reqRange)
       .then(function (resp) {
+        if (seq !== mountSeq || reqId !== histReqSeq) return;
+        state.inFlight.hist = false;
+        if (reqServerId !== currentServerId() || reqRange !== state.range) return;
         if (!resp || !resp.success) return;
         state.history = resp.data;
         paintPerf();
       })
-      .catch(function () {});
+      .catch(function () {
+        if (seq !== mountSeq || reqId !== histReqSeq) return;
+        state.inFlight.hist = false;
+      });
   }
 
   /**
@@ -998,11 +1367,18 @@ var PerfPanel = (function () {
 
   function tickClaude() {
     if (!document.getElementById('perf-panel')) { stop(); return; }
-    if (claudeState.loading) return;
+    if (isDocumentHidden()) return;
+    if (state.inFlight.claude || claudeState.loading) return;
+    var seq = mountSeq;
+    var reqServerId = state.serverId;
+    state.inFlight.claude = true;
     claudeState.loading = true;
     api.get('/api/claude-usage')
       .then(function (resp) {
+        if (seq !== mountSeq) return;
+        state.inFlight.claude = false;
         claudeState.loading = false;
+        if (reqServerId !== currentServerId()) return;
         if (!resp || !resp.success) {
           if (!claudeState.data) markNoUsageData('claude-view-root', 'Claude 用量');
           return;
@@ -1012,18 +1388,28 @@ var PerfPanel = (function () {
         paintClaude(document.getElementById('claude-view-root'));
       })
       .catch(function () {
+        if (seq !== mountSeq) return;
+        state.inFlight.claude = false;
         claudeState.loading = false;
+        if (reqServerId !== currentServerId()) return;
         if (!claudeState.data) markNoUsageData('claude-view-root', 'Claude 用量');
       });
   }
 
   function tickCodex() {
     if (!document.getElementById('perf-panel')) { stop(); return; }
-    if (codexState.loading) return;
+    if (isDocumentHidden()) return;
+    if (state.inFlight.codex || codexState.loading) return;
+    var seq = mountSeq;
+    var reqServerId = state.serverId;
+    state.inFlight.codex = true;
     codexState.loading = true;
     api.get('/api/codex-usage')
       .then(function (resp) {
+        if (seq !== mountSeq) return;
+        state.inFlight.codex = false;
         codexState.loading = false;
+        if (reqServerId !== currentServerId()) return;
         if (!resp || !resp.success) {
           if (!codexState.data) markNoUsageData('codex-view-root', 'Codex 用量');
           return;
@@ -1033,7 +1419,10 @@ var PerfPanel = (function () {
         paintCodex(document.getElementById('codex-view-root'));
       })
       .catch(function () {
+        if (seq !== mountSeq) return;
+        state.inFlight.codex = false;
         codexState.loading = false;
+        if (reqServerId !== currentServerId()) return;
         if (!codexState.data) markNoUsageData('codex-view-root', 'Codex 用量');
       });
   }
@@ -1074,31 +1463,118 @@ var PerfPanel = (function () {
     paintBadge('pp-badge-codex', '7d ' + pct + '%', usageTone(pct));
   }
 
+  function resetServerScopedState() {
+    state.snapshot = null;
+    state.snapError = null;
+    state.history = { points: [] };
+    state.drilldown.clear();
+    state.openDrilldowns.clear();
+    drillTokens.clear();
+    state.pendingPaint = false;
+    claudeState.data = null;
+    codexState.data = null;
+    paintBadge('pp-badge-perf', null);
+    paintBadge('pp-badge-claude', null);
+    paintBadge('pp-badge-codex', null);
+  }
+
+  function pollActiveMode(selected) {
+    if (selected === 'all' || selected === 'performance') {
+      tickSnap();
+      if (state.mode) tickHist(false);
+    }
+    if (state.mode && (selected === 'all' || selected === 'claude')) {
+      tickClaude();
+    }
+    if (state.mode && (selected === 'all' || selected === 'codex')) {
+      tickCodex();
+    }
+  }
+
+  function onVisibilityChange() {
+    if (isDocumentHidden()) return;
+    if (!state.mode) return;
+    if (!document.getElementById('perf-panel')) { stop(); return; }
+    pollActiveMode(state.mode);
+  }
+
+  function onSelectionChange() {
+    if (!state.pendingPaint) return;
+    var root = document.getElementById('perf-view-root');
+    if (!root) {
+      state.pendingPaint = false;
+      return;
+    }
+    if (hasActiveSelectionIn(root)) return;
+    state.pendingPaint = false;
+    paintPerf();
+  }
+
   function start(mode) {
     var selected = panelMode(mode);
     stop();
+    mountSeq += 1;
+    state.mountSeq = mountSeq;
+    state.mode = selected;
+
+    var activeServerId = currentServerId();
+    var serverChanged = state.serverId !== null && state.serverId !== activeServerId;
+    state.serverId = activeServerId;
+    if (serverChanged) {
+      resetServerScopedState();
+      if (selected === 'all' || selected === 'performance') paintPerf({ force: true });
+      if (selected === 'all' || selected === 'claude') paintClaude(document.getElementById('claude-view-root'));
+      if (selected === 'all' || selected === 'codex') paintCodex(document.getElementById('codex-view-root'));
+    } else {
+      state.snapError = null;
+    }
+
+    if (!visibilityBound) {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      visibilityBound = true;
+    }
+    if ((selected === 'all' || selected === 'performance') && !selectionBound) {
+      document.addEventListener('selectionchange', onSelectionChange);
+      selectionBound = true;
+    }
 
     if (selected === 'all' || selected === 'performance') {
-      tickSnap();
-      tickHist();
       state.timers.snap = setInterval(tickSnap, POLL_MS);
-      state.timers.hist = setInterval(tickHist, HISTORY_POLL_MS);
+      state.timers.hist = setInterval(function () { tickHist(false); }, HISTORY_POLL_MS);
+      tickSnap();
+      if (state.mode) tickHist(false);
     }
-    if (selected === 'all' || selected === 'claude') {
-      tickClaude();
+    if (state.mode && (selected === 'all' || selected === 'claude')) {
       state.timers.claude = setInterval(tickClaude, CLAUDE_POLL_MS);
+      tickClaude();
     }
-    if (selected === 'all' || selected === 'codex') {
-      tickCodex();
+    if (state.mode && (selected === 'all' || selected === 'codex')) {
       state.timers.codex = setInterval(tickCodex, CODEX_POLL_MS);
+      tickCodex();
     }
   }
 
   function stop() {
+    mountSeq += 1;
+    state.mountSeq = mountSeq;
+    state.mode = null;
+    state.pendingPaint = false;
     ['snap', 'hist', 'claude', 'codex'].forEach(function (k) {
       if (state.timers[k]) clearInterval(state.timers[k]);
       state.timers[k] = null;
+      state.inFlight[k] = false;
     });
+    claudeState.loading = false;
+    codexState.loading = false;
+    drillTokens.clear();
+    if (visibilityBound) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      visibilityBound = false;
+    }
+    if (selectionBound) {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      selectionBound = false;
+    }
   }
 
   return { renderSkeleton: renderSkeleton, start: start, stop: stop, _state: state };

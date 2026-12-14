@@ -29,8 +29,11 @@ describe('isRelayable', () => {
     }
     for (const path of ['/api/auth/login', '/api/servers', '/api/servers/x/probe', '/api/plugins/a/mcp',
       '/api/managed-resources', '/api/appearance', '/api/appearance/wallpapers/wp-1234567890abcdef.png',
-      '/api/preview-sites', '/login.html', '/s/abc', '/p/grant/index.html']) {
-      expect(isRelayable(path)).toBe(false);
+      '/api/preview-sites', '/api/share', '/api/share/lan-host',
+      '/api/%73ervers', '/api/SERVERS', '/api//auth/login', '/api/%73hare',
+      '/api/workspace/../servers', '/api/workspace/..', '/api/%zz',
+      '/login.html', '/s/abc', '/p/grant/index.html']) {
+      expect(isRelayable(path), path).toBe(false);
     }
   });
 
@@ -39,6 +42,7 @@ describe('isRelayable', () => {
     expect(isRelayable('/ws/terminal/%251', { upgrade: true })).toBe(true);
     expect(isRelayable('/ws/window-stream/%402', { upgrade: true })).toBe(true);
     expect(isRelayable('/ws/other', { upgrade: true })).toBe(false);
+    expect(isRelayable('/ws/terminal/..%2Fsecret', { upgrade: true })).toBe(false);
   });
 });
 

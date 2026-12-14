@@ -236,4 +236,27 @@ describe('mobile input deck', () => {
     expect(win.document.documentElement.classList.contains('mobile-tools-open')).toBe(false);
     expect(win.terminalState._mobileControlsCleanup).toBeNull();
   });
+
+  it('closes form overlays via Escape or backdrop and uses showConfirm for shortcut deletion', async () => {
+    const win = boot();
+    const api = win.FabDrawer.mount(win.document.getElementById('host'));
+    api.setScene('vim');
+    expect(win.document.querySelector('.fab-drawer-btn.red.fab-fixture-wide')).not.toBeNull();
+
+    win.document.querySelector('.scene-inline').click();
+    win.document.querySelector('.mitem.add').click();
+    const modal = win.document.querySelector('.fab-form-modal');
+    expect(modal.getAttribute('role')).toBe('dialog');
+    expect(modal.getAttribute('aria-modal')).toBe('true');
+    win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(win.document.querySelector('.fab-form-overlay')).toBeNull();
+
+    button(win, '按键', '.fab-drawer-tab').click();
+    win.showConfirm = vi.fn().mockResolvedValue(true);
+    const keyBtn = button(win, 'i');
+    keyBtn.dispatchEvent(new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(win.showConfirm).toHaveBeenCalledOnce();
+    api.destroy();
+  });
 });

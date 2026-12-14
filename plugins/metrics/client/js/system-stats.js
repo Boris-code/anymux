@@ -56,7 +56,7 @@ var SystemStats = (function () {
     return (
       '<div class="ss-gauge">' +
         '<svg viewBox="0 0 80 80">' +
-          '<circle cx="40" cy="40" r="' + R + '" fill="none" stroke="var(--bg-hover)" stroke-width="6"/>' +
+          '<circle cx="40" cy="40" r="' + R + '" fill="none" stroke="var(--workspace-line, var(--border-subtle))" stroke-width="6"/>' +
           '<circle cx="40" cy="40" r="' + R + '" fill="none" stroke="' + color + '" stroke-width="6" ' +
             'stroke-dasharray="' + dash.toFixed(2) + ' ' + C.toFixed(2) + '" ' +
             'stroke-linecap="round" transform="rotate(-90 40 40)"/>' +
@@ -90,7 +90,7 @@ var SystemStats = (function () {
     var html = '';
     html += '<div class="ss-header">';
     html += '<span class="ss-host">' + escapeHtml(d.hostname) + '</span>';
-    html += '<span class="ss-meta">' + escapeHtml(d.platform) + '/' + escapeHtml(d.arch) + ' · ' + d.cpuCount + ' cores · up ' + fmtUptime(d.uptime) + '</span>';
+    html += '<span class="ss-meta">' + escapeHtml(d.platform) + '/' + escapeHtml(d.arch) + ' · ' + d.cpuCount + ' 核 · 运行 ' + fmtUptime(d.uptime) + '</span>';
     html += '</div>';
 
     html += '<div class="ss-grid">';
@@ -101,17 +101,17 @@ var SystemStats = (function () {
     html += gauge(d.cpuPercent, cpuColor, 'CPU', d.cpuPercent.toFixed(0) + '%');
     html += '<div class="ss-panel-body">';
     html += '<div class="ss-panel-title">CPU 使用率</div>';
-    html += sparkline(cpuHistory, '#7aa2f7');
-    html += '<div class="ss-panel-sub">load ' + d.load1.toFixed(2) + ' · ' + d.load5.toFixed(2) + ' · ' + d.load15.toFixed(2) + '</div>';
+    html += sparkline(cpuHistory, cpuColor);
+    html += '<div class="ss-panel-sub">负载 ' + d.load1.toFixed(2) + ' · ' + d.load5.toFixed(2) + ' · ' + d.load15.toFixed(2) + '</div>';
     html += '</div></div></div>';
 
     // Memory panel
     html += '<div class="ss-panel">';
     html += '<div class="ss-panel-row">';
-    html += gauge(d.memPercent, memColor, 'MEM', d.memPercent.toFixed(0) + '%');
+    html += gauge(d.memPercent, memColor, '内存', d.memPercent.toFixed(0) + '%');
     html += '<div class="ss-panel-body">';
     html += '<div class="ss-panel-title">内存使用率</div>';
-    html += sparkline(memHistory, '#9ece6a');
+    html += sparkline(memHistory, memColor);
     var memSub = fmtBytes(d.memUsed) + ' / ' + fmtBytes(d.memTotal);
     if (Number.isFinite(d.memCached)) memSub += ' · 缓存 ' + fmtBytes(d.memCached);
     if (d.memMetric === 'os-free-fallback') memSub += ' · 估算值';

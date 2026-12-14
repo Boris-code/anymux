@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -316,5 +316,431 @@ describe('PerfPanel skeleton', () => {
 
     expect(remounted.document.getElementById('perf-view-root').textContent).toContain('41%');
     remounted.PerfPanel.stop();
+  });
+
+  it('keeps [sys] rows non-expandable and supports keyboard drilldown on tmux rows', async () => {
+    const domWithRows = bootDom({
+      windowStats: {
+        capabilities: { systemCpu: true, systemMemory: true },
+        total: {
+          cpuCount: 4, systemCpuPercent: 18, windowCpuPercent: 10,
+          systemMemTotal: 8 * 1024 ** 3, systemMemUsed: 2 * 1024 ** 3, systemMemCached: 0,
+          hostname: 'host.test', load1: 0.5, uptime: 120,
+        },
+        windows: [{ session: 'main', windowIndex: 0, windowName: 'dev', cpuPercent: 12, memBytes: 1e8, swapBytes: 0, ioBps: 0, procCount: 2 }],
+        external: [{ comm: 'node', cpuPercent: 20, memBytes: 2e8, ioBps: 0, procCount: 1 }],
+        disks: [],
+      },
+    });
+    const win = domWithRows.window;
+    const origGet = win.api.get;
+    win.api.get = async (url) => {
+      if (String(url).includes('/api/perf/drilldown')) {
+        return { success: true, data: { procs: [{ pid: 42, comm: 'zsh', cpuPercent: 2.1, memBytes: 1024, cmdline: 'zsh -l' }] } };
+      }
+      return origGet(url);
+    };
+    win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton('performance');
+    win.PerfPanel.start('performance');
+    await flush();
+
+    const sysRow = win.document.querySelector('[data-key="sys|node"]');
+    expect(sysRow.classList.contains('is-expandable')).toBe(false);
+    expect(sysRow.hasAttribute('tabindex')).toBe(false);
+    sysRow.click();
+    expect(sysRow.querySelector('.pp-wt-drill')).toBeNull();
+    expect(win.document.body.textContent).not.toContain('comm group drilldown not implemented');
+
+    const tmuxRow = win.document.querySelector('[data-key="main|0"]');
+    expect(tmuxRow.getAttribute('role')).toBe('button');
+    expect(tmuxRow.getAttribute('tabindex')).toBe('0');
+    expect(tmuxRow.getAttribute('aria-expanded')).toBe('false');
+    tmuxRow.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flush();
+    expect(tmuxRow.getAttribute('aria-expanded')).toBe('true');
+    expect(tmuxRow.querySelector('.pp-wt-drill table')).not.toBeNull();
+    expect(tmuxRow.querySelector('.pp-wt-cmd').textContent).toBe('zsh -l');
+    win.PerfPanel.stop();
+  });
+
+  it('shows an error and retry action when initial performance snapshot fails', async () => {
+    const domErr = bootDom();
+    const win = domErr.window;
+    let shouldFail = true;
+    win.api.get = async (url) => {
+      if (String(url).includes('/api/window-stats')) {
+        if (shouldFail) return { success: false, error: 'node offline' };
+        return {
+          success: true,
+          data: {
+            total: { cpuCount: 4, systemCpuPercent: 27, windowCpuPercent: 0, systemMemTotal: 8e9, systemMemUsed: 2e9, hostname: 'h', load1: 0.2, uptime: 60 },
+            windows: [], external: [], disks: [],
+          },
+        };
+      }
+      return { success: true, data: { points: [] } };
+    };
+    win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton('performance');
+    win.PerfPanel.start('performance');
+    await flush();
+
+    const retry = win.document.querySelector('[data-pp-retry]');
+    expect(retry).not.toBeNull();
+    expect(win.document.querySelector('.pp-error').textContent).toContain('node offline');
+    shouldFail = false;
+    retry.click();
+    await flush();
+    expect(win.document.getElementById('perf-view-root').textContent).toContain('27%');
+    win.PerfPanel.stop();
+  });
+
+  it('pauses polling while hidden, resumes on visibilitychange, and cleans up on stop', async () => {
+    vi.useFakeTimers();
+    try {
+      const domHidden = bootDom({
+        windowStats: {
+          capabilities: { systemCpu: true, systemMemory: true },
+          total: {
+            cpuCount: 4, systemCpuPercent: 21, windowCpuPercent: 5,
+            systemMemTotal: 8e9, systemMemUsed: 2e9, hostname: 'h', load1: 0.3, uptime: 120,
+          },
+          windows: [], external: [], disks: [],
+        },
+        claudeUsage: { subscription: { type: 'pro' }, aggregate: {} },
+        codexUsage: { subscription: { type: 'pro' }, aggregate: {} },
+      });
+      const win = domHidden.window;
+      let isHidden = true;
+      Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => isHidden });
+      Object.defineProperty(win.document, 'visibilityState', {
+        configurable: true,
+        get: () => (isHidden ? 'hidden' : 'visible'),
+      });
+
+      win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton();
+      win.PerfPanel.start();
+      await vi.advanceTimersByTimeAsync(35000);
+      expect(win.__apiCalls).toEqual([]);
+
+      isHidden = false;
+      win.document.dispatchEvent(new win.Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(win.__apiCalls.some((u) => u.includes('/api/window-stats'))).toBe(true);
+      expect(win.__apiCalls.some((u) => u.includes('/api/perf/history'))).toBe(true);
+      expect(win.__apiCalls.some((u) => u.includes('/api/claude-usage'))).toBe(true);
+      expect(win.__apiCalls.some((u) => u.includes('/api/codex-usage'))).toBe(true);
+
+      win.PerfPanel.stop();
+      win.__apiCalls.length = 0;
+      isHidden = true;
+      win.document.dispatchEvent(new win.Event('visibilitychange'));
+      isHidden = false;
+      win.document.dispatchEvent(new win.Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(win.__apiCalls).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces overlapping in-flight window-stats and perf/history polls', async () => {
+    vi.useFakeTimers();
+    try {
+      const domSlow = bootDom();
+      const win = domSlow.window;
+      const pending = { snap: [], hist: [] };
+      const counts = { snap: 0, hist: 0 };
+      win.api.get = (url) => {
+        const target = String(url);
+        if (target.includes('/api/window-stats')) {
+          counts.snap += 1;
+          return new Promise((resolve) => pending.snap.push(resolve));
+        }
+        if (target.includes('/api/perf/history')) {
+          counts.hist += 1;
+          return new Promise((resolve) => pending.hist.push(resolve));
+        }
+        return Promise.resolve({ success: true, data: {} });
+      };
+
+      win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton('performance');
+      win.PerfPanel.start('performance');
+      expect(counts).toEqual({ snap: 1, hist: 1 });
+
+      // Slow remote node hasn't responded across multiple 2s/4s intervals: no overlapping polls.
+      await vi.advanceTimersByTimeAsync(6500);
+      expect(counts).toEqual({ snap: 1, hist: 1 });
+
+      pending.snap.shift()({
+        success: true,
+        data: {
+          total: {
+            cpuCount: 4, systemCpuPercent: 33, windowCpuPercent: 5,
+            systemMemTotal: 8e9, systemMemUsed: 2e9, hostname: 'ssh-node', load1: 0.4, uptime: 120,
+          },
+          windows: [], external: [], disks: [],
+        },
+      });
+      pending.hist.shift()({ success: true, data: { points: [] } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(win.document.getElementById('perf-view-root').textContent).toContain('33%');
+
+      // Once settled, subsequent intervals poll again normally.
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(counts.snap).toBe(2);
+      expect(counts.hist).toBe(2);
+      win.PerfPanel.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards stale cross-server responses and resets cached metrics when switching servers', async () => {
+    const domSwitch = bootDom();
+    const win = domSwitch.window;
+    let activeServer = 'server-a';
+    win.Api = { activeServerId: () => activeServer };
+
+    const deferredA = {};
+    const deferredB = {};
+    let phase = 'a-initial';
+
+    const snapOf = (host, cpu, winName) => ({
+      success: true,
+      data: {
+        capabilities: { systemCpu: true, systemMemory: true },
+        total: {
+          cpuCount: 4, systemCpuPercent: cpu, windowCpuPercent: 10,
+          systemMemTotal: 8e9, systemMemUsed: 2e9, hostname: host, load1: 0.5, uptime: 120,
+        },
+        windows: [{ session: 'main', windowIndex: 0, windowName: winName, cpuPercent: 10, memBytes: 1e8, ioBps: 0, procCount: 1 }],
+        external: [], disks: [],
+      },
+    });
+
+    win.api.get = (url) => {
+      const target = String(url);
+      if (phase === 'a-initial') {
+        if (target.includes('/api/window-stats')) return Promise.resolve(snapOf('alpha', 88, 'alpha-win'));
+        if (target.includes('/api/perf/history')) return Promise.resolve({ success: true, data: { points: [] } });
+        if (target.includes('/api/claude-usage')) return Promise.resolve({ success: true, data: { subscription: { type: 'alpha-plan' }, utilization: { seven_day: { utilization: 70 } }, aggregate: {} } });
+        if (target.includes('/api/codex-usage')) return Promise.resolve({ success: true, data: { subscription: { type: 'alpha-codex' }, aggregate: {} } });
+        if (target.includes('/api/perf/drilldown')) return Promise.resolve({ success: true, data: { procs: [{ pid: 10, comm: 'node', cpuPercent: 1, memBytes: 1024, cmdline: 'node alpha' }] } });
+      }
+      if (phase === 'a-slow') {
+        return new Promise((resolve) => { deferredA[target] = resolve; });
+      }
+      return new Promise((resolve) => { deferredB[target] = resolve; });
+    };
+
+    win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton();
+    win.PerfPanel.start();
+    await flush();
+    expect(win.document.getElementById('perf-view-root').textContent).toContain('alpha');
+    expect(win.document.getElementById('perf-view-root').textContent).toContain('88%');
+    // Populate drilldown cache on Server A too.
+    win.document.querySelector('[data-key="main|0"]').click();
+    await flush();
+    expect(win.PerfPanel._state.drilldown.size).toBe(1);
+
+    // Kick off slow in-flight requests on Server A.
+    phase = 'a-slow';
+    win.PerfPanel.start();
+    expect(Object.keys(deferredA).some((u) => u.includes('/api/window-stats'))).toBe(true);
+
+    // Switch to Server B before Server A's slow requests settle.
+    activeServer = 'server-b';
+    phase = 'b-slow';
+    win.PerfPanel.start();
+
+    // Server A's metrics and drilldowns must be cleared immediately so they never flash on Server B.
+    expect(win.PerfPanel._state.snapshot).toBeNull();
+    expect(win.PerfPanel._state.drilldown.size).toBe(0);
+    expect(win.document.getElementById('perf-view-root').textContent).not.toContain('alpha');
+    expect(win.document.getElementById('perf-view-root').textContent).not.toContain('88%');
+
+    // Late Server A responses arrive after mountSeq incremented: must all be ignored.
+    Object.entries(deferredA).forEach(([url, resolve]) => {
+      if (url.includes('/api/window-stats')) resolve(snapOf('alpha-late', 99, 'stale'));
+      else if (url.includes('/api/claude-usage')) resolve({ success: true, data: { subscription: { type: 'alpha-late-plan' }, aggregate: {} } });
+      else if (url.includes('/api/codex-usage')) resolve({ success: true, data: { subscription: { type: 'alpha-late-codex' }, aggregate: {} } });
+      else resolve({ success: true, data: { points: [{ total: { cpu: 99, mem: 1, io: 0 }, top: [] }] } });
+    });
+    await flush();
+    expect(win.PerfPanel._state.snapshot).toBeNull();
+    expect(win.document.getElementById('perf-view-root').textContent).not.toContain('alpha-late');
+    expect(win.document.getElementById('claude-view-root').textContent).not.toContain('alpha-late-plan');
+    expect(win.document.getElementById('codex-view-root').textContent).not.toContain('alpha-late-codex');
+
+    // Server B responses settle cleanly.
+    Object.entries(deferredB).forEach(([url, resolve]) => {
+      if (url.includes('/api/window-stats')) resolve(snapOf('beta', 14, 'beta-win'));
+      else if (url.includes('/api/claude-usage')) resolve({ success: true, data: { subscription: { type: 'beta-plan' }, aggregate: {} } });
+      else if (url.includes('/api/codex-usage')) resolve({ success: true, data: { subscription: { type: 'beta-codex' }, aggregate: {} } });
+      else resolve({ success: true, data: { points: [] } });
+    });
+    await flush();
+    expect(win.document.getElementById('perf-view-root').textContent).toContain('beta');
+    expect(win.document.getElementById('perf-view-root').textContent).toContain('14%');
+    expect(win.document.getElementById('perf-view-root').textContent).not.toContain('alpha');
+    win.PerfPanel.stop();
+  });
+
+  it('preserves open .pp-wt-drill tables and keyboard focus across subsequent 2s paintPerf() ticks', async () => {
+    vi.useFakeTimers();
+    try {
+      const domDrill = bootDom();
+      const win = domDrill.window;
+      let tick = 0;
+      let drillCalls = 0;
+      win.api.get = async (url) => {
+        const target = String(url);
+        if (target.includes('/api/perf/drilldown')) {
+          drillCalls += 1;
+          return {
+            success: true,
+            data: { procs: [{ pid: 42, comm: 'zsh', cpuPercent: 2.1, memBytes: 1024, cmdline: 'zsh -l' }] },
+          };
+        }
+        if (target.includes('/api/window-stats')) {
+          tick += 1;
+          const mainCpu = tick === 1 ? 12 : 75;
+          const sysCpu = tick === 1 ? 18 : 64;
+          return {
+            success: true,
+            data: {
+              capabilities: { systemCpu: true, systemMemory: true },
+              total: {
+                cpuCount: 4, systemCpuPercent: sysCpu, windowCpuPercent: mainCpu + 30,
+                systemMemTotal: 8e9, systemMemUsed: 2e9, hostname: 'host.test', load1: 0.5, uptime: 120 + tick * 2,
+              },
+              windows: [
+                { session: 'main', windowIndex: 0, windowName: 'dev', cpuPercent: mainCpu, memBytes: 1e8, swapBytes: 0, ioBps: 0, procCount: 2 },
+                { session: 'main', windowIndex: 1, windowName: 'build', cpuPercent: 30, memBytes: 2e8, swapBytes: 0, ioBps: 0, procCount: 3 },
+              ],
+              external: [{ comm: 'node', cpuPercent: 20, memBytes: 2e8, ioBps: 0, procCount: 1 }],
+              disks: [],
+            },
+          };
+        }
+        return {
+          success: true,
+          data: { points: [{ total: { cpu: 20, mem: 2e9, io: 0 }, top: [{ key: 'main|0', cpu: 12 }] }] },
+        };
+      };
+
+      win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton('performance');
+      win.PerfPanel.start('performance');
+      await vi.advanceTimersByTimeAsync(0);
+
+      const tmuxRow = win.document.querySelector('[data-key="main|0"]');
+      tmuxRow.focus();
+      tmuxRow.click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const drillEl = tmuxRow.querySelector('.pp-wt-drill');
+      expect(tmuxRow.getAttribute('aria-expanded')).toBe('true');
+      expect(drillEl).not.toBeNull();
+      expect(drillEl.textContent).toContain('zsh -l');
+      expect(drillCalls).toBe(1);
+
+      // Next 2s snapshot updates metrics and reorders main|0 to the top without destroying its open drilldown.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(win.document.getElementById('perf-view-root').textContent).toContain('64%');
+      const rowsAfter = Array.from(win.document.querySelectorAll('.pp-wt-row'));
+      expect(rowsAfter[0].getAttribute('data-key')).toBe('main|0');
+      expect(rowsAfter[0]).toBe(tmuxRow);
+      expect(tmuxRow.querySelector('.pp-wt-cpu-val').textContent).toBe('75%');
+      expect(tmuxRow.getAttribute('aria-expanded')).toBe('true');
+      expect(tmuxRow.classList.contains('is-open')).toBe(true);
+      expect(drillEl.isConnected).toBe(true);
+      expect(tmuxRow.querySelector('.pp-wt-drill')).toBe(drillEl);
+      expect(drillCalls).toBe(1);
+      expect(win.document.activeElement).toBe(tmuxRow);
+
+      // 4s history + snapshot tick also keeps the drilldown open.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(drillEl.isConnected).toBe(true);
+      expect(tmuxRow.getAttribute('aria-expanded')).toBe('true');
+
+      // Explicit collapse removes the drilldown and stays collapsed across the next tick.
+      tmuxRow.click();
+      expect(tmuxRow.getAttribute('aria-expanded')).toBe('false');
+      expect(tmuxRow.querySelector('.pp-wt-drill')).toBeNull();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(tmuxRow.querySelector('.pp-wt-drill')).toBeNull();
+
+      win.PerfPanel.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers paintPerf() while text is selected inside #perf-view-root and flushes once cleared', async () => {
+    vi.useFakeTimers();
+    try {
+      const domSel = bootDom();
+      const win = domSel.window;
+      let cpu = 18;
+      win.api.get = async (url) => {
+        const target = String(url);
+        if (target.includes('/api/perf/drilldown')) {
+          return {
+            success: true,
+            data: { procs: [{ pid: 99, comm: 'python', cpuPercent: 4.5, memBytes: 2048, cmdline: 'python train.py' }] },
+          };
+        }
+        if (target.includes('/api/window-stats')) {
+          return {
+            success: true,
+            data: {
+              capabilities: { systemCpu: true, systemMemory: true },
+              total: {
+                cpuCount: 4, systemCpuPercent: cpu, windowCpuPercent: 10,
+                systemMemTotal: 8e9, systemMemUsed: 2e9, hostname: 'host.test', load1: 0.5, uptime: 120,
+              },
+              windows: [{ session: 'main', windowIndex: 0, windowName: 'dev', cpuPercent: 12, memBytes: 1e8, ioBps: 0, procCount: 2 }],
+              external: [], disks: [],
+            },
+          };
+        }
+        return { success: true, data: { points: [] } };
+      };
+
+      win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton('performance');
+      win.PerfPanel.start('performance');
+      await vi.advanceTimersByTimeAsync(0);
+
+      const tmuxRow = win.document.querySelector('[data-key="main|0"]');
+      tmuxRow.click();
+      await vi.advanceTimersByTimeAsync(0);
+      const cmdCell = tmuxRow.querySelector('.pp-wt-cmd');
+      expect(cmdCell.textContent).toBe('python train.py');
+
+      // Select text inside the drilldown command line.
+      const range = win.document.createRange();
+      range.selectNodeContents(cmdCell);
+      const sel = win.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      expect(sel.isCollapsed).toBe(false);
+
+      // Next 2s tick should defer DOM mutation until the selection clears.
+      cpu = 77;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(win.PerfPanel._state.pendingPaint).toBe(true);
+      expect(win.document.querySelector('.pp-kpi-cpu .pp-kpi-value').textContent).toBe('18%');
+
+      // Clearing selection flushes the deferred paint while keeping the drilldown open.
+      sel.removeAllRanges();
+      win.document.dispatchEvent(new win.Event('selectionchange'));
+      expect(win.PerfPanel._state.pendingPaint).toBe(false);
+      expect(win.document.querySelector('.pp-kpi-cpu .pp-kpi-value').textContent).toBe('77%');
+      expect(win.document.querySelector('[data-key="main|0"] .pp-wt-cmd').textContent).toBe('python train.py');
+
+      win.PerfPanel.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

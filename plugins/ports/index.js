@@ -8,13 +8,26 @@ export const name = 'ports';
 
 export const inject = ['http', 'workspace'];
 
-export function apply(ctx) {
-  const router = express.Router();
+export const PORTS_CACHE_TTL_MS = 2_000;
 
-  router.get('/', handle(async () => {
-    const listeners = await listListeningPorts();
-    const tree = await ctx.workspace.getWorkspace?.().catch(() => null);
-    const procTree = await buildProcessTree();
+export function createPortsRouter({
+  workspace,
+  listPorts = listListeningPorts,
+  getProcessTree = buildProcessTree,
+  cacheTtlMs = PORTS_CACHE_TTL_MS,
+  now = () => Date.now(),
+} = {}) {
+  const router = express.Router();
+  let cached = null;
+  let cachedAt = 0;
+  let inFlight = null;
+
+  async function computePortsSnapshot() {
+    const [listeners, tree, procTree] = await Promise.all([
+      listPorts(),
+      workspace?.getWorkspace?.().catch(() => null) ?? null,
+      getProcessTree(),
+    ]);
     const byPane = {};
     for (const session of tree?.sessions || []) {
       for (const win of session.windows || []) {
@@ -37,12 +50,44 @@ export function apply(ctx) {
       }
     }
     return { listeners, byPane };
+  }
+
+  router.get('/', handle(async (req) => {
+    const forceRefresh = req.query?.refresh === '1' || req.query?.refresh === 'true';
+    const currentNow = now();
+    if (
+      !forceRefresh
+      && cacheTtlMs > 0
+      && cached !== null
+      && currentNow >= cachedAt
+      && (currentNow - cachedAt) < cacheTtlMs
+    ) {
+      return cached;
+    }
+    if (!forceRefresh && inFlight) {
+      return inFlight;
+    }
+    const pending = computePortsSnapshot()
+      .then((snapshot) => {
+        cached = snapshot;
+        cachedAt = now();
+        return snapshot;
+      })
+      .finally(() => {
+        if (inFlight === pending) inFlight = null;
+      });
+    inFlight = pending;
+    return pending;
   }));
 
   router.post('/extract-urls', handle(async (req) => ({
     urls: extractAdvertisedUrls(String(req.body?.text || '')),
   })));
 
-  ctx.http.mount('/api/ports', router);
-  ctx.inject(['ui'], (ctx) => ctx.ui.contribute(new URL('./client/page.json', import.meta.url)));
+  return router;
+}
+
+export function apply(ctx) {
+  ctx.http.mount('/api/ports', createPortsRouter({ workspace: ctx.workspace }));
+  ctx.inject(['ui'], (innerCtx) => innerCtx.ui.contribute(new URL('./client/page.json', import.meta.url)));
 }

@@ -26,18 +26,6 @@ function usage() {
 }
 
 async function main() {
-  // The kernel and the plugins import these; check before importing them.
-  const missing = missingDependencies();
-  if (missing.length) {
-    console.error(`[panel] ${missingDependenciesMessage(missing)}`);
-    return 1;
-  }
-  // Before anything reads ANYMUX_* or the config directory (lib/legacy-names.js).
-  const { adoptLegacyEnv, migrateLegacyDirs } = await import('../lib/legacy-names.js');
-  adoptLegacyEnv();
-  const { createApp, defaultHome, defaultProfile } = await import('../kernel/app.js');
-  const { dumpEntries, resolveEntries } = await import('../kernel/profile.js');
-
   let parsed;
   try {
     parsed = parseArgs({
@@ -61,18 +49,33 @@ async function main() {
     console.log(usage());
     return 0;
   }
+
+  // The kernel and the plugins import these; check before importing them.
+  const missing = missingDependencies();
+  if (missing.length) {
+    console.error(`[panel] ${missingDependenciesMessage(missing)}`);
+    return 1;
+  }
   // Service installers run this before (re)starting the panel: reaching here means nothing is missing.
   if (values['check-dependencies']) return 0;
   if (positionals.length > 1 || (positionals.length === 1 && values.profile)) {
     console.error(usage());
     return 2;
   }
+
+  // Before anything reads ANYMUX_* or the config directory (lib/legacy-names.js).
+  const { adoptLegacyEnv, migrateLegacyDirs } = await import('../lib/legacy-names.js');
+  adoptLegacyEnv();
+  const { createApp, defaultHome, defaultProfile } = await import('../kernel/app.js');
+  const { dumpEntries, resolveEntries } = await import('../kernel/profile.js');
+
   // Only a starting service moves the old directories, never a --dump-config.
   if (!values['dump-config']) {
     migrateLegacyDirs();
     if (process.env.ANYMUX_ENV_FILE) {
       const { loadServiceEnvFile } = await import('../lib/service-env.js');
       loadServiceEnvFile(process.env.ANYMUX_ENV_FILE);
+      adoptLegacyEnv();
     }
   }
   const options = {

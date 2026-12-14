@@ -588,7 +588,7 @@ describe('TCC prompt watcher & store', () => {
 
     // When tmux FDA is granted (even if standalone Node panelFda is denied), nudgePending clears
     tmuxFdaState = 'granted';
-    const satisfied = await request(port, 'GET', '/api/macos-permissions/status');
+    const satisfied = await request(port, 'GET', '/api/macos-permissions/status?refresh=1');
     expect(satisfied.body.data.permissions['full-disk-access'].status).toBe('granted');
     expect(satisfied.body.data.permissions['files-and-folders'].status).toBe('covered');
     expect(satisfied.body.data.tccPrompt.nudgePending).toBe(false);
@@ -644,5 +644,69 @@ describe('TCC prompt watcher & store', () => {
 
     const after = await request(port, 'GET', '/api/macos-permissions/status');
     expect(after.body.data.tccPrompt.nudgePending).toBe(false);
+  });
+
+  it('caches /status probes for 5s TTL, coalesces concurrent requests, and bypasses cache with ?refresh=1', async () => {
+    let currentNow = 50_000;
+    let releaseProbe;
+    const probeFda = vi.fn(() => new Promise((resolve) => {
+      releaseProbe = () => resolve('denied');
+    }));
+    const probeTmuxFda = vi.fn(async () => 'denied');
+    const probeRuntimePermissions = vi.fn(async () => ({
+      accessibility: { status: 'denied' },
+      screen: { status: 'denied' },
+      automation: { status: 'not_determined', targets: {} },
+    }));
+    const probeGuiSession = vi.fn(async () => ({ supported: true, state: 'ok', panelManager: 'Aqua', tmuxManager: 'Aqua', detail: 'Aqua' }));
+    const inspectAttribution = vi.fn(async () => ({ supported: true, state: 'unified', livePid: 123 }));
+    const requestPermission = vi.fn(async (id) => ({ requested: true, id, promptTriggered: true }));
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/macos-permissions', createMacosPermissionsRouter({
+      platform: 'darwin',
+      now: () => currentNow,
+      probeFda,
+      probeTmuxFda,
+      probeRuntimePermissions,
+      probeGuiSession,
+      inspectAttribution,
+      requestPermission,
+    }));
+    const { server, port } = await listen(app);
+    cleanups.push(() => new Promise((done) => server.close(done)));
+
+    // Two concurrent requests coalesce into a single probe run
+    const p1 = request(port, 'GET', '/api/macos-permissions/status');
+    const p2 = request(port, 'GET', '/api/macos-permissions/status');
+    await vi.waitFor(() => expect(probeFda).toHaveBeenCalledTimes(1));
+    releaseProbe();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(probeFda).toHaveBeenCalledTimes(1);
+
+    // Within 5s TTL -> hits cache
+    probeFda.mockImplementation(async () => 'granted');
+    currentNow += 4_000;
+    const cached = await request(port, 'GET', '/api/macos-permissions/status');
+    expect(cached.body.data.panelFda).toBe('denied');
+    expect(probeFda).toHaveBeenCalledTimes(1);
+
+    // ?refresh=1 bypasses cache immediately
+    const forced = await request(port, 'GET', '/api/macos-permissions/status?refresh=1');
+    expect(forced.body.data.panelFda).toBe('granted');
+    expect(probeFda).toHaveBeenCalledTimes(2);
+
+    // Past 5s TTL -> re-probes
+    currentNow += 5_001;
+    await request(port, 'GET', '/api/macos-permissions/status');
+    expect(probeFda).toHaveBeenCalledTimes(3);
+
+    // POST /request invalidates cache
+    await request(port, 'POST', '/api/macos-permissions/request', { id: 'automation' });
+    await request(port, 'GET', '/api/macos-permissions/status');
+    expect(probeFda).toHaveBeenCalledTimes(4);
   });
 });

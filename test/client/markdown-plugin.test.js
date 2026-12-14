@@ -7,6 +7,7 @@ const reconcilerSrc = readFileSync(resolve('plugins/markdown/client/js/markdown-
 const enhanceSrc = readFileSync(resolve('plugins/markdown/client/js/markdown-enhance.js'), 'utf8');
 const reviewSrc = readFileSync(resolve('plugins/markdown/client/js/markdown-review.js'), 'utf8');
 const editorSrc = readFileSync(resolve('plugins/markdown/client/js/markdown-editor.js'), 'utf8');
+const editorialCss = readFileSync(resolve('plugins/markdown/client/css/markdown-editorial.css'), 'utf8');
 const filePreviewSrc = readFileSync(resolve('plugins/files/client/js/file-preview.js'), 'utf8');
 
 const VENDOR_FILES = {
@@ -434,10 +435,14 @@ describe('Markdown-it safe extensions and editorial DOM upgrades', () => {
     img.click();
     const dialog = window.document.querySelector('.fp-md-img-dialog');
     expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute('style')).toBeNull();
     dialog.querySelector('button[data-act="zoom-in"]').click();
     expect(dialog.querySelector('.fp-md-img-stage img').style.transform).toBe('scale(1.25)');
-    dialog.querySelector('button[data-act="bg-toggle"]').click();
-    expect(dialog.querySelector('.fp-md-img-stage').style.background).toMatch(/#ffffff|rgb\(255,\s*255,\s*255\)/i);
+    const bgToggle = dialog.querySelector('button[data-act="bg-toggle"]');
+    expect(bgToggle.getAttribute('aria-pressed')).toBe('false');
+    bgToggle.click();
+    expect(dialog.querySelector('.fp-md-img-stage').classList.contains('is-light-bg')).toBe(true);
+    expect(bgToggle.getAttribute('aria-pressed')).toBe('true');
     window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(window.document.querySelector('.fp-md-img-dialog')).toBeNull();
   });
@@ -452,10 +457,15 @@ describe('Markdown shell ergonomics: minimap, Mod+F, source toggle, progressive 
     await env.preview.openFile('/repo/short.md', '%1');
 
     expect(env.window.document.querySelector('.fp-md-outline')).toBeNull();
+    const shell = env.window.document.querySelector('.fp-md-shell');
+    expect(shell.classList.contains('has-md-minimap')).toBe(true);
     const minimap = env.window.document.querySelector('.fp-md-minimap');
     expect(minimap).not.toBeNull();
     expect(minimap.querySelectorAll('.fp-md-minimap-bar')).toHaveLength(2);
     expect(minimap.querySelectorAll('.fp-md-minimap-item')).toHaveLength(2);
+    expect(minimap.querySelector('.fp-md-minimap-bar').getAttribute('data-level')).toBe('1');
+    expect(minimap.querySelectorAll('.fp-md-minimap-bar')[1].getAttribute('data-level')).toBe('2');
+    expect(minimap.querySelector('.fp-md-minimap-bar').getAttribute('aria-label')).toBe('标题一');
   });
 
   it('opens find bar on Cmd/Ctrl+F, closes on Escape without closing .fp-overlay, toggles source, and strips chrome in buildStandaloneDoc', async () => {
@@ -503,8 +513,9 @@ describe('Markdown shell ergonomics: minimap, Mod+F, source toggle, progressive 
     findInput.value = 'needle';
     findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 
-    const marks = window.document.querySelectorAll('.fp-md-wrap mark.fp-md-find-hit');
-    expect(marks.length).toBe(3);
+    await vi.waitFor(() => {
+      expect(window.document.querySelectorAll('.fp-md-wrap mark.fp-md-find-hit').length).toBe(3);
+    });
     expect(findBar.querySelector('.fp-md-find-count').textContent).toBe('1/3');
 
     // Escape closes find bar WITHOUT closing .fp-overlay
@@ -539,7 +550,9 @@ describe('Markdown shell ergonomics: minimap, Mod+F, source toggle, progressive 
     }));
     findInput.value = 'needle';
     findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
-    expect(window.document.querySelectorAll('.fp-md-wrap mark.fp-md-find-hit').length).toBe(3);
+    await vi.waitFor(() => {
+      expect(window.document.querySelectorAll('.fp-md-wrap mark.fp-md-find-hit').length).toBe(3);
+    });
 
     const standalone = await preview._test.buildStandaloneDoc();
     expect(standalone).not.toBeNull();
@@ -588,8 +601,10 @@ describe('Markdown shell ergonomics: minimap, Mod+F, source toggle, progressive 
     findInput.value = 'UNIQUE_PROGRESSIVE_NEEDLE';
     findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 
+    await vi.waitFor(() => {
+      expect(window.document.querySelector('.fp-md-find-count').textContent).toBe('1/1');
+    });
     expect(window.document.querySelectorAll('.fp-md-section.is-pending')).toHaveLength(0);
-    expect(window.document.querySelector('.fp-md-find-count').textContent).toBe('1/1');
     const hit = window.document.querySelector('mark.fp-md-find-hit');
     expect(hit).not.toBeNull();
     expect(hit.textContent).toBe('UNIQUE_PROGRESSIVE_NEEDLE');
@@ -872,5 +887,731 @@ describe('Headless Tiptap editor (AnymuxMarkdown.openEditor)', () => {
     const bigReason = hostBig.querySelector('.fp-md-editor-reason');
     expect(bigReason.hidden).toBe(false);
     expect(bigReason.textContent).toContain('600KB');
+  });
+});
+
+describe('Wave 4A UI/UX cohesion, accessibility, and CSS contract regressions', () => {
+  it('registers valid SVG path icons in preview actions (Blocks.ui.iconPaths + Lucide fallback)', async () => {
+    const env = setupMarkdownEnv({ initialContent: '# Icons\n\nBody\n', filePath: '/repo/icons.md' });
+    const { window } = env;
+    const registered = [];
+    window.Blocks = {
+      registerPreviewActions: vi.fn((spec) => registered.push(spec)),
+      ui: {
+        iconPaths: vi.fn((name) => `<path data-icon="${name}" d="M0 0"/>`),
+      },
+    };
+
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({ shell, wrap, filePath: '/repo/icons.md', rawContent: '# Icons' });
+    expect(registered).toHaveLength(1);
+    const itemsWithUi = registered[0].items({}, { body: window.document.body });
+    expect(itemsWithUi).toHaveLength(3);
+    for (const item of itemsWithUi) {
+      expect(item.icon).toContain('<path');
+      expect(item.icon).not.toBe('search');
+      expect(item.icon).not.toBe('code');
+      expect(item.icon).not.toBe('edit');
+    }
+
+    // Fallback when Blocks.ui.iconPaths is absent
+    delete window.Blocks.ui;
+    const itemsFallback = registered[0].items({}, { body: window.document.body });
+    for (const item of itemsFallback) {
+      expect(item.icon).toMatch(/<(?:path|circle|rect)\b/);
+    }
+    dispose();
+  });
+
+  it('uses CSS.highlights fp-md-search and fp-md-search-active, updates active range, and clears both on Escape', async () => {
+    const env = setupMarkdownEnv({
+      initialContent: '# Find\n\nAlpha token and second token here.\n',
+      filePath: '/repo/find.md',
+    });
+    const { window, preview } = env;
+
+    const highlightMap = new Map();
+    window.CSS = { highlights: highlightMap, escape: (s) => s };
+    window.Highlight = class MockHighlight {
+      constructor() { this.ranges = []; }
+      add(r) { this.ranges.push(r); }
+    };
+
+    await preview.openFile('/repo/find.md', '%1');
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+    const input = window.document.querySelector('.fp-md-find-input');
+    input.value = 'token';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(highlightMap.has('fp-md-search')).toBe(true);
+    });
+    expect(highlightMap.get('fp-md-search').ranges).toHaveLength(2);
+    expect(highlightMap.has('fp-md-search-active')).toBe(true);
+    expect(highlightMap.get('fp-md-search-active').ranges).toHaveLength(1);
+    const firstActive = highlightMap.get('fp-md-search-active').ranges[0];
+
+    // Step to second match
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(window.document.querySelector('.fp-md-find-count').textContent).toBe('2/2');
+    expect(highlightMap.get('fp-md-search-active').ranges[0]).not.toBe(firstActive);
+
+    // Escape clears both highlights
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(highlightMap.has('fp-md-search')).toBe(false);
+    expect(highlightMap.has('fp-md-search-active')).toBe(false);
+  });
+
+  it('supports opts.getFile on double-click edit and gracefully falls back without throwing', () => {
+    const env = setupMarkdownEnv({ initialContent: '# Dbl\n\nEditable prose.\n', filePath: '/repo/dbl.md' });
+    const { window } = env;
+    const host = window.document.createElement('div');
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    const p = window.document.createElement('p');
+    p.textContent = 'Editable prose.';
+    wrap.appendChild(p);
+    shell.appendChild(wrap);
+    host.appendChild(shell);
+    window.document.body.appendChild(host);
+
+    const openSpy = vi.spyOn(window.AnymuxMarkdown, 'openEditor').mockImplementation(() => null);
+    let liveFile = { absPath: '/repo/dbl.md', filename: 'dbl.md', rawContent: '# Dbl\n\nEditable prose.\n' };
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({
+      shell,
+      wrap,
+      body: host,
+      filePath: '/repo/dbl.md',
+      rawContent: '# Dbl\n\nEditable prose.\n',
+      getFile: () => liveFile,
+      refresh: vi.fn(),
+    });
+
+    p.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy.mock.calls[0][1]).toEqual(liveFile);
+
+    // Null file gracefully no-ops without throwing
+    liveFile = null;
+    expect(() => p.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))).not.toThrow();
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it('makes Review Rail cards keyboard-accessible with tabindex, role="button", and Enter/Space jump', async () => {
+    const env = setupMarkdownEnv({
+      initialContent: '# Keyboard Rail\n\nFirst reviewable paragraph.\n',
+      filePath: '/repo/kb-rail.md',
+    });
+    const { window, preview } = env;
+    await preview.openFile('/repo/kb-rail.md', '%3');
+
+    const wrap = window.document.querySelector('.fp-md-wrap');
+    const p = wrap.querySelector('p');
+    selectTextInNode(window, p, 0, 12);
+    wrap.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
+    Array.from(window.document.querySelectorAll('.fp-md-float-capsule button')).find((b) => b.textContent === '加批注').click();
+    const popover = window.document.querySelector('.fp-md-note-popover');
+    popover.querySelector('textarea').value = 'Keyboard accessible note';
+    Array.from(popover.querySelectorAll('button')).find((b) => b.textContent === '加入批注栏').click();
+
+    const card = window.document.querySelector('.fp-md-review-card');
+    expect(card).not.toBeNull();
+    expect(card.getAttribute('tabindex')).toBe('0');
+    expect(card.getAttribute('role')).toBe('button');
+
+    card.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(wrap.querySelector('.fp-md-jump-highlight')).not.toBeNull();
+
+    // Clear highlight and verify Space key also jumps
+    wrap.querySelectorAll('.fp-md-jump-highlight').forEach((el) => el.classList.remove('fp-md-jump-highlight'));
+    card.dispatchEvent(new window.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    expect(wrap.querySelector('.fp-md-jump-highlight')).not.toBeNull();
+  });
+
+  it('streams editor copy cleanly, provides condensed frontmatter source action, and exposes ARIA state', async () => {
+    const initialDoc = '---\ntitle: 测试\n---\n\n# 标题\n\n正文。\n';
+    const env = setupMarkdownEnv({ initialContent: initialDoc, filePath: '/repo/clean.md', preloadEditorCore: true });
+    const { window } = env;
+    const host = window.document.createElement('div');
+    window.document.body.appendChild(host);
+
+    const ui = {
+      el: (tag, cls, text) => {
+        const n = window.document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text != null) n.textContent = text;
+        return n;
+      },
+      button: (label, onClick, opts = {}) => {
+        const b = window.document.createElement('button');
+        b.type = 'button';
+        b.className = 'blk-btn ' + (opts.className || '');
+        b.textContent = label;
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+      },
+      spinnerLine: () => window.document.createElement('div'),
+      toast: vi.fn(),
+      errorText: (e) => String(e),
+      confirmAction: vi.fn(async () => true),
+      busy: () => () => {},
+      loadScript: () => Promise.resolve(),
+      client: () => ({ get: vi.fn(async () => ({ files: [] })), send: vi.fn(async () => ({ mtimeMs: 2, size: 10 })) }),
+    };
+
+    const handle = window.AnymuxMarkdown.openEditor(host, {
+      absPath: '/repo/clean.md',
+      filename: 'clean.md',
+      mtimeMs: 1,
+      size: initialDoc.length,
+      rawContent: initialDoc,
+    }, vi.fn(), { ui });
+
+    expect(host.querySelector('.fp-md-editor-dirty')).toBeNull();
+    const status = host.querySelector('.fp-md-editor-status');
+    expect(status.textContent).toBe('已保存');
+    expect(host.textContent).not.toContain('无损回写');
+    expect(host.textContent).not.toContain('无损补丁');
+
+    const visualBtn = host.querySelector('.fp-md-editor-seg-btn[data-mode="visual"]');
+    const sourceBtn = host.querySelector('.fp-md-editor-seg-btn[data-mode="source"]');
+    expect(visualBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(sourceBtn.getAttribute('aria-pressed')).toBe('false');
+
+    const slashMenu = host.querySelector('.fp-md-slash-menu');
+    const doclinkMenu = host.querySelector('.fp-md-doclink-menu');
+    expect(slashMenu.getAttribute('role')).toBe('listbox');
+    expect(doclinkMenu.getAttribute('role')).toBe('listbox');
+
+    // Condensed frontmatter capsule with '文档属性' + '源码编辑' action
+    const fmLabel = host.querySelector('.fp-md-editor-fm-label');
+    const fmAction = host.querySelector('.fp-md-editor-fm-action');
+    expect(fmLabel.textContent).toBe('文档属性');
+    expect(fmAction.textContent).toBe('源码编辑');
+
+    fmAction.click();
+    expect(handle.getMode()).toBe('source');
+    expect(visualBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(sourceBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Editing source transitions status to '未保存'
+    const ta = host.querySelector('.fp-md-source-area');
+    ta.value += '\n更新内容\n';
+    ta.dispatchEvent(new window.Event('input', { bubbles: true }));
+    expect(status.textContent).toBe('未保存');
+    expect(status.classList.contains('is-dirty')).toBe(true);
+    handle.destroy();
+  });
+
+  it('enforces markdown-editorial.css token, container, z-index, callout, and mobile contracts', () => {
+    // Measure & scale pref wiring
+    expect(editorialCss).toContain('--md-measure: var(--fp-md-measure, 72ch)');
+    expect(editorialCss).toContain('--md-font-size: calc(14.5px * var(--fp-md-scale, 1))');
+
+    // Container query moved onto .fp-md-shell
+    expect(editorialCss).toMatch(/\.fp-md-shell\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*fp-md;/s);
+    expect(editorialCss).not.toMatch(/\.fp-md-wrap\s*\{[^}]*container-name:\s*fp-md;/s);
+
+    // Minimap aligned to [data-level] with UA button reset
+    expect(editorialCss).toContain('.fp-md-minimap-bar[data-level="1"]');
+    expect(editorialCss).toContain('.fp-md-minimap-item[data-level="1"]');
+    expect(editorialCss).not.toContain('[data-lvl=');
+    expect(editorialCss).not.toContain('.fp-md-minimap-item.lvl-');
+    expect(editorialCss).toMatch(/\.fp-md-minimap-bar\s*\{[^}]*border:\s*0;[^}]*padding:\s*0;[^}]*background:\s*transparent;/s);
+
+    // Code wrap selector & active button style
+    expect(editorialCss).toContain('.fp-md-code-block.is-wrapped > pre');
+    expect(editorialCss).toContain('.fp-md-code-block.is-wrapped > pre code');
+    expect(editorialCss).toContain('.fp-md-code-btn.is-active');
+    expect(editorialCss).not.toContain('.fp-md-code-block > pre.is-wrapped');
+
+    // Z-index unification + <dialog> resets
+    expect(editorialCss).toContain('z-index: var(--z-fp-popover, 12700)');
+    expect(editorialCss).toContain('z-index: var(--z-fp-lightbox, 12800)');
+    expect(editorialCss).toMatch(/\.fp-md-img-dialog\s*\{[^}]*max-width:\s*none;[^}]*max-height:\s*none;/s);
+
+    // No side-tab border-left on rounded callouts; square editorial blockquote
+    expect(editorialCss).not.toMatch(/\.fp-callout[^{]*\{[^}]*border-left\s*:/s);
+    expect(editorialCss).toMatch(/\.fp-md-wrap blockquote\s*\{[^}]*border-radius:\s*0;/s);
+
+    // Light & glass scoping + dock outline file chip hidden + mobile 16px/44px
+    expect(editorialCss).toContain('--workspace-line-strong');
+    expect(editorialCss).toContain('html[data-backdrop-active] .fp-md-float-capsule');
+    expect(editorialCss).toContain('.fp-overlay.fp-side .fp-md-outline-file');
+    expect(editorialCss).toMatch(/@media\s*\(max-width:\s*767px\)[\s\S]*font-size:\s*16px[\s\S]*min-height:\s*44px/);
+  });
+});
+
+describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
+  it('RAF-throttles syncMinimapActive on scroll and cancels pending RAF on dispose', () => {
+    const env = setupMarkdownEnv({ initialContent: '# A\n\n## B\n\n## C\n', filePath: '/repo/minimap-raf.md' });
+    const { window } = env;
+
+    const rafQueue = new Map();
+    let rafSeq = 0;
+    window.requestAnimationFrame = vi.fn((cb) => {
+      const id = ++rafSeq;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    window.cancelAnimationFrame = vi.fn((id) => {
+      rafQueue.delete(id);
+    });
+
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    const headings = [0, 220, 520].map((top, idx) => {
+      const h = window.document.createElement('h2');
+      h.id = 'sec-' + idx;
+      h.textContent = 'Section ' + (idx + 1);
+      Object.defineProperty(h, 'offsetTop', { value: top, configurable: true });
+      wrap.appendChild(h);
+      return h;
+    });
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    const getElementSpies = headings.map((h) => vi.fn(() => h));
+    const outlineItems = headings.map((h, idx) => ({
+      title: h.textContent,
+      level: 2,
+      id: h.id,
+      getElement: getElementSpies[idx],
+    }));
+
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({
+      shell,
+      wrap,
+      outlineItems,
+      filePath: '/repo/minimap-raf.md',
+    });
+
+    // Initial synchronous sync sets item 0 active
+    const bars = shell.querySelectorAll('.fp-md-minimap-bar');
+    expect(bars[0].classList.contains('is-active')).toBe(true);
+    expect(bars[0].getAttribute('aria-current')).toBe('location');
+    getElementSpies.forEach((spy) => spy.mockClear());
+
+    // 5 raw scroll events in a single frame coalesce to 1 RAF callback
+    wrap.scrollTop = 240;
+    for (let i = 0; i < 5; i++) {
+      wrap.dispatchEvent(new window.Event('scroll'));
+    }
+    expect(window.requestAnimationFrame).toHaveBeenCalledTimes(1);
+    expect(getElementSpies[0]).not.toHaveBeenCalled();
+
+    // Flushing the single RAF updates active bar to index 1
+    const [firstId, firstCb] = Array.from(rafQueue.entries())[0];
+    rafQueue.delete(firstId);
+    firstCb(16);
+    expect(getElementSpies[0]).toHaveBeenCalledTimes(1);
+    expect(bars[0].classList.contains('is-active')).toBe(false);
+    expect(bars[0].hasAttribute('aria-current')).toBe(false);
+    expect(bars[1].classList.contains('is-active')).toBe(true);
+    expect(bars[1].getAttribute('aria-current')).toBe('location');
+
+    // Pending RAF is cancelled cleanly on dispose
+    wrap.scrollTop = 540;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    expect(window.requestAnimationFrame).toHaveBeenCalledTimes(2);
+    const pendingId = Array.from(rafQueue.keys())[0];
+    dispose();
+    expect(window.cancelAnimationFrame).toHaveBeenCalledWith(pendingId);
+    expect(rafQueue.size).toBe(0);
+  });
+
+  it('debounces Mod+F input (~120ms), flushes immediately on Enter, and selectively hydrates matching pending sections', () => {
+    vi.useFakeTimers();
+    const env = setupMarkdownEnv({ initialContent: '', filePath: '/repo/find-perf.md' });
+    const { window } = env;
+
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    const sectionTexts = [
+      'Alpha intro paragraph with nothing special.',
+      'Beta section holding BETA_TARGET keyword.',
+      'Gamma section holding GAMMA_TARGET keyword.',
+    ];
+    const secEls = sectionTexts.map((txt, idx) => {
+      const sec = window.document.createElement('section');
+      sec.className = 'fp-md-section is-pending';
+      sec.setAttribute('data-fp-section-index', String(idx));
+      sec.setAttribute('data-fp-raw-text', txt);
+      wrap.appendChild(sec);
+      return sec;
+    });
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    const mountSection = vi.fn((idx) => {
+      const sec = secEls[idx];
+      if (!sec || !sec.classList.contains('is-pending')) return;
+      sec.classList.remove('is-pending');
+      const p = window.document.createElement('p');
+      p.textContent = sectionTexts[idx];
+      sec.appendChild(p);
+    });
+
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({
+      shell,
+      wrap,
+      filePath: '/repo/find-perf.md',
+      rawContent: sectionTexts.join('\n\n'),
+      mountSection,
+    });
+
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', {
+      key: 'f',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    }));
+    const findInput = shell.querySelector('.fp-md-find-input');
+
+    // Rapid typing coalesces into a single debounced runFind after 120ms
+    for (const partial of ['B', 'BE', 'BET', 'BETA_TARGET']) {
+      findInput.value = partial;
+      findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+      vi.advanceTimersByTime(30);
+    }
+    expect(mountSection).not.toHaveBeenCalled();
+    expect(wrap.querySelectorAll('mark.fp-md-find-hit')).toHaveLength(0);
+
+    vi.advanceTimersByTime(100);
+    expect(mountSection).toHaveBeenCalledTimes(1);
+    expect(mountSection).toHaveBeenCalledWith(1);
+    expect(secEls[0].classList.contains('is-pending')).toBe(true);
+    expect(secEls[2].classList.contains('is-pending')).toBe(true);
+    expect(shell.querySelector('.fp-md-find-count').textContent).toBe('1/1');
+
+    // Enter flushes pending search immediately without waiting 120ms
+    findInput.value = 'GAMMA_TARGET';
+    findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    expect(mountSection).toHaveBeenCalledTimes(1);
+    findInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(mountSection).toHaveBeenCalledTimes(2);
+    expect(mountSection).toHaveBeenLastCalledWith(2);
+    expect(secEls[0].classList.contains('is-pending')).toBe(true);
+    expect(shell.querySelector('.fp-md-find-count').textContent).toBe('1/1');
+
+    // Escape cancels any pending debounced find so it never fires after close
+    findInput.value = 'Alpha';
+    findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    findInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    vi.advanceTimersByTime(300);
+    expect(mountSection).toHaveBeenCalledTimes(2);
+    expect(secEls[0].classList.contains('is-pending')).toBe(true);
+
+    // Non-matching query when per-section text is absent skips hydrating pending sections via rawContent pre-check
+    const wrap2 = window.document.createElement('div');
+    wrap2.className = 'fp-md-wrap';
+    const shell2 = window.document.createElement('div');
+    const pending2 = window.document.createElement('section');
+    pending2.className = 'fp-md-section is-pending';
+    pending2.setAttribute('data-fp-section-index', '0');
+    wrap2.appendChild(pending2);
+    shell2.appendChild(wrap2);
+    window.document.body.appendChild(shell2);
+
+    const mountSection2 = vi.fn(() => {
+      pending2.classList.remove('is-pending');
+      const p = window.document.createElement('p');
+      p.textContent = 'Hydrated matchable needle';
+      pending2.appendChild(p);
+    });
+    const dispose2 = window.AnymuxMarkdown.mountShellEnhancements({
+      shell: shell2,
+      wrap: wrap2,
+      filePath: '/repo/find-raw-skip.md',
+      rawContent: 'Hydrated matchable needle',
+      mountSection: mountSection2,
+    });
+    shell2.__fpOpenMdFind();
+    const findInput2 = shell2.querySelector('.fp-md-find-input');
+    findInput2.value = 'NONEXISTENT_QUERY';
+    findInput2.dispatchEvent(new window.Event('input', { bubbles: true }));
+    vi.advanceTimersByTime(150);
+    expect(mountSection2).not.toHaveBeenCalled();
+    expect(pending2.classList.contains('is-pending')).toBe(true);
+
+    // Matching query hydrates once; subsequent searches do not re-query/re-hydrate
+    findInput2.value = 'needle';
+    findInput2.dispatchEvent(new window.Event('input', { bubbles: true }));
+    vi.advanceTimersByTime(150);
+    expect(mountSection2).toHaveBeenCalledTimes(1);
+    expect(pending2.classList.contains('is-pending')).toBe(false);
+    const qsaSpy = vi.spyOn(wrap2, 'querySelectorAll');
+    findInput2.value = 'Hydrated';
+    findInput2.dispatchEvent(new window.Event('input', { bubbles: true }));
+    vi.advanceTimersByTime(150);
+    expect(mountSection2).toHaveBeenCalledTimes(1);
+    expect(qsaSpy.mock.calls.some(([sel]) => sel === '.fp-md-section.is-pending')).toBe(false);
+
+    dispose2();
+    dispose();
+  });
+
+  it('cancels pending code-copy and footnote-highlight timers on shell dispose', async () => {
+    vi.useFakeTimers();
+    const env = setupMarkdownEnv({ initialContent: '', filePath: '/repo/timers.md' });
+    const { window } = env;
+
+    Object.defineProperty(window.navigator, 'clipboard', {
+      value: { writeText: vi.fn(async () => {}) },
+      configurable: true,
+    });
+
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    wrap.innerHTML = [
+      '<pre><code class="language-js">const ok = true;</code></pre>',
+      '<p>Body <sup class="fp-md-fn-ref"><a href="#fp-fn-t1" data-fn-target="fp-fn-t1">[1]</a></sup></p>',
+      '<section class="fp-md-footnotes"><ol><li id="fp-fn-t1">Footnote text</li></ol></section>',
+    ].join('');
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    window.AnymuxMarkdown.enhanceFragment(wrap);
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({
+      shell,
+      wrap,
+      filePath: '/repo/timers.md',
+    });
+
+    const scheduledTimers = [];
+    const origSetTimeout = window.setTimeout;
+    vi.spyOn(window, 'setTimeout').mockImplementation((fn, delay, ...args) => {
+      const id = origSetTimeout.call(window, fn, delay, ...args);
+      scheduledTimers.push({ id, delay });
+      return id;
+    });
+
+    const copyBtn = Array.from(wrap.querySelectorAll('.fp-md-code-btn')).find((b) => b.textContent.includes('复制'));
+    const fnLink = wrap.querySelector('a[data-fn-target="fp-fn-t1"]');
+    const fnTarget = wrap.querySelector('#fp-fn-t1');
+
+    copyBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copyBtn.classList.contains('is-copied')).toBe(true);
+
+    fnLink.click();
+    expect(fnTarget.classList.contains('fp-md-jump-highlight')).toBe(true);
+
+    const copyEntry = scheduledTimers.find((t) => t.delay === 1600);
+    const fnEntry = scheduledTimers.find((t) => t.delay === 1800);
+    expect(copyEntry).toBeDefined();
+    expect(fnEntry).toBeDefined();
+
+    const clearSpy = vi.spyOn(window, 'clearTimeout');
+    dispose();
+    expect(clearSpy).toHaveBeenCalledWith(copyEntry.id);
+    expect(clearSpy).toHaveBeenCalledWith(fnEntry.id);
+
+    // Advancing past both 1600ms and 1800ms must NOT fire the cancelled callbacks
+    vi.advanceTimersByTime(3000);
+    expect(copyBtn.classList.contains('is-copied')).toBe(true);
+    expect(fnTarget.__fpFnHighlightTimer).toBe(fnEntry.id);
+  });
+
+  it('observes editor unmount without subtree:true, destroys on ancestor removal, and RAF-throttles scroll viewport updates', async () => {
+    const initialDoc = [
+      '# Table Doc',
+      '',
+      '| A | B |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '',
+    ].join('\n');
+    const env = setupMarkdownEnv({ initialContent: initialDoc, filePath: '/repo/editor-perf.md', preloadEditorCore: true });
+    const { window } = env;
+
+    const rafQueue = new Map();
+    let rafSeq = 0;
+    window.requestAnimationFrame = vi.fn((cb) => {
+      const id = ++rafSeq;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    window.cancelAnimationFrame = vi.fn((id) => {
+      rafQueue.delete(id);
+    });
+
+    const ancestor = window.document.createElement('div');
+    const host = window.document.createElement('div');
+    ancestor.appendChild(host);
+    window.document.body.appendChild(ancestor);
+
+    const observeCalls = [];
+    const origObserve = window.MutationObserver.prototype.observe;
+    vi.spyOn(window.MutationObserver.prototype, 'observe').mockImplementation(function (target, options) {
+      observeCalls.push({ target, options });
+      return origObserve.call(this, target, options);
+    });
+
+    const sent = [];
+    const ui = {
+      el: (tag, cls, text) => {
+        const n = window.document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text != null) n.textContent = text;
+        return n;
+      },
+      button: (label, onClick, opts = {}) => {
+        const b = window.document.createElement('button');
+        b.type = 'button';
+        b.className = 'blk-btn ' + (opts.className || '');
+        b.textContent = label;
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+      },
+      spinnerLine: () => window.document.createElement('div'),
+      toast: vi.fn(),
+      errorText: (e) => String(e),
+      confirmAction: vi.fn(async () => true),
+      busy: () => () => {},
+      loadScript: () => Promise.resolve(),
+      client: () => ({
+        get: vi.fn(async () => ({ files: [] })),
+        send: vi.fn(async (method, url, payload) => {
+          sent.push({ method, url, payload });
+          return { mtimeMs: 2, size: 10 };
+        }),
+      }),
+    };
+
+    const handle = window.AnymuxMarkdown.openEditor(host, {
+      absPath: '/repo/editor-perf.md',
+      filename: 'editor-perf.md',
+      mtimeMs: 1,
+      size: initialDoc.length,
+      rawContent: initialDoc,
+    }, vi.fn(), { ui });
+
+    // Unmount observer targets (host, ancestor, document.body) must NOT use subtree: true
+    const unmountCalls = observeCalls.filter((c) => c.target === host || c.target === ancestor || c.target === window.document.body);
+    expect(unmountCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of unmountCalls) {
+      expect(call.options.childList).toBe(true);
+      expect(call.options.subtree).not.toBe(true);
+    }
+
+    // Move selection into table cell so viewport updates measure table geometry
+    const pm = host.querySelector('.ProseMirror');
+    const td = pm.querySelector('td');
+    const table = pm.querySelector('table');
+    pm.focus();
+    selectTextInNode(window, td.querySelector('p'), 0, 0);
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+
+    const rectSpy = vi.spyOn(table, 'getBoundingClientRect').mockReturnValue({
+      left: 20, top: 100, right: 300, bottom: 200, width: 280, height: 100,
+    });
+    rectSpy.mockClear();
+    window.requestAnimationFrame.mockClear();
+    rafQueue.clear();
+
+    const scrollHost = host.querySelector('.fp-md-editor-host');
+    for (let i = 0; i < 6; i++) {
+      scrollHost.dispatchEvent(new window.Event('scroll'));
+    }
+    expect(window.requestAnimationFrame).toHaveBeenCalledTimes(1);
+    expect(rectSpy).not.toHaveBeenCalled();
+
+    // Flush the single coalesced RAF
+    const [rid, rcb] = Array.from(rafQueue.entries())[0];
+    rafQueue.delete(rid);
+    rcb(16);
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+
+    // Queue another scroll RAF, then remove ancestor -> unmountObserver auto-destroys & cancels pending RAF
+    scrollHost.dispatchEvent(new window.Event('scroll'));
+    expect(window.requestAnimationFrame).toHaveBeenCalledTimes(2);
+    const pendingRafId = Array.from(rafQueue.keys())[0];
+
+    ancestor.remove();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(window.cancelAnimationFrame).toHaveBeenCalledWith(pendingRafId);
+
+    // Confirm document keydown listener was cleaned up by auto-destroy
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(sent).toHaveLength(0);
+    handle.destroy();
+  });
+
+  it('early-returns on global selectionchange outside wrap without scheduling a timer, while hiding visible capsule when collapsed or outside', () => {
+    vi.useFakeTimers();
+    const env = setupMarkdownEnv({ initialContent: '', filePath: '/repo/review-sel.md' });
+    const { window } = env;
+
+    const terminal = window.document.createElement('div');
+    terminal.className = 'terminal-pane';
+    terminal.textContent = 'Terminal output text outside markdown';
+    window.document.body.appendChild(terminal);
+
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    const p = window.document.createElement('p');
+    p.textContent = 'Selectable markdown review text';
+    wrap.appendChild(p);
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    const dispose = window.AnymuxMarkdownReview.mount({
+      shell,
+      wrap,
+      filePath: '/repo/review-sel.md',
+      paneId: '%1',
+    });
+
+    const timeoutSpy = vi.spyOn(window, 'setTimeout');
+
+    // 1. Selecting text in terminal must early-return with zero timers scheduled
+    selectTextInNode(window, terminal, 0, 15);
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+    expect(timeoutSpy).not.toHaveBeenCalled();
+    expect(shell.querySelector('.fp-md-float-capsule')).toBeNull();
+
+    // 2. Selecting text in wrap via selectionchange still schedules debounced capsule
+    selectTextInNode(window, p, 0, 16);
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(45);
+    const capsule = shell.querySelector('.fp-md-float-capsule');
+    expect(capsule).not.toBeNull();
+    expect(capsule.hidden).toBe(false);
+
+    // 3. Collapsing selection hides visible capsule cleanly without scheduling a timer
+    timeoutSpy.mockClear();
+    window.getSelection().removeAllRanges();
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+    expect(timeoutSpy).not.toHaveBeenCalled();
+    expect(capsule.hidden).toBe(true);
+    expect(shell.querySelector('.fp-md-float-capsule')).toBeNull();
+
+    // 4. Re-show capsule, then move selection to terminal -> hides capsule cleanly with zero timers
+    selectTextInNode(window, p, 0, 16);
+    wrap.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
+    expect(shell.querySelector('.fp-md-float-capsule')).not.toBeNull();
+
+    timeoutSpy.mockClear();
+    selectTextInNode(window, terminal, 0, 10);
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+    expect(timeoutSpy).not.toHaveBeenCalled();
+    expect(shell.querySelector('.fp-md-float-capsule')).toBeNull();
+
+    dispose();
   });
 });

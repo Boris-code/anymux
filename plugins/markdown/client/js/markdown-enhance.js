@@ -47,8 +47,66 @@
   var COPY_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
   var CHECK_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3.2 8.4 3.1 3.1 6.5-6.8"/></svg>';
 
+  var MENU_ICON_PATHS = {
+    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+    code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5"/>',
+    edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  };
+
+  function resolveMenuIcon(name) {
+    if (typeof window.Blocks !== 'undefined' && window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.iconPaths === 'function') {
+      var paths = window.Blocks.ui.iconPaths(name);
+      if (paths) return paths;
+    }
+    return MENU_ICON_PATHS[name] || '';
+  }
+
   var _previewActionsRegistered = false;
   var _lightboxState = null;
+  var FIND_DEBOUNCE_MS = 120;
+  var _wrapTimers = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var _fallbackTimers = typeof Set === 'function' ? new Set() : null;
+
+  function resolveTimerBucket(el, fallbackRoot) {
+    var host = (el && typeof el.closest === 'function' && el.closest('.fp-md-wrap')) || fallbackRoot || null;
+    if (host && _wrapTimers) {
+      var bucket = _wrapTimers.get(host);
+      if (!bucket) {
+        bucket = new Set();
+        _wrapTimers.set(host, bucket);
+      }
+      return bucket;
+    }
+    return _fallbackTimers;
+  }
+
+  function trackTimer(el, fn, delay, fallbackRoot) {
+    var bucket = resolveTimerBucket(el, fallbackRoot);
+    var id = setTimeout(function () {
+      if (bucket) bucket.delete(id);
+      fn();
+    }, delay);
+    if (bucket) bucket.add(id);
+    return id;
+  }
+
+  function untrackTimer(el, id, fallbackRoot) {
+    if (id == null) return;
+    clearTimeout(id);
+    var bucket = resolveTimerBucket(el, fallbackRoot);
+    if (bucket) bucket.delete(id);
+  }
+
+  function clearWrapTimers(wrap) {
+    if (wrap && _wrapTimers) {
+      var bucket = _wrapTimers.get(wrap);
+      if (bucket) {
+        bucket.forEach(function (id) { clearTimeout(id); });
+        bucket.clear();
+        _wrapTimers.delete(wrap);
+      }
+    }
+  }
 
   function loadPrefs() {
     try {
@@ -451,15 +509,18 @@
       var copyTimer = null;
       copyBtn.addEventListener('click', function (e) {
         e.stopPropagation();
+        var wasConnected = !!copyBtn.isConnected;
         var curText = code ? (code.textContent || '') : (pre.textContent || '');
         copyText(curText).then(function () {
+          if (wasConnected && !copyBtn.isConnected) return;
           copyBtn.classList.add('is-copied');
           copyBtn.innerHTML = CHECK_SVG + '<span>已复制</span>';
-          clearTimeout(copyTimer);
-          copyTimer = setTimeout(function () {
+          untrackTimer(copyBtn, copyTimer, root);
+          copyTimer = trackTimer(copyBtn, function () {
+            copyTimer = null;
             copyBtn.classList.remove('is-copied');
             copyBtn.innerHTML = COPY_SVG + '<span>复制</span>';
-          }, 1600);
+          }, 1600, root);
         });
       });
       actions.appendChild(copyBtn);
@@ -567,9 +628,14 @@
         target.classList.remove('fp-md-jump-highlight');
         void target.offsetWidth;
         target.classList.add('fp-md-jump-highlight');
-        setTimeout(function () {
+        if (target.__fpFnHighlightTimer != null) {
+          untrackTimer(link, target.__fpFnHighlightTimer, root);
+          target.__fpFnHighlightTimer = null;
+        }
+        target.__fpFnHighlightTimer = trackTimer(link, function () {
+          target.__fpFnHighlightTimer = null;
           target.classList.remove('fp-md-jump-highlight');
-        }, 1800);
+        }, 1800, root);
       });
     });
   }
@@ -581,29 +647,24 @@
     var useDialog = typeof HTMLDialogElement !== 'undefined' && typeof document.createElement('dialog').showModal === 'function';
     var host = document.createElement(useDialog ? 'dialog' : 'div');
     host.className = 'fp-md-img-dialog';
+    host.setAttribute('aria-label', '图片预览');
     if (!useDialog) {
       host.setAttribute('role', 'dialog');
-      host.style.position = 'fixed';
-      host.style.inset = '0';
-      host.style.zIndex = '9999';
-      host.style.background = 'rgba(0,0,0,0.82)';
-      host.style.display = 'flex';
-      host.style.alignItems = 'center';
-      host.style.justifyContent = 'center';
+      host.setAttribute('aria-modal', 'true');
     }
 
     var scale = 1;
     var lightBg = false;
     host.innerHTML =
       '<div class="fp-md-img-dialog-panel">' +
-      '  <div class="fp-md-img-stage" style="display:flex;align-items:center;justify-content:center;max-width:90vw;max-height:80vh;overflow:auto;padding:12px;border-radius:10px;">' +
-      '    <img alt="" style="max-width:86vw;max-height:76vh;object-fit:contain;transition:transform 140ms ease;transform-origin:center center;" />' +
+      '  <div class="fp-md-img-stage">' +
+      '    <img alt="" />' +
       '  </div>' +
-      '  <div class="fp-md-img-controls" style="display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;">' +
+      '  <div class="fp-md-img-controls">' +
       '    <button type="button" class="fp-md-cap-btn" data-act="zoom-out">缩小 -</button>' +
       '    <button type="button" class="fp-md-cap-btn" data-act="zoom-reset">1:1</button>' +
       '    <button type="button" class="fp-md-cap-btn" data-act="zoom-in">放大 +</button>' +
-      '    <button type="button" class="fp-md-cap-btn" data-act="bg-toggle">白底</button>' +
+      '    <button type="button" class="fp-md-cap-btn" data-act="bg-toggle" aria-pressed="false">白底</button>' +
       '    <button type="button" class="fp-md-cap-btn" data-act="close">关闭 Esc</button>' +
       '  </div>' +
       '</div>';
@@ -617,9 +678,14 @@
       previewImg.style.transform = 'scale(' + scale.toFixed(2) + ')';
     }
 
+    var closed = false;
     function close() {
+      if (closed) return;
+      closed = true;
       document.removeEventListener('keydown', onKey, true);
-      if (useDialog && host.open) host.close();
+      if (useDialog && host.open) {
+        try { host.close(); } catch (_) { /* ignore */ }
+      }
       host.remove();
       _lightboxState = null;
     }
@@ -632,6 +698,13 @@
       }
     }
 
+    if (useDialog) {
+      host.addEventListener('cancel', function (e) {
+        e.preventDefault();
+        close();
+      });
+    }
+
     host.addEventListener('click', function (e) {
       var btn = e.target.closest('button[data-act]');
       if (btn) {
@@ -641,8 +714,9 @@
         else if (act === 'zoom-reset') { scale = 1; updateTransform(); }
         else if (act === 'bg-toggle') {
           lightBg = !lightBg;
-          stage.style.background = lightBg ? '#ffffff' : 'transparent';
+          stage.classList.toggle('is-light-bg', lightBg);
           btn.classList.toggle('is-active', lightBg);
+          btn.setAttribute('aria-pressed', lightBg ? 'true' : 'false');
         } else if (act === 'close') {
           close();
         }
@@ -810,13 +884,14 @@
         }
       }
 
-      capped.forEach(function (item) {
+      capped.forEach(function (item, idx) {
         var lvl = Math.min(3, Math.max(1, Number(item.level || 1)));
         var label = item.title || item.text || '';
         var barBtn = document.createElement('button');
         barBtn.type = 'button';
         barBtn.className = 'fp-md-minimap-bar';
         barBtn.setAttribute('data-level', String(lvl));
+        barBtn.setAttribute('aria-label', label || ('第 ' + (idx + 1) + ' 节'));
         barBtn.title = label;
         barBtn.addEventListener('click', function () { jumpToOutlineItem(item); });
         barsBox.appendChild(barBtn);
@@ -835,7 +910,9 @@
       minimapEl.appendChild(barsBox);
       minimapEl.appendChild(flyout);
       shell.appendChild(minimapEl);
+      shell.classList.add('has-md-minimap');
 
+      var lastActiveIdx = -1;
       var syncMinimapActive = function () {
         var top = wrap.scrollTop + 48;
         var activeIdx = 0;
@@ -843,13 +920,58 @@
           var hEl = getOutlineItemEl(capped[i]);
           if (hEl && hEl.isConnected && hEl.offsetTop <= top) activeIdx = i;
         }
-        barEls.forEach(function (b, i) { b.classList.toggle('is-active', i === activeIdx); });
-        flyItems.forEach(function (b, i) { b.classList.toggle('is-active', i === activeIdx); });
+        if (activeIdx === lastActiveIdx) return;
+        if (lastActiveIdx >= 0 && lastActiveIdx < barEls.length) {
+          barEls[lastActiveIdx].classList.remove('is-active');
+          barEls[lastActiveIdx].removeAttribute('aria-current');
+          flyItems[lastActiveIdx].classList.remove('is-active');
+          flyItems[lastActiveIdx].removeAttribute('aria-current');
+        }
+        lastActiveIdx = activeIdx;
+        if (activeIdx >= 0 && activeIdx < barEls.length) {
+          barEls[activeIdx].classList.add('is-active');
+          barEls[activeIdx].setAttribute('aria-current', 'location');
+          flyItems[activeIdx].classList.add('is-active');
+          flyItems[activeIdx].setAttribute('aria-current', 'location');
+        }
       };
-      wrap.addEventListener('scroll', syncMinimapActive, { passive: true });
+      var minimapRafId = null;
+      var minimapRafFallback = false;
+      var minimapDisposed = false;
+      var cancelMinimapRaf = function () {
+        if (minimapRafId == null) return;
+        if (minimapRafFallback) {
+          clearTimeout(minimapRafId);
+        } else if (typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(minimapRafId);
+        }
+        minimapRafId = null;
+        minimapRafFallback = false;
+      };
+      var onMinimapScroll = function () {
+        if (minimapDisposed || minimapRafId != null) return;
+        if (typeof window.requestAnimationFrame === 'function') {
+          minimapRafFallback = false;
+          minimapRafId = window.requestAnimationFrame(function () {
+            minimapRafId = null;
+            if (!minimapDisposed) syncMinimapActive();
+          });
+        } else {
+          minimapRafFallback = true;
+          minimapRafId = setTimeout(function () {
+            minimapRafId = null;
+            minimapRafFallback = false;
+            if (!minimapDisposed) syncMinimapActive();
+          }, 16);
+        }
+      };
+      wrap.addEventListener('scroll', onMinimapScroll, { passive: true });
       syncMinimapActive();
       cleanups.push(function () {
-        wrap.removeEventListener('scroll', syncMinimapActive);
+        minimapDisposed = true;
+        cancelMinimapRaf();
+        wrap.removeEventListener('scroll', onMinimapScroll);
+        shell.classList.remove('has-md-minimap');
         minimapEl.remove();
       });
     }
@@ -858,12 +980,40 @@
     var findBarEl = null;
     var findInputEl = null;
     var findCountEl = null;
+    var findTimer = null;
+    var findDisposed = false;
+    var allSectionsHydrated = !mountSection;
+    var rawContentLower = null;
     var findState = { matches: [], idx: -1, query: '' };
-    var HIGHLIGHT_NAME = 'fp-md-find';
+    var HIGHLIGHT_NAME = 'fp-md-search';
+    var HIGHLIGHT_ACTIVE_NAME = 'fp-md-search-active';
+
+    function cancelFindTimer() {
+      if (findTimer != null) {
+        clearTimeout(findTimer);
+        findTimer = null;
+      }
+    }
+
+    function getPendingSectionRawText(sec, idx) {
+      if (opts.sections && opts.sections[idx] && typeof opts.sections[idx].text === 'string') {
+        return opts.sections[idx].text;
+      }
+      if (sec && typeof sec.__fpRawText === 'string') return sec.__fpRawText;
+      if (sec && typeof sec.getAttribute === 'function') {
+        var attr = sec.getAttribute('data-fp-raw-text');
+        if (attr != null) return attr;
+      }
+      if (sec && sec.dataset && typeof sec.dataset.fpSectionText === 'string') {
+        return sec.dataset.fpSectionText;
+      }
+      return null;
+    }
 
     function clearFindHighlights() {
       if (typeof CSS !== 'undefined' && CSS.highlights && typeof CSS.highlights.delete === 'function') {
         CSS.highlights.delete(HIGHLIGHT_NAME);
+        CSS.highlights.delete(HIGHLIGHT_ACTIVE_NAME);
       }
       wrap.querySelectorAll('mark.fp-md-find-hit').forEach(function (mark) {
         var parent = mark.parentNode;
@@ -874,6 +1024,7 @@
     }
 
     function runFind(query, jumpNext) {
+      cancelFindTimer();
       clearFindHighlights();
       findState.query = query;
       findState.matches = [];
@@ -885,17 +1036,46 @@
       }
 
       // First ensure progressive sections containing matches get hydrated when navigating
-      var pendingSections = [];
-      wrap.querySelectorAll('.fp-md-section.is-pending').forEach(function (sec) {
-        var rawIdx = sec.getAttribute('data-fp-section-index');
-        if (rawIdx == null || rawIdx === '') rawIdx = sec.getAttribute('data-fp-section');
-        if (rawIdx == null || rawIdx === '') return;
-        var idx = Number(rawIdx);
-        if (mountSection && !Number.isNaN(idx)) pendingSections.push(idx);
-      });
-      if (pendingSections.length && mountSection) {
-        // Hydrate sections lazily when searching so match navigation is complete
-        pendingSections.forEach(function (idx) { mountSection(idx); });
+      if (!allSectionsHydrated && mountSection) {
+        var pendingNodes = wrap.querySelectorAll('.fp-md-section.is-pending');
+        if (!pendingNodes.length) {
+          allSectionsHydrated = true;
+        } else {
+          var toHydrate = [];
+          var skippedAny = false;
+          var rawMatchPossible = true;
+          if (rawContent) {
+            if (rawContentLower === null) rawContentLower = rawContent.toLowerCase();
+            if (rawContentLower.indexOf(q) === -1 && rawContentLower.indexOf('&') === -1) {
+              rawMatchPossible = false;
+            }
+          }
+          pendingNodes.forEach(function (sec) {
+            var rawIdx = sec.getAttribute('data-fp-section-index');
+            if (rawIdx == null || rawIdx === '') rawIdx = sec.getAttribute('data-fp-section');
+            if (rawIdx == null || rawIdx === '') return;
+            var idx = Number(rawIdx);
+            if (Number.isNaN(idx)) return;
+            var secText = getPendingSectionRawText(sec, idx);
+            if (secText !== null) {
+              if (secText.toLowerCase().indexOf(q) !== -1) {
+                toHydrate.push(idx);
+              } else {
+                skippedAny = true;
+              }
+            } else if (rawMatchPossible) {
+              toHydrate.push(idx);
+            } else {
+              skippedAny = true;
+            }
+          });
+          for (var p = 0; p < toHydrate.length; p++) {
+            mountSection(toHydrate[p]);
+          }
+          if (!skippedAny && !wrap.querySelector('.fp-md-section.is-pending')) {
+            allSectionsHydrated = true;
+          }
+        }
       }
 
       var supportsCustomHighlight = typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined' && typeof Range !== 'undefined';
@@ -979,6 +1159,9 @@
     function focusFindMatch(idx) {
       var list = findState.matches;
       if (!list.length) {
+        if (typeof CSS !== 'undefined' && CSS.highlights && typeof CSS.highlights.delete === 'function') {
+          CSS.highlights.delete(HIGHLIGHT_ACTIVE_NAME);
+        }
         if (findCountEl) findCountEl.textContent = '0/0';
         return;
       }
@@ -989,15 +1172,50 @@
         list.forEach(function (m, i) { m.classList.toggle('is-current', i === findState.idx); });
         if (typeof cur.scrollIntoView === 'function') cur.scrollIntoView({ behavior: 'smooth', block: 'center' });
       } else if (cur && cur.startContainer && cur.startContainer.parentElement) {
+        if (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined') {
+          try {
+            var activeHl = new Highlight();
+            activeHl.add(cur);
+            CSS.highlights.set(HIGHLIGHT_ACTIVE_NAME, activeHl);
+          } catch (_) { /* ignore */ }
+        }
         var host = cur.startContainer.parentElement;
         if (typeof host.scrollIntoView === 'function') host.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
 
     function closeFindBar() {
+      cancelFindTimer();
       if (!findBarEl) return;
       findBarEl.hidden = true;
       clearFindHighlights();
+    }
+
+    function scheduleFind(query) {
+      cancelFindTimer();
+      if (!String(query || '').trim()) {
+        runFind('', false);
+        return;
+      }
+      findTimer = setTimeout(function () {
+        findTimer = null;
+        if (!findDisposed && findBarEl && !findBarEl.hidden) {
+          runFind(findInputEl ? findInputEl.value : query, true);
+        }
+      }, FIND_DEBOUNCE_MS);
+    }
+
+    function flushPendingFind(jumpLast) {
+      var curVal = findInputEl ? findInputEl.value : '';
+      if (findTimer != null || curVal !== findState.query) {
+        cancelFindTimer();
+        runFind(curVal, true);
+        if (jumpLast && findState.matches.length > 1) {
+          focusFindMatch(findState.matches.length - 1);
+        }
+        return true;
+      }
+      return false;
     }
 
     function openFindBar() {
@@ -1016,12 +1234,14 @@
         findCountEl = findBarEl.querySelector('.fp-md-find-count');
 
         findInputEl.addEventListener('input', function () {
-          runFind(findInputEl.value, true);
+          scheduleFind(findInputEl.value);
         });
         findInputEl.addEventListener('keydown', function (e) {
           if (e.key === 'Enter') {
             e.preventDefault();
-            focusFindMatch(findState.idx + (e.shiftKey ? -1 : 1));
+            if (!flushPendingFind(!!e.shiftKey)) {
+              focusFindMatch(findState.idx + (e.shiftKey ? -1 : 1));
+            }
           } else if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
@@ -1031,11 +1251,17 @@
         findBarEl.addEventListener('click', function (e) {
           var btn = e.target.closest('button[data-act]');
           if (!btn) return;
-          if (btn.dataset.act === 'prev') focusFindMatch(findState.idx - 1);
-          else if (btn.dataset.act === 'next') focusFindMatch(findState.idx + 1);
-          else if (btn.dataset.act === 'close') closeFindBar();
+          if (btn.dataset.act === 'prev') {
+            if (!flushPendingFind(true)) focusFindMatch(findState.idx - 1);
+          } else if (btn.dataset.act === 'next') {
+            if (!flushPendingFind(false)) focusFindMatch(findState.idx + 1);
+          } else if (btn.dataset.act === 'close') {
+            closeFindBar();
+          }
         });
         cleanups.push(function () {
+          findDisposed = true;
+          cancelFindTimer();
           clearFindHighlights();
           findBarEl.remove();
         });
@@ -1063,12 +1289,15 @@
         }
         sourceViewEl.hidden = false;
         wrap.hidden = true;
+        shell.classList.add('is-md-source-view');
       } else if (sourceViewEl) {
         sourceViewEl.hidden = true;
         wrap.hidden = false;
+        shell.classList.remove('is-md-source-view');
       }
       return wantOpen;
     }
+    cleanups.push(function () { shell.classList.remove('is-md-source-view'); });
 
     shell.__fpOpenMdFind = openFindBar;
     shell.__fpToggleMdSource = toggleSourceView;
@@ -1113,15 +1342,28 @@
     // 3f. Double-click paragraph to open headless editor when editable
     if (!readOnly) {
       var onDblClick = function (e) {
-        if (e.target.closest('a, button, input, textarea, select, summary, .fp-md-code-bar, .fp-md-find-bar, .fp-md-float-capsule, .fp-md-review-rail, .fp-md-minimap, .fp-fm-toggle, .fp-callout-title')) return;
+        var targetEl = e && e.target ? (e.target.nodeType === 1 ? e.target : e.target.parentElement) : null;
+        if (!targetEl || (typeof targetEl.closest === 'function' && targetEl.closest('a, button, input, textarea, select, summary, img, .fp-md-code-bar, .fp-md-find-bar, .fp-md-float-capsule, .fp-md-review-rail, .fp-md-minimap, .fp-fm-toggle, .fp-callout-title'))) return;
         var overlay = shell.closest('.fp-overlay') || document;
         var editBtn = overlay.querySelector('[data-fp-action="edit"], .fp-edit-btn');
         if (editBtn && typeof editBtn.click === 'function') {
           editBtn.click();
           return;
         }
-        if (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.openEditor === 'function' && opts.file && opts.refresh) {
-          window.AnymuxMarkdown.openEditor(opts.body || shell.parentElement, opts.file, opts.refresh);
+        var curFile = null;
+        try {
+          curFile = typeof opts.getFile === 'function' ? opts.getFile() : opts.file;
+        } catch (_) {
+          curFile = opts.file || null;
+        }
+        if (curFile && curFile.rawContent == null && typeof rawContent === 'string') {
+          curFile = Object.assign({}, curFile, { rawContent: rawContent });
+        }
+        var targetHost = opts.body || shell.parentElement;
+        if (window.AnymuxMarkdown && typeof window.AnymuxMarkdown.openEditor === 'function' && curFile && targetHost) {
+          try {
+            window.AnymuxMarkdown.openEditor(targetHost, curFile, opts.refresh);
+          } catch (_) { /* ignore unavailable editor host */ }
         }
       };
       wrap.addEventListener('dblclick', onDblClick);
@@ -1154,17 +1396,17 @@
             {
               label: '文档内查找',
               hint: 'Ctrl/Cmd+F',
-              icon: 'search',
+              icon: resolveMenuIcon('search'),
               run: function () { if (curShell.__fpOpenMdFind) curShell.__fpOpenMdFind(); },
             },
             {
               label: '切换源码视图',
-              icon: 'code',
+              icon: resolveMenuIcon('code'),
               run: function () { if (curShell.__fpToggleMdSource) curShell.__fpToggleMdSource(); },
             },
             {
               label: '切换阅读版心',
-              icon: 'edit',
+              icon: resolveMenuIcon('edit'),
               run: function () { if (curShell.__fpCyclePrefs) curShell.__fpCyclePrefs(); },
             },
           ];
@@ -1173,6 +1415,10 @@
     }
 
     return function disposeShellEnhancements() {
+      findDisposed = true;
+      cancelFindTimer();
+      clearWrapTimers(wrap);
+      rawContentLower = null;
       if (_lightboxState && _lightboxState.close) _lightboxState.close();
       for (var i = cleanups.length - 1; i >= 0; i--) {
         try { cleanups[i](); } catch (_) { /* ignore */ }

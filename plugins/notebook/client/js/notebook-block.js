@@ -59,7 +59,7 @@
     if (!isCurrent()) return false;
     var nb;
     try { nb = JSON.parse(content); } catch (err) {
-      body.appendChild(el('div', 'blk-error', 'Notebook JSON 解析失败：' + err.message));
+      body.appendChild(errorBox(err, 'Notebook JSON 解析失败'));
       return true;
     }
     var cells = nb.cells || [];
@@ -84,13 +84,15 @@
           .then(function () { toast('执行完成，输出已写回 Notebook'); })
           .catch(function (err) { toast(errorText(err), { error: true }); })
           .finally(done);
-      }, { icon: 'play', className: 'blk-btn-small', title: '用 jupyter nbconvert --execute 运行并写回输出' });
+      }, { icon: 'play', className: 'blk-btn-small', title: '执行全部代码单元并写回输出' });
       bar.appendChild(run);
     }
-    wrap.appendChild(bar);
+    var loading = spinnerLine('加载 Notebook');
+    wrap.append(bar, loading);
     body.appendChild(wrap);
 
     return Promise.all([loadScript(CDN.markdownIt), loadScript(CDN.hljs)]).catch(function () {}).then(function () {
+      loading.remove();
       if (!isCurrent()) return false;
       var md = window.markdownit ? window.markdownit({ html: false, linkify: true }) : null;
       cells.forEach(function (cell) {
@@ -115,7 +117,7 @@
         }
         wrap.appendChild(box);
       });
-      if (!cells.length) wrap.appendChild(emptyState('notebook', '空白 Notebook', '这个文件还没有任何单元。'));
+      if (!cells.length) wrap.appendChild(emptyState('notebook', '空白 Notebook', ''));
       return true;
     });
   }

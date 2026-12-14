@@ -103,9 +103,12 @@ describe('AgentHub', () => {
     expect(text).toContain('Qoder');
     expect(text).toContain('Work');
     expect(text).toContain('Zhipu GLM');
-    expect(text).toContain('官方订阅与 API 服务使用同一个切换入口');
-    expect(text).toContain('额度 跟随运行身份');
+    expect(win.document.querySelectorAll('.ah-profile-card')).toHaveLength(2);
+    expect(text).toContain('智谱 Coding Plan');
     expect(text).toContain('运行身份未记录');
+    expect(win.document.querySelector('.ah-binding-note')).toBeNull();
+    expect(win.document.querySelector('[data-agent-id="codex"]').getAttribute('aria-pressed')).toBe('true');
+    expect(win.document.querySelector('[data-agent-id="claude"]').getAttribute('aria-pressed')).toBe('false');
     expect(win.document.querySelector('[data-ah-action="activate-provider"]')).toBeTruthy();
     expect(text).not.toContain('hidden@example.com');
     expect(text).not.toMatch(/access_token|refresh_token|api[_ -]?key/i);

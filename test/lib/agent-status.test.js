@@ -12,6 +12,7 @@ import {
   parseProcessTable,
   scanProcessTable,
   _resetProcessCache,
+  buildProcessChildrenMap,
   resolvePaneAgentFromProcesses,
   stripTitleDecorations,
   parseOsc9999Payload,
@@ -91,7 +92,10 @@ describe('agent-status core detection and fusion', () => {
       pid: 201,
       foreground: true,
     });
+    const childrenIndex = buildProcessChildrenMap(map);
+    expect(resolvePaneAgentFromProcesses(100, map, childrenIndex)).toEqual(match);
     expect(resolvePaneAgentFromProcesses(400, map)).toBeNull();
+    expect(resolvePaneAgentFromProcesses(400, map, childrenIndex)).toBeNull();
   });
 
   it('caches process table scans across ttl window', async () => {

@@ -207,7 +207,15 @@ export function registerWorkbenchShell(global, api) {
         view.innerHTML = '<section class="section terminal-stage" id="ms-workbench-host"></section>';
         const host = view.firstElementChild;
         global.FilePreview?.switchDockContext(null, null);
-        host.textContent = '此原生工作台不存在。旧版布局数据仍保留，请从现有窗口打开工作台。';
+        if (global.document?.createElement && typeof host.replaceChildren === 'function') {
+          const empty = global.document.createElement('div');
+          empty.className = 'wb-empty';
+          empty.setAttribute('role', 'status');
+          empty.textContent = '工作台视图不存在';
+          host.replaceChildren(empty);
+        } else {
+          host.textContent = '工作台视图不存在';
+        }
         return;
       }
       mountKey = null;

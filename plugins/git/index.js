@@ -18,9 +18,17 @@ export function apply(ctx) {
   const lastNotifiedAt = new Map();
   let invalidateGitSummary = null;
 
+  const pruneLastNotified = (now = Date.now()) => {
+    for (const [id, ts] of lastNotifiedAt) {
+      if (now - ts >= 1500 && !pendingNotify.has(id)) lastNotifiedAt.delete(id);
+    }
+  };
+
   const emitPaneGitChanged = (paneId) => {
     if (!paneId) return;
-    lastNotifiedAt.set(paneId, Date.now());
+    const now = Date.now();
+    lastNotifiedAt.set(paneId, now);
+    if (lastNotifiedAt.size > 64) pruneLastNotified(now);
     ctx.emit('status/event', { type: 'pane-git-changed', paneId });
   };
 
@@ -43,10 +51,11 @@ export function apply(ctx) {
     pendingNotify.set(paneId, timer);
   };
 
+  const configDir = ctx.get?.('launch')?.configDir || ctx.launch?.configDir || appDir('config');
   const paneRepoTracker = new PaneRepoTracker({
     pathGuard: ctx.fileAccess.pathGuard,
     roots: ctx.fileAccess.roots,
-    storagePath: join(appDir('config'), 'pane-repos.json'),
+    storagePath: join(configDir, 'pane-repos.json'),
     onChange: (paneId, repoRoot) => schedulePaneNotify(paneId, repoRoot),
   });
 
@@ -58,6 +67,8 @@ export function apply(ctx) {
   ctx.on('agent-events/raw', ({ event, raw }) => {
     paneRepoTracker.ingestAgentEvent(raw, event).catch(() => {});
   });
+  ctx.on('workspace/window-closed', () => pruneLastNotified());
+  ctx.on('workspace/session-closed', () => pruneLastNotified());
   ctx.on('status/tmux-restarted', () => {
     for (const timer of pendingNotify.values()) clearTimeout(timer);
     pendingNotify.clear();
@@ -72,6 +83,7 @@ export function apply(ctx) {
   ctx.effect(() => () => {
     for (const timer of pendingNotify.values()) clearTimeout(timer);
     pendingNotify.clear();
+    lastNotifiedAt.clear();
     paneRepoTracker.dispose();
   }, 'git.paneRepoTracker');
 

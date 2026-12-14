@@ -124,6 +124,10 @@ const FONT_FAMILY = "'Anymux Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Fira 
 const MAX_WEBGL_PANES = 6;
 const MAX_RENDER_BACKLOG = 16 * 1024 * 1024;
 const INPUT_CHUNK_BYTES = 32768;
+const CHROMELESS_ENABLED = false;
+const NATIVE_GEOMETRY_ATTR_FILTER = ['aria-modal', 'class', 'hidden', 'inert', 'open', 'style'];
+const NATIVE_GEOMETRY_IGNORED_BODY_CHILDREN = '.ms-app, #ms-toast, .ms-toast, script, style, link, template';
+const NATIVE_GEOMETRY_ANCESTOR_OVERLAY_SELECTOR = '.blk-mode-float, .blk-mode-max, .fp-overlay';
 const SYNC_UPDATE_START = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x30, 0x32, 0x36, 0x68]);
 const SYNC_UPDATE_END = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x30, 0x32, 0x36, 0x6c]);
 const SGR_HOVER_MOVE_RE = /^\x1b\[<(?:35|39|43|47|51|55|59|63);\d+;\d+[Mm]$/;
@@ -1045,8 +1049,7 @@ export class SeamWindowSession {
         detail.paneId || '',
       );
     };
-    this._listen(doc, 'agent-status-changed', onSpatialSnapshotChanged);
-    this._listen(doc, 'anymux:team-snapshot', onSpatialSnapshotChanged);
+    this._listen(this.global, 'anymux:team-snapshot', onSpatialSnapshotChanged);
     this._listen(this.global, 'anymux:team-split-intent', onTeamSplitIntent);
     this._listen(this.global, 'pane-git-updated', onSpatialSnapshotChanged);
     this._listen(this.global, 'anymux-locate-pane', (event) => {
@@ -1114,7 +1117,14 @@ export class SeamWindowSession {
       this._listen(doc, 'fullscreenchange', updateGeometry);
       this._listen(doc, 'transitionend', updateGeometry);
       this._listen(doc, 'animationend', updateGeometry);
-      if (global.MutationObserver) this.nativeGeometryObserver = new global.MutationObserver(updateGeometry);
+      this._listen(doc, 'toggle', updateGeometry, true);
+      this._nativeObservedNodes = new WeakSet();
+      if (global.MutationObserver) {
+        this.nativeGeometryObserver = new global.MutationObserver((mutations) => this._handleNativeGeometryMutations(mutations));
+      }
+      if (global.ResizeObserver) {
+        this.nativeResizeObserver = new global.ResizeObserver(updateGeometry);
+      }
       this._observeNativeGeometry();
     }
 
@@ -1355,15 +1365,95 @@ export class SeamWindowSession {
     this.refresh();
   }
 
+  _isIgnoredNativeBodyChild(node) {
+    if (!node || node.nodeType !== 1) return true;
+    if (node === this.container) return true;
+    return Boolean(node.matches?.(NATIVE_GEOMETRY_IGNORED_BODY_CHILDREN));
+  }
+
+  _observeNativeNode(node, { childList = false } = {}) {
+    if (!node || node.nodeType !== 1 || !this.nativeGeometryObserver) return;
+    if (!this._nativeObservedNodes) this._nativeObservedNodes = new WeakSet();
+    if (this._nativeObservedNodes.has(node)) return;
+    this._nativeObservedNodes.add(node);
+    this.nativeGeometryObserver.observe(node, {
+      subtree: false,
+      childList,
+      attributes: true,
+      attributeFilter: NATIVE_GEOMETRY_ATTR_FILTER,
+    });
+  }
+
+  _handleNativeGeometryMutations(mutations) {
+    if (!this.nativeTerminal || this.parked || !this.visible || this.disposed) return;
+    const body = this.global.document?.body;
+    let relevant = false;
+    for (const mutation of mutations) {
+      if (mutation.type === 'attributes') {
+        relevant = true;
+        continue;
+      }
+      if (mutation.type !== 'childList') continue;
+      const isBody = mutation.target === body;
+      for (const node of mutation.addedNodes || []) {
+        if (node?.nodeType !== 1) continue;
+        if (isBody) {
+          if (this._isIgnoredNativeBodyChild(node)) continue;
+          this._observeNativeNode(node, { childList: false });
+          relevant = true;
+        } else {
+          if (node.matches?.(NATIVE_GEOMETRY_ANCESTOR_OVERLAY_SELECTOR)) {
+            this._observeNativeNode(node, { childList: false });
+          }
+          relevant = true;
+        }
+      }
+      for (const node of mutation.removedNodes || []) {
+        if (node?.nodeType !== 1) continue;
+        if (isBody && this._isIgnoredNativeBodyChild(node)) continue;
+        relevant = true;
+      }
+    }
+    if (relevant) this._scheduleNativeGeometry();
+  }
+
   _observeNativeGeometry() {
     this.nativeGeometryObserver?.disconnect();
+    this.nativeResizeObserver?.disconnect();
+    this._nativeObservedNodes = new WeakSet();
     if (!this.nativeTerminal || this.parked || !this.visible || this.disposed) return;
-    this.nativeGeometryObserver?.observe(this.global.document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['aria-modal', 'class', 'hidden', 'inert', 'open', 'style'],
-    });
+    const doc = this.global.document;
+    const body = doc?.body;
+    if (this.nativeGeometryObserver && body) {
+      let cursor = this.container;
+      while (cursor && cursor !== body && cursor !== doc.documentElement) {
+        this._observeNativeNode(cursor, { childList: true });
+        for (const child of cursor.children || []) {
+          if (child.matches?.(NATIVE_GEOMETRY_ANCESTOR_OVERLAY_SELECTOR)) {
+            this._observeNativeNode(child, { childList: false });
+          }
+        }
+        if (cursor.classList?.contains('ms-app')) break;
+        cursor = cursor.parentElement;
+      }
+      const appRoot = doc.querySelector?.('.ms-app');
+      if (appRoot) this._observeNativeNode(appRoot, { childList: true });
+      this._observeNativeNode(body, { childList: true });
+      for (const child of body.children || []) {
+        if (!this._isIgnoredNativeBodyChild(child)) {
+          this._observeNativeNode(child, { childList: false });
+        }
+      }
+    }
+    if (this.nativeResizeObserver) {
+      for (const target of [this.container, this.viewport, this.treeHost]) {
+        if (target) this.nativeResizeObserver.observe(target);
+      }
+      for (const entry of this.panes.values()) {
+        if (entry.el) this.nativeResizeObserver.observe(entry.el);
+        if (entry.nativePlaceholder) this.nativeResizeObserver.observe(entry.nativePlaceholder);
+      }
+    }
   }
 
   _scheduleNativeGeometry() {
@@ -2445,23 +2535,30 @@ export class SeamWindowSession {
 
   _syncHistoryPill(entry) {
     const pill = entry?.historyPill;
+    const wasHidden = pill?.hidden;
     const buf = this._historyViewport(entry);
     if (!pill || !buf || entry.isRich || buf.type === 'alternate') {
-      if (pill) pill.hidden = true;
+      if (pill) {
+        pill.hidden = true;
+        if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
+      }
       return;
     }
     if (entry.historyLoading) {
       pill.textContent = '正在加载更早历史…';
       pill.hidden = false;
+      if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
       return;
     }
     const remaining = (entry.historyTotal || 0) - (entry.historyLines || 0);
     if (remaining > 0 && Number(buf.viewportY) <= 4 && ((entry.historyLines || 0) >= 10_000 || entry.historyExhausted)) {
       pill.textContent = `还有 ${remaining} 行更早历史 · 打开完整历史`;
       pill.hidden = false;
+      if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
       return;
     }
     pill.hidden = true;
+    if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
   }
 
   _checkHistoryExpand(entry) {
@@ -2635,6 +2732,10 @@ export class SeamWindowSession {
         entry.nativePlaceholder.className = 'seam-native-terminal';
         entry.nativePlaceholder.setAttribute('aria-hidden', 'true');
         entry.body.append(entry.nativePlaceholder);
+        if (this.nativeResizeObserver && !this.parked && this.visible && !this.disposed) {
+          if (entry.el) this.nativeResizeObserver.observe(entry.el);
+          this.nativeResizeObserver.observe(entry.nativePlaceholder);
+        }
       }
       entry.opened = true;
       this._scheduleNativeGeometry();
@@ -2814,10 +2915,9 @@ export class SeamWindowSession {
     });
 
     let gitSlotObserver = null;
-    if (typeof this.global.MutationObserver === 'function') {
+    if (CHROMELESS_ENABLED && typeof this.global.MutationObserver === 'function') {
       gitSlotObserver = new this.global.MutationObserver(() => {
         this._syncChromelessGit(entry);
-        this._syncChromelessState();
       });
       gitSlotObserver.observe(gitSlot, { attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true });
     }
@@ -3445,7 +3545,7 @@ export class SeamWindowSession {
   }
 
   _isPaneChromeless() {
-    return false;
+    return CHROMELESS_ENABLED;
   }
 
   _effectiveRailPx() {
@@ -3455,11 +3555,13 @@ export class SeamWindowSession {
 
   _syncChromelessState() {
     this.onPaneCount(this.panes.size);
+    if (!CHROMELESS_ENABLED) return;
     let changed = false;
     for (const entry of this.panes.values()) {
-      this._syncChromelessGit(entry);
-      if (entry.el.classList.contains('is-chromeless')) {
-        entry.el.classList.remove('is-chromeless');
+      const chromeless = Boolean(this._isPaneChromeless(entry));
+      if (chromeless) this._syncChromelessGit(entry);
+      if (entry.el.classList.contains('is-chromeless') !== chromeless) {
+        entry.el.classList.toggle('is-chromeless', chromeless);
         changed = true;
       }
     }
@@ -4226,8 +4328,9 @@ export class SeamWindowSession {
       this.global.clearTimeout(this._deferredCardRefreshTimer);
       this._deferredCardRefreshTimer = null;
     }
-    for (const timer of this._locateFlashTimers.values()) {
+    for (const [paneId, timer] of this._locateFlashTimers.entries()) {
       this.global.clearTimeout(timer);
+      this.panes.get(paneId)?.el?.classList?.remove('is-locate-flash');
     }
     this._locateFlashTimers.clear();
     this._dirtySpatialCardsWhileParked = false;
@@ -5160,6 +5263,7 @@ export class SeamWindowSession {
         entry.takeoverEl.replaceChildren(chip);
       }
     }
+    if (this.nativeTerminal) this._scheduleNativeGeometry();
   }
 
   _isMobile() {
@@ -6653,7 +6757,7 @@ export class SeamWindowSession {
     }
 
     // Ensure pressing Escape inside rename input stays localized cleanly.
-    this._listen(doc, 'notifications-changed', () => this.syncAttention());
+    this._listen(this.global, 'notifications-changed', () => this.syncAttention());
     this._listen(this.global, 'agent-status-changed', () => this._syncAgentVisuals());
   }
 
@@ -6669,6 +6773,7 @@ export class SeamWindowSession {
     entry.titleEl.hidden = true;
     entry.titleEl.after(input);
     this._syncChromelessState();
+    if (this.nativeTerminal) this._scheduleNativeGeometry();
     input.focus();
     input.select();
 
@@ -6685,6 +6790,7 @@ export class SeamWindowSession {
         this.onAction('rename-pane', { paneId, label });
       }
       this._syncChromelessState();
+      if (this.nativeTerminal) this._scheduleNativeGeometry();
       this.focus(entry.paneId);
     };
     input.addEventListener('keydown', (event) => {
@@ -8381,6 +8487,14 @@ export class SeamWindowSession {
     if (this.nativeKeyboardPane === paneId) this.nativeKeyboardPane = null;
     this.global.clearTimeout(entry._locateTimer);
     entry._locateTimer = null;
+    const locateFlashTimer = this._locateFlashTimers.get(paneId);
+    if (locateFlashTimer != null) {
+      this.global.clearTimeout(locateFlashTimer);
+      this._locateFlashTimers.delete(paneId);
+    }
+    entry.el?.classList?.remove('is-locate-flash');
+    if (entry.el) this.nativeResizeObserver?.unobserve?.(entry.el);
+    if (entry.nativePlaceholder) this.nativeResizeObserver?.unobserve?.(entry.nativePlaceholder);
     entry.gitSlotObserver?.disconnect?.();
     entry.gitSlotObserver = null;
     this._teardownPaneRenderer(entry);
@@ -8471,8 +8585,9 @@ export class SeamWindowSession {
       this.global.clearTimeout(this._deferredCardRefreshTimer);
       this._deferredCardRefreshTimer = null;
     }
-    for (const timer of this._locateFlashTimers.values()) {
+    for (const [paneId, timer] of this._locateFlashTimers.entries()) {
       this.global.clearTimeout(timer);
+      this.panes.get(paneId)?.el?.classList?.remove('is-locate-flash');
     }
     this._locateFlashTimers.clear();
     if (this._windowSlideAnim && typeof this._windowSlideAnim.cancel === 'function') {
@@ -8483,6 +8598,7 @@ export class SeamWindowSession {
     flushStageGhosts(this.treeHost);
     this.resizeObserver?.disconnect();
     this.nativeGeometryObserver?.disconnect();
+    this.nativeResizeObserver?.disconnect();
     if (this.nativeGeometryTimer != null) {
       if (typeof this.global.cancelAnimationFrame === 'function') this.global.cancelAnimationFrame(this.nativeGeometryTimer);
       else this.global.clearTimeout(this.nativeGeometryTimer);

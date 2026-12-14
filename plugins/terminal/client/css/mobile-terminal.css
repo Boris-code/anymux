@@ -8,7 +8,7 @@
     align-items: center;
     gap: 5px;
     flex: 0 0 auto;
-    min-height: 48px;
+    min-height: 54px;
     min-width: 0;
     padding: 5px max(8px, env(safe-area-inset-right, 0px)) calc(5px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
     border-top: 1px solid var(--workspace-line, var(--border-subtle));
@@ -24,23 +24,29 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    min-width: 36px;
-    height: 36px;
-    padding: 0 9px;
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 10px;
     border: 1px solid var(--workspace-line, var(--border));
     border-radius: 9px;
     color: inherit;
     background: var(--workspace-panel, var(--bg-card));
-    font: 600 12px/1 -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition: background .15s, border-color .15s;
   }
   .mobile-terminal-controls .wb-mobile-kbd-dismiss {
     display: none;
-    flex: 0 0 36px;
-    width: 36px;
-    min-width: 36px;
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
     padding: 0;
   }
   .mobile-terminal-controls .wb-mobile-kbd-dismiss svg { width: 17px; height: 17px; }
@@ -73,8 +79,8 @@
   .mobile-terminal-quick-keys::-webkit-scrollbar { display: none; }
   .mobile-terminal-quick-keys button {
     flex: 0 0 auto;
-    padding: 0 9px;
-    font-family: 'Anymux Mono', ui-monospace, monospace;
+    padding: 0 10px;
+    font-family: var(--ms-mono, ui-monospace, monospace);
     color: var(--workspace-muted, var(--text-secondary));
     background: transparent;
   }
@@ -137,7 +143,10 @@
     border: 0;
     background: transparent;
     color: var(--workspace-muted, var(--text-secondary));
-    font: 500 12px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
   }
   .scene-inline .scene-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .scene-inline .dot { flex: 0 0 5px; animation: none; background: var(--workspace-accent, var(--accent-blue)); }
@@ -222,7 +231,7 @@
 }
 @media (max-width: 767px) and (max-height: 560px), (pointer: coarse) and (max-height: 560px) and (max-width: 1023px) {
   .terminal-view { --mobile-tools-height: min(60dvh, 300px); }
-  .mobile-terminal-controls { flex-basis: 52px; padding-top: 4px; padding-bottom: 4px; }
+  .mobile-terminal-controls { flex-basis: 54px; padding-top: 4px; padding-bottom: 4px; }
   .fab-drawer-body { padding-top: 10px; }
   .fab-drawer-body .fab-section:first-child .fab-fixture-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; }
 }

@@ -72,7 +72,8 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         didSet { if inputAllowed && !oldValue { notifyColorModeIfNeeded() } }
     }
 
-    private var updatingTerminal = false
+    private var replayingSnapshot = false
+    private var feedingTerminal = false
     private var styleKey = Data()
     private var theme: [String: Any] = [:]
     private var cursorStyle: CursorStyle = .steadyBlock
@@ -120,7 +121,8 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
     func render(_ event: NativeTerminalWire.Event) {
         switch event {
         case let .snapshot(grid, bytes):
-            updatingTerminal = true
+            replayingSnapshot = true
+            feedingTerminal = true
             applyGrid(grid)
             getTerminal().resetToInitialState()
             getTerminal().setCursorStyle(cursorStyle)
@@ -128,13 +130,14 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
             lastReportedScheme = nil
             colorMode.consume(bytes)
             feed(byteArray: Array(bytes)[...])
-            updatingTerminal = false
+            replayingSnapshot = false
+            feedingTerminal = false
             notifyColorModeIfNeeded()
         case let .output(bytes):
             colorMode.consume(bytes)
-            updatingTerminal = true
+            feedingTerminal = true
             feed(byteArray: Array(bytes)[...])
-            updatingTerminal = false
+            feedingTerminal = false
             notifyColorModeIfNeeded()
         }
     }
@@ -146,7 +149,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         render(event)
         let nextCols = getTerminal().cols
         if let anchor, canScroll {
-            updatingTerminal = true
+            feedingTerminal = true
             if anchor.cols == nextCols, anchor.historyLines > 0, historyLines > 0 {
                 let keepOffset = Int(((1 - anchor.ratio) * Double(anchor.historyLines)).rounded())
                 if keepOffset <= historyLines {
@@ -157,7 +160,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
             } else {
                 scroll(toPosition: anchor.ratio)
             }
-            updatingTerminal = false
+            feedingTerminal = false
             if anchor.cols == nextCols {
                 pendingScrollAnchor = nil
             }
@@ -176,10 +179,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         let terminal = getTerminal()
         let grid = NativeTerminalGrid(cols: terminal.cols, rows: terminal.rows)
         let size = CGFloat(max(8, min(40, NativeAppearanceConfig.doubleValue(typography["fontSize"]) ?? 14)))
-        let family = (typography["fontFamily"] as? String)?.split(separator: ",")
-            .map { $0.trimmingCharacters(in: .init(charactersIn: " \"'")) } ?? []
-        let font = family.lazy.compactMap { NSFont(name: $0, size: size) }.first
-            ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let font = Self.resolveFont(familyList: typography["fontFamily"] as? String, size: size)
         let spacing = CGFloat(max(0.8, min(2, NativeAppearanceConfig.doubleValue(typography["lineHeight"]) ?? 1)))
         if font != self.font || lineSpacing != spacing {
             setFrameSize(.zero)
@@ -216,6 +216,36 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         }
         if palette.count == 16 { installColors(palette) }
         notifyColorModeIfNeeded()
+    }
+
+    private static let genericCSSFamilies: Set<String> = [
+        "monospace", "ui-monospace", "system-ui", "sans-serif", "serif",
+        "-apple-system", "blinkmacsystemfont",
+    ]
+
+    static func resolveFont(familyList: String?, size: CGFloat) -> NSFont {
+        let names = (familyList ?? "").split(separator: ",")
+            .map { $0.trimmingCharacters(in: .init(charactersIn: " \"'")) }
+            .filter { !$0.isEmpty }
+        for name in names {
+            if genericCSSFamilies.contains(name.lowercased()) { continue }
+            let descriptor = NSFontDescriptor(fontAttributes: [.family: name])
+            let matches = descriptor.matchingFontDescriptors(withMandatoryKeys: [.family])
+            if let preferred = matches.first(where: { candidate in
+                let symbolic = candidate.symbolicTraits
+                if symbolic.contains(.italic) || symbolic.contains(.bold) { return false }
+                let traits = candidate.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+                let weight = (traits?[.weight] as? NSNumber)?.doubleValue ?? 0
+                return abs(weight) < 0.15
+            }) ?? matches.first,
+               let font = NSFont(descriptor: preferred, size: size) {
+                return font
+            }
+            if let font = NSFont(name: name, size: size) {
+                return font
+            }
+        }
+        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
     private static func parseColor(_ value: Any?) -> NSColor? {
@@ -282,12 +312,17 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let shift = modifiers.contains(.shift)
         let alt = modifiers.contains(.option)
-        if let key = event.charactersIgnoringModifiers?.lowercased(),
-           (modifiers.contains(.command) && modifiers.subtracting([.command, .shift, .capsLock]).isEmpty
-                && (["k", "l"].contains(key) || (key == "o" && shift)))
-            || (alt && shift && modifiers.subtracting([.option, .shift, .capsLock]).isEmpty && key == "p") {
-            onInteraction?(.shortcut(key, shift: shift, alt: alt))
-            return true
+        if let key = event.charactersIgnoringModifiers?.lowercased() {
+            if modifiers.contains(.command) && modifiers.subtracting([.command, .capsLock]).isEmpty && key == "f" {
+                showTerminalFind()
+                return true
+            }
+            if (modifiers.contains(.command) && modifiers.subtracting([.command, .shift, .capsLock]).isEmpty
+                    && (["k", "l"].contains(key) || (key == "o" && shift)))
+                || (alt && shift && modifiers.subtracting([.option, .shift, .capsLock]).isEmpty && key == "p") {
+                onInteraction?(.shortcut(key, shift: shift, alt: alt))
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -378,26 +413,126 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         onInteraction?(.linkAt(text, index))
     }
 
+    enum PasteDecision: Equatable {
+        case uploadFiles([URL])
+        case uploadImageData
+        case pasteText
+    }
+
+    static func decidePaste(
+        text: String,
+        files: [URL],
+        hasImageData: Bool,
+        html: String? = nil,
+        allowUpload: Bool
+    ) -> PasteDecision {
+        guard allowUpload else { return .pasteText }
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        if !files.isEmpty {
+            guard files.allSatisfy({ isImageFileURL($0) }) else {
+                // Non-image files from Finder still place a file-icon TIFF on NSPasteboard.
+                // Never upload that icon as an image.
+                return .pasteText
+            }
+            let matchesFiles = lines.isEmpty || lines.allSatisfy { line in
+                matchesPastedFile(line, files: files)
+            }
+            return matchesFiles ? .uploadFiles(files) : .pasteText
+        }
+
+        guard hasImageData else { return .pasteText }
+        if lines.isEmpty { return .uploadImageData }
+        if lines.count == 1, isSingleImageURL(lines[0], html: html) {
+            return .uploadImageData
+        }
+        return .pasteText
+    }
+
+    private static func isImageFileURL(_ url: URL) -> Bool {
+        let ext = url.pathExtension
+        guard !ext.isEmpty else { return false }
+        return UTType(filenameExtension: ext)?.conforms(to: .image) == true
+    }
+
+    private static func matchesPastedFile(_ line: String, files: [URL]) -> Bool {
+        let unquoted = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard !unquoted.isEmpty else { return false }
+        let stripped = unquoted.hasPrefix("file://")
+            ? String(unquoted.dropFirst("file://".count))
+            : unquoted
+        let decoded = stripped.removingPercentEncoding ?? stripped
+        let candidateName = URL(fileURLWithPath: decoded).lastPathComponent
+        return files.contains { file in
+            let standardizedPath = file.standardizedFileURL.path
+            return file.lastPathComponent == unquoted
+                || file.lastPathComponent == candidateName
+                || file.path == unquoted
+                || file.path == decoded
+                || standardizedPath == decoded
+                || file.absoluteString == unquoted
+        }
+    }
+
+    private static func isSingleImageURL(_ line: String, html: String?) -> Bool {
+        guard !line.isEmpty, !line.contains(where: \.isWhitespace),
+              let url = URL(string: line),
+              let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "file" {
+            return isImageFileURL(url)
+        }
+        guard scheme == "http" || scheme == "https", url.host != nil else { return false }
+        if let html, !html.isEmpty {
+            if htmlContainsImageSource(html, matching: line) { return true }
+            let lowerHTML = html.lowercased()
+            return lowerHTML.contains("<img") && isImageFileURL(url)
+        }
+        return isImageFileURL(url)
+    }
+
+    private static func htmlContainsImageSource(_ html: String, matching targetURL: String) -> Bool {
+        let pattern = #"<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return false
+        }
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        for match in regex.matches(in: html, options: [], range: range) {
+            for group in 1...3 {
+                let capture = match.range(at: group)
+                guard capture.location != NSNotFound, let swiftRange = Range(capture, in: html) else { continue }
+                let decoded = String(html[swiftRange])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "&amp;", with: "&")
+                    .replacingOccurrences(of: "&#38;", with: "&")
+                    .replacingOccurrences(of: "&#x26;", with: "&")
+                    .replacingOccurrences(of: "&#X26;", with: "&")
+                if decoded == targetURL { return true }
+            }
+        }
+        return false
+    }
+
     override func paste(_ sender: Any) {
         guard inputAllowed else { return }
         let board = NSPasteboard.general
         let text = board.string(forType: .string) ?? ""
         let files = pastedFileURLs(board)
-        let urlsOrFileNames = text.split(whereSeparator: \.isNewline).allSatisfy { line in
-            line.hasPrefix("https://") || line.hasPrefix("http://") || line.hasPrefix("file://")
-                || files.contains { $0.lastPathComponent == line }
-        }
-        if allowUpload, urlsOrFileNames {
-            if !files.isEmpty, files.allSatisfy({ UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true }) {
-                loadFiles(files)
-                return
-            }
+        let hasImage = board.availableType(from: [.png, .tiff]) != nil
+        let html = board.string(forType: .html)
+        switch Self.decidePaste(text: text, files: files, hasImageData: hasImage, html: html, allowUpload: allowUpload) {
+        case let .uploadFiles(imageFiles):
+            loadFiles(imageFiles)
+        case .uploadImageData:
             if let bytes = imageData(board), bytes.count <= Self.uploadLimit {
                 deliver([Self.filePayload("paste.png", mime: "image/png", bytes: bytes)], kind: "image")
                 return
             }
+            pasteText(text, forceBracketedPaste: false)
+        case .pasteText:
+            pasteText(text, forceBracketedPaste: false)
         }
-        pasteText(text, forceBracketedPaste: false)
     }
 
     func pasteText(_ text: String, forceBracketedPaste: Bool) {
@@ -478,7 +613,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
     }
 
     func clipboardCopy(source: TerminalView, content: Data) {
-        guard inputAllowed, !updatingTerminal, content.count <= 1_048_576,
+        guard inputAllowed, !replayingSnapshot, content.count <= 1_048_576,
               let text = String(data: content, encoding: .utf8), !text.isEmpty else { return }
         copyText(text)
     }
@@ -489,7 +624,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
     }
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        if inputAllowed && !updatingTerminal { _ = onInput?(Data(data)) }
+        if inputAllowed && !feedingTerminal { _ = onInput?(Data(data)) }
     }
 
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
@@ -500,7 +635,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {
-        if !updatingTerminal {
+        if !feedingTerminal {
             pendingScrollAnchor = nil
             onInteraction?(.scroll(position: position, alternate: getTerminal().isCurrentBufferAlternate))
         }

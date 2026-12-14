@@ -2557,3 +2557,251 @@ describe('dock hot cache, scroll persistence, and weighted eviction', () => {
     }
   });
 });
+
+describe('Wave 4B UI/UX cohesion fixes', () => {
+  it('formats structured or missing errors cleanly without undefined or [object Object]', async () => {
+    const live = createLivePreview();
+    const toast = vi.fn();
+    live.dom.window.AppShell = { toast };
+    live.setInfoError(undefined, 500);
+    await live.preview.openFile('/tmp/missing-err.csv', '%1');
+    expect(toast).toHaveBeenLastCalledWith('预览打开失败：请稍后重试');
+    expect(live.dom.window.document.querySelector('.fp-error').textContent).toBe('请稍后重试');
+
+    live.setInfoError({ message: '磁盘暂时不可读' }, 503);
+    await live.preview.openFile('/tmp/obj-err.csv', '%1');
+    expect(toast).toHaveBeenLastCalledWith('预览打开失败：磁盘暂时不可读');
+    expect(live.dom.window.document.querySelector('.fp-error').textContent).toBe('磁盘暂时不可读');
+    live.preview.close();
+    live.dom.window.close();
+  });
+
+  it('resolves named preview action icons via Blocks.ui.iconPaths instead of raw text', async () => {
+    const { dom, preview } = createLivePreview();
+    dom.window.Blocks = {
+      rendererFor: () => null,
+      previewActions: () => [{
+        label: '自定义动作',
+        icon: 'edit',
+        run: vi.fn(),
+      }],
+      ui: {
+        iconPaths: (name) => (name === 'edit' ? '<path d="M4 20h16"/>' : ''),
+      },
+    };
+    await preview.openFile('/tmp/live.csv', '%1');
+    openMore(dom);
+    const item = dom.window.document.querySelector('.fp-menu [aria-label="自定义动作"]');
+    expect(item).not.toBeNull();
+    const svg = item.querySelector('.fp-menu-icon svg');
+    expect(svg).not.toBeNull();
+    expect(svg.innerHTML).toContain('<path d="M4 20h16"');
+    expect(svg.textContent).toBe('');
+    preview.close();
+    dom.window.close();
+  });
+
+  it('closes file dock tabs on middle-click, guards dragleave flicker, and resets dock width on resizer dblclick', async () => {
+    const { dom, preview } = createPreview();
+    const doc = dom.window.document;
+    await preview.openFile('/tmp/one.md', '%1'); dockCurrent(dom);
+    await preview.openFile('/tmp/two.md', '%1'); dockCurrent(dom);
+    const dock = doc.querySelector('.fp-dock');
+
+    // Resizer double-click resets width to preferred default (360px)
+    const grip = dock.querySelector('.fp-side-resizer');
+    grip.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    expect(parseInt(dock.style.width, 10)).toBeGreaterThan(360);
+    grip.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    expect(dock.style.width).toBe('360px');
+
+    // Dragleave into a child element inside the tab item does not clear drop marks
+    const items = dock.querySelectorAll('.fp-dock-tab-item');
+    items[0].classList.add('fp-drop-before');
+    items[0].dispatchEvent(new dom.window.MouseEvent('dragleave', {
+      bubbles: true,
+      relatedTarget: items[0].querySelector('.fp-dock-tab-label'),
+    }));
+    expect(items[0].classList.contains('fp-drop-before')).toBe(true);
+    items[0].dispatchEvent(new dom.window.MouseEvent('dragleave', {
+      bubbles: true,
+      relatedTarget: items[1],
+    }));
+    expect(items[0].classList.contains('fp-drop-before')).toBe(false);
+
+    // Middle-click closes file tab
+    const firstTab = dock.querySelectorAll('.fp-dock-tab')[0];
+    firstTab.dispatchEvent(new dom.window.MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }));
+    expect(dock.querySelectorAll('.fp-dock-tab-item')).toHaveLength(1);
+    expect(dock.querySelector('.fp-dock-tab').textContent).toBe('two.md');
+
+    preview.closeDocked();
+    dom.window.close();
+  });
+
+  it('wires keyboard and ARIA on column filters and archive directories', async () => {
+    const live = createLivePreview();
+    const doc = live.dom.window.document;
+    await live.preview.openFile('/tmp/live.csv', '%1');
+    const filterBtn = doc.querySelector('.fp-colfilter-btn');
+    expect(filterBtn.getAttribute('role')).toBe('button');
+    expect(filterBtn.tabIndex).toBe(0);
+    expect(filterBtn.getAttribute('aria-expanded')).toBe('false');
+
+    filterBtn.focus();
+    filterBtn.dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(filterBtn.getAttribute('aria-expanded')).toBe('true');
+    const pop = doc.querySelector('.fp-colfilter-pop');
+    expect(pop).not.toBeNull();
+    expect(pop.getAttribute('role')).toBe('dialog');
+    doc.dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(doc.querySelector('.fp-colfilter-pop')).toBeNull();
+    expect(filterBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(doc.activeElement).toBe(filterBtn);
+    live.preview.close();
+
+    // Archive tree keyboard toggle
+    const tree = live.preview._test.buildArchiveTree([{ name: 'dir/a.txt', size: 10, isDir: false }]);
+    const host = doc.createElement('div');
+    live.preview._test.renderArchiveTree(tree, host, 0);
+    const dirRow = host.querySelector('.fp-arch-dir');
+    expect(dirRow.tabIndex).toBe(0);
+    expect(dirRow.getAttribute('role')).toBe('button');
+    expect(dirRow.getAttribute('aria-expanded')).toBe('true');
+    dirRow.dispatchEvent(new live.dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    expect(dirRow.getAttribute('aria-expanded')).toBe('false');
+    expect(dirRow.nextElementSibling.hidden).toBe(true);
+    live.dom.window.close();
+  });
+});
+
+describe('Wave 7F-5 directory diff, popover & highlight timer cleanup', () => {
+  it('skips rebuilding an unchanged directory list and restores focus when entries change', async () => {
+    const live = createDirectoryPreview();
+    const doc = live.dom.window.document;
+    await live.preview.openFile('/root', '%1');
+
+    const initialList = doc.querySelector('.fp-dir-list');
+    initialList.scrollTop = 140;
+    const noteRow = doc.querySelector('.fp-dir-row[data-fp-dir-path="/root/note.txt"]');
+    expect(noteRow).not.toBeNull();
+    noteRow.focus();
+    expect(doc.activeElement).toBe(noteRow);
+
+    // Unchanged directory tick must NOT replace .fp-dir-list or wipe focus/scrollTop.
+    expect(await live.preview._test.refreshCurrent(false)).toBe(false);
+    expect(doc.querySelector('.fp-dir-list')).toBe(initialList);
+    expect(initialList.scrollTop).toBe(140);
+    expect(doc.activeElement).toBe(noteRow);
+
+    // When an entry changes, rebuild .fp-dir-list and restore keyboard focus to matching path.
+    live.setNoteSize(256);
+    expect(await live.preview._test.refreshCurrent(false)).toBe(true);
+    const updatedList = doc.querySelector('.fp-dir-list');
+    expect(updatedList).not.toBe(initialList);
+    const updatedNoteRow = doc.querySelector('.fp-dir-row[data-fp-dir-path="/root/note.txt"]');
+    expect(updatedNoteRow).not.toBeNull();
+    expect(updatedNoteRow.textContent).toContain('256 B');
+    expect(doc.activeElement).toBe(updatedNoteRow);
+
+    live.preview.close();
+    live.dom.window.close();
+  });
+
+  it('cleans up CSV column filter popover, timer, and document listeners on close, refresh, and dock tab switch', async () => {
+    const live = createLivePreview({ visible: true });
+    const doc = live.dom.window.document;
+    let mousedownCapture = 0;
+    let keydownCapture = 0;
+    const origAdd = doc.addEventListener.bind(doc);
+    const origRemove = doc.removeEventListener.bind(doc);
+    doc.addEventListener = function (type, fn, capture) {
+      if (capture === true && type === 'mousedown') mousedownCapture++;
+      if (capture === true && type === 'keydown') keydownCapture++;
+      return origAdd(type, fn, capture);
+    };
+    doc.removeEventListener = function (type, fn, capture) {
+      if (capture === true && type === 'mousedown') mousedownCapture--;
+      if (capture === true && type === 'keydown') keydownCapture--;
+      return origRemove(type, fn, capture);
+    };
+
+    try {
+      // 1. Close modal BEFORE the 0ms mousedown-bind timer fires.
+      await live.preview.openFile('/tmp/live.csv', '%1');
+      doc.querySelector('.fp-colfilter-btn').click();
+      expect(doc.querySelector('.fp-colfilter-pop')).not.toBeNull();
+      expect(keydownCapture).toBe(1);
+      expect(mousedownCapture).toBe(0);
+
+      live.preview.close();
+      expect(doc.querySelector('.fp-colfilter-pop')).toBeNull();
+      expect(keydownCapture).toBe(0);
+      // Fire any remaining 0ms timers — the cancelled timer must NOT attach mousedown.
+      for (const [id, rec] of [...live.timers.entries()]) {
+        if (rec.delay === 0) { live.timers.delete(id); rec.fn(); }
+      }
+      expect(mousedownCapture).toBe(0);
+
+      // 2. Open popover, allow mousedown listener to bind, then trigger auto-refresh.
+      await live.preview.openFile('/tmp/live.csv', '%1');
+      doc.querySelector('.fp-colfilter-btn').click();
+      for (const [id, rec] of [...live.timers.entries()]) {
+        if (rec.delay === 0) { live.timers.delete(id); rec.fn(); }
+      }
+      expect(doc.querySelector('.fp-colfilter-pop')).not.toBeNull();
+      expect(mousedownCapture).toBe(1);
+      expect(keydownCapture).toBe(1);
+
+      live.setFile('name,value\nafter,2', 2000);
+      expect(await live.preview._test.refreshCurrent(false)).toBe(true);
+      expect(doc.querySelector('.fp-colfilter-pop')).toBeNull();
+      expect(mousedownCapture).toBe(0);
+      expect(keydownCapture).toBe(0);
+
+      // 3. Dock tab switch closes open column filter popover cleanly.
+      dockCurrent(live.dom);
+      doc.querySelector('.fp-colfilter-btn').click();
+      for (const [id, rec] of [...live.timers.entries()]) {
+        if (rec.delay === 0) { live.timers.delete(id); rec.fn(); }
+      }
+      expect(doc.querySelector('.fp-colfilter-pop')).not.toBeNull();
+      expect(mousedownCapture).toBe(1);
+
+      live.preview.toggleDock();
+      expect(doc.querySelector('.fp-colfilter-pop')).toBeNull();
+      expect(mousedownCapture).toBe(0);
+      expect(keydownCapture).toBe(0);
+
+      live.preview.closeDocked();
+    } finally {
+      doc.addEventListener = origAdd;
+      doc.removeEventListener = origRemove;
+      live.dom.window.close();
+    }
+  });
+
+  it('cancels pending tab-highlight timers when a tab is closed or dock is destroyed', async () => {
+    const live = createLivePreview({ visible: true });
+    const countHighlightTimers = () => [...live.timers.values()].filter((t) => t.delay === 7100).length;
+
+    await live.preview.openDocked('/tmp/live.csv', '%1', { automatic: true });
+    expect(countHighlightTimers()).toBe(1);
+
+    // Re-highlighting the same tab replaces rather than stacks timers.
+    await live.preview.openDocked('/tmp/live.csv', '%1', { automatic: true });
+    expect(countHighlightTimers()).toBe(1);
+
+    // Closing the tab cancels the pending 7100ms highlight timer.
+    live.dom.window.document.querySelector('.fp-dock-tab-close').click();
+    expect(countHighlightTimers()).toBe(0);
+
+    // Destroying the dock also cancels pending highlight timers.
+    await live.preview.openDocked('/tmp/live.csv', '%1', { automatic: true });
+    expect(countHighlightTimers()).toBe(1);
+    live.preview.closeDocked();
+    expect(countHighlightTimers()).toBe(0);
+
+    live.dom.window.close();
+  });
+});

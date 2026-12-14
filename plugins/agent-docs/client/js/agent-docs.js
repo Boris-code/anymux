@@ -86,7 +86,10 @@
       var term = typeof terminalState !== 'undefined' ? terminalState.term : null; // eslint-disable-line no-undef
       if (ctx && ctx.paneId === paneId && term && typeof term.focus === 'function') term.focus();
     }, function (err) {
-      toast('没能填入窗格：' + (err && err.message ? err.message : err), true);
+      var msg = (err && typeof err.message === 'string' && err.message.trim())
+        ? err.message.trim()
+        : (typeof err === 'string' && err.trim() ? err.trim() : '请稍后重试');
+      toast('没能填入窗格：' + msg, true);
     });
   }
 
@@ -143,9 +146,9 @@
     text.appendChild(el('code', '', proposal.target));
     if (proposal.reason) text.appendChild(document.createTextNode(' · ' + proposal.reason));
     box.appendChild(text);
-    if (proposal.alternatives.length || proposal.also) {
+    if ((proposal.alternatives && proposal.alternatives.length) || proposal.also) {
       var more = [];
-      if (proposal.alternatives.length) more.push('也可以：' + proposal.alternatives.join('、'));
+      if (proposal.alternatives && proposal.alternatives.length) more.push('也可以：' + proposal.alternatives.join('、'));
       if (proposal.also) more.push('同时：' + proposal.also);
       box.appendChild(el('div', 'ad-proposal-more', more.join('；')));
     }

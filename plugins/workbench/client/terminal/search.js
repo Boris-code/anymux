@@ -101,6 +101,8 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
     if (bar) return bar;
     bar = doc.createElement('div');
     bar.className = 'wb-pane-search';
+    bar.setAttribute('role', 'search');
+    bar.setAttribute('aria-label', '查找终端内容');
     bar.hidden = true;
 
     input = doc.createElement('input');
@@ -111,6 +113,8 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
 
     countEl = doc.createElement('span');
     countEl.className = 'wb-pane-search-count';
+    countEl.setAttribute('aria-live', 'polite');
+    countEl.setAttribute('aria-atomic', 'true');
 
     const makeToggle = (text, title, getter, setter) => {
       const btn = doc.createElement('button');
@@ -118,11 +122,14 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
       btn.className = 'wb-pane-search-btn';
       btn.textContent = text;
       btn.title = title;
+      btn.setAttribute('aria-label', title);
+      btn.setAttribute('aria-pressed', 'false');
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const next = !getter();
         setter(next);
         btn.classList.toggle('is-active', next);
+        btn.setAttribute('aria-pressed', String(next));
         runSearch('next', true);
       });
       return btn;
@@ -136,6 +143,7 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
     prevBtn.className = 'wb-pane-search-btn';
     prevBtn.textContent = '↑';
     prevBtn.title = '上一个 (Shift+Enter)';
+    prevBtn.setAttribute('aria-label', '上一个匹配');
     prevBtn.addEventListener('click', (e) => { e.stopPropagation(); runSearch('prev', false); });
 
     const nextBtn = doc.createElement('button');
@@ -143,6 +151,7 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
     nextBtn.className = 'wb-pane-search-btn';
     nextBtn.textContent = '↓';
     nextBtn.title = '下一个 (Enter)';
+    nextBtn.setAttribute('aria-label', '下一个匹配');
     nextBtn.addEventListener('click', (e) => { e.stopPropagation(); runSearch('next', false); });
 
     const closeBtn = doc.createElement('button');
@@ -150,6 +159,7 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
     closeBtn.className = 'wb-pane-search-btn is-close';
     closeBtn.textContent = '×';
     closeBtn.title = '关闭 (Esc)';
+    closeBtn.setAttribute('aria-label', '关闭查找');
     closeBtn.addEventListener('click', (e) => { e.stopPropagation(); close(); });
 
     input.addEventListener('input', () => runSearch('next', true));

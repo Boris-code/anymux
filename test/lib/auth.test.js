@@ -9,6 +9,7 @@ import {
   deleteToken,
   tokenAuth,
   wsTokenAuth,
+  isTrustedLocalRequest,
   SESSION_TTL_MS,
   initTokenPersistence,
   flushTokenPersistence,
@@ -197,6 +198,24 @@ describe('wsTokenAuth', () => {
     tokenMap.get(token).expiresAt = Date.now() - 1000;
     const req = { url: `/ws/status?token=${token}`, headers: { host: 'localhost' } };
     expect(wsTokenAuth(tokenMap, req)).toBe(false);
+  });
+
+  it('returns false instead of throwing on malformed Host or URL', () => {
+    const req = { url: '/ws/status', headers: { host: 'bad host:abc' } };
+    expect(wsTokenAuth(tokenMap, req)).toBe(false);
+  });
+});
+
+describe('isTrustedLocalRequest', () => {
+  it('rejects both legacy x-twp-hub-call and new x-anymux-hub-call headers', () => {
+    const base = {
+      url: '/api/workspace',
+      socket: { remoteAddress: '127.0.0.1', localPort: 7681, encrypted: false },
+      headers: { host: '127.0.0.1:7681' },
+    };
+    expect(isTrustedLocalRequest(base)).toBe(true);
+    expect(isTrustedLocalRequest({ ...base, headers: { ...base.headers, 'x-twp-hub-call': '1' } })).toBe(false);
+    expect(isTrustedLocalRequest({ ...base, headers: { ...base.headers, 'x-anymux-hub-call': '1' } })).toBe(false);
   });
 });
 

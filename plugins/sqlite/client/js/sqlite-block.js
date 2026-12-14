@@ -106,7 +106,7 @@
 
     function showStructure() {
       var box = el('div', 'blk-db-structure');
-      if (!schema.tables.length) box.appendChild(emptyState('database', '空数据库', '这个文件里还没有表。去“执行”页用 CREATE TABLE 建一张。'));
+      if (!schema.tables.length) box.appendChild(emptyState('database', '空数据库', ''));
       schema.tables.forEach(function (table) {
         var card = el('section', 'blk-db-card');
         var head = el('header', 'blk-db-card-head');
@@ -136,10 +136,11 @@
         box.appendChild(card);
       });
       var p = schema.pragmas || {};
-      var pragmas = el('section', 'blk-db-card');
-      var ph = el('header', 'blk-db-card-head');
-      ph.innerHTML = icon('structure');
-      ph.appendChild(el('strong', '', 'Pragmas'));
+      var pragmas = el('details', 'blk-db-pragmas');
+      var ph = el('summary');
+      var chev = el('span', 'blk-pragmas-chev');
+      chev.innerHTML = icon('chevronRight');
+      ph.append(chev, el('span', '', 'Pragmas'));
       pragmas.appendChild(ph);
       var list = el('div', 'blk-db-cols');
       [['journal_mode', p.journalMode], ['encoding', p.encoding], ['page_size', p.pageSize], ['page_count', p.pageCount],
@@ -173,8 +174,10 @@
       var side = el('nav', 'blk-db-side');
       side.setAttribute('aria-label', '表');
       schema.tables.forEach(function (table) {
-        var row = el('button', 'blk-list-row' + (current && current.table.name === table.name ? ' is-active' : ''));
+        var isActive = Boolean(current && current.table.name === table.name);
+        var row = el('button', 'blk-list-row' + (isActive ? ' is-active' : ''));
         row.type = 'button';
+        if (isActive) row.setAttribute('aria-current', 'true');
         row.innerHTML = icon(table.type === 'view' ? 'search' : 'table');
         row.appendChild(el('span', 'blk-list-name', table.name));
         row.appendChild(el('span', 'blk-list-count', table.rows == null ? '' : String(table.rows)));
@@ -219,7 +222,7 @@
         var scroller = el('div', 'blk-grid-wrap');
         scroller.appendChild(grid(data.columns, data.rows, data.editable, true));
         main.appendChild(scroller);
-        if (!data.rows.length) main.appendChild(emptyState(null, '这张表是空的', data.editable ? '点“新记录”添加一行，双击单元格编辑。' : ''));
+        if (!data.rows.length) main.appendChild(emptyState(null, '暂无数据', ''));
       }).catch(function (err) { main.replaceChildren(errorBox(err)); });
     }
 
@@ -235,7 +238,9 @@
           if (current.order === colName) {
             th.classList.add('is-sorted');
             th.setAttribute('aria-sort', current.dir === 'asc' ? 'ascending' : 'descending');
-            th.appendChild(el('span', 'blk-sort', current.dir === 'asc' ? '▲' : '▼'));
+            var sortIcon = el('span', 'blk-sort');
+            sortIcon.innerHTML = icon(current.dir === 'asc' ? 'up' : 'down');
+            th.appendChild(sortIcon);
           }
           var sort = function () {
             current.dir = current.order === colName && current.dir === 'asc' ? 'desc' : 'asc';
@@ -244,7 +249,9 @@
             showBrowse();
           };
           th.addEventListener('click', sort);
-          th.addEventListener('keydown', function (e) { if (e.key === 'Enter') sort(); });
+          th.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sort(); }
+          });
         }
         hr.appendChild(th);
       });
@@ -257,8 +264,15 @@
           var td = el('td');
           setCell(td, row[colName]);
           if (editable) {
-            td.title = '双击编辑';
+            td.tabIndex = 0;
+            td.title = '双击或按回车编辑';
             td.addEventListener('dblclick', function () { editCell(td, row, colName); });
+            td.addEventListener('keydown', function (e) {
+              if ((e.key === 'Enter' || e.key === ' ') && !td.querySelector('input')) {
+                e.preventDefault();
+                editCell(td, row, colName);
+              }
+            });
           }
           tr.appendChild(td);
         });
@@ -349,13 +363,14 @@
       area.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runQuery(); }
       });
-      area.focus();
+      var isMobile = (window.MobileUI && typeof window.MobileUI.isMobile === 'function' && window.MobileUI.isMobile()) || window.innerWidth < 768;
+      if (!isMobile) area.focus({ preventScroll: true });
 
       function renderResult(result, error) {
         out.replaceChildren();
         if (error) { out.appendChild(errorBox(error, /readonly|read-only/i.test(error.message || '') ? '这是只读执行。勾选“允许修改数据”后再运行。' : null)); return; }
         if (!result) {
-          out.appendChild(emptyState('code', '还没有结果', '返回行的语句会在这里显示结果。'));
+          out.appendChild(emptyState('code', '暂无结果', ''));
           return;
         }
         var status = el('div', 'blk-db-status');

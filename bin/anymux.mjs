@@ -80,22 +80,89 @@ function appendRetryHint(error, retryCommand) {
 
 function takeOption(args, names, { flag = false } = {}) {
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--') return flag ? false : null;
-    if (names.includes(args[i])) {
+    const token = args[i];
+    if (token === '--') return flag ? false : null;
+    if (names.includes(token)) {
       if (flag) { args.splice(i, 1); return true; }
       const value = args[i + 1];
       if (value === undefined || value === '--') {
-        throw new CliError('invalid_argument', `${args[i]} needs a value`, { exitCode: 2 });
+        throw new CliError('invalid_argument', `${token} needs a value`, { exitCode: 2 });
       }
       args.splice(i, 2);
       return value;
+    }
+    const eq = token.indexOf('=');
+    if (eq > 2 && token.startsWith('--')) {
+      const optName = token.slice(0, eq);
+      if (names.includes(optName)) {
+        if (flag) {
+          throw new CliError('invalid_argument', `${optName} does not take a value`, { exitCode: 2 });
+        }
+        const value = token.slice(eq + 1);
+        args.splice(i, 1);
+        return value;
+      }
     }
   }
   return flag ? false : null;
 }
 
+function rejectUnknownOptions(args, commandPath = null) {
+  for (const token of args) {
+    if (token === '--') break;
+    if (token.startsWith('-') && token.length > 1) {
+      const nextSteps = commandPath?.length
+        ? [`Run \`anymux ${commandPath.join(' ')} --help\` to see supported options.`]
+        : ['Run `anymux --help` to see supported options.'];
+      throw new CliError('invalid_argument', `Unknown option: ${token}`, {
+        data: { option: token, ...(commandPath?.length ? { command: commandPath.join(' ') } : {}) },
+        nextSteps,
+        exitCode: 2,
+      });
+    }
+  }
+}
+
 function rest(args) {
-  return args[0] === '--' ? args.slice(1) : args;
+  const idx = args.indexOf('--');
+  if (idx === -1) return args;
+  return [...args.slice(0, idx), ...args.slice(idx + 1)];
+}
+
+function wrapTmuxError(commandName, err) {
+  if (err instanceof CliError) return err;
+  const stderr = typeof err?.stderr === 'string'
+    ? err.stderr.trim()
+    : (Buffer.isBuffer(err?.stderr) ? err.stderr.toString('utf8').trim() : '');
+  const code = err?.code ? String(err.code) : '';
+  if (code === 'ENOENT') {
+    return new CliError('tmux_unavailable', `tmux binary not found while running \`anymux ${commandName}\``, {
+      data: { command: commandName, code },
+      nextSteps: ['Install tmux or ensure tmux is available on PATH.'],
+      exitCode: 1,
+    });
+  }
+  const detail = stderr || err?.message || `tmux ${commandName} failed`;
+  const noServer = /no server running|failed to connect to server/i.test(detail);
+  return new CliError(noServer ? 'tmux_unavailable' : 'tmux_error', detail, {
+    data: {
+      command: commandName,
+      ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+      ...(code ? { code } : {}),
+    },
+    nextSteps: noServer || /can't find (?:pane|window|session)/i.test(detail)
+      ? ['Check that a local tmux server and target pane exist (`tmux list-panes -a`).']
+      : [],
+    exitCode: 1,
+  });
+}
+
+function runTmux(commandName, execTmux, tmuxArgs) {
+  try {
+    return execTmux(tmuxArgs);
+  } catch (err) {
+    throw wrapTmuxError(commandName, err);
+  }
 }
 
 /** A path as the panel takes it: absolute, `~/...`, or relative to this shell's directory. */
@@ -157,20 +224,22 @@ export function controlEvents(line, panesByWindow) {
 
 export function parseWorkspaceArgs(argv) {
   const args = [...argv];
-  const sub = args.shift() || 'list';
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'list' : args.shift();
   const name = takeOption(args, ['--name', '-n']);
   const cwd = takeOption(args, ['--cwd', '-c']);
   const session = takeOption(args, ['--session', '-s']);
+  rejectUnknownOptions(args, ['workspace', sub]);
   return { sub, name, cwd, session };
 }
 
 export function parseWorktreeArgs(argv, cwdDefault = process.cwd()) {
   const args = [...argv];
-  const sub = args.shift() || 'list';
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'list' : args.shift();
   const repo = takeOption(args, ['--repo', '-C']) || cwdDefault;
   const baseRef = takeOption(args, ['--base', '-b']);
   const openWindow = takeOption(args, ['--open'], { flag: true });
   const force = takeOption(args, ['--force', '-f'], { flag: true });
+  rejectUnknownOptions(args, ['worktree', sub]);
   const target = rest(args)[0] || null;
   return { sub, repo, baseRef, openWindow, force, target };
 }
@@ -185,6 +254,7 @@ export function parsePaneArgs(argv, envPane = currentPane()) {
   const url = takeOption(args, ['--url']);
   const path = takeOption(args, ['--path']);
   const optLabel = takeOption(args, ['--label']);
+  rejectUnknownOptions(args, sub ? ['pane', sub] : ['pane']);
   const positionals = rest(args);
   let payload = payloadRaw ?? '';
   if (url || path) {
@@ -209,12 +279,32 @@ export function parseSessionsArgs(argv) {
   const provider = takeOption(args, ['--provider', '-p']) || '';
   const q = takeOption(args, ['--q', '-q']) || '';
   const limit = Number(takeOption(args, ['--limit', '-l']) || '50') || 50;
+  rejectUnknownOptions(args, ['sessions']);
   return { provider, q, limit };
 }
 
-function usageError(commandPath) {
-  const help = commandPath?.length ? formatCommandHelp(commandPath) : formatRootHelp();
-  throw new CliError('invalid_argument', help || formatRootHelp(), { exitCode: 2 });
+function usageError(commandPath, reason = '') {
+  const path = Array.isArray(commandPath) && commandPath.length ? commandPath : [];
+  const spec = path.length ? findCommandSpec(path) : null;
+  const help = path.length ? formatCommandHelp(path) : formatRootHelp();
+  const cmdLabel = spec ? spec.command : path.join(' ');
+  const concise = reason
+    || (spec
+      ? `Invalid usage for \`anymux ${spec.command}\`. Usage: ${spec.usage}`
+      : (cmdLabel ? `Invalid usage for \`anymux ${cmdLabel}\`` : 'Invalid command usage'));
+  const nextSteps = cmdLabel
+    ? [`Run \`anymux ${cmdLabel} --help\` for usage and examples.`]
+    : ['Run `anymux --help` or `anymux agent-context --json`.'];
+  const err = new CliError('invalid_argument', help || formatRootHelp(), {
+    data: {
+      ...(cmdLabel ? { command: cmdLabel } : {}),
+      ...(spec?.usage ? { usage: spec.usage } : {}),
+    },
+    nextSteps,
+    exitCode: 2,
+  });
+  err._conciseMessage = concise;
+  throw err;
 }
 
 function extractGlobalOptions(argv, env) {
@@ -231,11 +321,12 @@ function extractGlobalOptions(argv, env) {
       clean.push(...args.slice(i));
       break;
     }
+    const isSplit = clean[0] === 'split';
     if (token === '--json') {
       json = true;
-    } else if (token === '--help' || token === '-h') {
+    } else if (token === '--help' || (token === '-h' && !isSplit)) {
       help = true;
-    } else if (token === '--version' || token === '-v') {
+    } else if ((token === '--version' || token === '-v') && clean.length === 0) {
       version = true;
     } else if (token === '--server' || token === '-S') {
       const value = args[i + 1];
@@ -317,7 +408,8 @@ function formatSkillInstallText(result) {
   return lines.join('\n');
 }
 
-async function cmdStatus({ client, json, writeOut }) {
+async function cmdStatus({ args = [], client, json, writeOut }) {
+  rejectUnknownOptions(args, ['status']);
   const info = await client.requestJson('GET', '/api/node/info');
   let agentStatus = null;
   try {
@@ -334,15 +426,17 @@ async function cmdStatus({ client, json, writeOut }) {
   writeOut(formatCliSuccess(payload, { json, formatText: formatStatusText }));
 }
 
-function cmdAgentContext({ serverId, json, writeOut }) {
+function cmdAgentContext({ args = [], serverId, json, writeOut }) {
+  rejectUnknownOptions(args, ['agent-context']);
   assertLocalOnly('agent-context', serverId, ['Drop --server or pass `--server local`.']);
   const schema = buildAgentContext(COMMAND_SPECS);
   writeOut(formatCliSuccess(schema, { json, formatText: formatAgentContextSummary }));
 }
 
 async function cmdServer({ args, client, json, writeOut }) {
-  const sub = args.shift() || 'list';
-  if (sub !== 'list') usageError(['server', sub]);
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'list' : args.shift();
+  if (sub !== 'list') usageError(['server']);
+  rejectUnknownOptions(args, ['server', 'list']);
   assertLocalOnly('server list', client.serverId, [
     'Server registry belongs to the local Hub; drop --server or pass `--server local`.',
   ]);
@@ -355,6 +449,7 @@ async function cmdSkills({ args, client, json, writeOut, writeErr = () => {}, pr
   if (!sub) usageError(['skills']);
 
   if (sub === 'list') {
+    rejectUnknownOptions(args, ['skills', 'list']);
     const topics = await listBundledSkills({ projectDir });
     writeOut(formatCliSuccess({ topics }, { json, formatText: (d) => formatSkillsListText(d.topics) }));
     return;
@@ -364,6 +459,7 @@ async function cmdSkills({ args, client, json, writeOut, writeErr = () => {}, pr
     const listReferences = takeOption(args, ['--references'], { flag: true });
     const full = takeOption(args, ['--full'], { flag: true });
     const reference = takeOption(args, ['--reference']);
+    rejectUnknownOptions(args, ['skills', 'get']);
     const name = rest(args)[0];
     if (!name) usageError(['skills', 'get']);
     const caps = await resolveEnabledCapabilities({ client });
@@ -393,6 +489,7 @@ async function cmdSkills({ args, client, json, writeOut, writeErr = () => {}, pr
   if (sub === 'install' || sub === 'update') {
     assertLocalOnly(`skills ${sub}`, client.serverId, ['Skill symlinks can only be managed on the local machine.']);
     const agents = takeOption(args, ['--agent']);
+    rejectUnknownOptions(args, ['skills', sub]);
     const names = rest(args).filter(Boolean);
     const result = await installBundledSkills({
       names: names.length ? names : null,
@@ -424,6 +521,7 @@ async function cmdOpen({ args, client, json, writeOut, env, pid, cwd, scriptPath
   const kind = takeOption(args, ['--kind']);
   const owner = takeOption(args, ['--owner']);
   const explicitPane = takeOption(args, ['--pane', '-t']);
+  rejectUnknownOptions(args, ['open']);
   const sourceCtx = collectSourceContext({ explicitPane, env, pid });
 
   if (changed) {
@@ -491,6 +589,7 @@ async function cmdGit({ args, client, json, writeOut, env, pid, cwd, scriptPath 
   const background = takeOption(args, ['--background', '-b'], { flag: true });
   const repo = takeOption(args, ['--repo', '-C']) || '.';
   const explicitPane = takeOption(args, ['--pane', '-t']);
+  rejectUnknownOptions(args, ['git', 'show']);
   const sourceCtx = collectSourceContext({ explicitPane, env, pid });
   const remaining = rest(args);
   const commit = remaining[0] || 'HEAD';
@@ -524,6 +623,7 @@ async function cmdAnnotations({ args, client, json, writeOut, env, pid }) {
     const scopeKey = takeOption(args, ['--scope']) || '';
     const pathFilter = takeOption(args, ['--path']) || '';
     const windowId = takeOption(args, ['--window']) || '';
+    rejectUnknownOptions(args, ['annotations']);
     const query = new URLSearchParams();
     if (scopeKey) query.set('scopeKey', scopeKey);
     if (pathFilter) query.set('path', pathFilter);
@@ -547,7 +647,9 @@ async function cmdAnnotations({ args, client, json, writeOut, env, pid }) {
     const endLine = Number(takeOption(args, ['--end-line']) || String(startLine)) || startLine;
     const explicitPane = takeOption(args, ['--pane', '-t']);
     const windowId = takeOption(args, ['--window']) || null;
-    const comment = takeOption(args, ['--comment']) ?? rest(args).join(' ');
+    const commentOpt = takeOption(args, ['--comment']);
+    rejectUnknownOptions(args, ['annotations']);
+    const comment = commentOpt ?? rest(args).join(' ');
     if (!comment) usageError(['annotations']);
     const sourceCtx = collectSourceContext({ explicitPane, env, pid });
     const data = await client.postJson('/api/dock/annotations', {
@@ -566,7 +668,9 @@ async function cmdAnnotations({ args, client, json, writeOut, env, pid }) {
     return;
   }
   if (sub === 'delete') {
-    const id = takeOption(args, ['--id']) || args.shift();
+    const idOpt = takeOption(args, ['--id']);
+    rejectUnknownOptions(args, ['annotations']);
+    const id = idOpt || rest(args)[0];
     if (!id) usageError(['annotations']);
     const data = await client.requestJson('DELETE', `/api/dock/annotations/${encodeURIComponent(id)}`);
     writeOut(formatCliSuccess(data, {
@@ -582,6 +686,7 @@ async function cmdDoc({ args, client, json, writeOut, cwd, platform }) {
   const [action, ...more] = args;
   if (action !== 'path') usageError(['doc', 'path']);
   const html = takeOption(more, ['--html'], { flag: true });
+  rejectUnknownOptions(more, ['doc', 'path']);
   const name = rest(more).join(' ').trim();
   if (!name) usageError(['doc', 'path']);
   const result = await client.postJson('/api/agent-docs/draft', { cwd, name, ext: html ? 'html' : undefined });
@@ -593,40 +698,101 @@ async function cmdDoc({ args, client, json, writeOut, cwd, platform }) {
 
 function cmdSplit({ args, serverId, json, writeOut, env, cwd, execTmux }) {
   assertLocalOnly('split', serverId, ['Use `anymux pane new --server <id>` for remote windows.']);
-  const horizontal = takeOption(args, ['-h'], { flag: true });
-  const vertical = takeOption(args, ['-v'], { flag: true });
-  const targetCwd = takeOption(args, ['-c', '--cwd']) || cwd;
-  const target = takeOption(args, ['-t']) || currentPane(env);
-  const command = rest(args);
-  const tmuxArgs = ['split-window', '-P', '-F', '#{pane_id}', '-c', targetCwd];
+  let horizontal = false;
+  let vertical = false;
+  let targetCwd = null;
+  let target = null;
+  const remaining = [...args];
+  while (remaining.length) {
+    const token = remaining[0];
+    if (token === '--') {
+      remaining.shift();
+      break;
+    }
+    if (!token.startsWith('-') || token === '-') break;
+    if (token === '-h' || token === '--horizontal') {
+      horizontal = true;
+      remaining.shift();
+    } else if (token === '-v' || token === '--vertical') {
+      vertical = true;
+      remaining.shift();
+    } else if (token === '-c' || token === '--cwd') {
+      if (remaining.length < 2 || remaining[1] === '--') {
+        throw new CliError('invalid_argument', `${token} needs a value`, { exitCode: 2 });
+      }
+      targetCwd = remaining[1];
+      remaining.splice(0, 2);
+    } else if (token.startsWith('--cwd=')) {
+      targetCwd = token.slice('--cwd='.length);
+      remaining.shift();
+    } else if (token === '-t' || token === '--pane') {
+      if (remaining.length < 2 || remaining[1] === '--') {
+        throw new CliError('invalid_argument', `${token} needs a value`, { exitCode: 2 });
+      }
+      target = remaining[1];
+      remaining.splice(0, 2);
+    } else if (token.startsWith('--pane=')) {
+      target = token.slice('--pane='.length);
+      remaining.shift();
+    } else {
+      rejectUnknownOptions([token], ['split']);
+    }
+  }
+  const effectiveCwd = targetCwd || cwd;
+  const effectiveTarget = target || currentPane(env);
+  const tmuxArgs = ['split-window', '-P', '-F', '#{pane_id}', '-c', effectiveCwd];
   if (horizontal && !vertical) tmuxArgs.push('-h');
-  if (target) tmuxArgs.push('-t', target);
-  if (command.length) tmuxArgs.push(command.join(' '));
-  const out = execTmux(tmuxArgs);
+  else if (vertical && !horizontal) tmuxArgs.push('-v');
+  if (effectiveTarget) tmuxArgs.push('-t', effectiveTarget);
+  if (remaining.length) tmuxArgs.push(remaining.join(' '));
+  const out = runTmux('split', execTmux, tmuxArgs);
   const paneId = out.trim();
   writeOut(formatCliSuccess({ paneId }, { json, formatText: () => out.trimEnd() }));
 }
 
 function cmdRun({ args, serverId, json, writeOut, env, execTmux }) {
   assertLocalOnly('run', serverId, ['`run` targets local tmux directly.']);
-  const target = takeOption(args, ['-t']) || currentPane(env);
-  const command = rest(args).join(' ');
+  let target = null;
+  const remaining = [...args];
+  while (remaining.length) {
+    const token = remaining[0];
+    if (token === '--') {
+      remaining.shift();
+      break;
+    }
+    if (!token.startsWith('-') || token === '-') break;
+    if (token === '-t' || token === '--pane') {
+      if (remaining.length < 2 || remaining[1] === '--') {
+        throw new CliError('invalid_argument', `${token} needs a value`, { exitCode: 2 });
+      }
+      target = remaining[1];
+      remaining.splice(0, 2);
+    } else if (token.startsWith('--pane=')) {
+      target = token.slice('--pane='.length);
+      remaining.shift();
+    } else {
+      rejectUnknownOptions([token], ['run']);
+    }
+  }
+  const effectiveTarget = target || currentPane(env);
+  const command = remaining.join(' ');
   if (!command) usageError(['run']);
-  const base = target ? ['-t', target] : [];
-  execTmux(['send-keys', ...base, '-l', command]);
-  execTmux(['send-keys', ...base, 'Enter']);
-  if (json) writeOut(formatCliSuccess({ paneId: target, sent: true }, { json: true }));
+  const base = effectiveTarget ? ['-t', effectiveTarget] : [];
+  runTmux('run', execTmux, ['send-keys', ...base, '-l', command]);
+  runTmux('run', execTmux, ['send-keys', ...base, 'Enter']);
+  if (json) writeOut(formatCliSuccess({ paneId: effectiveTarget, sent: true }, { json: true }));
 }
 
 function cmdCapture({ args, serverId, json, writeOut, env, execTmux }) {
   assertLocalOnly('capture', serverId, ['`capture` targets local tmux directly.']);
-  const target = takeOption(args, ['-t']) || currentPane(env);
+  const target = takeOption(args, ['-t', '--pane']) || currentPane(env);
   const screen = takeOption(args, ['--screen'], { flag: true });
-  const lines = Number.parseInt(takeOption(args, ['-n']) || '0', 10);
+  const lines = Number.parseInt(takeOption(args, ['-n', '--lines']) || '0', 10);
+  rejectUnknownOptions(args, ['capture']);
   const tmuxArgs = ['capture-pane', '-p', '-J'];
   if (target) tmuxArgs.push('-t', target);
   if (!screen && lines > 0) tmuxArgs.push('-S', String(-lines));
-  let content = execTmux(tmuxArgs);
+  let content = runTmux('capture', execTmux, tmuxArgs);
   if (screen) content = String(content || '').replace(/\n+$/, '\n');
   if (json) {
     writeOut(formatCliSuccess({ paneId: target, screen, content }, { json: true }));
@@ -635,24 +801,25 @@ function cmdCapture({ args, serverId, json, writeOut, env, execTmux }) {
   }
 }
 
-function cmdEvents({ args, serverId, writeOut }) {
+async function cmdEvents({ args, serverId, writeOut, execTmux = tmux, spawnTmux = spawn }) {
   assertLocalOnly('events', serverId, ['`events` streams local tmux control mode directly.']);
   const filter = takeOption(args, ['--filter', '-f']);
+  rejectUnknownOptions(args, ['events']);
   const wanted = filter ? new Set(filter.split(',').map((name) => name.trim()).filter(Boolean)) : null;
   const panesByWindow = new Map();
   try {
-    for (const row of tmux(['list-windows', '-a', '-F', '#{window_id} #{window_layout}']).split('\n')) {
+    for (const row of execTmux(['list-windows', '-a', '-F', '#{window_id} #{window_layout}']).split('\n')) {
       const [id, layout] = row.split(' ');
       if (id) panesByWindow.set(id, layoutPanes(layout || ''));
     }
   } catch {
     throw new CliError('panel_unavailable', 'no tmux server', { exitCode: 1 });
   }
-  const child = spawn('tmux', ['-C', 'attach-session', '-f', 'read-only,ignore-size,no-output'], {
+  const child = spawnTmux('tmux', ['-C', 'attach-session', '-f', 'read-only,ignore-size,no-output'], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   let buffered = '';
-  child.stdout.on('data', (chunk) => {
+  child.stdout?.on('data', (chunk) => {
     buffered += chunk.toString('utf8');
     let newline;
     while ((newline = buffered.indexOf('\n')) !== -1) {
@@ -663,8 +830,29 @@ function cmdEvents({ args, serverId, writeOut }) {
       }
     }
   });
-  child.on('exit', (code) => process.exit(code || 0));
-  process.on('SIGINT', () => { child.stdin.end(); child.kill(); });
+  return await new Promise((resolveExit, rejectExit) => {
+    let settled = false;
+    const onSigint = () => {
+      try { child.stdin?.end(); } catch { /* ignore */ }
+      try { child.kill(); } catch { /* ignore */ }
+    };
+    const cleanup = () => {
+      process.off('SIGINT', onSigint);
+    };
+    process.on('SIGINT', onSigint);
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectExit(wrapTmuxError('events', err));
+    });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveExit(signal === 'SIGINT' ? 0 : (code || 0));
+    });
+  });
 }
 
 async function cmdWorkspace({ args, client, json, writeOut, cwd, env, pid }) {
@@ -673,8 +861,10 @@ async function cmdWorkspace({ args, client, json, writeOut, cwd, env, pid }) {
     const explicitPane = takeOption(args, ['--pane', '-t']);
     const dispatchId = takeOption(args, ['--dispatch']) || '';
     const status = takeOption(args, ['--status']) || '';
-    const comment = takeOption(args, ['--comment']) ?? rest(args).join(' ');
+    const commentOpt = takeOption(args, ['--comment']);
     const unread = takeOption(args, ['--unread'], { flag: true });
+    rejectUnknownOptions(args, ['workspace', 'checkpoint']);
+    const comment = commentOpt ?? rest(args).join(' ');
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
     const data = await client.postJson('/api/orchestration/checkpoint', {
       paneId: sourceContext.paneId || '',
@@ -761,14 +951,18 @@ async function cmdSessions({ args, client, json, writeOut }) {
 }
 
 async function cmdAutomation({ args, client, json, writeOut }) {
-  const sub = args.shift() || 'list';
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'list' : args.shift();
   if (sub === 'list') {
+    rejectUnknownOptions(args, ['automation', 'list']);
     const data = await client.requestJson('GET', '/api/automations');
     writeOut(formatCliSuccess(data, { json }));
     return;
   }
-  if (sub === 'run' && args[0]) {
-    const data = await client.requestJson('POST', `/api/automations/${encodeURIComponent(args[0])}/run`, {});
+  if (sub === 'run') {
+    rejectUnknownOptions(args, ['automation', 'run']);
+    const id = rest(args)[0];
+    if (!id) usageError(['automation', 'run']);
+    const data = await client.requestJson('POST', `/api/automations/${encodeURIComponent(id)}/run`, {});
     writeOut(formatCliSuccess(data, { json }));
     return;
   }
@@ -784,10 +978,12 @@ async function cmdMail({ args, client, json, writeOut, env, pid }) {
     const type = takeOption(args, ['--type']) || 'status';
     const priority = takeOption(args, ['--priority']) || 'normal';
     const subject = takeOption(args, ['--subject']) || '';
-    const body = takeOption(args, ['--body']) ?? rest(args).join(' ');
+    const bodyOpt = takeOption(args, ['--body']);
     const runId = takeOption(args, ['--run']) || '';
     const threadId = takeOption(args, ['--thread']) || '';
     const replyTo = takeOption(args, ['--reply-to']) || '';
+    rejectUnknownOptions(args, ['mail', 'send']);
+    const body = bodyOpt ?? rest(args).join(' ');
     if (!to) usageError(['mail', 'send']);
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
     const data = await client.postJson('/api/orchestration/mail/send', {
@@ -814,7 +1010,9 @@ async function cmdMail({ args, client, json, writeOut, env, pid }) {
     const from = takeOption(args, ['--from']);
     const explicitPane = takeOption(args, ['--pane', '-t']);
     const subject = takeOption(args, ['--subject']) || '';
-    const body = takeOption(args, ['--body']) ?? rest(args).join(' ');
+    const bodyOpt = takeOption(args, ['--body']);
+    rejectUnknownOptions(args, ['mail', 'reply']);
+    const body = bodyOpt ?? rest(args).join(' ');
     if (!id || !body) usageError(['mail', 'reply']);
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
     const data = await client.postJson('/api/orchestration/mail/reply', {
@@ -835,7 +1033,7 @@ async function cmdMail({ args, client, json, writeOut, env, pid }) {
     const to = takeOption(args, ['--to']);
     const from = takeOption(args, ['--from']);
     const explicitPane = takeOption(args, ['--pane', '-t']);
-    const question = takeOption(args, ['--question']) ?? rest(args).join(' ');
+    const questionOpt = takeOption(args, ['--question']);
     const rawOptions = takeOption(args, ['--options']) || '';
     const wait = takeOption(args, ['--wait'], { flag: true });
     const timeoutMs = Number(takeOption(args, ['--timeout']) || '30000') || 30000;
@@ -843,6 +1041,8 @@ async function cmdMail({ args, client, json, writeOut, env, pid }) {
     const dispatchId = takeOption(args, ['--dispatch']) || '';
     const subject = takeOption(args, ['--subject']) || '';
     const priority = takeOption(args, ['--priority']) || 'high';
+    rejectUnknownOptions(args, ['mail', 'ask']);
+    const question = questionOpt ?? rest(args).join(' ');
     if (!to || !question) usageError(['mail', 'ask']);
     const options = rawOptions ? rawOptions.split(',').map((o) => o.trim()).filter(Boolean) : [];
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
@@ -879,6 +1079,7 @@ async function cmdMail({ args, client, json, writeOut, env, pid }) {
     const all = takeOption(args, ['--all'], { flag: true });
     const noMarkRead = takeOption(args, ['--no-mark-read'], { flag: true });
     const limit = Number(takeOption(args, ['--limit']) || '20') || 20;
+    rejectUnknownOptions(args, ['mail', 'check']);
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
     const targetAddr = addr || explicitPane || sourceContext.paneId;
     if (!targetAddr) usageError(['mail', 'check']);
@@ -905,6 +1106,7 @@ async function cmdMail({ args, client, json, writeOut, env, pid }) {
     const addr = takeOption(args, ['--addr']);
     const unreadOnly = takeOption(args, ['--unread'], { flag: true });
     const limit = Number(takeOption(args, ['--limit']) || '50') || 50;
+    rejectUnknownOptions(args, ['mail', 'inbox']);
     const target = addr || explicitPane || currentPane(env);
     if (!target) usageError(['mail', 'inbox']);
     const query = new URLSearchParams();
@@ -927,10 +1129,11 @@ async function cmdMail({ args, client, json, writeOut, env, pid }) {
 }
 
 async function cmdGate({ args, client, json, writeOut, env, pid }) {
-  const sub = args.shift() || 'list';
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'list' : args.shift();
   if (sub === 'list') {
     const status = takeOption(args, ['--status']) || '';
     const runId = takeOption(args, ['--run']) || '';
+    rejectUnknownOptions(args, ['gate', 'list']);
     const query = new URLSearchParams();
     if (status) query.set('status', status);
     if (runId) query.set('runId', runId);
@@ -949,12 +1152,14 @@ async function cmdGate({ args, client, json, writeOut, env, pid }) {
 
   if (sub === 'create') {
     const title = takeOption(args, ['--title']) || '';
-    const question = takeOption(args, ['--question']) ?? rest(args).join(' ');
+    const questionOpt = takeOption(args, ['--question']);
     const rawOptions = takeOption(args, ['--options']) || '';
     const explicitPane = takeOption(args, ['--pane', '-t']);
     const dispatchId = takeOption(args, ['--dispatch']) || '';
     const taskId = takeOption(args, ['--task']) || '';
     const runId = takeOption(args, ['--run']) || '';
+    rejectUnknownOptions(args, ['gate', 'create']);
+    const question = questionOpt ?? rest(args).join(' ');
     if (!question) usageError(['gate', 'create']);
     const options = rawOptions ? rawOptions.split(',').map((o) => o.trim()).filter(Boolean) : [];
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
@@ -979,6 +1184,7 @@ async function cmdGate({ args, client, json, writeOut, env, pid }) {
     const id = takeOption(args, ['--id']);
     const choice = takeOption(args, ['--choice']);
     const rationale = takeOption(args, ['--rationale']) || '';
+    rejectUnknownOptions(args, ['gate', 'resolve']);
     if (!id || !choice) usageError(['gate', 'resolve']);
     const data = await client.postJson(`/api/orchestration/gates/${encodeURIComponent(id)}/resolve`, {
       chosenOption: choice,
@@ -996,6 +1202,7 @@ async function cmdGate({ args, client, json, writeOut, env, pid }) {
 
 async function cmdWhereAmI({ args, client, json, writeOut, env }) {
   const explicitPane = takeOption(args, ['--pane', '-t']);
+  rejectUnknownOptions(args, ['whereami']);
   const pane = explicitPane || currentPane(env);
   const qs = pane ? `?pane=${encodeURIComponent(pane)}` : '';
   const data = await client.requestJson('GET', `/api/context/whereami${qs}`);
@@ -1008,6 +1215,7 @@ async function cmdWhereAmI({ args, client, json, writeOut, env }) {
 async function cmdContext({ args, client, json, writeOut, env }) {
   const explicitPane = takeOption(args, ['--pane', '-t']);
   const includePorts = takeOption(args, ['--ports'], { flag: true });
+  rejectUnknownOptions(args, ['context']);
   const pane = explicitPane || currentPane(env);
   const query = new URLSearchParams();
   if (pane) query.set('pane', pane);
@@ -1024,11 +1232,11 @@ async function cmdContext({ args, client, json, writeOut, env }) {
 }
 
 async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
-  const sub = args.shift() || 'list';
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'list' : args.shift();
   if (sub === 'start') {
     const agentType = takeOption(args, ['--agent']) || 'codex';
     const name = takeOption(args, ['--name']) || '';
-    const prompt = takeOption(args, ['--prompt']) ?? rest(args).join(' ');
+    const promptOpt = takeOption(args, ['--prompt']);
     const specFile = takeOption(args, ['--spec']) || '';
     const placeMode = takeOption(args, ['--place']) || 'background';
     const worktreeMode = takeOption(args, ['--worktree']) || 'current';
@@ -1041,6 +1249,8 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
     const taskId = takeOption(args, ['--task']) || '';
     const explicitPane = takeOption(args, ['--pane', '-t']);
     const keepOpen = takeOption(args, ['--keep-open'], { flag: true });
+    rejectUnknownOptions(args, ['worker', 'start']);
+    const prompt = promptOpt ?? rest(args).join(' ');
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
     const data = await client.postJson('/api/orchestration/workers/start', {
       parentPaneId: sourceContext.paneId || '',
@@ -1071,6 +1281,7 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
     const runId = takeOption(args, ['--run']) || '';
     const pane = takeOption(args, ['--pane', '-t']) || '';
     const all = takeOption(args, ['--all'], { flag: true });
+    rejectUnknownOptions(args, ['worker', 'list']);
     const query = new URLSearchParams();
     if (runId) query.set('runId', runId);
     if (pane) query.set('parentPaneId', pane);
@@ -1089,7 +1300,8 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'show') {
-    const id = args.shift();
+    rejectUnknownOptions(args, ['worker', 'show']);
+    const id = rest(args)[0];
     if (!id) usageError(['worker', 'show']);
     const data = await client.requestJson('GET', `/api/orchestration/workers/${encodeURIComponent(id)}`);
     writeOut(formatCliSuccess(data, {
@@ -1100,9 +1312,10 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'read') {
-    const id = args.shift();
-    if (!id) usageError(['worker', 'read']);
     const lines = Number(takeOption(args, ['--lines', '-n']) || '80') || 80;
+    rejectUnknownOptions(args, ['worker', 'read']);
+    const id = rest(args)[0];
+    if (!id) usageError(['worker', 'read']);
     const data = await client.requestJson('GET', `/api/orchestration/workers/${encodeURIComponent(id)}/read?lines=${lines}`);
     writeOut(formatCliSuccess(data, {
       json,
@@ -1112,11 +1325,12 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'join') {
-    const id = args.shift();
-    if (!id) usageError(['worker', 'join']);
     const dir = takeOption(args, ['--dir', '-d']) || 'right';
     const explicitPane = takeOption(args, ['--pane', '-t']);
     const size = takeOption(args, ['--size']);
+    rejectUnknownOptions(args, ['worker', 'join']);
+    const id = rest(args)[0];
+    if (!id) usageError(['worker', 'join']);
     const sourceContext = collectSourceContext({ explicitPane, env, pid });
     const data = await client.postJson(`/api/orchestration/workers/${encodeURIComponent(id)}/join`, {
       direction: dir,
@@ -1132,7 +1346,8 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'break') {
-    const id = args.shift();
+    rejectUnknownOptions(args, ['worker', 'break']);
+    const id = rest(args)[0];
     if (!id) usageError(['worker', 'break']);
     const data = await client.postJson(`/api/orchestration/workers/${encodeURIComponent(id)}/break`, {});
     writeOut(formatCliSuccess(data, {
@@ -1143,10 +1358,11 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'approve') {
-    const id = args.shift();
-    if (!id) usageError(['worker', 'approve']);
     const deny = takeOption(args, ['--deny'], { flag: true });
     const key = takeOption(args, ['--key']);
+    rejectUnknownOptions(args, ['worker', 'approve']);
+    const id = rest(args)[0];
+    if (!id) usageError(['worker', 'approve']);
     const data = await client.postJson(`/api/orchestration/workers/${encodeURIComponent(id)}/approve`, {
       allow: !deny,
       ...(key ? { key } : {}),
@@ -1159,9 +1375,10 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'stop') {
-    const id = args.shift();
-    if (!id) usageError(['worker', 'stop']);
     const keepPane = takeOption(args, ['--keep-pane'], { flag: true });
+    rejectUnknownOptions(args, ['worker', 'stop']);
+    const id = rest(args)[0];
+    if (!id) usageError(['worker', 'stop']);
     const data = await client.postJson(`/api/orchestration/workers/${encodeURIComponent(id)}/stop`, {
       killPane: !keepPane,
     });
@@ -1173,9 +1390,10 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'keep-open') {
-    const id = args.shift();
-    if (!id) usageError(['worker', 'keep-open']);
     const off = takeOption(args, ['--off'], { flag: true });
+    rejectUnknownOptions(args, ['worker', 'keep-open']);
+    const id = rest(args)[0];
+    if (!id) usageError(['worker', 'keep-open']);
     const data = await client.requestJson('PATCH', `/api/orchestration/workers/${encodeURIComponent(id)}`, {
       keepOpen: !off,
     });
@@ -1187,7 +1405,8 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'sleep') {
-    const id = args.shift();
+    rejectUnknownOptions(args, ['worker', 'sleep']);
+    const id = rest(args)[0];
     if (!id) usageError(['worker', 'sleep']);
     const data = await client.postJson(`/api/orchestration/workers/${encodeURIComponent(id)}/sleep`, {});
     writeOut(formatCliSuccess(data, {
@@ -1198,9 +1417,10 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
   }
 
   if (sub === 'resume') {
-    const id = args.shift();
-    if (!id) usageError(['worker', 'resume']);
     const sessionId = takeOption(args, ['--session', '-s']) || null;
+    rejectUnknownOptions(args, ['worker', 'resume']);
+    const id = rest(args)[0];
+    if (!id) usageError(['worker', 'resume']);
     const data = await client.postJson(`/api/orchestration/workers/${encodeURIComponent(id)}/resume`, {
       ...(sessionId ? { sessionId } : {}),
     });
@@ -1217,7 +1437,15 @@ async function cmdWorker({ args, client, json, writeOut, env, pid, cwd }) {
 function parseJsonArgOrFile(raw, label, cwd) {
   let source = raw;
   if (source.startsWith('@')) {
-    source = readFileSync(absolutePath(source.slice(1), cwd), 'utf8');
+    const filePath = absolutePath(source.slice(1), cwd);
+    try {
+      source = readFileSync(filePath, 'utf8');
+    } catch (err) {
+      throw new CliError('invalid_argument', `Cannot read file for ${label} (${filePath}): ${err.message}`, {
+        data: { label, path: filePath, ...(err?.code ? { code: err.code } : {}) },
+        exitCode: 2,
+      });
+    }
   }
   try {
     return JSON.parse(source);
@@ -1227,8 +1455,9 @@ function parseJsonArgOrFile(raw, label, cwd) {
 }
 
 async function cmdTeam({ args, client, json, writeOut, cwd }) {
-  const sub = args.shift() || 'list';
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'list' : args.shift();
   if (sub === 'list') {
+    rejectUnknownOptions(args, ['team', 'list']);
     const data = await client.requestJson('GET', '/api/orchestration/runs');
     writeOut(formatCliSuccess(data, {
       json,
@@ -1242,7 +1471,8 @@ async function cmdTeam({ args, client, json, writeOut, cwd }) {
   }
 
   if (sub === 'show') {
-    const runId = args.shift();
+    rejectUnknownOptions(args, ['team', 'show']);
+    const runId = rest(args)[0];
     if (!runId) usageError(['team', 'show']);
     const data = await client.requestJson('GET', `/api/orchestration/runs/${encodeURIComponent(runId)}`);
     writeOut(formatCliSuccess(data, {
@@ -1257,6 +1487,7 @@ async function cmdTeam({ args, client, json, writeOut, cwd }) {
     const tasksRaw = takeOption(args, ['--tasks']);
     const edgesRaw = takeOption(args, ['--edges']);
     const rootCwdOpt = takeOption(args, ['--cwd', '-C']);
+    rejectUnknownOptions(args, ['team', 'create']);
     if (!title || !tasksRaw) usageError(['team', 'create']);
     const tasks = parseJsonArgOrFile(tasksRaw, '--tasks', cwd);
     const edges = edgesRaw ? parseJsonArgOrFile(edgesRaw, '--edges', cwd) : [];
@@ -1276,14 +1507,17 @@ async function cmdTeam({ args, client, json, writeOut, cwd }) {
   usageError(['team']);
 }
 
+const PANE_TARGET_SUBS = new Set(['set-kind', 'zoom', 'break', 'clear', 'rename']);
+
 async function cmdPane({ args, client, json, writeOut, env }) {
   if (args[0] === 'wait') {
     args.shift();
     const explicitPane = takeOption(args, ['--pane', '-t']);
-    const targetPane = explicitPane || currentPane(env);
-    if (!targetPane) throw new CliError('invalid_argument', 'pane id required (--pane %N)', { exitCode: 2 });
     const targetState = takeOption(args, ['--for']) || 'idle';
     const timeoutMs = Number(takeOption(args, ['--timeout']) || '30000') || 30000;
+    rejectUnknownOptions(args, ['pane', 'wait']);
+    const targetPane = explicitPane || currentPane(env);
+    if (!targetPane) throw new CliError('invalid_argument', 'pane id required (--pane %N)', { exitCode: 2 });
     const data = await client.postJson(`/api/orchestration/panes/${encodeURIComponent(targetPane)}/wait`, {
       target: targetState,
       timeoutMs,
@@ -1310,6 +1544,9 @@ async function cmdPane({ args, client, json, writeOut, env }) {
     writeOut(formatCliSuccess(data, { json }));
     return;
   }
+  if (!PANE_TARGET_SUBS.has(parsed.sub)) {
+    usageError(['pane']);
+  }
   if (!parsed.pane) throw new CliError('invalid_argument', 'pane id required (--pane %N)', { exitCode: 2 });
   const encodedPane = encodeURIComponent(parsed.pane);
   if (parsed.sub === 'set-kind') {
@@ -1326,17 +1563,17 @@ async function cmdPane({ args, client, json, writeOut, env }) {
   } else if (parsed.sub === 'clear') {
     const data = await client.requestJson('POST', `/api/workspace/panes/${encodedPane}/clear`, {});
     writeOut(formatCliSuccess(data, { json, formatText: (d) => JSON.stringify(d) }));
-  } else if (parsed.sub === 'rename' && parsed.label) {
+  } else if (parsed.sub === 'rename') {
+    if (!parsed.label) usageError(['pane', 'rename']);
     const data = await client.requestJson('PATCH', `/api/workspace/panes/${encodedPane}`, { label: parsed.label });
     writeOut(formatCliSuccess(data, { json, formatText: (d) => JSON.stringify(d) }));
-  } else {
-    usageError(['pane']);
   }
 }
 
 async function cmdBrowser({ args, client, json, writeOut, env }) {
-  const sub = args.shift() || 'status';
+  const sub = (!args[0] || args[0].startsWith('-')) ? 'status' : args.shift();
   if (sub === 'status') {
+    rejectUnknownOptions(args, ['browser', 'status']);
     const status = await client.requestJson('GET', '/api/browser/agent-browser');
     writeOut(formatCliSuccess(status, { json }));
     return;
@@ -1398,8 +1635,24 @@ export async function runCli(argv, deps = {}) {
 
     if (parsed.help || args.length === 0) {
       const target = helpPathFromTokens(args);
-      const helpText = target.length ? (formatCommandHelp(target) || formatRootHelp()) : formatRootHelp();
-      writeOut(helpText + '\n');
+      if (target.length) {
+        const helpText = formatCommandHelp(target);
+        if (!helpText) {
+          const topic = target.join(' ');
+          const candidates = suggestCommands(topic);
+          const nextSteps = [];
+          if (candidates.length) nextSteps.push(`Did you mean: ${candidates.join(', ')}?`);
+          nextSteps.push('Run `anymux --help` to see available commands.');
+          throw new CliError('unknown_command', `Unknown command: ${topic}`, {
+            data: { command: topic, suggestions: candidates },
+            nextSteps,
+            exitCode: 2,
+          });
+        }
+        writeOut(helpText + '\n');
+        return 0;
+      }
+      writeOut(formatRootHelp() + '\n');
       return 0;
     }
 
@@ -1413,10 +1666,10 @@ export async function runCli(argv, deps = {}) {
     const [command, ...restArgs] = args;
     switch (command) {
       case 'status':
-        await cmdStatus({ client, json: jsonFlag, writeOut });
+        await cmdStatus({ args: restArgs, client, json: jsonFlag, writeOut });
         return 0;
       case 'agent-context':
-        cmdAgentContext({ serverId, json: jsonFlag, writeOut });
+        cmdAgentContext({ args: restArgs, serverId, json: jsonFlag, writeOut });
         return 0;
       case 'server':
       case 'servers':
@@ -1492,8 +1745,7 @@ export async function runCli(argv, deps = {}) {
         cmdCapture({ args: restArgs, serverId, json: jsonFlag, writeOut, env, execTmux });
         return 0;
       case 'events':
-        cmdEvents({ args: restArgs, serverId, writeOut });
-        return 0;
+        return await cmdEvents({ args: restArgs, serverId, writeOut, execTmux, spawnTmux: deps.spawnTmux });
       default: {
         const candidates = suggestCommands(command);
         const nextSteps = [];
@@ -1507,6 +1759,9 @@ export async function runCli(argv, deps = {}) {
       }
     }
   } catch (error) {
+    if (jsonFlag && error instanceof CliError && error._conciseMessage) {
+      error.message = error._conciseMessage;
+    }
     const formatted = formatCliError(error, { json: jsonFlag });
     if (formatted.stream === 'stdout') writeOut(formatted.text);
     else writeErr(formatted.text);

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import { EventEmitter } from 'node:events';
 
-import { createBasicHttp } from '../../lib/hub/basic/basic-routes.js';
+import { createBasicHttp, createBasicUpgrade } from '../../lib/hub/basic/basic-routes.js';
 import { attachBasicTerminal } from '../../lib/hub/basic/basic-terminal.js';
 import { ErrorCode } from '../../lib/servers/errors.js';
 import { listen, request } from './api-helpers.js';
@@ -145,5 +145,15 @@ describe('attachBasicTerminal', () => {
     });
     expect(ws.sent[0]).toMatchObject({ type: 'error', code: ErrorCode.PANE_NOT_FOUND });
     expect(ws.closed).toBe(1008);
+  });
+});
+
+describe('createBasicUpgrade', () => {
+  it('attaches an error handler on /ws/status sockets so socket errors cannot crash Node', () => {
+    const ws = new FakeWs();
+    const wss = { handleUpgrade: (_req, _socket, _head, cb) => cb(ws) };
+    const handler = createBasicUpgrade({ links: { basic: () => ({}) }, wss, terminalManager: {} });
+    handler({}, {}, Buffer.alloc(0), 'box', { path: '/ws/status', pathname: '/ws/status' });
+    expect(() => ws.emit('error', new Error('ECONNRESET'))).not.toThrow();
   });
 });

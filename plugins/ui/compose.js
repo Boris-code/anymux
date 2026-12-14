@@ -88,6 +88,7 @@ export function composePageSync(template, parts) {
 export function findContributions(pluginsDir) {
   return readdirSync(pluginsDir, { withFileTypes: true })
     .filter((item) => item.isDirectory())
+    .sort((a, b) => a.name.localeCompare(b.name))
     .map((item) => join(pluginsDir, item.name, 'client', 'page.json'))
     .filter((file) => existsSync(file));
 }

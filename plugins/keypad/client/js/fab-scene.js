@@ -221,7 +221,7 @@ const BUILTIN_SCENES = [
     builtin: true,
     createdAt: 0,
     fixtures: [
-      { id: 'esc',   label: 'Esc',    send: '\x1b', color: 'red',   wide: true },
+      { id: 'esc',   label: 'Esc',    send: '\x1b', color: 'red',   size: 'wide' },
       ARROW_PAD,
       { id: 'saves', label: 'Ctrl+S', send: '\x13', color: 'green' },
       { id: 'write', label: ':w',     send: ':w\r' },

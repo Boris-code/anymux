@@ -52,4 +52,42 @@ describe('global UI system', () => {
   it('colors the fractional terminal row remainder with the active theme', () => {
     expect(styles).toMatch(/\.terminal-container \.xterm-viewport\s*\{\s*background-color:\s*var\(--bg-primary\)/);
   });
+
+  it('defines canonical design tokens, z-index ladder, dialog primitives, and light/dark scheme contracts', () => {
+    [
+      '--font-ui', '--font-mono', '--ui-radius-xs', '--radius-float',
+      '--dur-fast', '--dur-base', '--ease-out', '--workspace-chrome-height',
+      '--mobile-header-height', '--z-dock', '--z-popover', '--z-menu',
+      '--z-sheet', '--z-fp-popover', '--z-fp-lightbox', '--z-modal',
+      '--z-block-menu', '--z-palette', '--z-context-menu', '--z-toast',
+      '--ui-backdrop-scrim',
+    ].forEach((token) => {
+      expect(styles).toContain(token);
+    });
+    expect(styles).toMatch(/html\[data-color-scheme="dark"\]\s*\{[^}]*color-scheme:\s*dark/);
+    expect(styles).toMatch(/html\[data-color-scheme="light"\]\s*\{[^}]*color-scheme:\s*light/);
+    expect(styles).toContain('.ms-btn.danger');
+    ['.ms-dialog-head', '.ms-dialog-body', '.ms-dialog-form', '.ms-dialog-input',
+      '.ms-dialog-list', '.ms-dialog-card', '.ms-dialog-row', '.ms-dialog-actions'].forEach((cls) => {
+      expect(styles).toContain(cls);
+    });
+    expect(styles).not.toMatch(/--glass-chrome-blur:\s*max\(/);
+    expect(styles).not.toMatch(/--glass-float-blur:\s*max\(/);
+    expect(styles).not.toMatch(/html\[data-backdrop-active\] :is\(\.appearance-section-card[^}]*overflow:\s*hidden/);
+  });
+
+  it('keeps shell markup, topbar/sidebar cohesion, and mobile/macOS safe areas intact', () => {
+    expect(indexSource).not.toContain('<header class="ms-topbar"');
+    expect(indexSource).toContain('<div class="ms-topbar" id="ms-topbar">');
+    expect(indexSource).toMatch(/class="icon-btn workspace-notification"[\s\S]*?class="notification-bell-count"/);
+    expect(indexSource).not.toContain('brand-meta');
+    expect(indexSource).not.toContain('brand-short');
+    expect(styles).toContain('.tree-view-toggle');
+    expect(styles).not.toContain('.ms-app.mode-terminal.sidebar-collapsed .sidebar-footer .nav-item:last-child::after');
+    expect(styles).toContain('.ms-app.mode-terminal.sidebar-collapsed .workspace-chrome .workspace-jump { display:none; }');
+    expect(styles).not.toMatch(/@media \(min-width:768px\) and \(max-width:950px\)\s*\{\s*\.workspace-chrome \.ms-topbar \.crumb \{ display:none; \}/);
+    expect(styles).toContain('html.tmux-native-titlebar:not(.tmux-native-fullscreen) .ms-app .mobile-header');
+    expect(styles).toMatch(/\.mobile-keyboard-open \.ms-app \.mobile-header\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top,\s*0px\)/);
+    expect(styles).toContain('.ms-app:not(.mode-terminal) .mobile-header { padding-right:240px; }');
+  });
 });

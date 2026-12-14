@@ -259,7 +259,7 @@
     var refreshFailed = button('刷新失败', function () { load(true); }, { icon: 'refresh', className: 'blk-btn-ghost blk-btn-small git-refresh-failed' });
     refreshFailed.hidden = true;
     var left = el('div', 'blk-row git-bar-left');
-    left.append(ctxTrigger, ctxSep, branchBtn, trackBox, refreshFailed);
+    left.append(ctxTrigger, ctxSep, branchBtn, trackBox);
     var segmented = el('div', 'blk-segmented');
     var changesTab = button('更改', function () { show('changes'); }, { icon: 'changes', className: 'is-active' });
     var historyTab = button('历史', function () { show('history'); }, { icon: 'history' });
@@ -299,20 +299,38 @@
     searchToggleBtn.setAttribute('aria-pressed', 'false');
     var compareToggleBtn = iconButton('compare', '对比提交 A..B', function () { toggleCompareMode(); }, 'blk-btn-small git-compare-toggle');
     compareToggleBtn.setAttribute('aria-pressed', 'false');
-    var headJumpBtn = iconButton('locate', '定位到 HEAD (h)', function () { jumpToHead(); }, 'blk-btn-small git-head-jump-btn');
+    var headJumpBtn = iconButton('locate', '定位到 HEAD', function () { jumpToHead(); }, 'blk-btn-small git-head-jump-btn');
     historyTools.append(modeBtn, filterBtn, searchToggleBtn, compareToggleBtn, headJumpBtn);
 
-    var pullBtn = button('拉取', function () { sync('pull', pullBtn); }, { icon: 'down', className: 'blk-btn-ghost git-sync-btn', title: '拉取（pull --ff-only）' });
-    var pushBtn = button('推送', function () { sync('push', pushBtn); }, { icon: 'up', className: 'blk-btn-ghost git-sync-btn', title: '推送（push）' });
-    pullBtn.setAttribute('aria-label', '拉取（pull --ff-only）');
-    pushBtn.setAttribute('aria-label', '推送（push）');
+    var pullBtn = button('拉取', function () { sync('pull', pullBtn); }, { icon: 'down', className: 'blk-btn-ghost git-sync-btn', title: '拉取' });
+    var pushBtn = button('推送', function () { sync('push', pushBtn); }, { icon: 'up', className: 'blk-btn-ghost git-sync-btn', title: '推送' });
+    pullBtn.setAttribute('aria-label', '拉取');
+    pushBtn.setAttribute('aria-label', '推送');
     var refreshBtn = iconButton('refresh', '刷新', function () { historyAnchor = null; load(true); });
     var moreBtn = iconButton('more', '更多 Git 操作', function () { toggleMoreMenu(); }, 'git-more-btn');
     moreBtn.setAttribute('aria-haspopup', 'menu');
     moreBtn.setAttribute('aria-expanded', 'false');
     var right = el('div', 'blk-row git-bar-right');
     right.append(segmented, historyTools, pullBtn, pushBtn, refreshBtn, moreBtn);
-    bar.append(left, right);
+    bar.append(left, refreshFailed, right);
+
+    function syncRepoControlsEnabled(enabled) {
+      var disabled = !enabled;
+      branchBtn.disabled = disabled;
+      changesTab.disabled = disabled;
+      historyTab.disabled = disabled;
+      branchesTab.disabled = disabled;
+      pullBtn.disabled = disabled;
+      pushBtn.disabled = disabled;
+      moreBtn.disabled = disabled;
+      if (disabled) {
+        ctxTrigger.hidden = true;
+        ctxSep.hidden = true;
+      }
+      var winMenu = right.querySelector('.blk-window-menu');
+      if (winMenu && typeof winMenu.__syncExtraDisabled === 'function') winMenu.__syncExtraDisabled();
+    }
+    syncRepoControlsEnabled(false);
 
     var changesView = el('div', 'git-changes');
     var historyView = el('div', 'git-history');
@@ -345,6 +363,7 @@
     }
     resizeHistory(historyWidth, false);
     var historyResize = window.ResizeObserver ? new ResizeObserver(function () {
+      if (disposed) return;
       if (historyView.clientWidth > 760) resizeHistory(historyWidth, false);
       fitGraphGutter();
     }) : null;
@@ -426,7 +445,7 @@
     }, { icon: 'stash', className: 'blk-btn-ghost blk-btn-small git-stash-toggle' });
     stashToggleBtn.setAttribute('aria-expanded', 'false');
     var stashCountPill = el('span', 'blk-pill git-stash-count', '0');
-    var stashPushBtn = iconButton('plus', '贮藏当前改动 (Stash)', function (e) {
+    var stashPushBtn = iconButton('plus', '贮藏当前改动', function (e) {
       e.stopPropagation();
       promptStashPush();
     }, 'blk-btn-small git-stash-add');
@@ -665,6 +684,7 @@
         var changed = json !== statusJson;
         status = data;
         statusJson = json;
+        syncRepoControlsEnabled(true);
         stateBox.hidden = true;
         changesView.hidden = activeTab !== 'changes';
         historyView.hidden = activeTab !== 'history';
@@ -708,13 +728,16 @@
           refreshFailedFor('status', notRepo ? new Error('这里已经不是 Git 仓库') : err);
           return;
         }
+        syncRepoControlsEnabled(false);
         stateBox.hidden = false;
         changesView.hidden = true;
         historyView.hidden = true;
         branchesView.hidden = true;
-        stateBox.replaceChildren(notRepo
-          ? ui.emptyState('git', '这里不是 Git 仓库', '在仓库目录里的窗格中打开 Git，或者先运行 git init。')
-          : ui.errorBox(err));
+        var stateContent = notRepo
+          ? ui.emptyState('git', '这里不是 Git 仓库', '')
+          : ui.errorBox(err);
+        stateContent.appendChild(button(notRepo ? '重新检测' : '重试', function () { load(true); }, { icon: 'refresh', className: 'blk-btn-small' }));
+        stateBox.replaceChildren(stateContent);
         api.setSubtitle('');
       }).finally(function () { if (loading === entry) loading = null; });
       return entry.promise;
@@ -752,9 +775,32 @@
       ctxTrigger.setAttribute('aria-label', '仓库 ' + label + '，' + status.root);
     }
 
+    function positionFixedMenu(menu, trigger, maxWidth) {
+      var vw = window.innerWidth || 1280;
+      var vh = window.innerHeight || 720;
+      var rect = trigger && trigger.getBoundingClientRect ? trigger.getBoundingClientRect() : null;
+      var hasRect = rect && (rect.width > 0 || rect.height > 0 || rect.left > 0 || rect.bottom > 0);
+      var width = Math.min(maxWidth, vw - 16);
+      var left = hasRect ? Math.max(8, Math.min(rect.left, vw - width - 8)) : 8;
+      var top = hasRect ? Math.max(8, Math.min(rect.bottom + 4, vh - 220)) : 46;
+      menu.style.left = left + 'px';
+      menu.style.top = top + 'px';
+      if (typeof menu.showPopover === 'function') {
+        menu.setAttribute('popover', 'manual');
+        try { menu.showPopover(); } catch (_) {}
+      }
+      var mRect = menu.getBoundingClientRect ? menu.getBoundingClientRect() : null;
+      if (mRect && mRect.height > 0 && top + mRect.height > vh - 8) {
+        menu.style.top = Math.max(8, vh - mRect.height - 8) + 'px';
+      }
+    }
+
     var wtMenu = null;
     function closeWorktreeMenu() {
       if (!wtMenu) return;
+      if (typeof wtMenu.hidePopover === 'function') {
+        try { wtMenu.hidePopover(); } catch (_) {}
+      }
       wtMenu.remove();
       wtMenu = null;
       ctxTrigger.setAttribute('aria-expanded', 'false');
@@ -818,6 +864,7 @@
       wtMenu.appendChild(head);
 
       root.appendChild(wtMenu);
+      positionFixedMenu(wtMenu, ctxTrigger, 420);
       document.addEventListener('mousedown', onWtOutside, true);
       document.addEventListener('keydown', onWtKeydown, true);
 
@@ -973,7 +1020,7 @@
     function renderStashList() {
       stashBody.replaceChildren();
       if (!stashItems || !stashItems.length) {
-        stashBody.appendChild(el('div', 'git-stash-empty blk-muted', '暂无贮藏项，点右侧 + 可快速保存工作区改动'));
+        stashBody.appendChild(el('div', 'git-stash-empty blk-muted', '暂无贮藏项'));
         return;
       }
       stashItems.forEach(function (st) {
@@ -1011,9 +1058,8 @@
 
     function promptStashPush() {
       ui.promptText({
-        title: '贮藏当前工作区改动 (Stash Push)',
-        message: '将已跟踪和未跟踪改动保存到贮藏栈，暂清工作区。',
-        placeholder: '可选：填写贮藏备注说明…',
+        title: '贮藏工作区改动',
+        placeholder: '备注说明（可选）',
         confirmLabel: '保存贮藏',
       }).then(function (msg) {
         if (msg === null) return;
@@ -1115,9 +1161,10 @@
       row.setAttribute('aria-selected', String(!!active));
       row.dataset.path = file.path;
       row.dataset.staged = staged ? '1' : '0';
-      var code = file.conflicted ? 'U' : staged ? file.index : (file.untracked ? '?' : file.worktree);
-      var badge = el('span', 'git-badge git-badge-' + (code === '?' ? 'u' : code.toLowerCase()) + (file.conflicted ? ' is-conflict' : ''), code === '?' ? 'U' : code);
-      badge.title = file.conflicted ? '冲突' : (STATUS_LABEL[code] || code);
+      var code = file.conflicted ? '!' : staged ? file.index : (file.untracked ? '?' : file.worktree);
+      var badgeKey = file.conflicted ? 'u' : (code === '?' ? 'u' : code.toLowerCase());
+      var badge = el('span', 'git-badge git-badge-' + badgeKey + (file.conflicted ? ' is-conflict' : ''), code);
+      badge.title = file.conflicted ? '合并冲突' : (STATUS_LABEL[code] || code);
       var parts = splitPath(file.path);
       var name = el('span', 'git-file-name');
       name.appendChild(el('span', 'git-file-base', parts.name));
@@ -1286,7 +1333,7 @@
       if (disposed) return;
       if (!selection) {
         disposePreviews(main);
-        main.replaceChildren(ui.emptyState('changes', status && status.files.length ? '选择一个文件查看差异' : '没有改动', status && status.files.length ? '点击行可以选中，按块或按行暂存。' : ''));
+        main.replaceChildren(ui.emptyState('changes', status && status.files.length ? '选择一个文件' : '没有改动', ''));
         lastDiffKey = '';
         return;
       }
@@ -1460,13 +1507,24 @@
     var branchMenu = null;
     function closeBranchMenu() {
       if (!branchMenu) return;
+      if (typeof branchMenu.hidePopover === 'function') {
+        try { branchMenu.hidePopover(); } catch (_) {}
+      }
       branchMenu.remove();
       branchMenu = null;
       branchBtn.setAttribute('aria-expanded', 'false');
       document.removeEventListener('mousedown', onOutside, true);
+      document.removeEventListener('keydown', onBranchKeydown, true);
     }
     function onOutside(e) {
       if (branchMenu && !branchMenu.contains(e.target) && !branchBtn.contains(e.target)) closeBranchMenu();
+    }
+    function onBranchKeydown(e) {
+      if (!branchMenu || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeBranchMenu();
+      if (branchBtn.focus) branchBtn.focus();
     }
     function toggleBranchMenu() {
       if (branchMenu) { closeBranchMenu(); return; }
@@ -1481,10 +1539,10 @@
       results.setAttribute('role', 'listbox');
       branchMenu.append(input, results);
       results.appendChild(ui.spinnerLine('读取分支'));
-      var menuLeft = Math.max(8, Math.min(branchBtn.offsetLeft || 8, Math.max(8, (root.clientWidth || 400) - 388)));
-      branchMenu.style.left = menuLeft + 'px';
       root.appendChild(branchMenu);
+      positionFixedMenu(branchMenu, branchBtn, 380);
       document.addEventListener('mousedown', onOutside, true);
+      document.addEventListener('keydown', onBranchKeydown, true);
       input.focus();
       var branches = [];
       var items = [];
@@ -1584,6 +1642,12 @@
     var lastLogData = null;
     var lastLogLimit = 300;
     var branchesLoaded = false;
+    var branchesSeq = 0;
+    var branchesFilterQ = '';
+    var branchesSig = '';
+    var branchesAll = [];
+    var branchesWorktrees = [];
+    var branchesShell = null;
     var pendingJumpToHead = false;
     var scrollToVisibleHead = null;
     var headPulseTimer = null;
@@ -1655,19 +1719,26 @@
       var sameTrigger = activeToolMenu && trigger && activeToolMenu.trigger === trigger;
       closeAllMenus();
       if (sameTrigger) return false;
+      var vw = window.innerWidth || 1200;
+      var vh = window.innerHeight || 720;
       menu.style.position = 'fixed';
-      menu.style.zIndex = '12100';
+      menu.style.zIndex = 'var(--z-block-menu, 13200)';
       if (coords) {
-        menu.style.left = Math.max(8, Math.min(coords.x, (window.innerWidth || 1200) - 240)) + 'px';
-        menu.style.top = Math.max(8, Math.min(coords.y, (window.innerHeight || 720) - 260)) + 'px';
+        menu.style.left = Math.max(8, Math.min(coords.x, vw - 240)) + 'px';
+        menu.style.top = Math.max(8, Math.min(coords.y, vh - 260)) + 'px';
       } else if (trigger) {
         var rect = trigger.getBoundingClientRect();
         var mw = 230;
-        menu.style.left = Math.max(8, Math.min(rect.right - mw, (window.innerWidth || 1200) - mw - 8)) + 'px';
-        menu.style.top = Math.max(8, Math.min(rect.bottom + 4, (window.innerHeight || 720) - 280)) + 'px';
+        menu.style.left = Math.max(8, Math.min(rect.right - mw, vw - mw - 8)) + 'px';
+        menu.style.top = Math.max(8, Math.min(rect.bottom + 4, vh - 280)) + 'px';
         trigger.setAttribute('aria-expanded', 'true');
       }
       document.body.appendChild(menu);
+      var mRect = menu.getBoundingClientRect ? menu.getBoundingClientRect() : null;
+      if (mRect && mRect.width > 0 && mRect.height > 0) {
+        if (mRect.right > vw - 8) menu.style.left = Math.max(8, vw - mRect.width - 8) + 'px';
+        if (mRect.bottom > vh - 8) menu.style.top = Math.max(8, vh - mRect.height - 8) + 'px';
+      }
       activeToolMenu = { trigger: trigger || null, menu: menu };
       document.addEventListener('mousedown', onToolMenuOutside, true);
       document.addEventListener('keydown', onToolMenuKeydown, true);
@@ -1728,11 +1799,11 @@
         historyJson = '';
         loadHistory();
       });
-      relLabel.append(relInput, el('span', 'blk-switch-track'), el('span', '', '隐藏 releases/* 自动发布分支'));
+      relLabel.append(relInput, el('span', 'blk-switch-track'), el('span', '', '隐藏 releases/*'));
       menu.appendChild(relLabel);
 
       menu.appendChild(el('div', 'blk-menu-section', '提交排序'));
-      [['topo', '拓扑顺序 (--topo-order)'], ['date', '时间顺序 (--date-order)']].forEach(function (pair) {
+      [['topo', '拓扑顺序'], ['date', '时间顺序']].forEach(function (pair) {
         var b = el('button', 'blk-menu-item' + (logOrder === pair[0] ? ' is-active' : ''));
         b.type = 'button';
         b.innerHTML = icon(logOrder === pair[0] ? 'check' : 'history');
@@ -1853,7 +1924,7 @@
     function pickRefAndRun(kind) {
       if (!status) return;
       var isMerge = kind === 'merge';
-      var title = isMerge ? '合并分支到 ' + (status.branch || 'HEAD') : '将 ' + (status.branch || 'HEAD') + ' 变基到 (Rebase)';
+      var title = isMerge ? '合并分支到 ' + (status.branch || 'HEAD') : '将 ' + (status.branch || 'HEAD') + ' 变基到';
       var pickedBranch = '';
       var strategy = 'no-ff';
       c.get('/api/git/branches', target).then(function (data) {
@@ -1877,7 +1948,7 @@
             body.appendChild(select);
             if (isMerge) {
               var opts = el('div', 'git-strategy-list');
-              [['no-ff', '保留合并提交 (--no-ff)'], ['ff-only', '仅允许快进 (--ff-only)'], ['squash', '压缩为一个改动 (--squash)']].forEach(function (pair, i) {
+              [['no-ff', '保留合并提交'], ['ff-only', '仅允许快进'], ['squash', '压缩为单个提交']].forEach(function (pair, i) {
                 var lbl = el('label', 'git-strategy-item');
                 var r = el('input');
                 r.type = 'radio';
@@ -1949,9 +2020,9 @@
         render: function (body) {
           var opts = el('div', 'git-strategy-list');
           [
-            ['soft', 'Soft (--soft) · 保留工作区和暂存区改动'],
-            ['mixed', 'Mixed (--mixed) · 保留工作区改动，清空暂存区'],
-            ['hard', 'Hard (--hard) · 警告：丢弃之后的所有未提交改动！'],
+            ['soft', '软重置 · 保留暂存区和工作区'],
+            ['mixed', '混合重置 · 保留工作区，清空暂存区'],
+            ['hard', '硬重置 · 丢弃所有未提交改动'],
           ].forEach(function (pair) {
             var lbl = el('label', 'git-strategy-item' + (pair[0] === 'hard' ? ' is-danger' : ''));
             var r = el('input');
@@ -1984,18 +2055,19 @@
       var repoRoot = (status && status.root) || target.path || '.';
       var cmd = 'cd "' + repoRoot.replace(/"/g, '\\"') + '" && lazygit';
       c.send('POST', '/api/agent-docs/prefill', { paneId: paneId, text: cmd }).then(function () {
-        toast('已将启动 lazygit 命令填入终端，按回车即可运行');
+        toast('已填入 lazygit 启动命令');
       }).catch(function (err) { toast(errorText(err), { error: true }); });
     }
 
     function gitMoreEntries() {
+      var noRepo = function () { return !status; };
       return [
-        { icon: 'fetch', label: '获取远程更新 (Fetch)', run: function () { sync('fetch', refreshBtn); } },
-        { icon: 'merge', label: '合并分支 (Merge)…', run: function () { pickRefAndRun('merge'); } },
-        { icon: 'rebase', label: '变基到分支 (Rebase)…', run: function () { pickRefAndRun('rebase'); } },
-        { icon: 'stash', label: '贮藏工作区改动 (Stash)…', run: function () { promptStashPush(); } },
-        { icon: 'tag', label: '创建标签 (Tag)…', run: function () { promptCreateTag('HEAD'); } },
-        { icon: 'terminal', label: '在终端打开 Lazygit', run: function () { openLazygitInTerminal(); } },
+        { icon: 'fetch', label: '获取远程更新', isDisabled: noRepo, run: function () { if (status) sync('fetch', refreshBtn); } },
+        { icon: 'merge', label: '合并分支…', isDisabled: noRepo, run: function () { if (status) pickRefAndRun('merge'); } },
+        { icon: 'rebase', label: '变基到分支…', isDisabled: noRepo, run: function () { if (status) pickRefAndRun('rebase'); } },
+        { icon: 'stash', label: '贮藏工作区改动…', isDisabled: noRepo, run: function () { if (status) promptStashPush(); } },
+        { icon: 'tag', label: '创建标签…', isDisabled: noRepo, run: function () { if (status) promptCreateTag('HEAD'); } },
+        { icon: 'terminal', label: '在终端打开 Lazygit', isDisabled: noRepo, run: function () { if (status) openLazygitInTerminal(); } },
       ];
     }
 
@@ -2006,6 +2078,7 @@
         var row = el('button', 'blk-menu-item');
         row.type = 'button';
         row.setAttribute('role', 'menuitem');
+        row.disabled = typeof item.isDisabled === 'function' ? !!item.isDisabled() : !!item.disabled;
         row.innerHTML = icon(item.icon);
         row.appendChild(el('span', 'blk-menu-label', item.label));
         row.addEventListener('click', function () {
@@ -2031,14 +2104,14 @@
             });
         } },
         { icon: 'merge', label: '合并到当前分支', run: function () { runMergeOrRebase('merge', commit.hash, 'no-ff'); } },
-        { icon: 'cherryPick', label: '遴选此提交 (Cherry-pick)', run: function () {
+        { icon: 'cherryPick', label: '遴选此提交', run: function () {
           c.send('POST', '/api/git/cherry-pick', Object.assign({ commit: commit.hash }, target)).then(function (res) {
             if (res && res.status === 'conflict') { toast('遴选发生冲突，请在更改视图解决', { error: true }); show('changes'); }
             else { toast('已遴选 ' + commit.short); historyLoaded = false; }
             return load(true);
           }).catch(function (err) { toast(errorText(err), { error: true }); });
         } },
-        { icon: 'revert', label: '还原此提交 (Revert)', run: function () {
+        { icon: 'revert', label: '还原此提交', run: function () {
           ui.confirmAction({ title: '还原提交 ' + commit.short + '？', message: commit.subject, confirmLabel: '生成还原提交' })
             .then(function (ok) {
               if (!ok) return;
@@ -2049,8 +2122,8 @@
               }).catch(function (err) { toast(errorText(err), { error: true }); });
             });
         } },
-        { icon: 'tag', label: '创建标签 (Tag)…', run: function () { promptCreateTag(commit.hash); } },
-        { icon: 'compare', label: '作为起点对比 (A..B)', run: function () {
+        { icon: 'tag', label: '创建标签…', run: function () { promptCreateTag(commit.hash); } },
+        { icon: 'compare', label: '作为对比起点', run: function () {
           compareMode = true;
           compareBase = commit.hash;
           compareHead = null;
@@ -2244,7 +2317,7 @@
       if (historySearchOpen) {
         var searchBar = el('div', 'git-log-search');
         var searchInp = el('input', 'blk-input git-log-search-input');
-        searchInp.placeholder = '输入提交说明、作者、哈希筛选，回车搜全部历史…';
+        searchInp.placeholder = '搜索提交、作者或哈希';
         searchInp.value = historyFilterText || historyServerSearch || '';
         searchInp.addEventListener('input', function () {
           historyFilterText = searchInp.value;
@@ -2288,9 +2361,8 @@
       }
 
       var detail = el('div', 'git-log-detail');
-      detail.appendChild(ui.emptyState('commit', '选择一个提交', '查看它的说明和改动。'));
+      detail.appendChild(ui.emptyState('commit', '选择一个提交', ''));
       var previousLog = historyView.querySelector('.git-log');
-      if (previousLog && historyResize) historyResize.unobserve(previousLog);
       var previousDetail = historyView.querySelector('.git-log-detail');
       var listTop = previousLog ? previousLog.scrollTop : 0;
       var openHash = previousDetail && previousDetail.__openCommit;
@@ -2754,7 +2826,11 @@
         if (graphFrame !== null || typeof requestAnimationFrame !== 'function') return;
         graphFrame = requestAnimationFrame(function () { graphFrame = null; fitGraphGutter(); });
       }, { passive: true });
-      if (historyResize) historyResize.observe(log);
+      if (historyResize) {
+        historyResize.disconnect();
+        historyResize.observe(historyView);
+        historyResize.observe(log);
+      }
       fitGraphGutter();
       updateHeadJumpUI();
 
@@ -3218,6 +3294,10 @@
           refreshFailedFor('history', err);
           return;
         }
+        if (historyResize) {
+          historyResize.disconnect();
+          historyResize.observe(historyView);
+        }
         historyView.replaceChildren(ui.errorBox(err));
       }).finally(function () {
         if (historyLoading === entry) historyLoading = null;
@@ -3225,161 +3305,222 @@
       return entry.promise;
     }
 
+    function ensureBranchesShell() {
+      if (branchesShell && branchesShell.topBar.parentNode === branchesView && branchesShell.body.parentNode === branchesView) {
+        return branchesShell;
+      }
+      var prevSearch = branchesView.querySelector('.git-branches-search');
+      var prevFocused = Boolean(prevSearch && document.activeElement === prevSearch);
+      var prevSelStart = prevFocused ? prevSearch.selectionStart : null;
+      var prevSelEnd = prevFocused ? prevSearch.selectionEnd : null;
+      if (prevSearch) branchesFilterQ = prevSearch.value;
+
+      var topBar = el('div', 'git-branches-bar');
+      var searchIn = el('input', 'blk-input git-branches-search');
+      searchIn.placeholder = '搜索分支';
+      searchIn.setAttribute('aria-label', '搜索分支');
+      searchIn.value = branchesFilterQ;
+      var createBtn = button('新建分支', function () {
+        ui.promptText({ title: '基于当前 HEAD 新建分支', placeholder: '新分支名…', confirmLabel: '创建并切换' })
+          .then(function (name) {
+            if (!name || !name.trim()) return;
+            c.send('POST', '/api/git/checkout', Object.assign({ branch: name.trim(), create: true }, target))
+              .then(function () { toast('已切换到 ' + name.trim()); return load(true); })
+              .catch(function (err) { toast(errorText(err), { error: true }); });
+          });
+      }, { icon: 'plus', className: 'blk-btn-primary blk-btn-small' });
+      var bFetchBtn = button('获取远程', function () { sync('fetch', bFetchBtn); }, { icon: 'fetch', className: 'blk-btn-ghost blk-btn-small' });
+      topBar.append(searchIn, createBtn, bFetchBtn);
+      var body = el('div', 'git-branches-body');
+
+      function renderBranchesList() {
+        var q = branchesFilterQ.trim().toLowerCase();
+        var prevScrollTop = body.scrollTop;
+        var prevReleasesEl = body.querySelector('.git-branch-releases');
+        var prevReleasesOpen = Boolean(prevReleasesEl && prevReleasesEl.open);
+        body.replaceChildren();
+        var matching = branchesAll.filter(function (b) {
+          return !q || b.name.toLowerCase().indexOf(q) !== -1 || (b.subject || '').toLowerCase().indexOf(q) !== -1;
+        });
+        var locals = matching.filter(function (b) { return !b.remote; });
+        var remotesCore = matching.filter(function (b) { return b.remote && !/^origin\/releases\//.test(b.name); });
+        var releases = matching.filter(function (b) { return b.remote && /^origin\/releases\//.test(b.name); });
+
+        function buildBranchRow(b) {
+          var row = el('div', 'git-branch-row' + (b.current ? ' is-current' : ''));
+          var mainInfo = el('div', 'git-branch-main');
+          var nameRow = el('div', 'git-branch-name-row');
+          var bNameEl = el('span', 'git-branch-name', b.name);
+          nameRow.appendChild(bNameEl);
+          if (b.current) nameRow.appendChild(el('span', 'blk-pill is-ahead', '当前'));
+          if (b.ahead) nameRow.appendChild(el('span', 'blk-pill is-ahead', '↑' + b.ahead));
+          if (b.behind) nameRow.appendChild(el('span', 'blk-pill is-behind', '↓' + b.behind));
+          if (b.gone) nameRow.appendChild(el('span', 'blk-pill', '上游已删'));
+          var subRow = el('div', 'git-branch-sub blk-muted', [b.short || '', b.date || '', b.subject || ''].filter(Boolean).join(' · '));
+          if (q) {
+            setHighlightedText(bNameEl, branchesFilterQ.trim());
+            setHighlightedText(subRow, branchesFilterQ.trim());
+          }
+          mainInfo.append(nameRow, subRow);
+          var ops = el('div', 'git-branch-ops');
+          if (!b.current) {
+            ops.appendChild(button('切换', function () {
+              c.send('POST', '/api/git/checkout', Object.assign({ branch: b.name, remote: b.remote }, target))
+                .then(function () { toast('已切换到 ' + relativeBranchName(b.name)); historyLoaded = false; return load(true); })
+                .catch(function (err) { toast(errorText(err), { error: true }); });
+            }, { className: 'blk-btn-ghost blk-btn-small' }));
+            ops.appendChild(button('合并', function () {
+              runMergeOrRebase('merge', b.name, 'no-ff');
+            }, { icon: 'merge', className: 'blk-btn-ghost blk-btn-small' }));
+          }
+          ops.appendChild(iconButton('history', '在历史中查看此分支', function () {
+            logRef = b.name;
+            api.setParams({ logRef: logRef });
+            historyJson = '';
+            historyLoaded = false;
+            show('history');
+          }, 'blk-btn-small'));
+          if (!b.remote && !b.current) {
+            ops.appendChild(iconButton('edit', '重命名分支', function () {
+              ui.promptText({ title: '重命名分支 ' + b.name, value: b.name, confirmLabel: '重命名' }).then(function (nextName) {
+                if (!nextName || !nextName.trim() || nextName.trim() === b.name) return;
+                c.send('POST', '/api/git/branch-rename', Object.assign({ oldName: b.name, newName: nextName.trim() }, target))
+                  .then(function () { toast('已重命名为 ' + nextName.trim()); return load(true); })
+                  .catch(function (err) { toast(errorText(err), { error: true }); });
+              });
+            }, 'blk-btn-small'));
+            ops.appendChild(iconButton('trash', '删除分支 ' + b.name, function () {
+              ui.confirmAction({ title: '删除本地分支 ' + b.name + '？', message: '若分支包含未合并提交可能需要强制删除。', confirmLabel: '删除分支', danger: true })
+                .then(function (ok) {
+                  if (!ok) return;
+                  c.send('POST', '/api/git/branch-delete', Object.assign({ branch: b.name, force: false }, target))
+                    .then(function () { toast('已删除分支 ' + b.name); return load(true); })
+                    .catch(function (err) {
+                      ui.confirmAction({ title: '删除失败，是否强制删除？', message: errorText(err), confirmLabel: '强制删除', danger: true })
+                        .then(function (forceOk) {
+                          if (!forceOk) return;
+                          c.send('POST', '/api/git/branch-delete', Object.assign({ branch: b.name, force: true }, target))
+                            .then(function () { toast('已强制删除 ' + b.name); return load(true); })
+                            .catch(function (e2) { toast(errorText(e2), { error: true }); });
+                        });
+                    });
+                });
+            }, 'blk-btn-small blk-btn-danger'));
+          }
+          row.append(mainInfo, ops);
+          return row;
+        }
+
+        if (branchesWorktrees.length > 1) {
+          body.appendChild(el('div', 'git-branches-section-head', 'Worktrees (' + branchesWorktrees.length + ')'));
+          branchesWorktrees.forEach(function (wt) {
+            var current = Boolean(status && wt.path === status.root);
+            var row = el('div', 'git-branch-row' + (current ? ' is-current' : ''));
+            var info = el('div', 'git-branch-main');
+            info.append(
+              el('div', 'git-branch-name', (wt.branch || '分离 HEAD') + (wt.isMain ? ' [主仓库]' : ' [WT]')),
+              el('div', 'git-branch-sub blk-muted', shortenHomePath(wt.path))
+            );
+            row.appendChild(info);
+            if (!current) {
+              row.appendChild(button('打开', function () { BlockHost.open('git', { path: wt.path }); }, { className: 'blk-btn-ghost blk-btn-small' }));
+            }
+            body.appendChild(row);
+          });
+        }
+
+        if (locals.length) {
+          body.appendChild(el('div', 'git-branches-section-head', '本地分支 (' + locals.length + ')'));
+          locals.forEach(function (b) { body.appendChild(buildBranchRow(b)); });
+        }
+        if (remotesCore.length) {
+          body.appendChild(el('div', 'git-branches-section-head', '远程核心分支 (' + remotesCore.length + ')'));
+          remotesCore.slice(0, 80).forEach(function (b) { body.appendChild(buildBranchRow(b)); });
+        }
+        if (releases.length) {
+          var relDetails = el('details', 'git-branch-releases');
+          var relSummary = el('summary', 'git-branches-section-head', '自动发布分支 origin/releases/* (' + releases.length + ')');
+          relDetails.appendChild(relSummary);
+          var relList = el('div', 'git-branch-releases-list');
+          var rendered = false;
+          var populateReleases = function () {
+            if (rendered) return;
+            rendered = true;
+            releases.slice(0, 120).forEach(function (b) { relList.appendChild(buildBranchRow(b)); });
+          };
+          relDetails.addEventListener('toggle', function () {
+            if (!relDetails.open) return;
+            populateReleases();
+          });
+          if (prevReleasesOpen) {
+            relDetails.open = true;
+            populateReleases();
+          }
+          relDetails.appendChild(relList);
+          body.appendChild(relDetails);
+        }
+        if (!matching.length) body.appendChild(ui.emptyState('branch', '没有匹配的分支', ''));
+        if (prevScrollTop > 0) body.scrollTop = prevScrollTop;
+      }
+
+      searchIn.addEventListener('input', function () {
+        branchesFilterQ = searchIn.value;
+        renderBranchesList();
+      });
+
+      branchesView.replaceChildren(topBar, body);
+      if (prevFocused) {
+        searchIn.focus({ preventScroll: true });
+        if (prevSelStart != null && prevSelEnd != null && typeof searchIn.setSelectionRange === 'function') {
+          try { searchIn.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+        }
+      }
+      branchesShell = { topBar: topBar, searchIn: searchIn, body: body, renderList: renderBranchesList };
+      return branchesShell;
+    }
+
     function loadBranchesView(force) {
       if (disposed) return Promise.resolve();
       branchesLoaded = true;
-      if (!branchesView.firstChild || force) branchesView.replaceChildren(ui.spinnerLine('读取分支与工作树'));
+      var seq = ++branchesSeq;
+      var hasMountedShell = Boolean(branchesShell && branchesShell.topBar.parentNode === branchesView && branchesShell.body.parentNode === branchesView);
+      if (!hasMountedShell && (!branchesView.firstChild || force)) {
+        branchesView.replaceChildren(ui.spinnerLine('读取分支与工作树'));
+      }
       var reqs = [c.get('/api/git/branches', target)];
       if (status && (status.hasWorktrees || status.isWorktree)) {
         reqs.push(c.get('/api/worktrees', { path: status.root }).catch(function () { return null; }));
       }
       return Promise.all(reqs).then(function (results) {
-        if (disposed) return;
+        if (disposed || seq !== branchesSeq) return;
+        refreshFailedFor('branches', null);
         var bData = results[0];
         var wData = results[1];
         var allBranches = (bData && bData.branches) || [];
         var worktrees = (wData && wData.worktrees) || [];
-        var filterQ = '';
-
-        branchesView.replaceChildren();
-        var topBar = el('div', 'git-branches-bar');
-        var searchIn = el('input', 'blk-input git-branches-search');
-        searchIn.placeholder = '搜索分支名称或最近提交…';
-        var createBtn = button('新建分支', function () {
-          ui.promptText({ title: '基于当前 HEAD 新建分支', placeholder: '新分支名…', confirmLabel: '创建并切换' })
-            .then(function (name) {
-              if (!name || !name.trim()) return;
-              c.send('POST', '/api/git/checkout', Object.assign({ branch: name.trim(), create: true }, target))
-                .then(function () { toast('已切换到 ' + name.trim()); return load(true); })
-                .catch(function (err) { toast(errorText(err), { error: true }); });
-            });
-        }, { icon: 'plus', className: 'blk-btn-primary blk-btn-small' });
-        var bFetchBtn = button('Fetch', function () { sync('fetch', bFetchBtn); }, { icon: 'fetch', className: 'blk-btn-ghost blk-btn-small' });
-        topBar.append(searchIn, createBtn, bFetchBtn);
-        var body = el('div', 'git-branches-body');
-        branchesView.append(topBar, body);
-
-        function renderBranchesList() {
-          var q = filterQ.trim().toLowerCase();
-          body.replaceChildren();
-          var matching = allBranches.filter(function (b) {
-            return !q || b.name.toLowerCase().indexOf(q) !== -1 || (b.subject || '').toLowerCase().indexOf(q) !== -1;
-          });
-          var locals = matching.filter(function (b) { return !b.remote; });
-          var remotesCore = matching.filter(function (b) { return b.remote && !/^origin\/releases\//.test(b.name); });
-          var releases = matching.filter(function (b) { return b.remote && /^origin\/releases\//.test(b.name); });
-
-          function buildBranchRow(b) {
-            var row = el('div', 'git-branch-row' + (b.current ? ' is-current' : ''));
-            var mainInfo = el('div', 'git-branch-main');
-            var nameRow = el('div', 'git-branch-name-row');
-            var bNameEl = el('span', 'git-branch-name', b.name);
-            nameRow.appendChild(bNameEl);
-            if (b.current) nameRow.appendChild(el('span', 'blk-pill is-ahead', '当前'));
-            if (b.ahead) nameRow.appendChild(el('span', 'blk-pill is-ahead', '↑' + b.ahead));
-            if (b.behind) nameRow.appendChild(el('span', 'blk-pill is-behind', '↓' + b.behind));
-            if (b.gone) nameRow.appendChild(el('span', 'blk-pill', '上游已删'));
-            var subRow = el('div', 'git-branch-sub blk-muted', [b.short || '', b.date || '', b.subject || ''].filter(Boolean).join(' · '));
-            if (q) {
-              setHighlightedText(bNameEl, filterQ.trim());
-              setHighlightedText(subRow, filterQ.trim());
-            }
-            mainInfo.append(nameRow, subRow);
-            var ops = el('div', 'git-branch-ops');
-            if (!b.current) {
-              ops.appendChild(button('切换', function () {
-                c.send('POST', '/api/git/checkout', Object.assign({ branch: b.name, remote: b.remote }, target))
-                  .then(function () { toast('已切换到 ' + relativeBranchName(b.name)); historyLoaded = false; return load(true); })
-                  .catch(function (err) { toast(errorText(err), { error: true }); });
-              }, { className: 'blk-btn-ghost blk-btn-small' }));
-              ops.appendChild(button('合并', function () {
-                runMergeOrRebase('merge', b.name, 'no-ff');
-              }, { icon: 'merge', className: 'blk-btn-ghost blk-btn-small' }));
-            }
-            ops.appendChild(iconButton('history', '在历史中查看此分支', function () {
-              logRef = b.name;
-              api.setParams({ logRef: logRef });
-              historyJson = '';
-              historyLoaded = false;
-              show('history');
-            }, 'blk-btn-small'));
-            if (!b.remote && !b.current) {
-              ops.appendChild(iconButton('edit', '重命名分支', function () {
-                ui.promptText({ title: '重命名分支 ' + b.name, value: b.name, confirmLabel: '重命名' }).then(function (nextName) {
-                  if (!nextName || !nextName.trim() || nextName.trim() === b.name) return;
-                  c.send('POST', '/api/git/branch-rename', Object.assign({ oldName: b.name, newName: nextName.trim() }, target))
-                    .then(function () { toast('已重命名为 ' + nextName.trim()); return load(true); })
-                    .catch(function (err) { toast(errorText(err), { error: true }); });
-                });
-              }, 'blk-btn-small'));
-              ops.appendChild(iconButton('trash', '删除分支 ' + b.name, function () {
-                ui.confirmAction({ title: '删除本地分支 ' + b.name + '？', message: '若分支包含未合并提交可能需要强制删除。', confirmLabel: '删除分支', danger: true })
-                  .then(function (ok) {
-                    if (!ok) return;
-                    c.send('POST', '/api/git/branch-delete', Object.assign({ branch: b.name, force: false }, target))
-                      .then(function () { toast('已删除分支 ' + b.name); return load(true); })
-                      .catch(function (err) {
-                        ui.confirmAction({ title: '删除失败，是否强制删除 (-D)？', message: errorText(err), confirmLabel: '强制删除', danger: true })
-                          .then(function (forceOk) {
-                            if (!forceOk) return;
-                            c.send('POST', '/api/git/branch-delete', Object.assign({ branch: b.name, force: true }, target))
-                              .then(function () { toast('已强制删除 ' + b.name); return load(true); })
-                              .catch(function (e2) { toast(errorText(e2), { error: true }); });
-                          });
-                      });
-                  });
-              }, 'blk-btn-small blk-btn-danger'));
-            }
-            row.append(mainInfo, ops);
-            return row;
-          }
-
-          if (worktrees.length > 1) {
-            body.appendChild(el('div', 'git-branches-section-head', 'Worktrees (' + worktrees.length + ')'));
-            worktrees.forEach(function (wt) {
-              var current = wt.path === status.root;
-              var row = el('div', 'git-branch-row' + (current ? ' is-current' : ''));
-              var info = el('div', 'git-branch-main');
-              info.append(
-                el('div', 'git-branch-name', (wt.branch || '分离 HEAD') + (wt.isMain ? ' [主仓库]' : ' [WT]')),
-                el('div', 'git-branch-sub blk-muted', shortenHomePath(wt.path))
-              );
-              row.appendChild(info);
-              if (!current) {
-                row.appendChild(button('打开', function () { BlockHost.open('git', { path: wt.path }); }, { className: 'blk-btn-ghost blk-btn-small' }));
-              }
-              body.appendChild(row);
-            });
-          }
-
-          if (locals.length) {
-            body.appendChild(el('div', 'git-branches-section-head', '本地分支 (' + locals.length + ')'));
-            locals.forEach(function (b) { body.appendChild(buildBranchRow(b)); });
-          }
-          if (remotesCore.length) {
-            body.appendChild(el('div', 'git-branches-section-head', '远程核心分支 (' + remotesCore.length + ')'));
-            remotesCore.slice(0, 80).forEach(function (b) { body.appendChild(buildBranchRow(b)); });
-          }
-          if (releases.length) {
-            var relDetails = el('details', 'git-branch-releases');
-            var relSummary = el('summary', 'git-branches-section-head', '自动发布分支 origin/releases/* (' + releases.length + ')');
-            relDetails.appendChild(relSummary);
-            var relList = el('div', 'git-branch-releases-list');
-            var rendered = false;
-            relDetails.addEventListener('toggle', function () {
-              if (!relDetails.open || rendered) return;
-              rendered = true;
-              releases.slice(0, 120).forEach(function (b) { relList.appendChild(buildBranchRow(b)); });
-            });
-            relDetails.appendChild(relList);
-            body.appendChild(relDetails);
-          }
-          if (!matching.length) body.appendChild(ui.emptyState('branch', '没有匹配的分支', ''));
+        var nextSig = JSON.stringify({ root: status && status.root, branches: allBranches, worktrees: worktrees });
+        var mounted = Boolean(branchesShell && branchesShell.topBar.parentNode === branchesView && branchesShell.body.parentNode === branchesView);
+        if (mounted && !force && nextSig === branchesSig && branchesShell.body.childElementCount > 0) {
+          return;
         }
-
-        searchIn.addEventListener('input', function () { filterQ = searchIn.value; renderBranchesList(); });
-        renderBranchesList();
-      }).catch(function (err) { branchesView.replaceChildren(ui.errorBox(err)); });
+        branchesAll = allBranches;
+        branchesWorktrees = worktrees;
+        branchesSig = nextSig;
+        var shell = ensureBranchesShell();
+        if (shell.searchIn.value !== branchesFilterQ) {
+          branchesFilterQ = shell.searchIn.value;
+        }
+        shell.renderList();
+      }).catch(function (err) {
+        if (disposed || seq !== branchesSeq) return;
+        if (branchesShell && branchesShell.body && branchesShell.body.parentNode === branchesView && branchesShell.body.childElementCount > 0) {
+          refreshFailedFor('branches', err);
+          return;
+        }
+        branchesShell = null;
+        branchesSig = '';
+        branchesView.replaceChildren(ui.errorBox(err));
+      });
     }
 
     function acknowledgeCommit() {
@@ -3477,11 +3618,20 @@
             setSavedCommit(null);
           }
           historyLoaded = false;
+          branchesLoaded = false;
+          branchesSeq += 1;
+          branchesSig = '';
+          branchesFilterQ = '';
+          branchesAll = [];
+          branchesWorktrees = [];
+          branchesShell = null;
           load(true);
         }
       },
       dispose: function () {
         disposed = true;
+        branchesSeq += 1;
+        branchesShell = null;
         openGitBlocks = openGitBlocks.filter(function (item) { return item !== blockEntry; });
         syncAllGitTitles();
         diffAsked = null;
@@ -3491,6 +3641,7 @@
         clearTimeout(headPulseTimer);
         if (graphFrame !== null) cancelAnimationFrame(graphFrame);
         if (historyResize) historyResize.disconnect();
+        fitGraphGutter = function () {};
         window.removeEventListener('focus', onFocus);
         closeAllMenus();
         stopLazyDiffs();
@@ -3524,7 +3675,39 @@
   var railBusy = false;
   var railTimer = null;
   var railLastByPane = new Map();
+  var MAX_RAIL_CACHE_ENTRIES = 128;
   var openPopover = null; // { paneId, serverId, anchorEl, el, repos }
+
+  function currentRailServerId() {
+    var session = window.Workbench && typeof window.Workbench.focusedSession === 'function'
+      ? window.Workbench.focusedSession()
+      : null;
+    if (session && session.target && session.target.serverId) return session.target.serverId;
+    if (session && typeof session.getPaneRailSlots === 'function') {
+      var snap = session.getPaneRailSlots();
+      if (snap && snap.serverId) return snap.serverId;
+    }
+    if (window.Api && typeof window.Api.activeServerId === 'function') return window.Api.activeServerId();
+    return 'local';
+  }
+
+  function railPaneKey(serverId, paneId) {
+    return String(serverId || 'local') + '\u0000' + String(paneId || '');
+  }
+
+  function pruneRailCache(serverId, activeKeys) {
+    var prefix = String(serverId || 'local') + '\u0000';
+    railLastByPane.forEach(function (_entry, key) {
+      if (key.indexOf(prefix) === 0 && !activeKeys.has(key)) {
+        railLastByPane.delete(key);
+      }
+    });
+    while (railLastByPane.size > MAX_RAIL_CACHE_ENTRIES) {
+      var oldest = railLastByPane.keys().next();
+      if (oldest.done) break;
+      railLastByPane.delete(oldest.value);
+    }
+  }
 
   function closePopover() {
     if (!openPopover) return;
@@ -3704,7 +3887,7 @@
   }
 
   function togglePaneGitPopover(paneId, serverId, anchorEl, repos) {
-    if (openPopover && openPopover.paneId === paneId && openPopover.anchorEl === anchorEl) {
+    if (openPopover && openPopover.paneId === paneId && openPopover.serverId === serverId && openPopover.anchorEl === anchorEl) {
       closePopover();
       return;
     }
@@ -3739,11 +3922,14 @@
     var slot = pane.slotEl;
     var rail = pane.railEl;
     if (!slot || !slot.isConnected) return;
+    var key = railPaneKey(serverId, pane.paneId);
+    var isPanePopover = Boolean(openPopover && openPopover.paneId === pane.paneId && openPopover.serverId === serverId);
     if (!repos || !repos.length) {
       slot.replaceChildren();
       slot.hidden = true;
+      slot.dataset.paneGitKey = key;
       if (rail) rail.classList.remove('has-pane-git', 'hide-pane-ctx');
-      if (openPopover && openPopover.paneId === pane.paneId) closePopover();
+      if (isPanePopover) closePopover();
       return;
     }
 
@@ -3755,7 +3941,7 @@
       var moreBtn = el('button', 'pane-rail-git-more');
       moreBtn.type = 'button';
       moreBtn.setAttribute('aria-haspopup', 'dialog');
-      moreBtn.setAttribute('aria-expanded', String(Boolean(openPopover && openPopover.paneId === pane.paneId)));
+      moreBtn.setAttribute('aria-expanded', String(isPanePopover));
       moreBtn.setAttribute('aria-label', '展开本窗格全部 ' + repos.length + ' 个 Git 仓库');
       moreBtn.title = '共 ' + repos.length + ' 个关联 Git 仓库，点击展开切换';
 
@@ -3780,17 +3966,18 @@
         togglePaneGitPopover(pane.paneId, serverId, moreBtn, repos);
       });
       nodes.push(moreBtn);
-      if (openPopover && openPopover.paneId === pane.paneId) {
+      if (isPanePopover) {
         openPopover.anchorEl = moreBtn;
         openPopover.repos = repos;
         renderPopoverBody(openPopover.el, pane.paneId, serverId, repos, openPopover.el.querySelector('.blk-input'));
       }
-    } else if (openPopover && openPopover.paneId === pane.paneId) {
+    } else if (isPanePopover) {
       closePopover();
     }
 
     slot.replaceChildren.apply(slot, nodes);
     slot.hidden = false;
+    slot.dataset.paneGitKey = key;
     if (rail) {
       rail.classList.add('has-pane-git');
       var cwdBase = String(pane.cwd || '').split(/[\\/]/).filter(Boolean).pop() || '';
@@ -3851,7 +4038,7 @@
 
     railBusy = true;
     var asked = ++railAsked;
-    var serverId = snapshot.serverId;
+    var serverId = snapshot.serverId || currentRailServerId();
     var client = ui.client(serverId);
     var paneIds = panes.map(function (p) { return p.paneId; }).join(',');
 
@@ -3862,21 +4049,46 @@
       if (asked !== railAsked) return;
       var paneMap = (data && data.panes) || {};
       var updatedPaneIds = [];
+      var activeKeys = new Set();
       panes.forEach(function (pane) {
+        var key = railPaneKey(serverId, pane.paneId);
+        activeKeys.add(key);
         var info = paneMap[pane.paneId];
         var repos = (info && info.repos) || [];
-        var previous = railLastByPane.get(pane.paneId);
-        if (JSON.stringify(previous == null ? null : previous) !== JSON.stringify(repos)) updatedPaneIds.push(pane.paneId);
-        railLastByPane.set(pane.paneId, repos);
-        renderPaneSlot(pane, repos, serverId);
+        var sig = JSON.stringify(repos);
+        var cwd = pane.cwd || '';
+        var prev = railLastByPane.get(key);
+        var sigChanged = !prev || prev.sig !== sig;
+        var cwdChanged = Boolean(prev && prev.cwd !== cwd);
+        if (sigChanged) updatedPaneIds.push(pane.paneId);
+        if (prev) railLastByPane.delete(key);
+        railLastByPane.set(key, { repos: repos, sig: sig, cwd: cwd });
+        var slot = pane.slotEl;
+        var slotNeedsRender = false;
+        if (slot && slot.isConnected) {
+          if (slot.dataset.paneGitKey !== key) {
+            slotNeedsRender = true;
+          } else if (repos.length > 0) {
+            slotNeedsRender = slot.childElementCount === 0 || slot.hidden;
+          } else {
+            slotNeedsRender = slot.childElementCount > 0 || !slot.hidden || Boolean(pane.railEl && pane.railEl.classList.contains('has-pane-git'));
+          }
+        }
+        if (sigChanged || cwdChanged || slotNeedsRender) {
+          renderPaneSlot(pane, repos, serverId);
+        }
       });
+      pruneRailCache(serverId, activeKeys);
+      if (openPopover && openPopover.serverId === serverId && !activeKeys.has(railPaneKey(serverId, openPopover.paneId))) {
+        closePopover();
+      }
       if (updatedPaneIds.length) {
         window.dispatchEvent(new CustomEvent('pane-git-updated', { detail: { paneIds: updatedPaneIds } }));
       }
     }).catch(function () {
       // Transient failure keeps last known rail chips instead of flickering empty.
     }).finally(function () {
-      railBusy = false;
+      if (asked === railAsked) railBusy = false;
     });
   }
 
@@ -3930,7 +4142,11 @@
   PanelSlots.commands.register({ id: 'git', order: 20, group: 'block', title: 'Git', icon: 'git', keys: 'Alt+Shift+G', code: 'KeyG', run: function () { return openGit(); }, keywords: 'git diff stage commit branch push pull 提交 暂存 分支 历史' });
   Blocks.openGit = openGit;
   Blocks._paneGit = {
-    get: function (paneId) { return railLastByPane.get(paneId) || null; },
+    get: function (paneId, serverId) {
+      var sid = serverId || currentRailServerId();
+      var entry = railLastByPane.get(railPaneKey(sid, paneId));
+      return entry ? entry.repos : null;
+    },
     refresh: refreshPaneRail,
     schedule: schedulePaneRail,
     closePopover: closePopover,

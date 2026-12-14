@@ -131,6 +131,18 @@ export function createOrchestrationRouter(getService, options = {}) {
     return launcher;
   }
 
+  function createDisconnectSignal(res) {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    return {
+      signal: controller.signal,
+      cleanup: () => res.off('close', onClose),
+    };
+  }
+
   router.get('/runs', handle(() => ({ runs: getService().listRuns() })));
 
   router.post('/runs', requireSameOrigin, handle((req, res) => {
@@ -289,18 +301,24 @@ export function createOrchestrationRouter(getService, options = {}) {
 
     res.status(201);
     if (body.wait && notifier) {
-      const replyBatch = await notifier.waitForMessages({
-        addr: asked.message.from_addr,
-        types: ['reply'],
-        replyTo: asked.message.id,
-        timeoutMs: body.timeoutMs,
-      });
-      return { ...asked, replyBatch };
+      const { signal, cleanup } = createDisconnectSignal(res);
+      try {
+        const replyBatch = await notifier.waitForMessages({
+          addr: asked.message.from_addr,
+          types: ['reply'],
+          replyTo: asked.message.id,
+          timeoutMs: body.timeoutMs,
+          signal,
+        });
+        return { ...asked, replyBatch };
+      } finally {
+        cleanup();
+      }
     }
     return asked;
   }));
 
-  router.post('/mail/check', requireSameOrigin, handle(async (req) => {
+  router.post('/mail/check', requireSameOrigin, handle(async (req, res) => {
     const svc = getService();
     const body = req.body || {};
     const rawAddr = body.addr || body.paneId || body.sourceContext?.paneId || '';
@@ -313,15 +331,21 @@ export function createOrchestrationRouter(getService, options = {}) {
     const notifier = getNotifier();
 
     if (body.wait && notifier) {
-      return notifier.waitForMessages({
-        addr,
-        aliasAddrs,
-        types: body.types || [],
-        unreadOnly: body.unreadOnly !== false,
-        markRead: body.markRead !== false,
-        timeoutMs: body.timeoutMs,
-        ackBatchId: body.ackBatchId || null,
-      });
+      const { signal, cleanup } = createDisconnectSignal(res);
+      try {
+        return await notifier.waitForMessages({
+          addr,
+          aliasAddrs,
+          types: body.types || [],
+          unreadOnly: body.unreadOnly !== false,
+          markRead: body.markRead !== false,
+          timeoutMs: body.timeoutMs,
+          ackBatchId: body.ackBatchId || null,
+          signal,
+        });
+      } finally {
+        cleanup();
+      }
     }
 
     return svc.mailbox.checkInbox({
@@ -517,14 +541,20 @@ export function createOrchestrationRouter(getService, options = {}) {
     });
   }));
 
-  router.post('/panes/:paneId/wait', requireSameOrigin, handle(async (req) => {
+  router.post('/panes/:paneId/wait', requireSameOrigin, handle(async (req, res) => {
     const body = req.body || {};
-    return requireLauncher().waitForPane({
-      paneId: req.params.paneId,
-      target: body.target || body.for || 'idle',
-      timeoutMs: body.timeoutMs,
-      pollIntervalMs: body.pollIntervalMs,
-    });
+    const { signal, cleanup } = createDisconnectSignal(res);
+    try {
+      return await requireLauncher().waitForPane({
+        paneId: req.params.paneId,
+        target: body.target || body.for || 'idle',
+        timeoutMs: body.timeoutMs,
+        pollIntervalMs: body.pollIntervalMs,
+        signal,
+      });
+    } finally {
+      cleanup();
+    }
   }));
 
   router.get('/power', handle(() => {
@@ -551,15 +581,47 @@ export function apply(ctx) {
   ctx.inject(['tmux'], (innerCtx) => {
     tmuxApi = innerCtx.tmux;
     if (launcher) launcher.tmux = tmuxApi;
+    innerCtx.effect(() => () => {
+      if (tmuxApi === innerCtx.tmux) {
+        tmuxApi = null;
+        if (launcher && launcher.tmux === innerCtx.tmux) launcher.tmux = null;
+      }
+    }, 'orchestration.tmux');
   });
   ctx.inject(['workspace'], (innerCtx) => {
     workspaceSvc = innerCtx.workspace;
     if (launcher) launcher.workspace = workspaceSvc;
+    innerCtx.effect(() => () => {
+      if (workspaceSvc === innerCtx.workspace) {
+        workspaceSvc = null;
+        if (launcher && launcher.workspace === innerCtx.workspace) launcher.workspace = null;
+      }
+    }, 'orchestration.workspace');
   });
-  ctx.inject(['dock'], (innerCtx) => { dockSvc = innerCtx.dock; });
-  ctx.inject(['agentEvents'], (innerCtx) => { agentEventsSvc = innerCtx.agentEvents; });
-  ctx.inject(['status'], (innerCtx) => { statusSvc = innerCtx.status; });
-  ctx.inject(['hubLinks'], (innerCtx) => { hubLinksSvc = innerCtx.hubLinks; });
+  ctx.inject(['dock'], (innerCtx) => {
+    dockSvc = innerCtx.dock;
+    innerCtx.effect(() => () => {
+      if (dockSvc === innerCtx.dock) dockSvc = null;
+    }, 'orchestration.dock');
+  });
+  ctx.inject(['agentEvents'], (innerCtx) => {
+    agentEventsSvc = innerCtx.agentEvents;
+    innerCtx.effect(() => () => {
+      if (agentEventsSvc === innerCtx.agentEvents) agentEventsSvc = null;
+    }, 'orchestration.agentEvents');
+  });
+  ctx.inject(['status'], (innerCtx) => {
+    statusSvc = innerCtx.status;
+    innerCtx.effect(() => () => {
+      if (statusSvc === innerCtx.status) statusSvc = null;
+    }, 'orchestration.status');
+  });
+  ctx.inject(['hubLinks'], (innerCtx) => {
+    hubLinksSvc = innerCtx.hubLinks;
+    innerCtx.effect(() => () => {
+      if (hubLinksSvc === innerCtx.hubLinks) hubLinksSvc = null;
+    }, 'orchestration.hubLinks');
+  });
 
   ctx.on?.('status/agent-state', (ev) => {
     if (ev?.paneId) {
