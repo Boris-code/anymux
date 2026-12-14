@@ -48,7 +48,7 @@ The complete bundle targets macOS 13.5+ with `arm64` and `x64` builds. Current l
 | `Esc`, `Ctrl-C`, `↑`, `:wq` — none of which your phone keyboard can type. | A scene-aware key drawer. It sees the pane is running Claude Code, vim or lazygit and hands you exactly those keys, plus your own most-used commands ranked by use. |
 | A stack trace prints `api/routes/checkout.js:214`. On a phone that's a squint-and-screenshot moment. | Every path and URL in terminal output is tappable. Code, Markdown (Obsidian wikilinks & callouts), Mermaid, CSV/XLSX, PDFs and archive trees render in a docked tab beside the terminal. |
 | Laptop, homelab box, CI runner, GPU box, that one Windows machine. Five terminal apps and a pile of SSH config held in your head. | One workbench lists every machine with health, latency and CPU/RAM. Every view — down to a single pane — has a shareable URL. |
-| Web terminals are usually canvases that mangle TUIs, break on resize and eat your scrollback. | This is a genuine `tmux attach` over `node-pty` with the xterm WebGL renderer: zoom or split panes, drag-resize layouts, 12 themes, per-pane font size, CJK-safe. |
+| Web terminals are usually canvases that mangle TUIs, break on resize and eat your scrollback. | This is a genuine `tmux attach` over `node-pty` with the xterm WebGL renderer: zoom or split panes, drag-resize layouts, 10 themes, per-pane font size, CJK-safe. |
 
 If two or more rows felt personal, keep scrolling.
 
@@ -61,7 +61,7 @@ If two or more rows felt personal, keep scrolling.
 | <img src="docs/assets/readme/notify.gif" alt="A background window finishes; the sidebar row breathes; one click jumps to it" width="100%"> | <img src="docs/assets/readme/palette.gif" alt="Command palette fuzzy-searching windows" width="100%"> |
 | A job finishes in a window you're not looking at. The row breathes, the bell badge counts it, one click takes you there. | `⌘K` fuzzy-finds any window on any connected machine. |
 | <img src="docs/assets/readme/themes.gif" alt="Cycling terminal themes" width="100%"> | <img src="docs/assets/readme/mobile-drawer.png" alt="Mobile key drawer" width="300"> |
-| Twelve themes, applied to the UI and the terminal at once. | The phone key drawer: scene tabs, fixture pad, your top-8 keys by usage. |
+| Ten themes, applied to the UI and the terminal at once. | The phone key drawer: scene tabs, fixture pad, your top-8 keys by usage. |
 
 ---
 
@@ -222,15 +222,15 @@ menu-bar status, native notifications and a real clipboard bridge.
 
 ### Windows
 
-Windows runs native Node.js against the [MSYS2](https://www.msys2.org/) tmux
-package: panes are MSYS2 login shells (UCRT64 by default) and node-pty attaches
-through ConPTY. Two scheduled tasks under `\anymux\` replace
-systemd/launchd: `tmux-server` keeps `tmux -D` alive and `anymux`
-restarts node 3 seconds after any exit.
+Windows runs native Node.js against the project-patched `vendor/tmux` built
+inside [MSYS2](https://www.msys2.org/): panes are MSYS2 login shells (UCRT64
+by default) and node-pty attaches through ConPTY. Two scheduled tasks under
+`\anymux\` replace systemd/launchd: `tmux-server` keeps `tmux -D` alive and
+`anymux` restarts node 3 seconds after any exit.
 
 ```powershell
 winget install OpenJS.NodeJS.LTS
-winget install MSYS2.MSYS2      # tmux itself is installed with pacman on first install
+winget install MSYS2.MSYS2      # first install uses pacman for build deps and compiles project-patched vendor/tmux
 npm ci
 .\scripts\install-service.ps1 install -Auth user:secret            # add -TlsAuto for HTTPS, -OpenFirewall for LAN access
 .\scripts\install-service.ps1 status | restart | stop | logs | uninstall

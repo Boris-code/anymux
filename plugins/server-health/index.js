@@ -18,6 +18,7 @@ export function apply(ctx) {
     localInfo: () => ctx.node.info(),
     moshStatus: (serverId, context) => ctx.get('moshHub')?.status(serverId, context) ?? null,
     onStatus: (status) => ctx.emit('status/server-status', status),
+    onForget: (serverId) => ctx.get('status')?.forgetServer?.(serverId),
   });
   ctx.effect(() => {
     health.start(INTERVAL_MS);

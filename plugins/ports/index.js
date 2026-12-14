@@ -21,6 +21,7 @@ export function createPortsRouter({
   let cached = null;
   let cachedAt = 0;
   let inFlight = null;
+  let gen = 0;
 
   async function computePortsSnapshot() {
     const [listeners, tree, procTree] = await Promise.all([
@@ -67,10 +68,13 @@ export function createPortsRouter({
     if (!forceRefresh && inFlight) {
       return inFlight;
     }
+    const myGen = ++gen;
     const pending = computePortsSnapshot()
       .then((snapshot) => {
-        cached = snapshot;
-        cachedAt = now();
+        if (myGen === gen) {
+          cached = snapshot;
+          cachedAt = now();
+        }
         return snapshot;
       })
       .finally(() => {

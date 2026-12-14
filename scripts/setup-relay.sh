@@ -17,11 +17,10 @@ SITE_DIR="${RELAY_SITE_DIR:-$(anymux_dir .config)/relay-site}"
 CA_CRT="$(anymux_dir .config)/ca/ca.crt"
 PORT="${PANEL_PORT:-7681}"
 PUBLISH=0
-[[ "${1:-}" == "--publish" ]] && PUBLISH=1
 
 usage() {
   cat <<EOF
-Usage: $0 [--publish]
+Usage: $0 [--publish] [--help]
 
 Renders relay/index.template.html with this deployment's values into
 $SITE_DIR, and writes plugins/ui/client/js/relay-config.js so the login page knows
@@ -37,8 +36,15 @@ Environment:
 Example:
   DUCKDNS_DOMAIN=mybox PAGES_URL=https://me.github.io/mybox-relay/ $0 --publish
 EOF
-  exit 1
+  exit "${1:-1}"
 }
+
+case "${1:-}" in
+  -h|--help) usage 0 ;;
+  --publish) PUBLISH=1 ;;
+  "") ;;
+  *) usage 1 ;;
+esac
 
 [[ -f "$TEMPLATE" ]] || { echo "Error: missing template $TEMPLATE" >&2; exit 1; }
 

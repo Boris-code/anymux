@@ -500,4 +500,31 @@ describe('AgentHub', () => {
     expect(win.Api.post).toHaveBeenCalledTimes(1);
     hub.stop();
   });
+
+  it('drops filler card-header subtitles and uses concise Qoder card stat labels while keeping usageScope', async () => {
+    const { win, hub } = loadHub({
+      hub: {
+        codexSwitcher: { accounts: [{ id: 'acct', name: 'Work', active: true, usage: {} }] },
+        ccSwitch: { providers: [] },
+        qoder: { installed: true, totalSessions: 4, totalMessages: 12, taskCount: 3, usageScope: '最近 20 个会话' },
+      },
+    });
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    const codexText = win.document.getElementById('agent-hub').textContent;
+    expect(codexText).not.toContain('归属当前运行身份');
+    expect(codexText).not.toContain('由历史会话汇总');
+
+    const qoderCard = win.document.querySelector('.ah-source-card.qoder .ah-source-stats');
+    expect(qoderCard.textContent).toContain('消息');
+    expect(qoderCard.textContent).toContain('任务');
+    expect(qoderCard.textContent).not.toContain('消息（近期）');
+    expect(qoderCard.textContent).not.toContain('本地任务');
+
+    win.document.querySelector('[data-agent-id="qoder"]').click();
+    const qoderUsage = win.document.querySelector('.ah-usage-grid').textContent;
+    expect(qoderUsage).toContain('最近 20 个会话');
+    expect(qoderUsage).toContain('本地任务');
+    hub.stop();
+  });
 });

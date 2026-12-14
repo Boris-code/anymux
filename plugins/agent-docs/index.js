@@ -42,11 +42,16 @@ export function apply(ctx, config) {
     }, 'agent-docs.workspace');
   });
 
+  let disposed = false;
+  ctx.effect(() => () => { disposed = true; }, 'agent-docs.dispose');
+
   const emitDocEvent = async (event) => {
+    if (disposed) return;
     try {
       if (dockStore && workspaceService && event?.type === 'open-file' && event.placement === 'dock') {
         const paneIds = Array.isArray(event.paneIds) && event.paneIds.length ? event.paneIds : (event.paneId ? [event.paneId] : []);
         const ws = await workspaceService.getWorkspace().catch(() => null);
+        if (disposed) return;
         if (ws && ws.complete !== false && ws.instanceId && paneIds.length) {
           const matches = [];
           for (const session of ws.sessions || []) {
@@ -56,7 +61,7 @@ export function apply(ctx, config) {
               }
             }
           }
-          if (matches.length === 1) {
+          if (matches.length === 1 && dockStore) {
             const { session, win } = matches[0];
             const recorded = await dockStore.recordFileArrival({
               path: event.path,
@@ -71,6 +76,7 @@ export function apply(ctx, config) {
               automatic: true,
               kind: event.kind || null,
             }).catch(() => null);
+            if (disposed) return;
             if (recorded) {
               ctx.emit('status/event', {
                 ...event,
@@ -86,6 +92,7 @@ export function apply(ctx, config) {
         }
       }
     } catch { /* fall back to broadcast only */ }
+    if (disposed) return;
     ctx.emit('status/event', event);
   };
 

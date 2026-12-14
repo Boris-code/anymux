@@ -2400,4 +2400,137 @@ describe('native titlebar drag regions', () => {
     expect(win.document.querySelector('#ms-server-context .workspace-missing [data-action="new-session"]')).not.toBeNull();
     win.close();
   });
+
+  it('syncs platform-aware shortcut hints, avoids pane picker numbering dissonance, traps drag exclusions, persists collapsible worktree groups, and expands matching sessions during mobile search', () => {
+    const html = SHELL_DOM
+      .replace('</body>', '<button class="nav-rail-search" title="⌘K"><kbd>⌘K</kbd></button></body>');
+    const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only' });
+    const win = dom.window;
+    Object.defineProperty(win.navigator, 'platform', { value: 'Linux x86_64', configurable: true });
+    Object.defineProperty(win.navigator, 'userAgent', { value: 'Mozilla/5.0 (X11; Linux x86_64)', configurable: true });
+    loadSlots(win);
+    win.eval(ROUTER);
+    win.eval(STORE);
+    win.eval(SHELL);
+    win.eval(SERVERS);
+
+    // 1. Platform-aware shortcut hint updates ⌘K -> Ctrl+K on Linux/Windows
+    win.AppShell.applyUiPrefs();
+    expect(win.document.querySelector('.nav-rail-search kbd').textContent).toBe('Ctrl+K');
+    expect(win.document.querySelector('.nav-rail-search').title).toContain('Ctrl+K');
+
+    // 2. showPanePicker avoids "#3 窗格 2" dissonance for unnamed 0-indexed panes
+    seedLocalTmux(win.Store, {
+      sessions: [{
+        id: '$0',
+        name: 'Alpha',
+        active: true,
+        windows: [
+          {
+            id: '@1',
+            index: 0,
+            name: 'dev',
+            cwd: '/repos/app',
+            active: true,
+            panes: [
+              { id: '%1', index: 0, label: '主力', active: true },
+              { id: '%2', index: 1, command: 'zsh' },
+              { id: '%3', index: 2 },
+            ],
+          },
+        ],
+      }, {
+        id: '$1',
+        name: 'CollapsedSession',
+        active: false,
+        windows: [
+          { id: '@9', index: 0, name: 'deploy-prod', cwd: '/repos/ops', active: false, panes: [{ id: '%9', index: 0, command: 'ssh' }] },
+        ],
+      }],
+    });
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1', paneId: '%1' } });
+    win.AppShell.render();
+    const anchor = win.document.querySelector('.sidebar-toggle');
+    win.AppShell.showPanePicker(anchor, 'local', '$0', '@1', '%1');
+    const paneOptions = [...win.document.querySelectorAll('#ms-server-popover .crumb-option')].map((el) => el.textContent.trim());
+    expect(paneOptions[0]).toContain('#1');
+    expect(paneOptions[0]).toContain('主力');
+    expect(paneOptions[2]).toContain('#3');
+    expect(paneOptions[2]).not.toContain('窗格 2');
+    win.AppShell.hideServerPicker();
+
+    // 3. Worktree grouping persists and group headers collapse/expand
+    win.AppShell.setWorktreeGrouping(true);
+    expect(win.localStorage.getItem('anymux_worktree_grouping_v1')).toBe('1');
+    const wtToggle = win.document.querySelector('[data-worktree-toggle]');
+    expect(wtToggle).not.toBeNull();
+    expect(wtToggle.getAttribute('aria-expanded')).toBe('true');
+    const groupKey = wtToggle.dataset.worktreeToggle;
+    win.AppShell.toggleWorktreeGroup(groupKey);
+    expect(win.document.querySelector(`[data-worktree-toggle="${groupKey}"]`).getAttribute('aria-expanded')).toBe('false');
+    expect(JSON.parse(win.localStorage.getItem('anymux_worktree_collapsed_v1'))[groupKey]).toBe(true);
+    win.AppShell.setWorktreeGrouping(false);
+
+    // 4. Mobile workspace filter auto-expands collapsed sessions and shows empty state on 0 matches
+    Object.defineProperty(win, 'innerWidth', { value: 375, configurable: true });
+    win.AppShell.openMobileWorkspaceSheet();
+    const collapsedToggle = win.document.querySelector('#ms-mobile-workspace-tree [data-session-toggle="$1"]');
+    const collapsedGroup = collapsedToggle.closest('.tree-session-group');
+    expect(collapsedToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(collapsedGroup.querySelector('.tree-window-list')).toBeNull();
+    const filterInput = win.document.getElementById('ms-mobile-workspace-filter');
+    filterInput.value = 'deploy-prod';
+    filterInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    expect(collapsedToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(collapsedGroup.querySelector('.tree-window-list[data-filter-expanded="1"]')).not.toBeNull();
+    expect(collapsedGroup.querySelector('.tree-window-row[data-window="@9"]').hidden).toBe(false);
+
+    // Zero matches renders clean empty state
+    filterInput.value = 'zzz-no-such-window';
+    filterInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    const emptyEl = win.document.querySelector('#ms-mobile-workspace-tree .ms-mobile-filter-empty');
+    expect(emptyEl).not.toBeNull();
+    expect(emptyEl.hidden).toBe(false);
+
+    // Clearing query restores collapsed state and removes empty state
+    filterInput.value = '';
+    filterInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    expect(collapsedToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(collapsedGroup.querySelector('.tree-window-list[data-filter-expanded="1"]')).toBeNull();
+    expect(win.document.querySelector('#ms-mobile-workspace-tree .ms-mobile-filter-empty')).toBeNull();
+    win.AppShell.closeMobileWorkspaceSheet();
+    win.close();
+  });
+
+  it('drops native titlebar drag region while .am-roster-popover or .blk-picker-overlay is open', async () => {
+    const dom = new JSDOM('<header class="workspace-chrome"><div id="ms-topbar"></div></header>', {
+      url: 'http://localhost/', runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    win.document.querySelector('header').getBoundingClientRect = () => ({ height: 44, top: 0 });
+    const messages = [];
+    win.webkit = { messageHandlers: { anymuxAction: { postMessage: (msg) => messages.push(msg) } } };
+    win.requestAnimationFrame = (cb) => { cb(); return 1; };
+    win.eval(SHELL);
+
+    const roster = win.document.createElement('div');
+    roster.className = 'am-roster-popover';
+    win.document.body.appendChild(roster);
+    await Promise.resolve();
+    expect(messages.at(-1)).toMatchObject({ height: 0 });
+    roster.remove();
+    await Promise.resolve();
+    expect(messages.at(-1)).toMatchObject({ height: 44 });
+
+    const pickerOverlay = win.document.createElement('div');
+    pickerOverlay.className = 'blk-picker-overlay';
+    win.document.body.appendChild(pickerOverlay);
+    await Promise.resolve();
+    expect(messages.at(-1)).toMatchObject({ height: 0 });
+    pickerOverlay.remove();
+    await Promise.resolve();
+    expect(messages.at(-1)).toMatchObject({ height: 44 });
+
+    dom.window.close();
+  });
 });

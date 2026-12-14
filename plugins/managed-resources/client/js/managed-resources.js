@@ -71,6 +71,55 @@
     }
   }
 
+  async function confirmDestructive(options) {
+    if (typeof global.showConfirm === 'function') return Boolean(await global.showConfirm(options));
+    if (global.Blocks && global.Blocks.ui && typeof global.Blocks.ui.confirmAction === 'function') {
+      return Boolean(await global.Blocks.ui.confirmAction({
+        title: options.title,
+        message: options.message,
+        confirmLabel: options.confirmText,
+        danger: options.danger,
+      }));
+    }
+    return true;
+  }
+
+  function confirmationForAction(action, target) {
+    if (action === 'rollback') {
+      return {
+        title: '回退 tmux 运行时',
+        message: '确定将项目 tmux 运行时回退到上一版本？',
+        confirmText: '回退',
+        danger: true,
+      };
+    }
+    if (action === 'docs-uninstall' && target.dataset.target === 'all') {
+      return {
+        title: '从全部 Agent 移除',
+        message: '将从全部已托管 Agent 移除 agent-docs 技能与全局指令规则。',
+        confirmText: '全部移除',
+        danger: true,
+      };
+    }
+    if (action === 'skill-uninstall' && target.dataset.target === 'all') {
+      return {
+        title: '从全部 Agent 移除',
+        message: '将从全部已托管 Agent 移除 ' + (target.dataset.name || '技能') + '。',
+        confirmText: '全部移除',
+        danger: true,
+      };
+    }
+    if (action === 'hooks-uninstall' && target.dataset.hookTarget === 'all') {
+      return {
+        title: '移除全部 Agent 状态 Hook',
+        message: '将从全部已检测 Agent 移除 Anymux 状态 Hook。',
+        confirmText: '全部移除',
+        danger: true,
+      };
+    }
+    return null;
+  }
+
   /** Runs an action button's request, then shows the panel again; a failure is reported on the page. */
   function actions(host, page, remount, run) {
     host.onclick = async (event) => {
@@ -80,6 +129,8 @@
       target.disabled = true;
       try {
         if (action === 'refresh') { await remount(); return; }
+        const confirmOpts = confirmationForAction(action, target);
+        if (confirmOpts && !await confirmDestructive(confirmOpts)) return;
         reading = null;
         await run(action, target);
         reading = null;

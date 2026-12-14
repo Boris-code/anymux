@@ -35,8 +35,20 @@
     return Promise.resolve(window.confirm([opts.title, opts.message].filter(Boolean).join('\n')));
   }
 
+  function modalFocusables(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    return Array.prototype.slice.call(root.querySelectorAll('*')).filter(function (node) {
+      if (node.hidden || (node.closest && node.closest('[hidden]'))) return false;
+      if (node.matches && node.matches('button,input,select,textarea')) return !node.disabled;
+      return Boolean(node.matches && node.matches('a[href],summary,[tabindex]:not([tabindex="-1"])'));
+    });
+  }
+
+  var activeClose = null;
+
   function openAutomationsModal() {
     ensureStyles();
+    if (activeClose) activeClose(false);
     var existing = document.getElementById('auto-modal-backdrop');
     if (existing) existing.remove();
     var prevFocus = document.activeElement;
@@ -65,18 +77,42 @@
     document.body.appendChild(backdrop);
 
     function onKeyDown(e) {
-      if (e.key === 'Escape' && !document.querySelector('.modal-overlay')) {
+      if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+      if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         close();
+        return;
+      }
+      if (e.key === 'Tab') {
+        var items = modalFocusables(modal);
+        if (!items.length) {
+          e.preventDefault();
+          return;
+        }
+        var first = items[0];
+        var last = items[items.length - 1];
+        var current = document.activeElement;
+        if (e.shiftKey) {
+          if (current === first || !modal.contains(current)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (current === last || !modal.contains(current)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     }
-    function close() {
+    function close(restoreFocus) {
       document.removeEventListener('keydown', onKeyDown, true);
+      if (activeClose === close) activeClose = null;
       backdrop.remove();
-      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+      if (restoreFocus !== false && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
     }
+    activeClose = close;
     document.addEventListener('keydown', onKeyDown, true);
-    modal.querySelector('[data-auto-close]').addEventListener('click', close);
+    modal.querySelector('[data-auto-close]').addEventListener('click', function () { close(); });
     backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
 
     var nameInput = modal.querySelector('[data-auto-form] input[name="name"]');

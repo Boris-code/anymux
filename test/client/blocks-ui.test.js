@@ -214,4 +214,134 @@ describe('BlockHost & inline diff review note regressions', () => {
     expect(orchJs).not.toContain('wt-card-row');
     expect(orchJs).toContain("icon: 'activity'");
   });
+
+  it('exposes .post(), .del(), .put(), .patch(), and .request() on Blocks.ui.client() and invalidates read coalescing', async () => {
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://panel.test/', runScripts: 'outside-only' });
+    try {
+      const win = dom.window;
+      const calls = [];
+      let getCount = 0;
+      win.Api = {
+        activeServerId: () => 'local',
+        nodeUrl: (sid, p) => (sid === 'local' ? '' : '/n/' + sid) + p,
+        get: (url) => { getCount++; calls.push(['GET', url]); return Promise.resolve({ n: getCount }); },
+        request: (method, url, body, opts) => { calls.push([method, url, body, opts]); return Promise.resolve({ ok: true }); },
+      };
+      win.eval(BLOCKS);
+      const client = win.Blocks.ui.client('dev');
+      await client.post('/api/worktrees', { branch: 'feat' });
+      await client.del('/api/automations/job-1');
+      await client.put('/api/files/content', { path: '/a.md', content: 'hi' });
+      await client.patch('/api/panes/%1', { label: 'x' }, { timeout: 5000 });
+      await client.request('POST', '/api/session-vault/index', {});
+      expect(calls).toEqual([
+        ['POST', '/n/dev/api/worktrees', { branch: 'feat' }, undefined],
+        ['DELETE', '/n/dev/api/automations/job-1', null, undefined],
+        ['PUT', '/n/dev/api/files/content', { path: '/a.md', content: 'hi' }, undefined],
+        ['PATCH', '/n/dev/api/panes/%1', { label: 'x' }, { timeout: 5000 }],
+        ['POST', '/n/dev/api/session-vault/index', {}, undefined],
+      ]);
+      // Read coalescing bumps generation across .post()/.del()
+      let resolveFirst;
+      win.Api.get = () => new Promise((r) => { resolveFirst = r; });
+      const first = client.get('/api/worktrees');
+      await client.post('/api/worktrees', { branch: 'b2' });
+      let secondCalls = 0;
+      win.Api.get = () => { secondCalls++; return Promise.resolve({ fresh: true }); };
+      const second = await client.get('/api/worktrees');
+      expect(secondCalls).toBe(1);
+      expect(second).toEqual({ fresh: true });
+      resolveFirst({ stale: true });
+      await first;
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('supports inline review notes in Git Split Diff and renders notes attached to deleted (-) lines even when old/new line ranges diverge', () => {
+    const dom = new JSDOM('<!doctype html><body><div id="box"></div></body>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    try {
+      const win = dom.window;
+      const saved = [];
+      win.ReviewNotes = {
+        addNote: (note) => { const entry = { id: 'n' + (saved.length + 1), ...note }; saved.push(entry); return entry; },
+        listNotes: () => saved.slice(),
+        removeNote: (scope, id) => {
+          const idx = saved.findIndex((n) => n.id === id);
+          if (idx >= 0) saved.splice(idx, 1);
+        },
+        injectToTerminal: async () => true,
+      };
+      win.eval(BLOCKS);
+      const box = win.document.getElementById('box');
+      const shiftedDiff = [
+        'diff --git a/shifted.js b/shifted.js',
+        'index 1..2 100644',
+        '--- a/shifted.js',
+        '+++ b/shifted.js',
+        '@@ -100,4 +5,2 @@',
+        ' keep()',
+        '-oldRemovedOne()',
+        '-oldRemovedTwo()',
+        '+newAddedOne()',
+        '',
+      ].join('\n');
+      win.Blocks.ui.renderDiffInto(box, shiftedDiff, { layout: 'split', reviewScope: 'split:shifted.js' });
+
+      // Split diff renders note buttons on both old (-) and new (+) halves
+      const delNoteBtn = box.querySelector('.blk-split-half.is-old.is-del .blk-diff-note-btn');
+      const addNoteBtn = box.querySelector('.blk-split-half.is-new.is-add .blk-diff-note-btn');
+      expect(delNoteBtn).not.toBeNull();
+      expect(addNoteBtn).not.toBeNull();
+
+      // Clicking deleted-line note button opens inline editor cleanly after .blk-split-row and renders saved deleted-line chip
+      delNoteBtn.click();
+      const editor = box.querySelector('.blk-diff-note-editor');
+      expect(editor).not.toBeNull();
+      expect(editor.parentNode.classList.contains('blk-hunk-lines')).toBe(true);
+      editor.querySelector('.blk-diff-note-input').value = 'Why delete line 101?';
+      editor.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+
+      expect(saved).toHaveLength(1);
+      expect(saved[0].side).toBe('old');
+      expect(saved[0].startLine).toBe(101);
+      expect(saved[0].excerpt).toBe('-oldRemovedOne()');
+
+      const chips = [...box.querySelectorAll('.blk-diff-note-chip')];
+      expect(chips).toHaveLength(1);
+      expect(chips[0].querySelector('.blk-diff-note-loc').textContent).toContain('shifted.js:L101');
+      expect(chips[0].querySelector('.blk-diff-note-body').textContent).toBe('Why delete line 101?');
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('returns focus to active Workbench session when BlockHost.close() runs on desktop', () => {
+    const dom = new JSDOM('<!doctype html><body><div class="ms-app"><main class="ms-main"></main></div></body>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    try {
+      const win = dom.window;
+      Object.defineProperty(win, 'innerWidth', { value: 1440, configurable: true });
+      win.Api = { activeServerId: () => 'local', nodeUrl: (_s, p) => p };
+      let focusedCount = 0;
+      win.Workbench = { focusedSession: () => ({ focus: () => { focusedCount++; } }) };
+      win.eval(fs.readFileSync('plugins/ui/client/js/block-host.js', 'utf8'));
+      win.BlockHost.register('demo', {
+        title: 'Demo',
+        icon: 'git',
+        defaultMode: 'float',
+        create: () => ({ el: win.document.createElement('div') }),
+      });
+      const api = win.BlockHost.open('demo', {}, { mode: 'float' });
+      win.BlockHost.close(api.id);
+      expect(focusedCount).toBe(1);
+    } finally {
+      dom.window.close();
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import { repoPath } from '../../lib/paths.js';
-import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -62,8 +62,17 @@ describe('InstallLog', () => {
 });
 
 describe('NodeInstaller', () => {
+  const tempDirs = [];
+
+  afterEach(() => {
+    while (tempDirs.length) {
+      rmSync(tempDirs.pop(), { recursive: true, force: true });
+    }
+  });
+
   function project({ tmux = true } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'installer-project-'));
+    tempDirs.push(dir);
     mkdirSync(join(dir, 'scripts/remote'), { recursive: true });
     // CRLF, as a Windows checkout with core.autocrlf would have it.
     writeFileSync(join(dir, 'scripts/remote/install-node.sh'), 'echo posix\r\n');
@@ -180,5 +189,30 @@ describe('NodeInstaller', () => {
     expect(status.state).toBe('failed');
     expect(status.error.message).toMatch(/aborted/i);
     expect(installer._activeLocalControllers.size).toBe(0);
+  });
+
+  it('escalates SIGTERM to SIGKILL when a timed-out local install child ignores SIGTERM', async () => {
+    if (process.platform === 'win32') return;
+    let childPid = null;
+    const pending = streamLocal(
+      ['sh', '-c', 'trap "" TERM; echo "PID=$$"; sleep 30'],
+      {
+        timeoutMs: 120,
+        killGraceMs: 120,
+        onOutput: (chunk) => {
+          const match = /PID=(\d+)/.exec(chunk);
+          if (match) childPid = Number(match[1]);
+        },
+      },
+    );
+    await expect(pending).rejects.toThrow(/timed out/i);
+    expect(childPid).toBeGreaterThan(0);
+    // SIGKILL escalation must actually kill the SIGTERM-ignoring process rather than
+    // being cancelled prematurely in cleanup().
+    await vi.waitFor(() => {
+      let alive = true;
+      try { process.kill(childPid, 0); } catch { alive = false; }
+      expect(alive).toBe(false);
+    }, { timeout: 2_000, interval: 25 });
   });
 });

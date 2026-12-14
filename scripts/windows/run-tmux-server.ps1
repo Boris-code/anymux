@@ -43,14 +43,18 @@ function Get-ServerPid {
   $info.RedirectStandardOutput = $true
   $info.RedirectStandardError = $true
   $probe = [System.Diagnostics.Process]::Start($info)
-  $output = $probe.StandardOutput.ReadToEndAsync()
-  $null = $probe.StandardError.ReadToEndAsync()
-  if (-not $probe.WaitForExit(8000)) {
-    try { $probe.Kill() } catch {}
-    return $null
+  try {
+    $output = $probe.StandardOutput.ReadToEndAsync()
+    $null = $probe.StandardError.ReadToEndAsync()
+    if (-not $probe.WaitForExit(8000)) {
+      try { $probe.Kill() } catch {}
+      return $null
+    }
+    if ($probe.ExitCode -ne 0) { return $null }
+    return $output.Result.Trim()
+  } finally {
+    if ($probe) { $probe.Dispose() }
   }
-  if ($probe.ExitCode -ne 0) { return $null }
-  return $output.Result.Trim()
 }
 
 # tmux reports its MSYS pid; only MSYS can say which Windows process that is.

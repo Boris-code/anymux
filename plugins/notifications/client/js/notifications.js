@@ -168,12 +168,19 @@ var NotificationPanel = (function () {
         _notifications.unshift(n);
         if (!n.read) _attentionUntil[n.id] = Date.now() + 2400;
         if (!isCurrentWindow) {
+          var wbCtx = window.Workbench && typeof window.Workbench.currentContext === 'function'
+            ? window.Workbench.currentContext()
+            : (window.Workbench && typeof window.Workbench.context === 'function' ? window.Workbench.context() : null);
           var activePaneFocused = document.visibilityState !== 'hidden'
-            && window.Workbench
-            && typeof window.Workbench.context === 'function'
-            && n.paneId
-            && window.Workbench.context().paneId === n.paneId;
-          if (!activePaneFocused) _postNativeNotification(n);
+            && Boolean(wbCtx && n.paneId && wbCtx.paneId === n.paneId);
+          if (activePaneFocused) {
+            n.read = true;
+            n.readAt = Date.now();
+            delete _attentionUntil[n.id];
+            _serverMarkRead(n.id);
+          } else {
+            _postNativeNotification(n);
+          }
         }
       }
     }
@@ -312,8 +319,20 @@ var NotificationPanel = (function () {
     var pill = document.getElementById('ms-needs-you-pill');
     if (pill) {
       pill.hidden = waiting.length === 0;
-      pill.textContent = waiting.length > 0 ? ('◆ 待处理 ' + waiting.length) : '';
-      pill.title = waiting.length > 0 ? (waiting.length + ' 个 Agent 等待处理') : '';
+      var unreadPreviewCount = _notifications.filter(function (n) { return !n.read && isPreview(n); }).length;
+      if (waiting.length > 0) {
+        pill.textContent = unreadPreviewCount > 0
+          ? ('◆ 待处理 ' + waiting.length + ' · 未读 ' + unreadPreviewCount)
+          : ('◆ 待处理 ' + waiting.length);
+        var pillTitle = waiting.length + ' 个 Agent 等待处理'
+          + (unreadPreviewCount > 0 ? ('，另有 ' + unreadPreviewCount + ' 条未读文档/Git 通知') : '');
+        pill.title = pillTitle;
+        pill.setAttribute('aria-label', pillTitle);
+      } else {
+        pill.textContent = '';
+        pill.title = '';
+        pill.setAttribute('aria-label', '待处理 Agent');
+      }
     }
     _notifyChanged();
   }
@@ -348,6 +367,7 @@ var NotificationPanel = (function () {
 
   function _onKeydown(event) {
     if (event.key !== 'Escape') return;
+    if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
     var anchor = _anchor;
     _closePanel();
     if (anchor && anchor.isConnected) anchor.focus({ preventScroll: true });
@@ -484,12 +504,14 @@ var NotificationPanel = (function () {
       if (bell) {
         var rect = bell.getBoundingClientRect();
         var size = panel.getBoundingClientRect();
-        var width = size.width || Math.min(360, window.innerWidth - 24);
-        var height = size.height;
+        var panelW = panel.offsetWidth || size.width || Math.min(360, window.innerWidth - 24);
+        var height = panel.offsetHeight || size.height;
         var top = rect.bottom + 4;
         if (top + height > window.innerHeight - 12) top = (rect.top || 0) - height - 4;
         panel.style.top = Math.max(12, Math.min(top, window.innerHeight - height - 12)) + 'px';
-        var left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+        var left = typeof rect.right === 'number'
+          ? Math.max(8, Math.min(rect.right - panelW, window.innerWidth - panelW - 12))
+          : Math.max(8, Math.min(rect.left || 0, window.innerWidth - panelW - 12));
         panel.style.left = left + 'px';
         panel.style.right = 'auto';
         _anchor = bell;
@@ -500,6 +522,7 @@ var NotificationPanel = (function () {
 
       // Close on outside click (delay to avoid catching current click)
       _closeHandler = function (e) {
+        if (e.target && e.target.closest && e.target.closest('.modal-overlay, .blk-dialog-overlay')) return;
         if (!panel.contains(e.target) && !(_anchor && _anchor.contains(e.target))) _closePanel();
       };
       _closeTimer = setTimeout(function () {
@@ -574,7 +597,8 @@ var NotificationPanel = (function () {
           var staleClass = _isStaleAgentNotice(n) ? ' notification-item-stale' : '';
           html += '<div class="notification-item' + readClass + staleClass + '" role="button" tabindex="0" data-notif-id="' + esc(n.id) +
             '" data-session="' + esc(n.session) +
-            '" data-window-index="' + n.windowIndex + '">';
+            '" data-window-index="' + n.windowIndex +
+            '" data-pane-id="' + esc(n.paneId || '') + '">';
           html += '<div class="notification-item-header">';
           var hasWindowIndex = n.windowIndex !== '' && n.windowIndex !== null && n.windowIndex !== undefined;
           var displayName = n.windowName
@@ -604,6 +628,25 @@ var NotificationPanel = (function () {
       // from mistaking that detached target for a click outside the panel.
       event.stopPropagation();
       if (isEmpty) return;
+      var confirmOpts = {
+        title: '清除全部通知',
+        message: '确定清除全部通知与文档提醒历史？',
+        confirmText: '全部清除',
+        danger: true,
+      };
+      if (typeof window.showConfirm === 'function') {
+        window.showConfirm(confirmOpts).then(function (ok) { if (ok) clearAll(); });
+        return;
+      }
+      if (window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.confirmAction === 'function') {
+        window.Blocks.ui.confirmAction({
+          title: confirmOpts.title,
+          message: confirmOpts.message,
+          confirmLabel: confirmOpts.confirmText,
+          danger: true,
+        }).then(function (ok) { if (ok) clearAll(); });
+        return;
+      }
       clearAll();
     });
 
@@ -655,10 +698,32 @@ var NotificationPanel = (function () {
         var id = form.getAttribute('data-reply-id');
         var notice = findNoticeById(id);
         var text = input ? input.value : '';
+        var submitBtn = form.querySelector('.notification-reply-btn');
         if (!notice || !text.trim()) return;
+        if ((input && input.disabled) || (submitBtn && submitBtn.disabled)) return;
+        if (input) input.disabled = true;
+        if (submitBtn) submitBtn.disabled = true;
         _prefillReply(notice, text).then(function (ok) {
-          if (ok && input) input.value = '';
-          if (_deferredRerender && _isOpen) _rerenderPanel(true);
+          if (ok) {
+            if (input) input.value = '';
+            if (notice.paneId && window.AgentStatus && typeof AgentStatus.acknowledge === 'function') {
+              var sid = notice.serverId || (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
+              AgentStatus.acknowledge(sid, {
+                paneId: notice.paneId,
+                windowId: notice.windowId || '',
+                sessionId: notice.sessionId || '',
+                includeAttention: true,
+              });
+            }
+            _closePanel();
+          } else {
+            if (input && input.isConnected) {
+              input.disabled = false;
+              input.focus({ preventScroll: true });
+            }
+            if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+            if (_deferredRerender && _isOpen) _rerenderPanel(true);
+          }
         });
       });
     });
@@ -668,15 +733,18 @@ var NotificationPanel = (function () {
         var id = el.getAttribute('data-notif-id');
         var sess = el.getAttribute('data-session');
         var winIdx = el.getAttribute('data-window-index');
+        var paneId = el.getAttribute('data-pane-id') || '';
         var notice = _notifications.find(function (n) { return n.id === id; });
         if (notice && isPreview(notice)) {
           _openPreview(notice);
         } else if (notice && _isStaleAgentNotice(notice)) {
           markRead(id);
           if (window.AppShell && AppShell.toast) AppShell.toast('原窗格所属 tmux 已重启，无法跳转');
+        } else if (notice && (notice.paneId || (typeof navigate === 'function' && winIdx !== '' && winIdx !== null))) {
+          _jumpToNotice(notice);
         } else if (typeof navigate === 'function' && winIdx !== '' && winIdx !== null) {
           markRead(id);
-          navigate('terminal', { currentSession: sess, currentWindow: winIdx, currentPane: null });
+          navigate('terminal', { currentSession: sess, currentWindow: winIdx, currentPane: paneId || null });
         } else {
           markRead(id);
         }

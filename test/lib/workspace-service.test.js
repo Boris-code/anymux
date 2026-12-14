@@ -301,4 +301,36 @@ describe('WorkspaceService reading the tree in one tmux call', () => {
     await expect(service.getWorkspace()).rejects.toBeTruthy();
     expect(executor.exec.mock.calls.length).toBeGreaterThan(1);
   });
+
+  it('exposes numeric pane pid from TREE_COMMANDS and validates all updatePane fields before mutating tmux', async () => {
+    const calls = [];
+    const executor = {
+      exec: vi.fn(async (_bin, args) => {
+        calls.push(args);
+        if (args[0] === 'display-message' && args.includes('list-panes')) {
+          return {
+            stdout: [
+              `I${SEP}1873:1700000000`,
+              ['S', '$1', 'main', '1', '1', '1700000000', 'internal=0'].join(SEP),
+              ['W', '$1', '@5', '0', 'dev', '1', '80', '24', '0', '1'].join(SEP),
+              ['P', '@5', '%12', '0', '0', '80', '24', '1', 'node', '0', '', 'pid=9876'].join(SEP),
+            ].join('\n') + '\n',
+            stderr: '',
+          };
+        }
+        return { stdout: '', stderr: '' };
+      }),
+    };
+    const service = new WorkspaceService({ tmux: createTmuxApi(executor) });
+    const ws = await service.getWorkspace();
+    expect(ws.sessions[0].windows[0].panes[0].pid).toBe(9876);
+
+    calls.length = 0;
+    // Valid label paired with invalid active/kind must fail before calling setPaneLabel.
+    await expect(service.updatePane('%12', { label: 'ok', active: 'yes' }))
+      .rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR });
+    await expect(service.updatePane('%12', { label: 'ok', kind: 'INVALID KIND!' }))
+      .rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR });
+    expect(calls).toHaveLength(0);
+  });
 });

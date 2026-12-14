@@ -37,19 +37,34 @@ if (-not (Test-Path -LiteralPath $Archive)) { Fail "archive missing: $AnymuxArch
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-function Ensure-Package([string]$Command, [string]$TestPath, [string]$WingetId) {
-  if ($Command -and (Get-Command $Command -ErrorAction SilentlyContinue)) { return }
+function Get-NodeMajor {
+  $cmd = Get-Command node -ErrorAction SilentlyContinue
+  if (-not $cmd) { return 0 }
+  try {
+    $ver = (& $cmd.Source -v 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $ver -match '^v?(\d+)') { return [int]$Matches[1] }
+  } catch {}
+  return 0
+}
+
+function Ensure-Package([string]$Command, [string]$TestPath, [string]$WingetId, [int]$MinNodeMajor = 0) {
+  if ($Command -and (Get-Command $Command -ErrorAction SilentlyContinue)) {
+    if ($MinNodeMajor -le 0 -or (Get-NodeMajor) -ge $MinNodeMajor) { return }
+  }
   if ($TestPath -and (Test-Path -LiteralPath $TestPath)) { return }
   if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Fail "$WingetId is missing and winget is not available" }
   Log "winget install $WingetId"
   $scope = if ($elevated) { 'machine' } else { 'user' }
   $code = Native { winget install --id $WingetId -e --silent --scope $scope --accept-source-agreements --accept-package-agreements }
   Refresh-Path
-  if ($Command -and -not (Get-Command $Command -ErrorAction SilentlyContinue) -and $code -ne 0) { Fail "could not install $WingetId" }
+  if ($code -ne 0) { Fail "could not install $WingetId (exit $code)" }
+  if ($Command -and -not (Get-Command $Command -ErrorAction SilentlyContinue)) { Fail "could not install $WingetId" }
+  if ($TestPath -and -not (Test-Path -LiteralPath $TestPath)) { Fail "could not install $WingetId" }
+  if ($MinNodeMajor -gt 0 -and (Get-NodeMajor) -lt $MinNodeMajor) { Fail "Node.js >= $MinNodeMajor is required" }
 }
 
 Refresh-Path
-Ensure-Package 'node' $null 'OpenJS.NodeJS.LTS'
+Ensure-Package 'node' $null 'OpenJS.NodeJS.LTS' 22
 Ensure-Package $null 'C:\msys64\usr\bin\bash.exe' 'MSYS2.MSYS2'
 $node = (Get-Command node).Source
 $npm = Join-Path (Split-Path -Parent $node) 'npm.cmd'

@@ -226,4 +226,30 @@ describe('independent node SSH terminal lane', () => {
     expect(f.link._terminalTunnel).toBeNull();
     expect(f.link._terminalConnecting).toBeNull();
   });
+
+  it('writes HTTP 503 and destroys browser socket when link closes or resets during proxyUpgrade', async () => {
+    const f = await fixture();
+    await f.link.ensure();
+
+    let releaseLane;
+    f.link.ensureTerminalLane = vi.fn(() => new Promise((resolve) => { releaseLane = resolve; }));
+
+    const browser = new EventEmitter();
+    browser.destroyed = false;
+    browser.writableEnded = false;
+    browser.write = vi.fn(() => true);
+    browser.resume = vi.fn();
+    browser.destroy = vi.fn(() => { browser.destroyed = true; });
+
+    const pending = f.link.proxyUpgrade({ headers: {} }, browser, Buffer.alloc(0), '/ws/terminal/%251');
+    await vi.waitFor(() => expect(releaseLane).toBeTypeOf('function'));
+
+    // Reset bumps generation while ensureTerminalLane is in flight
+    f.link.reset('test-reset');
+    releaseLane({ port: 9999, upgradeAgent: {} });
+    await pending;
+
+    expect(browser.write).toHaveBeenCalledWith('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    expect(browser.destroy).toHaveBeenCalledOnce();
+  });
 });

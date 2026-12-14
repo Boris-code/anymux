@@ -1549,8 +1549,9 @@ describe('LayoutPicker #lp-view-popover', () => {
     const css = readFileSync(new URL('../../plugins/workbench/client/css/workbench.css', import.meta.url), 'utf8');
     expect(css).not.toMatch(/\.seam-wing-card\s*\{[^}]*backdrop-filter:/);
     expect(css).not.toContain('inset 2px 0 0');
-    expect(css).not.toContain('var(--font-mono');
-    expect(css).toContain('var(--agent-claude, #d97757)');
+    expect(css).toContain('var(--font-mono)');
+    expect(css).toContain('.pane-proc-ico.is-claude { color: var(--accent-orange, #ff9e64); }');
+    expect(css).toContain('.pane-proc-ico.is-codex { color: var(--accent-cyan, var(--accent-blue)); }');
     expect(css).toContain('.seam-tile-frame { width: 100%; height: 100%; border: 0; background: var(--workspace-bg, var(--bg-primary)); }');
     expect(css).toMatch(/\.wb-pane-search\s*\{[^}]*max-width:\s*calc\(100% - 16px\);/);
     expect(css).toMatch(/\.seam-edge-add\s*\{[^}]*width:\s*24px;\s*height:\s*24px;/);

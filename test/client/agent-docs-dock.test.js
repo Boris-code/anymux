@@ -749,4 +749,20 @@ describe('the bar above an agent document', () => {
     expect(window.document.querySelector('.fp-dock .ad-bar').hidden).toBe(false);
     expect(window.document.querySelector('.fp-dock .ad-source').textContent).toBe('来自窗格');
   });
+
+  it('returns focus to the active Workbench session after submitting an Agent Docs reply', async () => {
+    const { window, preview } = setup({ docInfo: { kind: 'draft', label: '草稿', owner: 'anymux', proposal: null } });
+    const focusedPanes = [];
+    window.Workbench = {
+      focusedSession: () => ({ focus: (paneId) => focusedPanes.push(paneId) }),
+    };
+    window.Blocks.ui.selectedContext = () => ({ serverId: 'local', paneId: '%2' });
+    await preview.openDocked('/w/p/.anymux/docs/plan.html', '%2');
+    await settle();
+    const replyBtn = Array.from(window.document.querySelectorAll('.ad-bar button')).find((b) => b.textContent === '回复…');
+    expect(replyBtn).not.toBeNull();
+    replyBtn.click();
+    await settle();
+    expect(focusedPanes).toEqual(['%2']);
+  });
 });

@@ -20,12 +20,22 @@
   background: color-mix(in srgb, var(--accent-red) 8%, var(--workspace-panel, var(--bg-card)));
 }
 
+.agent-hub { gap: 18px; }
+
 .ah-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
+  margin: -4px 0 -10px;
   color: var(--workspace-muted, var(--text-muted));
+  font-size: 12px;
+}
+
+.ah-actions .ms-btn {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
   font-size: 12px;
 }
 
@@ -46,6 +56,9 @@
 }
 
 .ah-source-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
   min-width: 0;
   padding: 15px 16px;
   color: inherit;
@@ -155,25 +168,44 @@
 }
 
 .ah-source-stats {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-top: 14px;
-  padding-top: 12px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px 8px;
+  width: 100%;
+  margin-top: auto;
+  padding-top: 11px;
   border-top: 1px solid var(--workspace-line, var(--border-subtle));
   color: var(--workspace-muted, var(--text-muted));
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
-.ah-source-stats strong { font-variant-numeric: tabular-nums; }
+.ah-source-stats > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ah-source-stats strong {
+  display: block;
+  color: var(--workspace-text, var(--text-primary));
+  font: 650 12.5px/1.2 var(--ms-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .ah-card-route {
   display: flex;
   flex-direction: column;
   gap: 3px;
   min-height: 40px;
+  margin-bottom: 12px;
 }
 
 .ah-card-route strong {
@@ -411,9 +443,9 @@ html[data-backdrop-active] .ah-source-card.selected {
 
 @media (max-width: 767px) {
   .agent-hub { gap: 15px; }
-  .ah-actions { width: 100%; align-items: stretch; flex-direction: column; }
+  .ah-actions { width: 100%; margin: 0; align-items: stretch; flex-direction: column; }
   .ah-actions > div { width: 100%; }
-  .ah-actions .ms-btn { flex: 1; min-height: 44px; }
+  .ah-actions .ms-btn { flex: 1; height: auto; min-height: 44px; font-size: 13px; }
   .ah-source-grid,
   .ah-profile-grid,
   .ah-managed-models,

@@ -52,10 +52,30 @@
     return confirmFn(options);
   }
 
+  function notifyActionError(err) {
+    var message = (err && err.message) ? err.message : '操作失败';
+    if (global.AppShell && typeof global.AppShell.toast === 'function') {
+      global.AppShell.toast(message);
+    } else if (global.Blocks && global.Blocks.ui && typeof global.Blocks.ui.toast === 'function') {
+      global.Blocks.ui.toast(message, { error: true });
+    } else if (typeof global.showToast === 'function') {
+      global.showToast(message, 'error');
+    }
+  }
+
   function withBusyBtn(btn, task) {
     if (btn) btn.disabled = true;
     return Promise.resolve().then(task).finally(function () {
       if (btn && btn.isConnected) btn.disabled = false;
+    });
+  }
+
+  function runAction(action, payload, btn) {
+    return withBusyBtn(btn, function () {
+      return performAction(action, payload);
+    }).catch(function (err) {
+      notifyActionError(err);
+      return null;
     });
   }
 
@@ -452,7 +472,7 @@
       breakAllBtn.className = 'am-tool-btn';
       breakAllBtn.textContent = '全部收回';
       breakAllBtn.addEventListener('click', function () {
-        withBusyBtn(breakAllBtn, function () { return performAction('break-all', { workers: paneWorkers }); });
+        runAction('break-all', { workers: paneWorkers }, breakAllBtn);
       });
       tools.append(breakAllBtn);
     }
@@ -462,7 +482,7 @@
       clearDoneBtn.className = 'am-tool-btn';
       clearDoneBtn.textContent = '清已完';
       clearDoneBtn.addEventListener('click', function () {
-        withBusyBtn(clearDoneBtn, function () { return performAction('clear-done', { workers: paneWorkers }); });
+        runAction('clear-done', { workers: paneWorkers }, clearDoneBtn);
       });
       tools.append(clearDoneBtn);
     }
@@ -479,8 +499,8 @@
           danger: true,
         }).then(function (ok) {
           if (!ok) return;
-          return withBusyBtn(stopAllBtn, function () { return performAction('stop-all', { workers: paneWorkers }); });
-        });
+          return runAction('stop-all', { workers: paneWorkers }, stopAllBtn);
+        }).catch(notifyActionError);
       });
       tools.append(stopAllBtn);
     }
@@ -515,12 +535,12 @@
       var isBottom = w.place_mode === 'split-bottom';
 
       var rightBtn = makeIconBtn(isRight ? 'is-active' : '', '向右拉入分屏', ICONS.splitRight, function () {
-        withBusyBtn(rightBtn, function () { return performAction('join', { worker: w, direction: 'right', targetPaneId: paneId }); });
+        runAction('join', { worker: w, direction: 'right', targetPaneId: paneId }, rightBtn);
       });
       rightBtn.dataset.teamAction = 'join-right';
 
       var bottomBtn = makeIconBtn(isBottom ? 'is-active' : '', '向下拉入分屏', ICONS.splitBottom, function () {
-        withBusyBtn(bottomBtn, function () { return performAction('join', { worker: w, direction: 'bottom', targetPaneId: paneId }); });
+        runAction('join', { worker: w, direction: 'bottom', targetPaneId: paneId }, bottomBtn);
       });
       bottomBtn.dataset.teamAction = 'join-bottom';
 
@@ -528,7 +548,7 @@
 
       if (isRight || isBottom) {
         var colBtn = makeIconBtn('', '收回到后台', ICONS.collapse, function () {
-          withBusyBtn(colBtn, function () { return performAction('break', { worker: w }); });
+          runAction('break', { worker: w }, colBtn);
         });
         colBtn.dataset.teamAction = 'break';
         rowBtns.append(colBtn);
@@ -542,8 +562,8 @@
           danger: true,
         }).then(function (ok) {
           if (!ok) return;
-          return withBusyBtn(stopBtn, function () { return performAction('stop', { worker: w }); });
-        });
+          return runAction('stop', { worker: w }, stopBtn);
+        }).catch(notifyActionError);
       });
       stopBtn.dataset.teamAction = 'stop';
       rowBtns.append(stopBtn);
@@ -567,14 +587,14 @@
         allowBtn.className = 'am-btn is-primary';
         allowBtn.textContent = '允许';
         allowBtn.addEventListener('click', function () {
-          withBusyBtn(allowBtn, function () { return performAction('approve', { worker: w, allow: true }); });
+          runAction('approve', { worker: w, allow: true }, allowBtn);
         });
         var denyBtn = doc.createElement('button');
         denyBtn.type = 'button';
         denyBtn.className = 'am-btn';
         denyBtn.textContent = '拒绝';
         denyBtn.addEventListener('click', function () {
-          withBusyBtn(denyBtn, function () { return performAction('approve', { worker: w, allow: false }); });
+          runAction('approve', { worker: w, allow: false }, denyBtn);
         });
         bar.append(allowBtn, denyBtn);
         row.append(bar);
@@ -620,16 +640,27 @@
 
     compose.addEventListener('submit', function (e) {
       e.preventDefault();
-      var text = input.value.trim();
+      if (sendBtn.disabled) return;
+      var rawDraft = input.value;
+      var text = rawDraft.trim();
       if (!text) return;
-      state.composeDraftByPane.set(paneId, '');
-      input.value = '';
+      state.composeDraftByPane.set(paneId, rawDraft);
+      input.disabled = true;
       withBusyBtn(sendBtn, function () {
         return performAction('send-mail', {
           to: sel.value || '@all',
           fromPaneId: paneId,
           body: text,
+        }).then(function () {
+          state.composeDraftByPane.set(paneId, '');
+          if (input.isConnected) input.value = '';
         });
+      }).catch(function (err) {
+        state.composeDraftByPane.set(paneId, rawDraft);
+        if (input.isConnected && !input.value) input.value = rawDraft;
+        notifyActionError(err);
+      }).finally(function () {
+        if (input.isConnected) input.disabled = false;
       });
     });
 
@@ -707,41 +738,56 @@
       allowBtn.className = 'am-btn is-primary';
       allowBtn.textContent = '允许';
       allowBtn.dataset.slotAction = 'approve';
-      allowBtn.addEventListener('click', function () {
-        performAction('approve', { worker: item.worker, allow: true });
-      });
 
       var denyBtn = doc.createElement('button');
       denyBtn.type = 'button';
       denyBtn.className = 'am-btn';
       denyBtn.textContent = '拒绝';
       denyBtn.dataset.slotAction = 'deny';
-      denyBtn.addEventListener('click', function () {
-        performAction('approve', { worker: item.worker, allow: false });
-      });
+
+      var runDecision = function (allow) {
+        if (allowBtn.disabled || denyBtn.disabled) return;
+        allowBtn.disabled = true;
+        denyBtn.disabled = true;
+        Promise.resolve().then(function () {
+          return performAction('approve', { worker: item.worker, allow: allow });
+        }).catch(notifyActionError).finally(function () {
+          if (allowBtn.isConnected) allowBtn.disabled = false;
+          if (denyBtn.isConnected) denyBtn.disabled = false;
+        });
+      };
+      allowBtn.addEventListener('click', function () { runDecision(true); });
+      denyBtn.addEventListener('click', function () { runDecision(false); });
 
       var splitPair = doc.createElement('span');
       splitPair.className = 'am-slot-split-pair';
-      splitPair.append(
-        makeIconBtn('', '向右分屏查看', ICONS.splitRight, function () {
-          performAction('join', { worker: item.worker, direction: 'right', targetPaneId: paneId });
-        }),
-        makeIconBtn('', '向下分屏查看', ICONS.splitBottom, function () {
-          performAction('join', { worker: item.worker, direction: 'bottom', targetPaneId: paneId });
-        }),
-      );
+      var splitRightBtn = makeIconBtn('', '向右分屏查看', ICONS.splitRight, function () {
+        runAction('join', { worker: item.worker, direction: 'right', targetPaneId: paneId }, splitRightBtn);
+      });
+      var splitBottomBtn = makeIconBtn('', '向下分屏查看', ICONS.splitBottom, function () {
+        runAction('join', { worker: item.worker, direction: 'bottom', targetPaneId: paneId }, splitBottomBtn);
+      });
+      splitPair.append(splitRightBtn, splitBottomBtn);
 
       actions.append(allowBtn, denyBtn, splitPair);
     } else if (item.kind === 'gate') {
       var options = Array.isArray(item.options) && item.options.length ? item.options.slice(0, 3) : ['确认'];
+      var gateBtns = [];
       options.forEach(function (opt, oIdx) {
         var optBtn = doc.createElement('button');
         optBtn.type = 'button';
         optBtn.className = 'am-btn' + (oIdx === 0 ? ' is-primary' : '');
         optBtn.textContent = String(opt);
         optBtn.dataset.slotAction = 'gate-option';
+        gateBtns.push(optBtn);
         optBtn.addEventListener('click', function () {
-          performAction('resolve-gate', { gate: item.gate, choice: String(opt) });
+          if (optBtn.disabled) return;
+          gateBtns.forEach(function (b) { b.disabled = true; });
+          Promise.resolve().then(function () {
+            return performAction('resolve-gate', { gate: item.gate, choice: String(opt) });
+          }).catch(notifyActionError).finally(function () {
+            gateBtns.forEach(function (b) { if (b.isConnected) b.disabled = false; });
+          });
         });
         actions.append(optBtn);
       });

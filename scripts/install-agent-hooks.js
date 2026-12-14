@@ -16,11 +16,15 @@ export { AgentHookManager, EVENT_SPECS, HOOK_AGENTS };
 
 function usage() {
   const names = [...Object.keys(HOOK_AGENTS), 'all'].join('|');
-  console.log(`Usage: node scripts/install-agent-hooks.js [${names}] [--uninstall]`);
+  console.log(`Usage: node scripts/install-agent-hooks.js [${names}] [--uninstall] [--help]`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === __filename) {
   const args = process.argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    usage();
+    process.exit(0);
+  }
   const uninstall = args.includes('--uninstall') || args.includes('--remove');
   const target = args.find((arg) => !arg.startsWith('--')) || 'all';
   if (target !== 'all' && !Object.hasOwn(HOOK_AGENTS, target)) {

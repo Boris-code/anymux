@@ -480,4 +480,143 @@ describe('notification viewport layout', () => {
     win.NotificationPanel.handleServerPush(batch);
     expect(win.NotificationPanel.unreadCount()).toBeLessThanOrEqual(200);
   });
+
+  it('right-aligns desktop panel to bellRect.right so it drops down-left without overlapping an open right dock', () => {
+    dom = new JSDOM('<button id="bell" class="workspace-notification">通知</button>', {
+      url: 'https://panel.example/', runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    Object.defineProperty(win, 'innerWidth', { value: 1440, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 900, configurable: true });
+    const bell = win.document.getElementById('bell');
+    // Bell at right edge of main topbar when a 540px right dock occupies 900..1440
+    bell.getBoundingClientRect = () => ({ left: 856, right: 884, top: 8, bottom: 36, width: 28, height: 28 });
+    win.eval(source);
+
+    // Stub panel offsetWidth via HTMLElement prototype so layout width is measured as 320px
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, 'offsetWidth');
+    Object.defineProperty(win.HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() { return this.id === 'notification-panel' ? 320 : 0; },
+    });
+    try {
+      win.NotificationPanel.render({ stopPropagation() {} }, bell);
+      const panel = win.document.getElementById('notification-panel');
+      expect(panel.style.left).toBe('564px');
+      expect(parseFloat(panel.style.left) + 320).toBe(884);
+      expect(panel.style.right).toBe('auto');
+
+      // Ultra-narrow left viewport clamps cleanly at 8px instead of going negative
+      win.NotificationPanel.close();
+      bell.getBoundingClientRect = () => ({ left: 260, right: 288, top: 8, bottom: 36, width: 28, height: 28 });
+      win.NotificationPanel.render({ stopPropagation() {} }, bell);
+      expect(win.document.getElementById('notification-panel').style.left).toBe('8px');
+    } finally {
+      if (origOffsetWidth) Object.defineProperty(win.HTMLElement.prototype, 'offsetWidth', origOffsetWidth);
+    }
+  });
+
+  it('uses Workbench.currentContext to suppress active-pane duplicates, passes paneId on click, confirms clear-all, shows unread count in pill, and locks reply while sending', async () => {
+    dom = new JSDOM('<button id="bell" class="workspace-notification">通知<span class="notification-badge"></span></button><button id="ms-needs-you-pill" hidden><span class="needs-you-label"></span></button>', {
+      url: 'https://panel.example/', runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    const navSpy = vi.fn();
+    const selectPaneSpy = vi.fn();
+    win.navigate = navSpy;
+    win.Api = { activeServerId: () => 'local', nodeUrl: (_id, p) => p };
+    win.api = { get: vi.fn(async () => ({ success: true, data: [] })), post: vi.fn(async () => ({})), delete: vi.fn(async () => ({})) };
+    win.AppShell = {
+      toast: vi.fn(),
+      workspace: () => ({
+        instanceId: '1:1',
+        sessions: [{
+          id: '$1', name: 'work',
+          windows: [{
+            id: '@1', index: 0, name: 'dev',
+            panes: [
+              { id: '%1', index: 0, command: 'claude' },
+              { id: '%2', index: 1, command: 'codex' },
+            ],
+          }],
+        }],
+      }),
+    };
+    // Active pane is %1 via Workbench.currentContext()
+    win.Workbench = {
+      currentContext: () => ({ serverId: 'local', windowId: '@1', paneId: '%1' }),
+      selectPane: selectPaneSpy,
+    };
+    const nativeNotifSpy = vi.fn();
+    win.Notification = Object.assign(nativeNotifSpy, { permission: 'granted' });
+    let resolveFetch;
+    win.fetch = vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; }));
+    win.eval(source);
+
+    // 1. Push notice for currently active pane %1 -> suppressed (auto-marked read, no native notification)
+    win.NotificationPanel.handleServerPush([
+      { id: 'active-1', type: 'agent-event', state: 'agent_stopped', session: 'work', windowIndex: 0, paneId: '%1', timestamp: Date.now(), read: false },
+    ]);
+    expect(nativeNotifSpy).not.toHaveBeenCalled();
+    expect(win.NotificationPanel.unreadCount()).toBe(0);
+
+    // 2. Push waiting attention on %2 + unread agent notice + unread document notice -> pill keeps unread doc count visible
+    win.NotificationPanel.handleServerPush([
+      { id: 'wait-2', type: 'agent-event', state: 'waiting_attention', source: 'codex', session: 'work', windowIndex: 0, windowName: 'dev', paneId: '%2', reason: 'Approve?', timestamp: Date.now(), read: false },
+      { id: 'agent-2', type: 'agent-event', state: 'agent_stopped', source: 'codex', session: 'work', windowIndex: 0, windowName: 'dev', paneId: '%2', timestamp: Date.now() + 1, read: false },
+      { id: 'doc-1', type: 'document', path: 'docs/plan.md', title: '新文档', message: 'plan.md', session: 'work', windowIndex: 0, paneId: '%2', timestamp: Date.now() + 2, read: false },
+    ]);
+    const pill = win.document.getElementById('ms-needs-you-pill');
+    expect(pill.hidden).toBe(false);
+    expect(pill.textContent).toContain('待处理 1');
+    expect(pill.textContent).toContain('未读 1');
+
+    // 3. Clicking an agent notification row passes exact paneId to navigate & Workbench.selectPane
+    const bell = win.document.getElementById('bell');
+    win.NotificationPanel.render({ stopPropagation() {} }, bell);
+    const item = win.document.querySelector('.notification-item[data-notif-id="agent-2"]');
+    expect(item.dataset.paneId).toBe('%2');
+    item.click();
+    expect(selectPaneSpy).toHaveBeenCalledWith('%2');
+    expect(navSpy).toHaveBeenCalledWith('terminal', expect.objectContaining({
+      currentSession: 'work', currentWindow: 0, currentPane: '%2',
+    }));
+
+    // 4. "全部清除" confirms via showConfirm; aborting preserves items, confirming clears them
+    win.NotificationPanel.render({ stopPropagation() {} }, bell);
+    win.showConfirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    win.document.querySelector('.notification-clear-btn').click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(win.showConfirm).toHaveBeenCalledTimes(1);
+    expect(win.NotificationPanel.unreadCount()).toBeGreaterThan(0);
+
+    // 5. Inline reply disables input & submit button in flight, preserves draft on error, and closes panel on success
+    const form = win.document.querySelector('.notification-reply-form');
+    const replyInput = form.querySelector('.notification-reply-input');
+    const replyBtn = form.querySelector('.notification-reply-btn');
+    replyInput.value = 'approve now';
+    form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    expect(replyInput.disabled).toBe(true);
+    expect(replyBtn.disabled).toBe(true);
+
+    // Simulate failure -> re-enables and preserves draft
+    resolveFetch({ ok: false, json: async () => ({ success: false, error: 'timeout' }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(replyInput.disabled).toBe(false);
+    expect(replyBtn.disabled).toBe(false);
+    expect(replyInput.value).toBe('approve now');
+
+    // Retry and succeed -> closes panel cleanly
+    win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true }) }));
+    form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(win.document.getElementById('notification-panel')).toBeNull();
+
+    // Confirming clear-all actually clears
+    win.NotificationPanel.render({ stopPropagation() {} }, bell);
+    win.document.querySelector('.notification-clear-btn').click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(win.showConfirm).toHaveBeenCalledTimes(2);
+    expect(win.NotificationPanel.unreadCount()).toBe(0);
+  });
 });

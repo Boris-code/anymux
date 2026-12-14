@@ -1,15 +1,13 @@
 /* Work happens on one uninterrupted surface. Navigation and controls form its edge. */
 body {
   color:var(--workspace-text,var(--text-primary));
-  --text-muted:var(--workspace-muted,var(--text-secondary));
   --workspace-chrome-height:44px;
 }
 html.tmux-native-titlebar body { --workspace-chrome-height:44px; }
 .ms-app,.ms-modal-backdrop,.ms-popover,.cmd-palette-overlay,.notification-panel,.modal-overlay,#ms-sidebar-context-menu,.rail-radar-popover,.ms-toast,.seam-context-menu {
   --bg-primary:var(--workspace-bg); --bg-deep:var(--workspace-sidebar);
   --bg-card:var(--workspace-panel); --bg-hover:var(--workspace-hover);
-  --text-primary:var(--workspace-text); --text-secondary:var(--workspace-muted);
-  --text-muted:var(--workspace-muted); --accent-blue:var(--workspace-accent);
+  --text-primary:var(--workspace-text);
   --border-subtle:var(--workspace-line); --border:var(--workspace-line-strong);
 }
 .ms-app {
@@ -161,17 +159,19 @@ html[data-color-scheme="light"] .workspace-chrome .ms-topbar .crumb-host {
 .workspace-chrome .ms-topbar :is(.crumb-host,.crumb-trigger) { height:26px; min-height:26px; border-radius:var(--ui-radius-sm,6px); }
 .workspace-chrome .crumb-session { flex:0 1 auto; min-width:48px; max-width:180px; }
 .workspace-chrome .crumb-window { flex:0 1 auto; min-width:52px; max-width:180px; }
-body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session {
-  position:relative; flex:0 0 auto; min-width:26px; max-width:26px; padding:0 4px; justify-content:center;
-}
-body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session .crumb-trigger-name {
-  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
-}
-body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session::before {
-  content:"⋯"; font-size:12px; line-height:1; letter-spacing:0;
-}
-body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session .crumb-trigger-chev {
-  display:none;
+@media (max-width:1360px) {
+  body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session {
+    position:relative; flex:0 0 auto; min-width:26px; max-width:26px; padding:0 4px; justify-content:center;
+  }
+  body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session .crumb-trigger-name {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+  }
+  body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session::before {
+    content:"⋯"; font-size:12px; line-height:1; letter-spacing:0;
+  }
+  body.fp-side-open .ms-app:not(.sidebar-collapsed) .ms-topbar.has-pane-crumb .crumb-session .crumb-trigger-chev {
+    display:none;
+  }
 }
 @media (max-width:1100px) {
   .ms-app .ms-topbar.has-pane-crumb .crumb-session {
@@ -612,14 +612,15 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .ms-app .ms-btn.primary { background:var(--workspace-accent); color:var(--ui-on-accent,var(--workspace-bg,var(--bg-primary))); border-color:transparent; }
 .ms-app .ms-btn.primary:hover,.ms-app .ms-btn.primary:focus-visible { background:color-mix(in srgb,var(--workspace-accent) 88%,var(--workspace-text)); color:var(--ui-on-accent,var(--workspace-bg,var(--bg-primary))); border-color:transparent; }
 .ms-app .theme-grid { gap:12px; }
-.ms-app .theme-card { padding:10px; border-radius:10px; box-shadow:none; transition:border-color .15s ease; }
-.ms-app .theme-card:hover { transform:none; box-shadow:none; }
-.ms-app .theme-card.active { box-shadow:0 0 0 1px var(--workspace-accent); }
+.ms-app .theme-card { padding:10px; border:1px solid var(--tc-border,var(--workspace-line)); border-radius:10px; background:var(--tc-bg,var(--workspace-panel)); box-shadow:none; transition:border-color .15s ease,box-shadow .15s ease; }
+.ms-app .theme-card:hover { transform:none; border-color:color-mix(in srgb,var(--workspace-accent) 48%,var(--tc-border,var(--workspace-line))); box-shadow:none; }
+.ms-app .theme-card.active { border-color:var(--workspace-accent); box-shadow:0 0 0 1px var(--workspace-accent); }
 .ms-app .theme-card-preview { display:block; margin-bottom:8px; }
 .ms-app .theme-card-bar { height:16px; }
 .ms-app .theme-card-body { min-height:38px; padding:8px; }
 .ms-app .theme-card-name { display:block; text-align:left; font-size:12px; font-weight:500; }
-.ms-app .theme-card-description { display:block; text-align:left; margin-top:4px; font-size:11px; line-height:1.5; }
+.ms-app .theme-card-description { display:block; text-align:left; margin-top:4px; font-size:11px; line-height:1.5; color:color-mix(in srgb,var(--theme-card-ink,var(--workspace-text)) 74%,transparent); }
+.ms-app .theme-card-description[hidden] { display:none; }
 .ms-app .theme-card-swatches { display:flex; gap:4px; margin-top:8px; }
 .ms-app .theme-card-swatches i { flex:1; height:4px; border-radius:1px; }
 .ms-app .server-rail-item { border-radius:8px; border-color:var(--workspace-line); background:color-mix(in srgb,var(--workspace-panel) 55%,transparent); }
@@ -630,22 +631,31 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
   border-color:color-mix(in srgb,var(--workspace-accent) 30%,transparent);
   box-shadow:none;
 }
-.ms-app .settings-nav-item { border-radius:7px; padding:8px 10px; font-size:13px; background:none; color:var(--workspace-muted); }
+.ms-app .settings-nav-item {
+  position:relative; display:flex; align-items:center; width:100%; height:34px; min-height:34px;
+  padding:0 10px 0 12px; border:0; border-radius:7px; font-size:13px; line-height:1.25;
+  background:none; color:var(--workspace-muted);
+  transition:background var(--dur-fast,120ms) ease,color var(--dur-fast,120ms) ease;
+}
 .ms-app .settings-nav-item:hover { background:var(--workspace-hover); color:var(--workspace-text); }
 .ms-app .settings-nav-item.selected,.ms-app .settings-nav-item.active {
   color:var(--workspace-text);
   background:color-mix(in srgb,var(--workspace-accent) 14%,transparent);
   border-color:transparent;
-  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--workspace-accent) 26%,transparent);
+  box-shadow:none;
   font-weight:550;
+}
+.ms-app .settings-nav-item.selected::before,.ms-app .settings-nav-item.active::before {
+  content:""; position:absolute; left:1px; top:6px; bottom:6px; width:3px;
+  border-radius:999px; background:var(--workspace-accent); pointer-events:none;
 }
 .ms-app .native-transparency-settings { border-top:1px solid var(--workspace-line); padding-top:22px; margin-top:28px; }
 .ms-app .native-transparency-settings input[type=range] { accent-color:var(--workspace-accent); }
 .ms-app .pp-kpi { border:1px solid var(--workspace-line); border-radius:10px; background:var(--workspace-panel); box-shadow:none; }
 .ms-app .pp-kpi::before { display:none; }
-.ms-modal-backdrop .ms-modal,.ms-popover,.ms-sidebar-context-menu { background:var(--workspace-panel); color:var(--workspace-text); border-color:var(--workspace-line-strong); border-radius:var(--radius-float,12px); box-shadow:var(--ui-shadow-md); }
+.ms-modal-backdrop .ms-modal,.ms-popover,#ms-sidebar-context-menu { background:var(--workspace-panel); color:var(--workspace-text); border-color:var(--workspace-line-strong); border-radius:var(--radius-float,12px); box-shadow:var(--ui-shadow-md); }
 .ms-toast { border-color:var(--workspace-line-strong); background:var(--workspace-panel); color:var(--workspace-text); border-radius:8px; font-size:13px; }
-.cmd-palette-overlay{position:fixed;inset:0;z-index:13500;background:var(--ui-backdrop-scrim,rgba(0,0,0,.4));padding:clamp(48px,14vh,140px) 20px 24px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.cmd-palette-overlay{position:fixed;inset:0;z-index:13500;background:var(--ui-scrim,var(--ui-backdrop-scrim));padding:clamp(48px,14vh,140px) 20px 24px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 body>.cmd-palette-overlay{z-index:var(--z-palette,13500)}
 .cmd-palette-heading{display:none}.cmd-palette-search-field{display:flex;align-items:center;gap:12px;flex:1;min-width:0}.cmd-palette-clear{display:grid;place-items:center;flex:0 0 28px;width:28px;height:28px;border:0;border-radius:50%;background:var(--workspace-hover);color:var(--workspace-muted);cursor:pointer;transition:background var(--dur-fast,120ms) ease,color var(--dur-fast,120ms) ease}.cmd-palette-clear:hover{background:var(--workspace-line-strong);color:var(--workspace-text)}.cmd-palette-clear[hidden]{display:none}.cmd-palette-clear svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7}.cmd-palette-mode{border:0;cursor:pointer;transition:background var(--dur-fast,120ms) ease,color var(--dur-fast,120ms) ease}.cmd-palette-mode:hover{background:color-mix(in srgb,var(--workspace-accent) 24%,transparent)}.cmd-palette-mode:focus-visible{outline:2px solid var(--workspace-accent);outline-offset:1px}.cmd-palette-input::-webkit-search-cancel-button{display:none}.cmd-palette-input{appearance:none;-webkit-appearance:none}.cmd-palette-item-body{flex:1;min-width:0;display:flex;align-items:center;gap:12px}.cmd-palette-item-kind{display:none}.cmd-palette-status{padding:10px 18px 4px;color:var(--workspace-muted);font-size:11px}.cmd-palette-status.is-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}.cmd-palette-clear:focus-visible{outline:2px solid var(--workspace-accent);outline-offset:2px}
 .cmd-palette-modal{width:min(640px,100%);max-height:min(620px,75dvh);margin:0 auto;display:flex;flex-direction:column;background:var(--workspace-panel);color:var(--workspace-text);border:1px solid var(--workspace-line-strong);border-radius:var(--radius-float,12px);box-shadow:var(--ui-shadow-md);overflow:hidden}
@@ -693,15 +703,15 @@ html.tmux-native-titlebar.tmux-native-fullscreen .ms-app.mode-terminal.sidebar-c
 html.tmux-native-titlebar.tmux-native-fullscreen .ms-app.mode-terminal.sidebar-collapsed .workspace-chrome .brand::after { display:none; }
 :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree,.ms-popover,.cmd-palette-results,.notification-list,.ms-modal,.ms-dialog-body,.seam-context-menu,.seam-ctx-sheet-body,.workspace-terminal-menu,.workspace-pane-menu) {
   scrollbar-width:thin;
-  scrollbar-color:color-mix(in srgb,var(--workspace-line-strong) 45%,transparent) transparent;
+  scrollbar-color:var(--ui-scrollbar-thumb) transparent;
 }
 :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree,.ms-popover,.cmd-palette-results,.notification-list,.ms-modal,.ms-dialog-body,.seam-context-menu,.seam-ctx-sheet-body,.workspace-terminal-menu,.workspace-pane-menu)::-webkit-scrollbar { width:6px; height:6px; }
 :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree,.ms-popover,.cmd-palette-results,.notification-list,.ms-modal,.ms-dialog-body,.seam-context-menu,.seam-ctx-sheet-body,.workspace-terminal-menu,.workspace-pane-menu)::-webkit-scrollbar-track { background:transparent; }
 :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree,.ms-popover,.cmd-palette-results,.notification-list,.ms-modal,.ms-dialog-body,.seam-context-menu,.seam-ctx-sheet-body,.workspace-terminal-menu,.workspace-pane-menu)::-webkit-scrollbar-thumb {
-  background:color-mix(in srgb,var(--workspace-line-strong) 45%,transparent); border-radius:999px;
+  background:var(--ui-scrollbar-thumb); border-radius:999px;
 }
 :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree,.ms-popover,.cmd-palette-results,.notification-list,.ms-modal,.ms-dialog-body,.seam-context-menu,.seam-ctx-sheet-body,.workspace-terminal-menu,.workspace-pane-menu)::-webkit-scrollbar-thumb:hover {
-  background:color-mix(in srgb,var(--workspace-line-strong) 70%,transparent);
+  background:var(--ui-scrollbar-thumb-hover);
 }
 html[data-native-transparency] .ms-app { background:transparent!important; }
 html[data-native-transparency] .workspace-chrome { background:transparent; backdrop-filter:none; -webkit-backdrop-filter:none; }
@@ -805,7 +815,7 @@ html[data-backdrop-active] .workspace-chrome .ms-topbar .crumb-trigger:hover {
 html[data-backdrop-active] .needs-you-pill {
   border-color:color-mix(in srgb,var(--accent-yellow,#e0af68) 48%,rgba(255,255,255,.24));
   background:color-mix(in srgb,var(--accent-yellow,#e0af68) 16%,var(--glass-pill-bg));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 2px 8px rgba(0,0,0,.16);
+  box-shadow:inset 0 1px 0 var(--glass-specular-top),var(--ui-shadow-sm);
   backdrop-filter:blur(12px) saturate(160%);
   -webkit-backdrop-filter:blur(12px) saturate(160%);
 }
@@ -813,10 +823,14 @@ html[data-backdrop-active] :is(.workspace-chrome .wb-icon-button:hover,.workspac
   background:var(--glass-pill-hover-bg);
   box-shadow:inset 0 1px 0 var(--glass-specular-soft);
 }
-html[data-backdrop-active] .ms-app .sidebar-footer .nav-item:hover,
-html[data-backdrop-active] .ms-app .sidebar-footer .nav-item.active {
+html[data-backdrop-active] .ms-app .sidebar-footer .nav-item:hover {
   background:var(--glass-pill-hover-bg);
-  box-shadow:inset 0 1px 0 var(--glass-specular-soft),0 2px 8px rgba(0,0,0,.14);
+  box-shadow:inset 0 1px 0 var(--glass-specular-soft),var(--ui-shadow-sm);
+}
+html[data-backdrop-active] .ms-app .sidebar-footer .nav-item.active {
+  color:var(--workspace-text);
+  background:color-mix(in srgb,var(--workspace-accent) 18%,var(--glass-pill-bg));
+  box-shadow:inset 0 1px 0 var(--glass-specular-soft),inset 0 0 0 1px color-mix(in srgb,var(--workspace-accent) 34%,transparent),0 2px 10px -2px color-mix(in srgb,var(--workspace-accent) 26%,transparent);
 }
 html[data-backdrop-active] :is(.ms-app .tree-window-row>.tree-item:hover,.ms-app .settings-nav-item:hover,.ms-app .server-rail-item:hover) {
   background:var(--glass-pill-bg);
@@ -830,8 +844,8 @@ html[data-backdrop-active] .sb-live-strip {
   background:var(--glass-pill-bg);
 }
 html[data-backdrop-active] .rail-radar-rows { border-top-color:var(--glass-hairline-soft); }
-html[data-backdrop-active] :is(.ms-modal,.ms-popover,.ms-sidebar-context-menu,.workspace-terminal-menu,.workspace-pane-menu,.ms-toast,.rail-radar-popover) {
-  border-radius:14px;
+html[data-backdrop-active] :is(.ms-modal,.ms-popover,#ms-sidebar-context-menu,.workspace-terminal-menu,.workspace-pane-menu,.ms-toast,.rail-radar-popover) {
+  border-radius:var(--radius-float,14px);
   border-color:var(--glass-outer-stroke);
   background:var(--glass-float-sheen),var(--glass-float-bg);
   backdrop-filter:blur(var(--glass-float-blur,26px)) saturate(var(--glass-float-sat,185%)) brightness(var(--glass-float-bright,1.08));
@@ -840,7 +854,7 @@ html[data-backdrop-active] :is(.ms-modal,.ms-popover,.ms-sidebar-context-menu,.w
 }
 html[data-backdrop-active] .cmd-palette-modal {
   position:relative;
-  border-radius:16px;
+  border-radius:var(--radius-float,14px);
   border-color:var(--glass-outer-stroke);
   background:var(--glass-float-sheen),var(--glass-float-bg);
   backdrop-filter:blur(var(--glass-float-blur,26px)) saturate(var(--glass-float-sat,185%)) brightness(var(--glass-float-bright,1.08));
@@ -864,16 +878,10 @@ html[data-backdrop-active] .cmd-palette-modal::after {
 html[data-backdrop-active] .cmd-palette-input-wrap { border-bottom-color:var(--glass-hairline-soft); }
 html[data-backdrop-active] .cmd-palette-footer { border-top-color:var(--glass-hairline-soft); }
 html[data-backdrop-active] :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree)::-webkit-scrollbar-thumb {
-  background:rgba(255,255,255,.18);
+  background:var(--ui-scrollbar-thumb);
 }
 html[data-backdrop-active] :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree)::-webkit-scrollbar-thumb:hover {
-  background:rgba(255,255,255,.34);
-}
-html[data-backdrop-active][data-color-scheme="light"] :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree)::-webkit-scrollbar-thumb {
-  background:rgba(15,23,42,.16);
-}
-html[data-backdrop-active][data-color-scheme="light"] :is(.ms-app .subnav,.ms-app .ms-content,.ms-app .ms-sidebar .server-context,.ms-mobile-workspace-tree)::-webkit-scrollbar-thumb:hover {
-  background:rgba(15,23,42,.30);
+  background:var(--ui-scrollbar-thumb-hover);
 }
 @keyframes ms-pop-in {
   from { opacity:0; transform:translateY(-4px) scale(.97); }
@@ -1169,4 +1177,39 @@ html[data-color-scheme="light"] {
 
 @media (max-width: 767px) {
   .tree-agent-row > .tree-agent-btn { min-height: 44px; padding: 6px 10px; font-size: 13px; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-wallpaper-active] .ms-app,
+  html[data-native-transparency] .ms-app,
+  html[data-wallpaper-active] .ms-app .ms-main,
+  html[data-native-transparency] .ms-app .ms-main,
+  html[data-wallpaper-active] .ms-app .ms-content.terminal-mode,
+  html[data-native-transparency] .ms-app .ms-content.terminal-mode {
+    background:var(--workspace-bg)!important;
+  }
+  html[data-wallpaper-active] .workspace-chrome,
+  html[data-wallpaper-active][data-color-scheme="light"] .workspace-chrome,
+  html[data-native-transparency] .workspace-chrome {
+    background:var(--workspace-bg);
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+  }
+  html[data-wallpaper-active] .ms-app .ms-sidebar,
+  html[data-native-transparency] .ms-app .ms-sidebar {
+    background:var(--workspace-sidebar)!important;
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+  }
+  .cmd-palette-overlay,
+  html[data-backdrop-active] .needs-you-pill,
+  html[data-backdrop-active] :is(.ms-modal,.ms-popover,#ms-sidebar-context-menu,.workspace-terminal-menu,.workspace-pane-menu,.ms-toast,.rail-radar-popover),
+  html[data-backdrop-active] .cmd-palette-modal {
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+  }
+  html[data-backdrop-active] :is(.ms-modal,.ms-popover,#ms-sidebar-context-menu,.workspace-terminal-menu,.workspace-pane-menu,.ms-toast,.rail-radar-popover),
+  html[data-backdrop-active] .cmd-palette-modal {
+    background:var(--workspace-panel);
+  }
 }

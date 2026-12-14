@@ -18,13 +18,27 @@ const SWEEP_MS = 10 * 60 * 1000;
 
 function gone(res) {
   res.status(410).type('html').send(
-    '<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-    + '<title>链接已失效</title>'
-    + '<body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;'
-    + 'font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#0d1117;color:#c9d1d9;text-align:center">'
-    + '<div><div style="font-size:42px;margin-bottom:12px">🔗</div>'
-    + '<h2 style="margin:0 0 6px">链接已过期或不存在</h2>'
-    + '<p style="color:#8b949e;margin:0">分享可能已被回收或已超过有效期。</p></div></body>',
+    '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<meta name="color-scheme" content="dark light"><title>链接已失效</title>'
+    + '<style>:root{color-scheme:dark light;--bg:#1a1b26;--surface:#24283b;--border:#3b4261;--text:#c0caf5;--muted:#8892b6;--shadow:0 18px 48px rgba(0,0,0,.34)}'
+    + '@media(prefers-color-scheme:light){:root{--bg:#f4f1eb;--surface:#fcfaf6;--border:#d4cbbc;--text:#282522;--muted:#50473e;--shadow:0 12px 32px rgba(15,23,42,.08)}}'
+    + '*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;'
+    + 'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",sans-serif;'
+    + 'background:var(--bg);color:var(--text)}'
+    + 'main{width:100%;max-width:360px;padding:28px 24px;border-radius:14px;background:var(--surface);'
+    + 'border:1px solid var(--border);box-shadow:var(--shadow);text-align:center}'
+    + '.ico{width:40px;height:40px;margin:0 auto 14px;display:grid;place-items:center;border-radius:10px;'
+    + 'border:1px solid var(--border);color:var(--muted)}'
+    + 'h1{margin:0 0 8px;font-size:17px;font-weight:600;letter-spacing:-.01em}'
+    + 'p{margin:0;font-size:13.5px;line-height:1.6;color:var(--muted)}</style></head>'
+    + '<body><main><div class="ico" aria-hidden="true">'
+    + '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>'
+    + '<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
+    + '<line x1="2" y1="2" x2="22" y2="22"/></svg></div>'
+    + '<h1>链接已过期或不存在</h1>'
+    + '<p>分享可能已被回收或已超过有效期。</p></main></body></html>',
   );
 }
 

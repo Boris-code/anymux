@@ -1263,6 +1263,78 @@ var FilePreview = (function () {
     }
   }
 
+  function _isActiveEditorTarget(target, root) {
+    var node = (target && target.nodeType === 1) ? target : (target && target.parentElement) || null;
+    if (node && node.nodeType === 1) {
+      if (node.isContentEditable) return true;
+      if (node.closest && node.closest('.fp-md-editor, .ProseMirror, .cm-editor, [contenteditable="true"], [data-fp-hold-refresh]')) return true;
+    }
+    var active = document.activeElement;
+    if (active && active !== node && active.nodeType === 1 && (!root || root.contains(active))) {
+      if (active.isContentEditable) return true;
+      if (active.closest && active.closest('.fp-md-editor, .ProseMirror, .cm-editor, [contenteditable="true"], [data-fp-hold-refresh]')) return true;
+    }
+    return false;
+  }
+
+  function _isEditingTarget(target, root) {
+    if (_isActiveEditorTarget(target, root)) return true;
+    var node = (target && target.nodeType === 1) ? target : (target && target.parentElement) || null;
+    if (node && node.nodeType === 1 && /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName)) return true;
+    var active = document.activeElement;
+    if (active && active !== node && active.nodeType === 1 && (!root || root.contains(active)) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return true;
+    return false;
+  }
+
+  function _hasDirtyEditor(root) {
+    if (!root || !root.querySelectorAll) return false;
+    var editors = root.querySelectorAll('.fp-md-editor');
+    for (var i = 0; i < editors.length; i++) {
+      var ed = editors[i];
+      if (typeof ed.__fpEditorDirty === 'function' ? ed.__fpEditorDirty() : ed.getAttribute('data-fp-dirty') === '1') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function _pauseEditors(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('.fp-md-editor').forEach(function (ed) {
+      if (typeof ed.__fpEditorPause === 'function') ed.__fpEditorPause();
+    });
+  }
+
+  function _rebindEditors(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('.fp-md-editor').forEach(function (ed) {
+      if (typeof ed.__fpEditorRebindObserver === 'function') ed.__fpEditorRebindObserver();
+    });
+  }
+
+  function _confirmDiscardDirty(root, proceed) {
+    if (!_hasDirtyEditor(root)) { proceed(); return; }
+    if (window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.confirmAction === 'function') {
+      window.Blocks.ui.confirmAction({
+        title: '放弃未保存的修改？',
+        message: '当前文档有尚未保存的编辑内容，关闭将丢失这些改动。',
+        confirmLabel: '放弃并关闭',
+        danger: true,
+      }).then(function (ok) { if (ok) proceed(); });
+      return;
+    }
+    if (typeof window.showConfirm === 'function') {
+      window.showConfirm({
+        title: '放弃未保存的修改？',
+        message: '当前文档有尚未保存的编辑内容，关闭将丢失这些改动。',
+        confirmText: '放弃并关闭',
+        danger: true,
+      }).then(function (ok) { if (ok) proceed(); });
+      return;
+    }
+    proceed();
+  }
+
   function _ensureDockOverlay() {
     if (_dockOverlay) return;
     _dockReturnFocus = _modalReturnFocus;
@@ -1270,9 +1342,8 @@ var FilePreview = (function () {
     _dockOverlay.className = 'fp-overlay fp-side fp-dock';
     _dockOverlay.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      // Esc while typing in a block (a commit message, a URL) is not "hide".
-      var activeTab = _activeDockTab();
-      if (activeTab && activeTab.block && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      // Esc while editing a file or typing in a block input/textarea/editor is not "hide".
+      if (_isEditingTarget(e.target, _dockOverlay)) return;
       e.preventDefault();
       e.stopPropagation();
       _hideDock();
@@ -1322,6 +1393,10 @@ var FilePreview = (function () {
     _removeDockRestoreButton();
     var layout = _dockLayout();
     if (layout && !_restoringHidden && _dockOverlay.parentNode !== layout) layout.appendChild(_dockOverlay);
+    if (_dockOverlay.isConnected) {
+      _dockOverlay.removeAttribute('data-fp-parked');
+      _rebindEditors(_dockOverlay);
+    }
     var bounds = _sideWidthBounds();
     var savedWidth = 0;
     var savedRatio = 0;
@@ -1386,15 +1461,18 @@ var FilePreview = (function () {
     var modalOpen = _overlay && _overlay !== _dockOverlay && _placement !== 'side';
     if (!modalOpen && _shareDialogClose) _shareDialogClose(false);
     _pauseVideos(_dockOverlay);
+    _pauseEditors(_dockOverlay);
     _disposeXlsxPopovers(_dockOverlay);
     if (!modalOpen) {
-      if (document.__fpActiveMermaidDialogClose) document.__fpActiveMermaidDialogClose();
+      if (typeof document.__fpActiveSvgDialogClose === 'function') document.__fpActiveSvgDialogClose();
+      if (typeof document.__fpActiveMermaidDialogClose === 'function') document.__fpActiveMermaidDialogClose();
       _previewGeneration++;
       _stopAutoRefresh();
       _saveActiveDockTab();
     }
     _dockHidden = true;
     _cleanupSideResize();
+    _dockOverlay.setAttribute('data-fp-parked', '1');
     _dockOverlay.remove();
     document.body.classList.remove('fp-side-open');
     _syncDockOpenWidth(0);
@@ -1425,7 +1503,8 @@ var FilePreview = (function () {
 
   function _activateDockTab(tabId, preserveRequest) {
     if (!_dockOverlay) return;
-    if (document.__fpActiveMermaidDialogClose) document.__fpActiveMermaidDialogClose();
+    if (typeof document.__fpActiveSvgDialogClose === 'function') document.__fpActiveSvgDialogClose();
+    if (typeof document.__fpActiveMermaidDialogClose === 'function') document.__fpActiveMermaidDialogClose();
     if (_placement === 'side') _saveActiveDockTab();
     var tab = null;
     for (var i = 0; i < _dockTabs.length; i++) {
@@ -1439,10 +1518,12 @@ var FilePreview = (function () {
     var panels = _dockOverlay.querySelector('.fp-dock-panels');
     if (panels) {
       _pauseVideos(panels);
+      _pauseEditors(panels);
       _disposeXlsxPopovers(panels);
-      // A file preview leaves the DOM unless it hosts an iframe (e.g. PDF or capability HTML site); blocks stay attached and hidden.
+      // A file preview leaves the DOM unless it hosts an iframe or an active editor (preserve drafts & ProseMirror state); blocks stay attached and hidden.
       Array.prototype.slice.call(panels.children).forEach(function (child) {
-        if (child.hasAttribute('data-dock-block') || child.querySelector('.fp-pdf-wrap iframe, .fp-html-wrap iframe[data-fp-preview-url]')) {
+        if (child.hasAttribute('data-dock-block')
+          || child.querySelector('.fp-pdf-wrap iframe, .fp-html-wrap iframe[data-fp-preview-url], .fp-md-editor, [data-fp-hold-refresh]')) {
           child.hidden = true;
         } else {
           child.remove();
@@ -1450,6 +1531,10 @@ var FilePreview = (function () {
       });
       if (tab.modal.parentNode !== panels) panels.appendChild(tab.modal);
       tab.modal.hidden = false;
+      if (tab.modal.isConnected) {
+        tab.modal.removeAttribute('data-fp-parked');
+        _rebindEditors(tab.modal);
+      }
       var mdWrap = !tab.block && tab.modal.querySelector('.fp-md-wrap');
       if (mdWrap && typeof mdWrap.__fpActivateMarkdown === 'function') mdWrap.__fpActivateMarkdown();
       if (tab.block) _restoreBlockScroll(tab.modal);
@@ -1563,7 +1648,7 @@ var FilePreview = (function () {
     });
   }
 
-  function _closeDockTab(tabId) {
+  function _closeDockTab(tabId, opts) {
     var index = -1;
     for (var i = 0; i < _dockTabs.length; i++) {
       if (_dockTabs[i].id === tabId) { index = i; break; }
@@ -1574,7 +1659,15 @@ var FilePreview = (function () {
       _dockTabs[index].block.onClose();
       return;
     }
-    _removeDockTab(index);
+    if (opts && opts.force) {
+      _removeDockTab(index);
+      return;
+    }
+    var closingTab = _dockTabs[index];
+    _confirmDiscardDirty(closingTab.modal, function () {
+      var curIndex = _dockTabs.indexOf(closingTab);
+      if (curIndex >= 0) _removeDockTab(curIndex);
+    });
   }
 
   function _removeDockTab(index) {
@@ -1716,6 +1809,7 @@ var FilePreview = (function () {
 
   /** Takes the modal preview out of the page and makes it a tab (not yet in the strip). */
   function _tabFromModal(modalOverlay, modal, path) {
+    modal.setAttribute('data-fp-parked', '1');
     modal.remove();
     modalOverlay.remove();
     var tab = {
@@ -2379,7 +2473,9 @@ var FilePreview = (function () {
     fileTabs.forEach(function (tab) {
       _clearTabHighlightTimer(tab);
       _pauseVideos(tab.modal);
+      _pauseEditors(tab.modal);
       _disposeXlsxPopovers(tab.modal);
+      if (tab.modal) tab.modal.setAttribute('data-fp-parked', '1');
       if (tab.modal && tab.modal.parentNode) tab.modal.remove();
     });
     var entry = {
@@ -3025,7 +3121,8 @@ var FilePreview = (function () {
     if (!_overlay || _placement === 'side' || !_overlay.contains(opener)) _modalReturnFocus = opener;
     _closeActionMenu();
     _stopAutoRefresh();
-    if (document.__fpActiveMermaidDialogClose) document.__fpActiveMermaidDialogClose();
+    if (typeof document.__fpActiveSvgDialogClose === 'function') document.__fpActiveSvgDialogClose();
+    if (typeof document.__fpActiveMermaidDialogClose === 'function') document.__fpActiveMermaidDialogClose();
     if (_placement === 'side') {
       _pauseVideos(_overlay);
       _disposeXlsxPopovers(_overlay);
@@ -3204,7 +3301,10 @@ var FilePreview = (function () {
     if (!_quietOpen) (_isMobileReader() ? btnBack : btnClose).focus();
     _overlay.addEventListener('keydown', function (e) {
       if (window.CommandPalette && window.CommandPalette.isOpen && window.CommandPalette.isOpen()) return;
-      if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); close(); e.stopPropagation(); }
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        if (_isActiveEditorTarget(e.target, _overlay)) return;
+        e.preventDefault(); close(); e.stopPropagation();
+      }
       if (e.key === 'Tab') {
         var focusable = Array.prototype.filter.call(modal.querySelectorAll('button, a[href], input, select, textarea, [tabindex]'), function (el) {
           return !el.disabled && el.tabIndex >= 0 && !el.closest('[hidden], [inert]')
@@ -4085,12 +4185,29 @@ var FilePreview = (function () {
   }
 
   function _disposePreview(root) {
+    if (typeof document !== 'undefined') {
+      if ((!root || !(root.closest && root.closest('.fp-svg-dialog'))) && typeof document.__fpActiveSvgDialogClose === 'function') {
+        document.__fpActiveSvgDialogClose();
+      }
+      if ((!root || !(root.closest && root.closest('.fp-mermaid-dialog'))) && typeof document.__fpActiveMermaidDialogClose === 'function') {
+        document.__fpActiveMermaidDialogClose();
+      }
+    }
     _disposeMermaid(root);
     _disposeXlsxPopovers(root);
     if (!root) return;
+    if (root.removeAttribute) root.removeAttribute('data-fp-parked');
     root.__fpRender = null;
     root.__fpMarkdownLive = false;
     root.__fpCodeLive = false;
+    if (root.querySelectorAll) {
+      root.querySelectorAll('.fp-md-editor').forEach(function (ed) {
+        if (typeof ed.__fpEditorDispose === 'function') ed.__fpEditorDispose();
+      });
+    }
+    if (root.matches && root.matches('.fp-md-editor') && typeof root.__fpEditorDispose === 'function') {
+      root.__fpEditorDispose();
+    }
     root.querySelectorAll('.fp-embedded').forEach(function (box) { box.__fpRender = null; });
     root.querySelectorAll('.fp-md-wrap').forEach(function (wrap) {
       wrap.__fpMarkdownLive = false;
@@ -5038,11 +5155,19 @@ var FilePreview = (function () {
     });
   }
 
-  function close() {
+  function close(opts) {
+    if (typeof document !== 'undefined') {
+      if (typeof document.__fpActiveSvgDialogClose === 'function') document.__fpActiveSvgDialogClose();
+      if (typeof document.__fpActiveMermaidDialogClose === 'function') document.__fpActiveMermaidDialogClose();
+    }
     if (_shareDialogClose) _shareDialogClose(false);
     _closeActionMenu();
     if (_placement === 'side') {
-      _closeDockTab(_activeDockTabId);
+      _closeDockTab(_activeDockTabId, opts);
+      return;
+    }
+    if (!(opts && opts.force) && _overlay && _hasDirtyEditor(_overlay)) {
+      _confirmDiscardDirty(_overlay, function () { close({ force: true }); });
       return;
     }
     _previewGeneration++;

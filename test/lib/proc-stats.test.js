@@ -102,4 +102,35 @@ describe('Linux proc-stats', () => {
     expect(peakReads).toBeLessThanOrEqual(128);
     expect(peakReads).toBeGreaterThan(0);
   });
+
+  it('guards collectPids against cyclic process trees and clamps negative CPU/IO deltas on PID reuse', async () => {
+    let utime = 500;
+    let readBytes = 50_000;
+    const readFile = vi.fn(async (path) => {
+      if (path === '/proc/10/task/10/children') return '11 12\n';
+      if (path === '/proc/11/task/11/children') return '10 12\n'; // cycle back to root and sibling
+      if (path === '/proc/12/task/12/children') return '11\n';
+      if (path === '/proc/10/stat') return makeStatLine(10, 'sh', utime, 0);
+      if (path === '/proc/10/status') return makeStatusText(1024, 0);
+      if (path === '/proc/10/io') return `read_bytes: ${readBytes}\nwrite_bytes: 0\n`;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+
+    vi.doMock('node:fs/promises', () => ({
+      readFile,
+      readdir: vi.fn(async () => []),
+    }));
+
+    const mod = await import('../../lib/proc-stats.js');
+    const pids = await mod.collectPids(10);
+    expect(pids.sort((a, b) => a - b)).toEqual([10, 11, 12]);
+
+    await mod.samplePid(10, 1000, 'reuse');
+    // PID 10 recycled with smaller counters
+    utime = 5;
+    readBytes = 100;
+    const recycled = await mod.samplePid(10, 2000, 'reuse');
+    expect(recycled.cpuPercent).toBe(0);
+    expect(recycled.ioBps).toBe(0);
+  });
 });

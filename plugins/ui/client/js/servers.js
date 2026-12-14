@@ -195,7 +195,7 @@
     _hero: function (server, health, openWorkspace, route) {
       var stateTone = shell().tone(health.state);
       var facts = health.facts || {};
-      var mobile = global.MobileUI && global.MobileUI.isMobile();
+      var mobile = global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768;
       var operations = (shell().isStandaloneStatus(route) ? '' : actionButton('独立展示', 'detach-status', false, ''))
         + actionButton('立即检测', 'probe', false, 'refresh')
         + (server.immutable ? '' : actionButton('编辑', 'edit-server', false, ''));
@@ -513,7 +513,6 @@
 
     _renderThemeCardInner: function () {
       var T = global.Theme || {};
-      var currentName = typeof T.getName === 'function' ? T.getName() : '—';
       var themeMode = typeof T.getThemeMode === 'function' ? T.getThemeMode() : 'manual';
       var lightThemeId = typeof T.getLightThemeId === 'function' ? T.getLightThemeId() : 'oyster';
       var darkThemeId = typeof T.getDarkThemeId === 'function' ? T.getDarkThemeId() : 'tokyo-night';
@@ -524,11 +523,11 @@
       var modeSwitch = typeof T.setThemeMode === 'function'
         ? '<div class="appearance-toolbar">'
           + '<div class="appearance-segmented" role="group" aria-label="配色模式">'
-          + '<button type="button" class="appearance-seg-btn' + (themeMode === 'manual' ? ' active' : '') + '" data-action="set-theme-mode" data-mode="manual">手动选择</button>'
-          + '<button type="button" class="appearance-seg-btn' + (themeMode === 'system' ? ' active' : '') + '" data-action="set-theme-mode" data-mode="system">跟随系统浅/深</button>'
+          + '<button type="button" class="appearance-seg-btn' + (themeMode === 'manual' ? ' active' : '') + '" data-action="set-theme-mode" data-mode="manual" aria-pressed="' + (themeMode === 'manual' ? 'true' : 'false') + '">手动选择</button>'
+          + '<button type="button" class="appearance-seg-btn' + (themeMode === 'system' ? ' active' : '') + '" data-action="set-theme-mode" data-mode="system" aria-pressed="' + (themeMode === 'system' ? 'true' : 'false') + '">跟随系统浅/深</button>'
           + '</div>'
           + '<div class="appearance-accent-actions">'
-          + '<button type="button" class="ms-btn" data-action="toggle-import-theme">导入主题 JSON</button> '
+          + '<button type="button" class="ms-btn" data-action="toggle-import-theme" aria-expanded="' + (this._showImportPanel ? 'true' : 'false') + '" aria-controls="theme-import-panel">导入主题 JSON</button> '
           + '<button type="button" class="ms-btn" data-action="export-theme-json">导出当前主题</button>'
           + '</div></div>'
         : '';
@@ -565,6 +564,7 @@
             var active = accentOverride && accentOverride.toLowerCase() === hexVal.toLowerCase();
             return '<button type="button" class="accent-swatch' + (active ? ' active' : '') + '"'
               + ' data-action="set-accent" data-accent="' + esc(hexVal) + '"'
+              + ' aria-pressed="' + (active ? 'true' : 'false') + '"'
               + ' style="background:' + esc(hexVal) + '" aria-label="强调色 ' + esc(hexVal) + '"></button>';
           }).join('')
           + '<input id="appearance-accent-picker" class="accent-color-input" type="color" value="' + esc(accentOverride || '#7aa2f7') + '" aria-label="自定义取色">'
@@ -578,11 +578,7 @@
         + '<div><button type="button" class="ms-btn primary" data-action="submit-import-theme">验证并导入</button> '
         + '<button type="button" class="ms-btn" data-action="toggle-import-theme">取消</button></div></div>';
 
-      var profile = typeof T.getDeviceProfileKey === 'function' ? T.getDeviceProfileKey() : 'web';
-      return '<div class="section-head"><h3>主题配色</h3>'
-        + '<span class="appearance-device-badge">当前：' + esc(currentName)
-        + (themeMode === 'system' ? '（跟随系统）' : '')
-        + ' · ' + esc(this._appearanceDeviceLabel(profile)) + '独立保存</span></div>'
+      return '<div class="section-head"><h3>主题配色</h3></div>'
         + '<div class="appearance-section-card">'
         + modeSwitch + systemPair + gridBlock + accentBar + importPanel
         + '</div>';
@@ -603,8 +599,9 @@
       var modeSwitch = '<div class="appearance-toolbar">'
         + '<div class="appearance-segmented" role="group" aria-label="背景模式">'
         + modeChoices.map(function (entry) {
-          return '<button type="button" class="appearance-seg-btn' + (surf.mode === entry[0] ? ' active' : '') + '"'
-            + ' data-action="set-surface-mode" data-mode="' + entry[0] + '">' + entry[1] + '</button>';
+          var isSelected = surf.mode === entry[0];
+          return '<button type="button" class="appearance-seg-btn' + (isSelected ? ' active' : '') + '"'
+            + ' data-action="set-surface-mode" data-mode="' + entry[0] + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '">' + entry[1] + '</button>';
         }).join('')
         + '</div>'
         + (surf.mode === 'wallpaper'
@@ -625,7 +622,7 @@
         var cards = [];
         cards.push(
           '<button type="button" class="wallpaper-card' + (surf.wallpaperSource === 'follow' ? ' active' : '') + '"'
-          + ' data-action="set-wallpaper-source" data-source="follow">'
+          + ' data-action="set-wallpaper-source" data-source="follow" aria-pressed="' + (surf.wallpaperSource === 'follow' ? 'true' : 'false') + '">'
           + '<span class="wallpaper-thumb"' + (recItem ? ' style="background-image:url(\'' + esc(recItem.url) + '\'),' + esc(recItem.previewBg) + '"' : '') + '>'
           + '<span class="wallpaper-badge">自动</span></span>'
           + '<span class="wallpaper-meta"><strong>跟随主题推荐</strong><small>' + esc(recItem ? recItem.name : '按当前主题自动匹配') + '</small></span></button>'
@@ -635,7 +632,7 @@
           var isRec = recommendedId === item.id;
           cards.push(
             '<button type="button" class="wallpaper-card' + (isActive ? ' active' : '') + '"'
-            + ' data-action="set-wallpaper" data-wp-source="builtin" data-wp-id="' + esc(item.id) + '">'
+            + ' data-action="set-wallpaper" data-wp-source="builtin" data-wp-id="' + esc(item.id) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">'
             + '<span class="wallpaper-thumb" style="background-image:url(\'' + esc(item.url) + '\'),' + esc(item.previewBg) + '">'
             + (isRec ? '<span class="wallpaper-badge">推荐</span>' : '') + '</span>'
             + '<span class="wallpaper-meta"><strong>' + esc(item.name) + '</strong></span></button>'
@@ -646,7 +643,7 @@
           cards.push(
             '<div class="theme-card-wrap">'
             + '<button type="button" class="wallpaper-card' + (isActive ? ' active' : '') + '"'
-            + ' data-action="set-wallpaper" data-wp-source="custom" data-wp-id="' + esc(item.id) + '">'
+            + ' data-action="set-wallpaper" data-wp-source="custom" data-wp-id="' + esc(item.id) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">'
             + '<span class="wallpaper-thumb" style="background-image:url(\'' + esc(item.url) + '\')">'
             + '<span class="wallpaper-badge">自定义</span></span>'
             + '<span class="wallpaper-meta"><strong>' + esc(item.name) + '</strong></span></button>'
@@ -657,8 +654,9 @@
 
         var presets = typeof T.getWebPresets === 'function' ? T.getWebPresets() : [];
         var presetChips = '<div class="glass-preset-grid" style="margin-top:14px">' + presets.map(function (p) {
-          return '<button type="button" class="glass-preset-chip' + (surf.webPreset === p.id ? ' active' : '') + '"'
-            + ' data-action="set-web-preset" data-preset="' + esc(p.id) + '">'
+          var isPresetActive = surf.webPreset === p.id;
+          return '<button type="button" class="glass-preset-chip' + (isPresetActive ? ' active' : '') + '"'
+            + ' data-action="set-web-preset" data-preset="' + esc(p.id) + '" aria-pressed="' + (isPresetActive ? 'true' : 'false') + '">'
             + '<strong>' + esc(p.name) + '</strong></button>';
         }).join('') + '</div>';
 
@@ -680,9 +678,10 @@
         }).join('');
 
         var fitControl = '<div class="appearance-slider-item"><div class="appearance-slider-head"><label>填充方式</label></div>'
-          + '<div class="appearance-segmented">'
+          + '<div class="appearance-segmented" role="group" aria-label="填充方式">'
           + [['cover', '铺满'], ['contain', '完整'], ['fill', '拉伸']].map(function (entry) {
-            return '<button type="button" class="appearance-seg-btn' + (surf.wallpaperFit === entry[0] ? ' active' : '') + '" data-action="set-wallpaper-fit" data-fit="' + entry[0] + '">' + entry[1] + '</button>';
+            var isFit = surf.wallpaperFit === entry[0];
+            return '<button type="button" class="appearance-seg-btn' + (isFit ? ' active' : '') + '" data-action="set-wallpaper-fit" data-fit="' + entry[0] + '" aria-pressed="' + (isFit ? 'true' : 'false') + '">' + entry[1] + '</button>';
           }).join('') + '</div></div>';
 
         var openWpFine = this._openDisclosures && this._openDisclosures['wallpaper-fine'];
@@ -703,10 +702,11 @@
         var engineRow = engines.length > 1
           ? '<div class="appearance-toolbar" style="margin-bottom:12px">'
             + '<span class="appearance-accent-label">渲染引擎</span>'
-            + '<div class="appearance-segmented">'
+            + '<div class="appearance-segmented" role="group" aria-label="渲染引擎">'
             + engines.map(function (e) {
-              return '<button type="button" class="appearance-seg-btn' + (surf.nativeEngine === e[0] ? ' active' : '') + '"'
-                + ' data-action="set-native-glass-engine" data-engine="' + esc(e[0]) + '">' + esc(e[1]) + '</button>';
+              var isEng = surf.nativeEngine === e[0];
+              return '<button type="button" class="appearance-seg-btn' + (isEng ? ' active' : '') + '"'
+                + ' data-action="set-native-glass-engine" data-engine="' + esc(e[0]) + '" aria-pressed="' + (isEng ? 'true' : 'false') + '">' + esc(e[1]) + '</button>';
             }).join('') + '</div></div>'
           : '';
 
@@ -763,12 +763,13 @@
         + '<div class="appearance-slider-item"><div class="appearance-slider-head"><label for="typo-fontSize">字体大小</label><output id="typo-fontSize-value">' + typo.fontSize + 'px</output></div>'
         + '<input id="typo-fontSize" type="range" min="10" max="22" step="1" value="' + typo.fontSize + '" data-appearance-slider="terminal.fontSize" data-unit="px"></div>'
         + '<div class="appearance-slider-item"><div class="appearance-slider-head"><label>光标样式</label></div>'
-        + '<div class="appearance-segmented">'
+        + '<div class="appearance-segmented" role="group" aria-label="光标样式">'
         + [['block', '方块'], ['bar', '竖线'], ['underline', '下划线']].map(function (c) {
-          return '<button type="button" class="appearance-seg-btn' + (typo.cursorStyle === c[0] ? ' active' : '') + '" data-action="set-cursor-style" data-cursor="' + c[0] + '">' + c[1] + '</button>';
+          var isCur = typo.cursorStyle === c[0];
+          return '<button type="button" class="appearance-seg-btn' + (isCur ? ' active' : '') + '" data-action="set-cursor-style" data-cursor="' + c[0] + '" aria-pressed="' + (isCur ? 'true' : 'false') + '">' + c[1] + '</button>';
         }).join('') + '</div></div>'
         + '<div class="appearance-slider-item" style="justify-content:flex-end">'
-        + '<label class="wallpaper-toggle-inline"><input type="checkbox" data-action="toggle-cursor-blink"' + (typo.cursorBlink ? ' checked' : '') + '><span>光标闪烁</span></label>'
+        + '<label class="wallpaper-toggle-inline"><input type="checkbox" role="switch" aria-checked="' + (typo.cursorBlink ? 'true' : 'false') + '" data-action="toggle-cursor-blink"' + (typo.cursorBlink ? ' checked' : '') + '><span>光标闪烁</span></label>'
         + '</div></div>';
 
       var advanced = '<details class="appearance-disclosure" data-disclosure="terminal-fine"' + (openTermFine ? ' open' : '') + '>'
@@ -840,7 +841,7 @@
           var locked = enabled && enabledCount === 1;
           return '<label class="monitor-page-toggle' + (locked ? ' locked' : '') + '">'
             + '<span><strong>' + esc(entry[1]) + '</strong><small>' + esc(entry[2]) + '</small></span>'
-            + '<input type="checkbox" data-action="toggle-monitor-page" data-ui-key="' + entry[0] + '"'
+            + '<input type="checkbox" role="switch" aria-checked="' + (enabled ? 'true' : 'false') + '" data-action="toggle-monitor-page" data-ui-key="' + entry[0] + '"'
             + (enabled ? ' checked' : '') + (locked ? ' disabled' : '') + '>'
             + '<span class="monitor-page-toggle-track" aria-hidden="true"></span></label>';
         }).join('') + '</div></div>';
@@ -862,8 +863,9 @@
         var terminal = theme.terminal || {};
         var card = '<button type="button" class="theme-card' + (isActive ? ' active' : '') + '"'
           + ' data-action="set-theme" data-theme="' + esc(theme.id) + '"'
+          + ' aria-pressed="' + (isActive ? 'true' : 'false') + '"'
           + (isActive ? ' aria-current="true"' : '')
-          + ' style="background:' + esc(bg) + ';border-color:' + esc(isActive ? accent : bgCard) + '">'
+          + ' style="--tc-bg:' + esc(bg) + ';--tc-border:' + esc(isActive ? accent : bgCard) + ';--theme-card-ink:' + esc(text) + '">'
           + '<span class="theme-card-preview">'
           + '<span class="theme-card-bar" style="background:' + esc(bgCard) + '">'
           + '<span style="background:' + esc(colors['--accent-red']) + '"></span>'

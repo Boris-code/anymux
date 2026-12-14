@@ -61,4 +61,14 @@ describe('clients someone else started (mosh-server\'s tmux) on Windows', () => 
     expect(manager._starting.size).toBe(0);
     expect(await manager.inClientTurn(() => 'now')).toBe('now');
   });
+
+  it('returns a disposer from addClientOwner that removes the owner cleanly', async () => {
+    const manager = windows();
+    const owner = { endClientsOn: vi.fn(async () => true) };
+    const dispose = manager.addClientOwner(owner);
+    expect(typeof dispose).toBe('function');
+    dispose();
+    await manager.whenClientCanStart('$3', () => 'ok');
+    expect(owner.endClientsOn).not.toHaveBeenCalled();
+  });
 });

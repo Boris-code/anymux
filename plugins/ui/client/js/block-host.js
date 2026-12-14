@@ -975,10 +975,18 @@ var BlockHost = (function () {
     render();
     persist(scope);
     syncServerOp(scope, { type: 'remove-block', persistKey: persistKey });
-    // Typing returns to the terminal on desktop; phones would pop the keyboard.
+    // Typing returns to the active terminal (native workbench or legacy) on desktop; phones would pop the keyboard.
     if (!isCompact()) {
-      var terminal = document.querySelector('.terminal-view .xterm-helper-textarea');
-      if (terminal) terminal.focus({ preventScroll: true });
+      var session = window.Workbench && typeof window.Workbench.focusedSession === 'function'
+        ? window.Workbench.focusedSession()
+        : null;
+      if (session && typeof session.focus === 'function') {
+        session.focus();
+      } else {
+        var terminal = document.querySelector('.seam-pane.is-active .xterm-helper-textarea')
+          || document.querySelector('.terminal-view .xterm-helper-textarea');
+        if (terminal && typeof terminal.focus === 'function') terminal.focus({ preventScroll: true });
+      }
     }
   }
 

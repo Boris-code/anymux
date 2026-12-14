@@ -277,9 +277,9 @@ var AgentHub = (function () {
         modelUsage: qoder.modelUsage || {}, usageScope: qoder.usageScope,
         consumption: [
           { label: '会话', value: fmt(qoder.totalSessions || 0) },
-          { label: '消息（近期）', value: fmt(qoder.totalMessages || 0) },
+          { label: '消息（近期）', cardLabel: '消息', value: fmt(qoder.totalMessages || 0) },
           { label: 'Tokens', value: Number.isFinite(qoder.totalTokens) ? fmt(qoder.totalTokens) : '—' },
-          { label: '本地任务', value: fmt(qoder.taskCount || 0) },
+          { label: '本地任务', cardLabel: '任务', value: fmt(qoder.taskCount || 0) },
         ],
       },
     ].filter(function (agent) {
@@ -312,7 +312,7 @@ var AgentHub = (function () {
         + '<span class="ms-badge ' + (profile ? 'green' : (agent.installed ? 'yellow' : 'muted')) + '">' + (profile ? '当前' : (agent.installed ? '待配置' : '离线')) + '</span></div>'
         + '<div class="ah-card-route"><strong>' + esc(profile ? profileTypeLabel(profile) : '—') + '</strong><span>' + esc(primaryQuota(profile)) + '</span></div>'
         + '<div class="ah-source-stats">' + agent.consumption.map(function (item) {
-          return '<span><strong>' + esc(item.value) + '</strong> ' + esc(item.label) + '</span>';
+          return '<span><strong>' + esc(item.value) + '</strong> ' + esc(item.cardLabel || item.label) + '</span>';
         }).join('') + '</div></button>';
     }).join('') + '</div>';
   }
@@ -435,8 +435,8 @@ var AgentHub = (function () {
           + '<td role="cell" data-label="非缓存输入">' + fmt(model.input) + '</td><td role="cell" data-label="输出">' + fmt(model.output)
           + '</td><td role="cell" data-label="缓存">' + fmt(model.cache) + '</td><td role="cell" data-label="总 Tokens">' + fmt(model.total) + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '<div class="ah-account-message">本地日志尚未记录 Token 明细</div>';
-    return '<div class="ah-usage-grid">' + (sharedQuota ? '' : '<article class="ah-usage-card"><div class="ah-usage-title"><strong>' + (agent.id === 'qoder' && profile && !profile.configureAction ? 'Qoder 月额度' : '额度') + '</strong><span>归属当前运行身份</span></div>' + quota + '</article>')
-      + '<article class="ah-usage-card"><div class="ah-usage-title"><strong>本地消耗</strong><span>' + esc(agent.usageScope || '由历史会话汇总') + '</span></div><div class="ah-consumption">'
+    return '<div class="ah-usage-grid">' + (sharedQuota ? '' : '<article class="ah-usage-card"><div class="ah-usage-title"><strong>' + (agent.id === 'qoder' && profile && !profile.configureAction ? 'Qoder 月额度' : '额度') + '</strong></div>' + quota + '</article>')
+      + '<article class="ah-usage-card"><div class="ah-usage-title"><strong>本地消耗</strong>' + (agent.usageScope ? '<span>' + esc(agent.usageScope) + '</span>' : '') + '</div><div class="ah-consumption">'
       + agent.consumption.map(function (item) { return '<div><strong>' + esc(item.value) + '</strong><span>' + esc(item.label) + '</span></div>'; }).join('')
       + '</div></article>' + renderEnterprisePools(agent) + '</div>' + details;
   }
@@ -481,7 +481,7 @@ var AgentHub = (function () {
     var agents = normalizeAgents();
     var agent = selectedAgent(agents);
     var error = state.error ? '<div class="ah-error">部分数据刷新失败：' + esc(state.error) + '</div>' : '';
-    root.innerHTML = '<div class="ah-actions"><div><button type="button" class="ms-btn ghost" data-ah-action="refresh">刷新</button>'
+    root.innerHTML = '<div class="ah-actions"><div><button type="button" class="ms-btn ghost compact" data-ah-action="refresh">刷新</button>'
       + '</div></div>'
       + error + renderAgentCards(agents) + renderCurrentProfile(agent)
       + '<section><div class="section-head"><h3>' + esc(agent.name) + ' 运行身份</h3></div>' + renderProfiles(agent) + '</section>'

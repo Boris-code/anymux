@@ -2850,6 +2850,8 @@ export class SeamWindowSession {
 
     const confirmBox = doc.createElement('div');
     confirmBox.className = 'pane-confirm';
+    confirmBox.setAttribute('role', 'group');
+    confirmBox.setAttribute('aria-label', '确认关闭窗格');
     confirmBox.hidden = true;
     const confirmLabel = doc.createElement('span');
     confirmLabel.className = 'pane-confirm-label';
@@ -3029,9 +3031,24 @@ export class SeamWindowSession {
       else if (action === 'menu') this._openPaneRailMenu(paneId, { anchor: btn });
       else if (action === 'close') {
         if (this.panes.size <= 1) this.onAction('close-window', { paneId });
-        else { actions.hidden = true; confirmBox.hidden = false; el.classList.add('is-confirming'); this._syncChromelessState(); }
+        else {
+          actions.hidden = true;
+          confirmBox.hidden = false;
+          el.classList.add('is-confirming');
+          this._syncChromelessState();
+          confirmNo.focus({ preventScroll: true });
+        }
       }
     });
+    const cancelInlineConfirm = () => {
+      if (confirmBox.hidden) return;
+      confirmBox.hidden = true;
+      actions.hidden = false;
+      el.classList.remove('is-confirming');
+      this._syncChromelessState();
+      if (closeBtn.isConnected && !closeBtn.hidden) closeBtn.focus({ preventScroll: true });
+      else if (!this._isMobile()) entry.term?.focus?.();
+    };
     confirmYes.addEventListener('click', (event) => {
       event.stopPropagation();
       confirmBox.hidden = true; actions.hidden = false; el.classList.remove('is-confirming'); this._syncChromelessState();
@@ -3039,7 +3056,18 @@ export class SeamWindowSession {
     });
     confirmNo.addEventListener('click', (event) => {
       event.stopPropagation();
-      confirmBox.hidden = true; actions.hidden = false; el.classList.remove('is-confirming'); this._syncChromelessState();
+      cancelInlineConfirm();
+    });
+    confirmBox.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelInlineConfirm();
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        event.stopPropagation();
+        (doc.activeElement === confirmYes ? confirmNo : confirmYes).focus({ preventScroll: true });
+      }
     });
     titleEl.addEventListener('dblclick', (event) => {
       event.stopPropagation();

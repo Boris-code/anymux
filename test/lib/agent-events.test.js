@@ -21,14 +21,14 @@ async function startApp(agentEvents, onNotifications) {
   app.use(express.json());
   app.use('/api/agent-events', createAgentEventsRouter(agentEvents, { onNotifications }));
   return new Promise((resolve) => {
-    const server = app.listen(0, () => resolve({ server, port: server.address().port }));
+    const server = app.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
   });
 }
 
 function request(port, method, urlPath, body) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: 'localhost', port, path: urlPath, method, headers: { 'content-type': 'application/json' } },
+      { hostname: '127.0.0.1', port, path: urlPath, method, agent: false, headers: { 'content-type': 'application/json' } },
       (res) => {
         let data = '';
         res.on('data', (chunk) => (data += chunk));
@@ -410,6 +410,7 @@ describe('agent events API', () => {
       });
       expect(broadcast).toHaveBeenCalledTimes(1);
     } finally {
+      server.closeIdleConnections?.();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -472,7 +473,7 @@ describe('agent events API', () => {
       validateEvent: (body) => liveValidator.validate(body),
     }));
     const { server, port } = await new Promise((resolve) => {
-      const s = app.listen(0, () => resolve({ server: s, port: s.address().port }));
+      const s = app.listen(0, '127.0.0.1', () => resolve({ server: s, port: s.address().port }));
     });
     try {
       const rejected = await request(port, 'POST', '/api/agent-events', {
@@ -502,6 +503,7 @@ describe('agent events API', () => {
       expect(onNotifications).toHaveBeenCalledTimes(1);
       expect(onEvent).toHaveBeenCalledTimes(1);
     } finally {
+      server.closeIdleConnections?.();
       await new Promise((resolve) => server.close(resolve));
     }
   });

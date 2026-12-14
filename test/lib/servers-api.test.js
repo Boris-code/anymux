@@ -40,7 +40,8 @@ describe('server registry API (hub)', () => {
   });
 
   afterEach(async () => {
-    server.close();
+    server.closeIdleConnections?.();
+    await new Promise((resolve) => server.close(resolve));
     await fs.rm(dir, { recursive: true, force: true });
   });
 

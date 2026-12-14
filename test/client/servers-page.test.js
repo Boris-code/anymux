@@ -432,7 +432,12 @@ describe('ServersPage Wave 2B cohesion, semantics and clutter purge', () => {
     ctx.Page.settingsSection = 'appearance';
     ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
     expect(ctx.doc.querySelector('.theme-card-description:not([hidden])')).toBeNull();
+    expect(ctx.doc.querySelector('[data-appearance-card="theme"] .appearance-device-badge')).toBeNull();
     expect(ctx.doc.querySelector('.theme-card')?.getAttribute('type')).toBe('button');
+    const workspaceCss = readFileSync(clientPath('css/workspace.css'), 'utf8');
+    const mobileCss = readFileSync(clientPath('css/mobile.css'), 'utf8');
+    expect(workspaceCss).toContain('.ms-app .theme-card-description[hidden] { display:none; }');
+    expect(mobileCss).toContain('.ms-app .theme-card-description[hidden] { display:none; }');
     ctx.Page.updateAppearancePreview();
     const inactiveBg = ctx.doc.querySelector('#appearance-live-preview .apv-pane.is-inactive')?.style.background || '';
     expect(inactiveBg).not.toContain('#16161e');
@@ -441,5 +446,36 @@ describe('ServersPage Wave 2B cohesion, semantics and clutter purge', () => {
     ctx.Page.settingsSection = 'about';
     ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
     expect(ctx.doc.getElementById('view').textContent).not.toContain('面向移动端友好的 tmux 会话管理界面');
+  });
+
+  it('uses --tc-bg/--tc-border/--theme-card-ink CSS custom properties on theme cards and exposes aria-pressed/switch states on settings toggles', () => {
+    const ctx = setup();
+    ctx.Page.settingsSection = 'appearance';
+    ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
+
+    const card = ctx.doc.querySelector('.theme-card');
+    expect(card).not.toBeNull();
+    const styleAttr = card.getAttribute('style') || '';
+    expect(styleAttr).toContain('--tc-bg:');
+    expect(styleAttr).toContain('--tc-border:');
+    expect(styleAttr).toContain('--theme-card-ink:');
+    expect(styleAttr).not.toMatch(/(?:^|;)\s*background\s*:/);
+    expect(styleAttr).not.toMatch(/(?:^|;)\s*border-color\s*:/);
+    expect(card.hasAttribute('aria-pressed')).toBe(true);
+
+    const modeBtns = [...ctx.doc.querySelectorAll('[data-action="set-theme-mode"]')];
+    expect(modeBtns.length).toBeGreaterThan(0);
+    expect(modeBtns.every((b) => b.hasAttribute('aria-pressed'))).toBe(true);
+
+    const blinkBtn = ctx.doc.querySelector('[data-action="toggle-cursor-blink"]');
+    expect(blinkBtn).not.toBeNull();
+    expect(blinkBtn.getAttribute('role')).toBe('switch');
+    expect(blinkBtn.hasAttribute('aria-checked')).toBe(true);
+
+    ctx.Page.settingsSection = 'workspace';
+    ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
+    const toggleBtns = [...ctx.doc.querySelectorAll('[data-action="toggle-monitor-page"]')];
+    expect(toggleBtns.length).toBeGreaterThan(0);
+    expect(toggleBtns.every((b) => b.getAttribute('role') === 'switch' && b.hasAttribute('aria-checked'))).toBe(true);
   });
 });

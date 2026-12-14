@@ -1615,3 +1615,170 @@ describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
     dispose();
   });
 });
+
+describe('Wave M2-B Markdown editor Cmd/Ctrl+S stay-in-edit, focus scoping, and docked draft preservation', () => {
+  it('saves via Cmd/Ctrl+S without exiting edit mode when focused inside editor, and never hijacks Ctrl+S from terminal', async () => {
+    const initialDoc = '# Draft\n\nInitial paragraph.\n';
+    const env = setupMarkdownEnv({ initialContent: initialDoc, filePath: '/repo/stay.md', preloadEditorCore: true });
+    const { window } = env;
+
+    const terminal = window.document.createElement('textarea');
+    terminal.className = 'xterm-helper-textarea';
+    window.document.body.appendChild(terminal);
+
+    const host = window.document.createElement('div');
+    window.document.body.appendChild(host);
+
+    const sent = [];
+    const refresh = vi.fn();
+    const ui = {
+      el: (tag, cls, text) => {
+        const n = window.document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text != null) n.textContent = text;
+        return n;
+      },
+      button: (label, onClick, opts = {}) => {
+        const b = window.document.createElement('button');
+        b.type = 'button';
+        b.className = 'blk-btn ' + (opts.className || '');
+        b.textContent = label;
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+      },
+      spinnerLine: () => window.document.createElement('div'),
+      toast: vi.fn(),
+      errorText: (e) => String(e),
+      confirmAction: vi.fn(async () => true),
+      busy: () => () => {},
+      loadScript: () => Promise.resolve(),
+      client: () => ({
+        get: vi.fn(async () => ({ files: [] })),
+        send: vi.fn(async (method, url, payload) => {
+          sent.push({ method, url, payload });
+          return { mtimeMs: 100 + sent.length, size: payload.content.length };
+        }),
+      }),
+    };
+
+    const handle = window.AnymuxMarkdown.openEditor(host, {
+      absPath: '/repo/stay.md',
+      filename: 'stay.md',
+      mtimeMs: 100,
+      size: initialDoc.length,
+      rawContent: initialDoc,
+    }, refresh, { ui });
+
+    // Switch to source mode and make a dirty edit
+    host.querySelector('.fp-md-editor-seg-btn[data-mode="source"]').click();
+    const ta = host.querySelector('.fp-md-source-area');
+    ta.value = '# Draft\n\nEdited paragraph.\n';
+    ta.dispatchEvent(new window.Event('input', { bubbles: true }));
+    expect(handle.isDirty()).toBe(true);
+
+    // Focusing terminal and pressing Ctrl+S must NOT be hijacked by markdown editor
+    terminal.focus();
+    const termEv = new window.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+    terminal.dispatchEvent(termEv);
+    expect(termEv.defaultPrevented).toBe(false);
+    expect(sent).toHaveLength(0);
+
+    // Focusing editor and pressing Cmd+S saves and STAYS in edit mode without calling refresh()
+    ta.focus();
+    const saveEv = new window.KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true, cancelable: true });
+    ta.dispatchEvent(saveEv);
+    expect(saveEv.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].payload.content).toBe('# Draft\n\nEdited paragraph.\n');
+    expect(handle.isDirty()).toBe(false);
+    expect(host.querySelector('.fp-md-editor')).not.toBeNull();
+    expect(host.querySelector('.fp-md-editor-status').textContent).toBe('已保存');
+    expect(refresh).not.toHaveBeenCalled();
+
+    handle.destroy();
+  });
+
+  it('preserves unsaved Markdown editor drafts across dock tab switches, dock hide/show, and Escape inside file-tab editor', async () => {
+    const initialDoc = '# Tab One\n\nOriginal.\n';
+    const env = setupMarkdownEnv({ initialContent: initialDoc, filePath: '/repo/one.md', preloadEditorCore: true });
+    const { window, preview } = env;
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    const app = window.document.createElement('div');
+    app.className = 'ms-app mode-terminal';
+    app.innerHTML = '<main class="ms-main"><div class="terminal-view"></div></main>';
+    window.document.body.appendChild(app);
+    const confirmMock = vi.fn(async () => false);
+    window.Blocks = {
+      icon: () => '',
+      rendererFor: () => null,
+      ui: {
+        el: (tag, cls, text) => { const n = window.document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; },
+        button: (label, onClick, opts = {}) => { const b = window.document.createElement('button'); b.type = 'button'; b.className = 'blk-btn ' + (opts.className || ''); b.textContent = label; if (onClick) b.addEventListener('click', onClick); return b; },
+        spinnerLine: () => window.document.createElement('div'),
+        toast: vi.fn(),
+        errorText: String,
+        confirmAction: confirmMock,
+        busy: () => () => {},
+        loadScript: () => Promise.resolve(),
+        client: () => ({ get: vi.fn(async () => ({ files: [] })), send: vi.fn(async () => ({ mtimeMs: 2, size: 10 })) }),
+      },
+    };
+    preview.switchDockContext('local', '@1', '100:1');
+
+    // Open two docked tabs
+    await preview.openDocked('/repo/one.md', '%1');
+    await preview.openDocked('/repo/two.md', '%1');
+    const tabBtns = [...window.document.querySelectorAll('.fp-dock-tab')];
+    expect(tabBtns).toHaveLength(2);
+    tabBtns[0].click();
+
+    // Open Markdown editor inside Tab 1 and make unsaved edits
+    const tab1Body = window.document.querySelector('.fp-dock-panels .fp-modal:not([hidden]) .fp-body');
+    const handle = window.AnymuxMarkdown.openEditor(tab1Body, {
+      absPath: '/repo/one.md',
+      filename: 'one.md',
+      mtimeMs: 1,
+      size: initialDoc.length,
+      rawContent: initialDoc,
+    }, vi.fn(), { ui: window.Blocks.ui });
+    tab1Body.querySelector('.fp-md-editor-seg-btn[data-mode="source"]').click();
+    const ta = tab1Body.querySelector('.fp-md-source-area');
+    ta.value = '# Tab One\n\nUNSAVED_DRAFT_TEXT\n';
+    ta.dispatchEvent(new window.Event('input', { bubbles: true }));
+    expect(handle.isDirty()).toBe(true);
+
+    // 1. Pressing Escape while focused inside docked file editor must NOT hide the dock
+    ta.focus();
+    ta.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(window.document.querySelector('.fp-dock')).not.toBeNull();
+    expect(handle.isDirty()).toBe(true);
+
+    // 2. Switching to Tab 2 and back to Tab 1 preserves exact unsaved editor state
+    window.document.querySelectorAll('.fp-dock-tab')[1].click();
+    await Promise.resolve();
+    window.document.querySelectorAll('.fp-dock-tab')[0].click();
+    await Promise.resolve();
+    expect(tab1Body.querySelector('.fp-md-source-area').value).toBe('# Tab One\n\nUNSAVED_DRAFT_TEXT\n');
+    expect(handle.isDirty()).toBe(true);
+
+    // 3. Hiding dock and re-expanding preserves exact unsaved editor state
+    preview.toggleDock();
+    await Promise.resolve();
+    expect(window.document.querySelector('.fp-dock')).toBeNull();
+    preview.toggleDock();
+    await Promise.resolve();
+    expect(window.document.querySelector('.fp-dock')).not.toBeNull();
+    expect(tab1Body.querySelector('.fp-md-source-area').value).toBe('# Tab One\n\nUNSAVED_DRAFT_TEXT\n');
+    expect(handle.isDirty()).toBe(true);
+
+    // 4. Attempting to close the dirty tab prompts confirmation; cancelling keeps tab & draft intact
+    const closeTab1 = window.document.querySelectorAll('.fp-dock-tab-close')[0];
+    closeTab1.click();
+    await Promise.resolve();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(window.document.querySelectorAll('.fp-dock-tab')).toHaveLength(2);
+    expect(tab1Body.querySelector('.fp-md-source-area').value).toBe('# Tab One\n\nUNSAVED_DRAFT_TEXT\n');
+
+    preview.closeDocked();
+  });
+});

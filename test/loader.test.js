@@ -93,4 +93,45 @@ describe('Loader', () => {
     expect(mounted).toBe(false);
     expect(loader.status()[0].state).toBe('off');
   });
+
+  it('retries a failed plugin when setDisabled(id, false) is called after apply failure', async () => {
+    let attempts = 0;
+    const flaky = {
+      default: {
+        name: 'flaky',
+        apply() {
+          attempts += 1;
+          if (attempts === 1) throw new Error('transient');
+        },
+      },
+    };
+    const { loader } = await start([entry('flaky')], { flaky });
+    expect(loader.status()[0]).toMatchObject({ id: 'flaky', state: 'failed' });
+    expect(loader.fibers.has('flaky')).toBe(false);
+
+    await loader.setDisabled('flaky', false);
+    expect(attempts).toBe(2);
+    expect(loader.status()[0]).toMatchObject({ id: 'flaky', state: 'active', error: null });
+    expect(loader.activeIds()).toEqual(['flaky']);
+  });
+
+  it('does not mount a plugin disabled while its import is in flight', async () => {
+    let resolveImport;
+    let applied = false;
+    const ctx = new Context();
+    const importer = () => new Promise((resolve) => { resolveImport = resolve; });
+    const fiber = ctx.plugin(Loader, { entries: [entry('slow', { disabled: true })], importer });
+    await fiber;
+    const loader = ctx.get('loader');
+
+    const enabling = loader.setDisabled('slow', false);
+    await Promise.resolve();
+    await loader.setDisabled('slow', true);
+    resolveImport({ default: { name: 'slow', apply() { applied = true; } } });
+    await enabling;
+
+    expect(applied).toBe(false);
+    expect(loader.fibers.has('slow')).toBe(false);
+    expect(loader.status()[0]).toMatchObject({ id: 'slow', disabled: true, state: 'off' });
+  });
 });

@@ -47,6 +47,6 @@ ANYMUX_CA_CERT='' npm run build:android
 
 客户端需要服务在线；不在 Android 后台运行 tmux、Node 服务或常驻保活任务。通知沿用工作台页面内通知，暂未实现 Android 系统推送。
 
-前端桥接回归测试：`npx vitest run test/android-client.test.js`。Java 测试与 Lint 报告位于 `android/app/build/reports/`。
+前端桥接回归测试：`npx vitest run test/repo/android-client.test.js`。Java 测试与 Lint 报告位于 `android/app/build/reports/`。
 
 扫码复用 [ZXing Android Embedded 4.3.0](https://github.com/journeyapps/zxing-android-embedded/tree/v4.3.0)（Apache-2.0），在设备上识别，不依赖 Google Play 服务。相机权限仅在主动扫描时申请，手动配置不需要相机权限。

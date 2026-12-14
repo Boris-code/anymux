@@ -80,4 +80,42 @@ describe('independent retained history reader', () => {
     expect(reader.dialog.isConnected).toBe(false);
     f.close();
   });
+
+  it('supports one-click copy and inline search filter with clean Escape and pagination behavior', async () => {
+    const f = fixture();
+    const copied = [];
+    f.win._copyToClipboard = vi.fn((text) => copied.push(text));
+    const reader = openHistory(f.win, target, { title: 'Logs' });
+    await reader.ready;
+
+    const copyBtn = reader.dialog.querySelector('.wb-history-copy');
+    const searchInput = reader.dialog.querySelector('.wb-history-search');
+    expect(copyBtn).not.toBeNull();
+    expect(copyBtn.disabled).toBe(false);
+    expect(searchInput).not.toBeNull();
+
+    // Filter narrows displayed lines and updates status
+    searchInput.value = 'newer';
+    searchInput.dispatchEvent(new f.win.Event('input', { bubbles: true }));
+    expect(reader.dialog.querySelector('pre').textContent).toBe('newer line');
+    expect(reader.dialog.querySelector('.wb-history-status').textContent).toBe('匹配 1 / 2 行');
+
+    // One-click copy copies displayed filtered content
+    copyBtn.click();
+    expect(copied).toEqual(['newer line']);
+    expect(copyBtn.textContent).toBe('已复制');
+
+    // First Escape in search clears query without closing dialog
+    searchInput.dispatchEvent(new f.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(reader.dialog.isConnected).toBe(true);
+    expect(searchInput.value).toBe('');
+    expect(reader.dialog.querySelector('pre').textContent).toBe('older line\nnewer line');
+
+    // Full copy copies entire page
+    copyBtn.click();
+    expect(copied.at(-1)).toBe('older line\nnewer line');
+
+    reader.close();
+    f.close();
+  });
 });

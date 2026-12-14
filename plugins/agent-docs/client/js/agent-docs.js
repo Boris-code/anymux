@@ -83,8 +83,24 @@
       var pane = sourceParts({ source: { serverId: serverId }, paneId: paneId }).pop();
       toast('已填入' + (pane === '窗格' ? pane : ' ' + pane) + '，在终端里补充后按回车发送');
       var ctx = Blocks.ui.selectedContext ? Blocks.ui.selectedContext() : null;
-      var term = typeof terminalState !== 'undefined' ? terminalState.term : null; // eslint-disable-line no-undef
-      if (ctx && ctx.paneId === paneId && term && typeof term.focus === 'function') term.focus();
+      var isMobile = window.MobileUI && typeof window.MobileUI.isMobile === 'function' && window.MobileUI.isMobile();
+      if (!isMobile && ctx && ctx.paneId === paneId) {
+        var session = window.Workbench && typeof window.Workbench.focusedSession === 'function'
+          ? window.Workbench.focusedSession()
+          : null;
+        if (session && typeof session.focus === 'function') {
+          session.focus(paneId);
+        } else {
+          var term = typeof terminalState !== 'undefined' ? terminalState.term : null; // eslint-disable-line no-undef
+          if (term && typeof term.focus === 'function') {
+            term.focus();
+          } else {
+            var activeTextarea = document.querySelector('.seam-pane.is-active .xterm-helper-textarea')
+              || document.querySelector('.terminal-view .xterm-helper-textarea');
+            if (activeTextarea && typeof activeTextarea.focus === 'function') activeTextarea.focus({ preventScroll: true });
+          }
+        }
+      }
     }, function (err) {
       var msg = (err && typeof err.message === 'string' && err.message.trim())
         ? err.message.trim()

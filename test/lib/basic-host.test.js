@@ -44,6 +44,10 @@ function fakeConnection({ detect = 'kernel=Linux\narch=x86_64\nhostname=box\ntmu
         };
       }
       if (script.includes('exec tmux new-session')) return { stdout: '$9\n', stderr: '' };
+      if (script.includes('exec tmux break-pane')) return { stdout: ['@8', '%3'].join(SEP) + '\n', stderr: '' };
+      if (script.includes('exec tmux display-message') && script.includes('#{window_zoomed_flag}')) {
+        return { stdout: '1\n', stderr: '' };
+      }
       if (script.includes('exec tmux display-message')) {
         return { stdout: ['%3', '$1', '工作 区', '@2', '0'].join(SEP) + '\n', stderr: '' };
       }
@@ -167,10 +171,37 @@ describe('BasicHost', () => {
       () => bare.setWindowLayout('@2', { layout: 'tiled' }),
       () => bare.capturePane('%3'),
       () => bare.resizePane('%3', { direction: 'left', amount: 1 }),
+      () => bare.zoomPane('%3', { zoomed: true }),
+      () => bare.breakPane('%3'),
+      () => bare.clearPane('%3', { scope: 'all' }),
+      () => bare.respawnPane('%3'),
       () => bare.swapPanes('%3', { target: '%4' }),
     ]) {
       await expect(call()).rejects.toMatchObject({ code: ErrorCode.UNSUPPORTED });
     }
+  });
+
+  it('delegates zoomPane, breakPane, clearPane, and respawnPane through remote tmux', async () => {
+    const changes = [];
+    const connection = fakeConnection();
+    const host = new BasicHost({ connection, spawnPty: vi.fn(), onChange: (rev) => changes.push(rev) });
+
+    const zoomed = await host.zoomPane('%3', { zoomed: true });
+    expect(zoomed).toEqual({ id: '%3', zoomed: true });
+
+    const broken = await host.breakPane('%3');
+    expect(broken).toMatchObject({ windowId: '@8', paneId: '%3' });
+
+    const cleared = await host.clearPane('%3', { scope: 'history' });
+    expect(cleared).toEqual({ id: '%3', scope: 'history' });
+    expect(connection.scripts.at(-1)).toContain('clear-history');
+
+    const respawned = await host.respawnPane('%3');
+    expect(respawned).toEqual({ id: '%3', ok: true, windowId: '@2', sessionId: '$1' });
+    expect(connection.scripts.at(-1)).toContain('respawn-pane');
+
+    // zoomPane, breakPane, and respawnPane mutate layout/process state (3 revision bumps); clearPane does not.
+    expect(changes).toEqual([1, 2, 3]);
   });
 
   it('bumps the revision once per mutation', async () => {

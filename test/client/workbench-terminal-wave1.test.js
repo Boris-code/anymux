@@ -25,9 +25,10 @@ import {
   TerminalKittyKeyboardModeTracker,
   createImeDeferredNewlineTracker,
   createTerminalKeyHandler,
+  isPanelGlobalShortcut,
   resolveNonLatinControlChordInput,
 } from '../../plugins/workbench/client/terminal/keyboard.js';
-import { createPaneSearchController, safeFind } from '../../plugins/workbench/client/terminal/search.js';
+import { createPaneSearchController, resolveSearchDecorations, safeFind } from '../../plugins/workbench/client/terminal/search.js';
 import {
   applyDomBlockFills,
   backgroundImageForUniformBlockRun,
@@ -170,8 +171,21 @@ describe('Wave 1: Keyboard shortcuts, Kitty CSI-u tracker, non-Latin Ctrl, IME d
       onScrollViewport: (p) => scrolled.push(p),
     });
 
-    // Global Alt+Shift shortcut must pass through untouched
-    expect(handler({ type: 'keydown', key: 'G', code: 'KeyG', altKey: true, shiftKey: true, ctrlKey: false, metaKey: false })).toBe(true);
+    // Global Alt+Shift shortcut must be ignored by xterm (return false) so it bubbles to panel listeners without leaking bytes to PTY
+    expect(handler({ type: 'keydown', key: 'G', code: 'KeyG', altKey: true, shiftKey: true, ctrlKey: false, metaKey: false })).toBe(false);
+    // Cmd+K / Cmd+L / Cmd+Shift+O on macOS are ignored by xterm (return false)
+    expect(handler({ type: 'keydown', key: 'k', code: 'KeyK', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(false);
+    expect(handler({ type: 'keydown', key: 'l', code: 'KeyL', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(false);
+    expect(handler({ type: 'keydown', key: 'O', code: 'KeyO', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true })).toBe(false);
+    // Ctrl+K and Ctrl+L on macOS MUST pass through to xterm/PTY (return true) for kill-to-EOL & clear-screen
+    expect(isPanelGlobalShortcut({ key: 'k', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, { isMac: true })).toBe(false);
+    expect(isPanelGlobalShortcut({ key: 'l', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, { isMac: true })).toBe(false);
+    expect(handler({ type: 'keydown', key: 'k', code: 'KeyK', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })).toBe(true);
+    expect(handler({ type: 'keydown', key: 'l', code: 'KeyL', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })).toBe(true);
+    // Non-macOS Ctrl+K / Ctrl+L are treated as panel shortcuts (return false so xterm ignores them)
+    const linuxHandler = createTerminalKeyHandler({ isMac: false });
+    expect(linuxHandler({ type: 'keydown', key: 'k', code: 'KeyK', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })).toBe(false);
+    expect(linuxHandler({ type: 'keydown', key: 'l', code: 'KeyL', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })).toBe(false);
     // Cmd+F opens search
     expect(handler({ type: 'keydown', key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(false);
     expect(searched).toBe(true);
@@ -239,6 +253,82 @@ describe('Wave 1: In-pane search & safeFind (Item 4)', () => {
     ctrl.close();
     expect(cleared.length).toBeGreaterThan(0);
     expect(paneEl.querySelector('.wb-pane-search').hidden).toBe(true);
+  });
+
+  it('uses theme-aware CSS variable decorations in light & dark themes and closes on Escape from toolbar buttons', () => {
+    const dom = new JSDOM('<!doctype html><html data-color-scheme="light"><body></body></html>');
+    const win = dom.window;
+    const doc = win.document;
+    doc.documentElement.style.setProperty('--workspace-accent', '#0969da');
+    doc.documentElement.style.setProperty('--accent-yellow', '#bf8700');
+
+    const lightDeco = resolveSearchDecorations(win);
+    expect(lightDeco.matchBorder).toBe('rgba(9, 105, 218, 0.62)');
+    expect(lightDeco.activeMatchBorder).toBe('rgba(191, 135, 0, 0.95)');
+
+    doc.documentElement.setAttribute('data-color-scheme', 'dark');
+    doc.documentElement.style.setProperty('--workspace-accent', 'rgb(122, 162, 247)');
+    const darkDeco = resolveSearchDecorations(win);
+    expect(darkDeco.matchBorder).toBe('rgba(122, 162, 247, 0.5)');
+
+    const paneEl = doc.createElement('section');
+    doc.body.appendChild(paneEl);
+    const focusTerminal = vi.fn();
+    class FakeSearchAddon {
+      onDidChangeResults() { return { dispose: () => {} }; }
+      findNext() { return true; }
+      findPrevious() { return true; }
+      clearDecorations() {}
+      dispose() {}
+    }
+    const ctrl = createPaneSearchController({
+      entry: { paneId: '%1', el: paneEl, term: { loadAddon: () => {}, getSelection: () => 'err' } },
+      globalObj: Object.assign(win, { SearchAddon: { SearchAddon: FakeSearchAddon } }),
+      onFocusTerminal: focusTerminal,
+    });
+    ctrl.open();
+    const nextBtn = paneEl.querySelector('[aria-label="下一个匹配"]');
+    nextBtn.focus();
+    const esc = new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    nextBtn.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(ctrl.isOpen()).toBe(false);
+    expect(focusTerminal).toHaveBeenCalledTimes(1);
+    win.close();
+  });
+
+  it('keeps macOS Ctrl+K and Ctrl+L untouched in app.js while Cmd+K and Cmd+L open CommandPalette and LayoutPicker', () => {
+    const appSrc = readFileSync(join(process.cwd(), 'plugins/ui/client/js/app.js'), 'utf8');
+    const dom = new JSDOM('<!doctype html><body class="terminal-active"></body>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    Object.defineProperty(win.navigator, 'platform', { value: 'MacIntel', configurable: true });
+    win.Auth = { headers: () => ({}) };
+    win.Api = { activeServerId: () => 'local', nodeUrl: (_s, p) => p, handleUnauthorized: async () => false };
+    win.api = { get: async () => ({ data: { pins: [] } }) };
+    win.state = { currentTab: 'terminal', currentSession: '$1', currentWindow: 0 };
+    win._isValidWindowIndex = () => true;
+    win.TerminalTarget = { windowId: '@1' };
+    win.CommandPalette = { open: vi.fn() };
+    win.LayoutPicker = { toggle: vi.fn() };
+    win.fetch = vi.fn(async () => ({ status: 200, ok: true, json: async () => ({}) }));
+    win.WebSocket = class FakeWS { close() {} };
+    win.eval(appSrc);
+
+    // On macOS, Ctrl+K and Ctrl+L must NOT trigger panel shortcuts
+    win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, metaKey: false, bubbles: true, cancelable: true }));
+    win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'l', ctrlKey: true, metaKey: false, bubbles: true, cancelable: true }));
+    expect(win.CommandPalette.open).not.toHaveBeenCalled();
+    expect(win.LayoutPicker.toggle).not.toHaveBeenCalled();
+
+    // On macOS, Cmd+K and Cmd+L trigger CommandPalette & LayoutPicker
+    win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'k', metaKey: true, ctrlKey: false, bubbles: true, cancelable: true }));
+    win.document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'l', metaKey: true, ctrlKey: false, bubbles: true, cancelable: true }));
+    expect(win.CommandPalette.open).toHaveBeenCalledTimes(1);
+    expect(win.LayoutPicker.toggle).toHaveBeenCalledTimes(1);
+    win.close();
   });
 });
 

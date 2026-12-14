@@ -235,14 +235,19 @@ export function isNonLatinControlChordKeyup(event, claimedCode) {
 
 /**
  * Check whether a keyboard event belongs to Anymux shell global shortcuts
- * that must always bubble up untouched.
+ * that xterm must ignore (returning `false` from attachCustomKeyEventHandler)
+ * while letting the DOM event bubble up to window/document listeners.
  */
-export function isPanelGlobalShortcut(event) {
+export function isPanelGlobalShortcut(event, { isMac } = {}) {
   if (!event) return false;
   // Workspace commands in workspace-commands.js use Alt+Shift+...
   if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) return true;
-  // App-level Cmd/Ctrl+K (CommandPalette), Cmd/Ctrl+Shift+O, Cmd/Ctrl+L
-  const mod = event.metaKey || event.ctrlKey;
+  // App-level Cmd+K / Cmd+L / Cmd+Shift+O on macOS; Ctrl/Meta equivalents elsewhere.
+  // Never treat macOS Ctrl+K / Ctrl+L as panel shortcuts so terminal kill-to-EOL & clear-screen pass through.
+  const mac = typeof isMac === 'boolean'
+    ? isMac
+    : (typeof navigator !== 'undefined' && /(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent || ''));
+  const mod = mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey || event.metaKey);
   if (!mod || event.altKey) return false;
   const lower = String(event.key || '').toLowerCase();
   if (!event.shiftKey && (lower === 'k' || lower === 'l')) return true;
@@ -280,12 +285,18 @@ export function createTerminalKeyHandler({
         claimedNonLatinCtrlCode = null;
         return false;
       }
+      if (isPanelGlobalShortcut(event, { isMac })) return false;
+      return true;
+    }
+
+    if (event.type === 'keypress') {
+      if (isPanelGlobalShortcut(event, { isMac })) return false;
       return true;
     }
 
     if (event.type !== 'keydown') return true;
     if (event.isComposing || event.key === 'Process' || event.keyCode === 229) return true;
-    if (isPanelGlobalShortcut(event)) return true;
+    if (isPanelGlobalShortcut(event, { isMac })) return false;
 
     const lowerKey = String(event.key || '').toLowerCase();
     const primaryMod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;

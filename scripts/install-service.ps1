@@ -261,9 +261,9 @@ function Stop-TaskTree([string]$Name) {
     if (Test-Path -LiteralPath $ConfigFile) {
       $saved = Get-Content -Raw -LiteralPath $ConfigFile | ConvertFrom-Json
       $tmux = $saved.tmuxBin
-      $runtimeRoot = $saved.msys2Root
+      if ($saved.msys2Root) { $runtimeRoot = $saved.msys2Root }
     }
-    if (Test-Path -LiteralPath $tmux) {
+    if (-not [string]::IsNullOrWhiteSpace($tmux) -and (Test-Path -LiteralPath $tmux)) {
       $previous = $env:MSYS
       $previousPath = $env:PATH
       try {

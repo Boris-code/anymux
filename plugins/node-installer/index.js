@@ -37,5 +37,6 @@ export function apply(ctx) {
     },
   });
   ctx.http.mount('/api/servers', createNodeInstallRouter({ installer }));
+  ctx.effect(() => () => installer.dispose(), 'node-installer.dispose');
   ctx.provide('nodeInstaller', installer);
 }

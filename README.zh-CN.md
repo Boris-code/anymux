@@ -45,7 +45,7 @@ session、window、pane 都在，文档渲染、性能看板、还有追到手�
 | Esc、Ctrl-C、↑、:wq，手机键盘一个都打不出来。 | 按键抽屉自己看当前 pane 跑的是 Claude Code、vim 还是 lazygit，递上对应那套键，外加你自己最常用的几个命令，按使用频率排。 |
 | 堆栈里打印 api/routes/checkout.js:214，手机上只能截图放大眯眼看。 | 终端输出里的路径和 URL 都能点，代码、Markdown、Mermaid、CSV、PDF、压缩包目录树直接在终端旁边渲染出来。 |
 | 笔记本、homelab 小主机、CI runner、GPU 箱子，还有那台 Windows，五个终端 App 加一堆记在脑子里的 SSH 配置。 | 一个工作台列全所有机器，健康状态、延迟、CPU 内存都在，任何视图细到单个 pane 都有能分享的 URL。 |
-| 网页终端多半是个画布，TUI 一跑就花，窗口一拉就乱，scrollback 还会丢。 | 这边是 node-pty 上的真 attach 加 xterm 的 WebGL 渲染，zoom 和分屏两种模式，布局能拖，12 套主题，逐 pane 调字号，中文不乱码。 |
+| 网页终端多半是个画布，TUI 一跑就花，窗口一拉就乱，scrollback 还会丢。 | 这边是 node-pty 上的真 attach 加 xterm 的 WebGL 渲染，zoom 和分屏两种模式，布局能拖，10 套主题，逐 pane 调字号，中文不乱码。 |
 
 中两条以上的，继续。
 
@@ -58,7 +58,7 @@ session、window、pane 都在，文档渲染、性能看板、还有追到手�
 | <img src="docs/assets/readme/notify.gif" alt="后台窗口任务结束，侧栏那一行呼吸，点一下跳过去" width="100%"> | <img src="docs/assets/readme/palette.gif" alt="命令面板模糊搜索窗口" width="100%"> |
 | 你没盯着的那个窗口里任务结束了。侧栏那一行开始呼吸，铃铛记上数，点一下就到现场。 | 按 ⌘K 模糊搜，任何机器上的任何窗口都能直接跳。 |
 | <img src="docs/assets/readme/themes.gif" alt="切换主题" width="100%"> | <img src="docs/assets/readme/mobile-drawer.png" alt="手机按键抽屉" width="300"> |
-| 12 套主题，点一下，UI 和终端一起换。 | 手机上的按键抽屉，场景页签、方向键盘、按使用率排出来的 Top 8。 |
+| 10 套主题，点一下，UI 和终端一起换。 | 手机上的按键抽屉，场景页签、方向键盘、按使用率排出来的 Top 8。 |
 
 ---
 
@@ -203,11 +203,11 @@ macOS 上还有个原生 SwiftUI 外壳，npm run build:macos 构建，多菜单
 
 ### Windows
 
-Windows 上是原生 Node.js 配 [MSYS2](https://www.msys2.org/) 的 tmux 包：pane 里跑的是 MSYS2 登录 shell（默认 UCRT64），node-pty 通过 ConPTY 挂上去。systemd/launchd 换成 `\anymux\` 下的两个计划任务：`tmux-server` 守着 `tmux -D`，`anymux` 在 node 退出 3 秒后自动拉起。
+Windows 上是原生 Node.js 配基于 [MSYS2](https://www.msys2.org/) 从 `vendor/tmux` 编译的项目定制 tmux：pane 里跑的是 MSYS2 登录 shell（默认 UCRT64），node-pty 通过 ConPTY 挂上去。systemd/launchd 换成 `\anymux\` 下的两个计划任务：`tmux-server` 守着 `tmux -D`，`anymux` 在 node 退出 3 秒后自动拉起。
 
 ```powershell
 winget install OpenJS.NodeJS.LTS
-winget install MSYS2.MSYS2      # tmux 本身由安装器首次运行时用 pacman 装
+winget install MSYS2.MSYS2      # 首次安装时仅用 pacman 安装编译依赖，再从 vendor/tmux 编译项目定制 tmux
 npm ci
 .\scripts\install-service.ps1 install -Auth user:secret            # 加 -TlsAuto 开 HTTPS，加 -OpenFirewall 放行局域网
 .\scripts\install-service.ps1 status | restart | stop | logs | uninstall
@@ -232,7 +232,7 @@ Duck DNS 和 GitHub Pages 都是免费服务；账号与 token 只存在 `~/.con
 
 ## 想再深入
 
-**设置 → 管理中心**统一管理项目 tmux 的构建与回退、配置备份与应用、插件安装启停，以及 Codex/Claude skill 链接。
+**设置 → 管理中心**统一管理项目 tmux 的构建与回退、配置备份与应用、插件安装启停，以及覆盖 6 个 Agent 目录的统一 `anymux` + `agent-docs` Agent Skills 链接。
 内置可选的 `tmux-agent` 插件通过 HTTP MCP 提供窗格控制、持久命令和跨 agent 任务协作。详见[管理中心](docs/management.md)。
 
 | | |

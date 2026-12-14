@@ -53,6 +53,24 @@
 
   window.__tmuxAndroidBack = function () {
     if (window.CommandPalette && CommandPalette.isOpen()) { CommandPalette.close(); return true; }
+    if (typeof document.__fpActiveSvgDialogClose === 'function') { document.__fpActiveSvgDialogClose(); return true; }
+    if (typeof document.__fpActiveMermaidDialogClose === 'function') { document.__fpActiveMermaidDialogClose(); return true; }
+    var shareOverlay = document.querySelector('.fp-share-overlay');
+    if (shareOverlay) { shareOverlay.click(); return true; }
+    if (window.ContextMenu && typeof ContextMenu.isOpen === 'function' && ContextMenu.isOpen()) {
+      if (typeof ContextMenu.close === 'function') ContextMenu.close();
+      return true;
+    }
+    var modalOverlay = document.querySelector('.modal-overlay');
+    if (modalOverlay) { modalOverlay.click(); return true; }
+    var fabForm = document.querySelector('.fab-form-overlay.show');
+    if (fabForm) { fabForm.click(); return true; }
+    var serverPopover = document.querySelector('#ms-server-popover:not([hidden])');
+    if (serverPopover) {
+      if (window.AppShell && typeof AppShell.hideServerPicker === 'function') AppShell.hideServerPicker();
+      else serverPopover.hidden = true;
+      return true;
+    }
     var menu = document.querySelector('.fp-menu');
     if (menu) { menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true; }
     var preview = document.querySelector('.fp-overlay:not(.fp-side)');

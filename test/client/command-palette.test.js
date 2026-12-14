@@ -240,4 +240,73 @@ describe('command palette destinations and focus', () => {
     expect(doc.querySelector('.cmd-palette-empty').textContent).toBe('无匹配结果');
     palette.close();
   });
+
+  it('clears search cache on close, leads with window name on desktop, indexes non-active split panes, and supports Ctrl+N/Ctrl+P wrap-around off input', () => {
+    const { win, doc, palette } = setup();
+    win.eval(router);
+    win.eval(store);
+    const goSpy = vi.spyOn(win.Router, 'go');
+    win.Store.setServers([{ id: 'local', name: '本机' }]);
+    win.Store.setWorkspace('local', {
+      sessions: [{
+        id: '$0',
+        name: 'WorkSession',
+        windows: [{
+          id: '@1',
+          name: 'EditorWin',
+          panes: [
+            { id: '%1', command: 'nvim', active: true },
+            { id: '%2', command: 'pytest', label: '测试监视', active: false },
+          ],
+        }],
+      }],
+    });
+
+    palette.open(doc.getElementById('opener'));
+    // Desktop window row puts window name first in display title and session in meta
+    const allOptions = [...doc.querySelectorAll('[role="option"]')];
+    const winRow = allOptions.find((o) => o.querySelector('.cmd-palette-item-name')?.textContent === 'EditorWin');
+    expect(winRow).toBeTruthy();
+    expect(winRow.querySelector('.cmd-palette-item-meta').textContent).toContain('WorkSession');
+
+    // Empty query does not surface non-active split pane row
+    expect(allOptions.some((o) => o.textContent.includes('测试监视'))).toBe(false);
+
+    // Searching by split pane label/command surfaces the non-active split pane and jumps directly to %2
+    search(win, doc, 'pytest');
+    const splitOptions = [...doc.querySelectorAll('[role="option"]')];
+    expect(splitOptions.some((o) => o.textContent.includes('测试监视'))).toBe(true);
+    const splitRow = splitOptions.find((o) => o.textContent.includes('测试监视'));
+    splitRow.click();
+    expect(goSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'terminal',
+      params: expect.objectContaining({ windowId: '@1', paneId: '%2' }),
+    }));
+
+    // Add a new window AFTER closing -> reopening must NOT serve stale _lastSearchState
+    win.Store.setWorkspace('local', {
+      sessions: [{
+        id: '$0',
+        name: 'WorkSession',
+        windows: [
+          { id: '@1', name: 'EditorWin', panes: [{ id: '%1', command: 'nvim', active: true }] },
+          { id: '@2', name: 'FreshWin', panes: [{ id: '%3', command: 'zsh', active: true }] },
+        ],
+      }],
+    });
+    palette.open(doc.getElementById('opener'));
+    const reopenedTitles = [...doc.querySelectorAll('[role="option"] .cmd-palette-item-name')].map((el) => el.textContent);
+    expect(reopenedTitles).toContain('FreshWin');
+
+    // Ctrl+N / Ctrl+P wrap-around works even when focus moved off the input to a button inside overlay
+    const closeBtn = doc.querySelector('.cmd-palette-close');
+    closeBtn.focus();
+    const opts = doc.querySelectorAll('[role="option"]');
+    expect(opts[0].getAttribute('aria-selected')).toBe('true');
+    closeBtn.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(opts[opts.length - 1].getAttribute('aria-selected')).toBe('true');
+    closeBtn.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(opts[0].getAttribute('aria-selected')).toBe('true');
+    palette.close();
+  });
 });

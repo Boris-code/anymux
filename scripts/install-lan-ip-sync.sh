@@ -13,7 +13,8 @@ SERVICE_NAME="anymux"
 LABEL="com.${SERVICE_NAME}.lan-ip-sync"
 PANEL_LABEL="com.${SERVICE_NAME}"
 LEGACY_LABEL="com.${SERVICE_NAME}.duckdns"
-CONFIG="${DUCKDNS_CONFIG:-$(anymux_dir .config)/duckdns.env}"
+CONFIG_DIR="$(anymux_dir .config)"
+CONFIG="${DUCKDNS_CONFIG:-${CONFIG_DIR}/duckdns.env}"
 PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 LEGACY_PLIST="$HOME/Library/LaunchAgents/${LEGACY_LABEL}.plist"
 LOG_DIR="$HOME/Library/Logs/${SERVICE_NAME}"
@@ -144,7 +145,7 @@ case "$action" in
     echo ""
     echo "Install this CA on the phone once (Settings → Security → Install a"
     echo "certificate → CA certificate):"
-    echo "  $HOME/.config/${SERVICE_NAME}/ca/ca.crt"
+    echo "  ${CONFIG_DIR}/ca/ca.crt"
     ;;
   uninstall)
     launchctl unload "$PLIST" 2>/dev/null || true
@@ -156,8 +157,8 @@ case "$action" in
     ip="$("$SCRIPT_DIR/lan-ip.sh")"
     echo "Current LAN IP:    $ip"
     echo "Published (DoH):   $(doh_lookup || echo '(lookup failed)')"
-    leaf="$HOME/.config/${SERVICE_NAME}/tls/cert.pem"
-    ca="$HOME/.config/${SERVICE_NAME}/ca/ca.crt"
+    leaf="${CONFIG_DIR}/tls/cert.pem"
+    ca="${CONFIG_DIR}/ca/ca.crt"
     if [[ -f "$leaf" ]]; then
       echo "Leaf cert IP:      $(openssl x509 -in "$leaf" -noout -text 2>/dev/null \
         | sed -n 's/.*IP Address:\([0-9.]*\)$/\1/p' | tail -1)"

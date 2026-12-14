@@ -17,6 +17,28 @@
   // Overlay pickers: theme, hosts, shortcuts
   // ===========================================================================
 
+  function hasKeys(keys) {
+    if (typeof keys === 'string') return keys.trim().length > 0;
+    if (Array.isArray(keys)) return keys.some(function (k) { return typeof k === 'string' && k.trim().length > 0; });
+    return false;
+  }
+
+  function normalizeKeyCombo(keys) {
+    if (Array.isArray(keys)) {
+      return keys.map(function (k) { return typeof k === 'string' ? k.trim() : ''; }).filter(Boolean).join('+');
+    }
+    return typeof keys === 'string' ? keys.trim() : '';
+  }
+
+  function pickerFocusables(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    return Array.prototype.slice.call(root.querySelectorAll('*')).filter(function (node) {
+      if (node.hidden || (node.closest && node.closest('[hidden]'))) return false;
+      if (node.matches && node.matches('button,input,select,textarea')) return !node.disabled;
+      return Boolean(node.matches && node.matches('a[href],summary,[tabindex]:not([tabindex="-1"])'));
+    });
+  }
+
   var _picker = null;
 
   function openPicker(options) {
@@ -50,17 +72,56 @@
     var foot = el('div', 'blk-picker-foot');
     (options.hints || []).forEach(function (hint) {
       var item = el('span', 'blk-picker-hint');
-      item.appendChild(ui.kbd(hint[0]));
+      if (hasKeys(hint[0])) item.appendChild(ui.kbd(normalizeKeyCombo(hint[0])));
       item.appendChild(document.createTextNode(hint[1]));
       foot.appendChild(item);
     });
     box.append(head, body, foot);
     overlay.appendChild(box);
     document.body.appendChild(overlay);
+    function onKeyDown(e) {
+      if (!overlay.isConnected) return;
+      if (e.isComposing) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        picker.close('dismiss');
+        return;
+      }
+      if (e.key === 'Tab') {
+        var focusables = pickerFocusables(box);
+        if (!focusables.length) {
+          e.preventDefault();
+          return;
+        }
+        var first = focusables[0];
+        var last = focusables[focusables.length - 1];
+        var current = document.activeElement;
+        if (e.shiftKey) {
+          if (current === first || !box.contains(current)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (current === last || !box.contains(current)) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+      if (options.onKey) options.onKey(e);
+    }
+    function onFocusIn(e) {
+      if (overlay.isConnected && !box.contains(e.target)) {
+        var fallback = input || pickerFocusables(box)[0] || esc;
+        if (fallback && typeof fallback.focus === 'function') fallback.focus({ preventScroll: true });
+      }
+    }
     var picker = {
       overlay: overlay, box: box, body: body, input: input,
       close: function (reason) {
         if (!overlay.isConnected) return;
+        document.removeEventListener('keydown', onKeyDown, true);
+        document.removeEventListener('focusin', onFocusIn);
         overlay.remove();
         _picker = null;
         if (options.onClose) options.onClose(reason || 'dismiss');
@@ -69,28 +130,34 @@
     };
     esc.addEventListener('click', function () { picker.close('dismiss'); });
     overlay.addEventListener('mousedown', function (e) { if (e.target === overlay) picker.close('dismiss'); });
-    overlay.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); picker.close('dismiss'); return; }
-      if (options.onKey) options.onKey(e);
-    });
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('focusin', onFocusIn);
     _picker = picker;
-    setTimeout(function () { (input || esc).focus(); }, 0);
+    if ((input || esc) && typeof (input || esc).focus === 'function') (input || esc).focus();
+    setTimeout(function () {
+      if (overlay.isConnected && !box.contains(document.activeElement)) (input || esc).focus();
+    }, 0);
     return picker;
   }
 
   /** Arrow/Enter navigation over `.blk-option` rows inside a picker body. */
   function listNavigation(picker, onActivate, onSelectChange) {
-    var activeIndex = 0;
+    var activeIndex = -1;
     function options() { return Array.prototype.slice.call(picker.body.querySelectorAll('.blk-option')); }
     function set(index, scroll) {
       var all = options();
-      if (!all.length) return;
+      if (!all.length) {
+        activeIndex = -1;
+        return;
+      }
       activeIndex = (index + all.length) % all.length;
       all.forEach(function (n, i) {
         n.classList.toggle('is-active', i === activeIndex);
         n.setAttribute('aria-selected', String(i === activeIndex));
       });
-      if (scroll !== false) all[activeIndex].scrollIntoView({ block: 'nearest' });
+      if (scroll !== false && typeof all[activeIndex].scrollIntoView === 'function') {
+        all[activeIndex].scrollIntoView({ block: 'nearest' });
+      }
       if (onSelectChange) onSelectChange(all[activeIndex]);
     }
     return {
@@ -103,11 +170,14 @@
         });
       },
       key: function (e) {
-        if (e.key === 'ArrowDown') { e.preventDefault(); set(activeIndex + 1); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); set(activeIndex - 1); }
+        var isDown = e.key === 'ArrowDown' || (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'n' || e.key === 'N'));
+        var isUp = e.key === 'ArrowUp' || (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'p' || e.key === 'P'));
+        if (isDown) { e.preventDefault(); set(activeIndex < 0 ? 0 : activeIndex + 1); }
+        else if (isUp) { e.preventDefault(); set(activeIndex < 0 ? -1 : activeIndex - 1); }
         else if (e.key === 'Enter' && !e.isComposing) {
+          if (e.target && e.target.tagName === 'BUTTON') return;
           var all = options();
-          if (all[activeIndex]) { e.preventDefault(); onActivate(all[activeIndex]); }
+          if (activeIndex >= 0 && all[activeIndex]) { e.preventDefault(); onActivate(all[activeIndex]); }
         }
       },
     };
@@ -176,17 +246,28 @@
   function openThemePicker() {
     if (typeof Theme === 'undefined') return;
     var original = Theme.getCurrent();
+    var originalMode = typeof Theme.getThemeMode === 'function' ? Theme.getThemeMode() : null;
+    var originalSurfaceMode = typeof Theme.getSurface === 'function' && Theme.getSurface() ? Theme.getSurface().mode : null;
     var themes = Theme.getThemeList();
     var committed = false;
     var previewing = original;
     var picker = openPicker({
       title: '主题与外观', icon: 'theme', filter: '筛选主题…', className: 'theme-picker',
       hints: [['Up+Down', '预览'], ['Enter', '使用'], ['Escape', '恢复']],
-      onClose: function () {
-        if (committed) return;
+      onClose: function (reason) {
+        if (committed || reason === 'commit') return;
         if (typeof Theme.clearPreview === 'function') {
           Theme.clearPreview();
-        } else if (previewing !== original) {
+        }
+        if (originalMode && typeof Theme.getThemeMode === 'function' && typeof Theme.setThemeMode === 'function' && Theme.getThemeMode() !== originalMode) {
+          Theme.setThemeMode(originalMode);
+        }
+        if (originalSurfaceMode && typeof Theme.getSurface === 'function' && typeof Theme.setSurface === 'function' && Theme.getSurface().mode !== originalSurfaceMode) {
+          Theme.setSurface({ mode: originalSurfaceMode });
+        }
+        if (typeof Theme.getCurrent === 'function' && Theme.getCurrent() !== original && typeof Theme.apply === 'function') {
+          Theme.apply(original);
+        } else if (typeof Theme.clearPreview !== 'function' && previewing !== original && typeof Theme.apply === 'function') {
           Theme.apply(original);
         }
       },
@@ -311,6 +392,7 @@
       if (!count) list.appendChild(el('div', 'blk-menu-empty', '没有匹配的主题'));
       nav.bind();
       if (count) nav.set(q ? 0 : startIndex);
+      else nav.set(-1, false);
     }
     picker.input.addEventListener('input', draw);
     draw();
@@ -392,17 +474,31 @@
         list.appendChild(row);
       });
       if (!servers.length) list.appendChild(el('div', 'blk-menu-empty', '没有匹配的主机'));
-      var add = el('div', 'blk-option host-option host-add');
+      var noFilterMatches = Boolean(q) && servers.length === 0;
+      var add = el(noFilterMatches ? 'button' : 'div', (noFilterMatches ? '' : 'blk-option ') + 'host-option host-add');
+      if (noFilterMatches) {
+        add.type = 'button';
+        add.addEventListener('click', function () {
+          picker.close('commit');
+          if (window.MsApp && typeof window.MsApp.openAddServer === 'function') window.MsApp.openAddServer();
+          else Router.go({ name: 'servers', params: {} });
+        });
+      } else {
+        add.setAttribute('role', 'option');
+      }
       add.dataset.action = 'add';
-      add.setAttribute('role', 'option');
       var plus = el('span', 'host-dot is-add');
       plus.innerHTML = icon('plus');
       add.append(plus, el('span', 'host-text', '添加远程主机…'));
       list.appendChild(add);
       nav.bind();
-      nav.set(force ? Math.max(0, servers.findIndex(function (s) { return s.id === currentId; })) : Math.min(keep, servers.length), false);
+      if (noFilterMatches) {
+        nav.set(-1, false);
+      } else {
+        nav.set(force ? Math.max(0, servers.findIndex(function (s) { return s.id === currentId; })) : Math.min(Math.max(keep, 0), servers.length), false);
+      }
     }
-    picker.input.addEventListener('input', function () { draw(true); nav.set(0); });
+    picker.input.addEventListener('input', function () { draw(true); if (picker.body.querySelector('.blk-option')) nav.set(0); });
     draw(true);
     // Health changes arrive over the status socket; keep the list live while open.
     var timer = setInterval(function () { draw(false); }, 1000);
@@ -411,6 +507,9 @@
   // --- keyboard shortcuts sheet ------------------------------------------------------
 
   function shortcutGroups() {
+    var blockEntries = PanelSlots.commands.list()
+      .filter(function (c) { return c.group === 'block' && hasKeys(c.keys); })
+      .map(function (c) { return [c.keys, c.title]; });
     return [
       ['导航', [
         ['Mod+K', '快速切换：窗口、命令、主机'],
@@ -418,7 +517,7 @@
         ['Alt+Shift+H', '切换主机'],
         ['Alt+Shift+/', '键盘快捷键'],
       ]],
-      ['Blocks', PanelSlots.commands.list().filter(function (c) { return c.group === 'block'; }).map(function (c) { return [c.keys, c.title]; })],
+      ['Blocks', blockEntries],
       ['窗口', [
         ['Alt+Shift+W', '关闭当前 block'],
         ['Alt+Shift+F', '浮动 / 停靠'],
@@ -441,17 +540,18 @@
     var picker = openPicker({ title: '键盘快捷键', icon: 'keyboard', className: 'shortcuts-picker', hints: [['Escape', '关闭']] });
     var grid = el('div', 'shortcuts-grid');
     shortcutGroups().forEach(function (group) {
+      if (!group[1] || !group[1].length) return;
       var section = el('section', 'shortcuts-group');
       section.appendChild(el('h4', '', group[0]));
       group[1].forEach(function (entry) {
         var row = el('div', 'shortcuts-row');
-        row.append(el('span', '', entry[1]), ui.kbd(entry[0]));
+        row.appendChild(el('span', '', entry[1]));
+        if (hasKeys(entry[0])) row.appendChild(ui.kbd(normalizeKeyCombo(entry[0])));
         section.appendChild(row);
       });
       grid.appendChild(section);
     });
     picker.body.appendChild(grid);
-    if (!ui.isMac) picker.body.appendChild(el('p', 'blk-muted shortcuts-note', 'Mod 在 macOS 上是 ⌘，其它系统上是 Ctrl。'));
   }
 
   function newShellWindow() {

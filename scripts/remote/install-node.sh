@@ -40,7 +40,7 @@ as_root() {
 
 # --- What tmux and the panel need ------------------------------------------
 missing_tools() {
-  for tool in git make autoconf automake bison pkg-config tar curl cc; do
+  for tool in git make autoconf automake bison patch pkg-config tar curl cc; do
     command -v "$tool" >/dev/null 2>&1 || printf '%s ' "$tool"
   done
   if command -v pkg-config >/dev/null 2>&1; then
@@ -66,22 +66,22 @@ install_packages() {
   if command -v apt-get >/dev/null 2>&1; then
     log "apt-get install build dependencies"
     as_root env DEBIAN_FRONTEND=noninteractive apt-get update -y
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y git build-essential autoconf automake bison pkg-config libevent-dev libutf8proc-dev libncurses-dev curl tar
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y git build-essential autoconf automake bison patch pkg-config libevent-dev libutf8proc-dev libncurses-dev curl tar
   elif command -v dnf >/dev/null 2>&1; then
     log "dnf install build dependencies"
-    as_root dnf install -y git gcc make autoconf automake bison pkgconf-pkg-config libevent-devel utf8proc-devel ncurses-devel curl tar
+    as_root dnf install -y git gcc make autoconf automake bison patch pkgconf-pkg-config libevent-devel utf8proc-devel ncurses-devel curl tar
   elif command -v yum >/dev/null 2>&1; then
     log "yum install build dependencies"
-    as_root yum install -y git gcc make autoconf automake bison pkgconfig libevent-devel utf8proc-devel ncurses-devel curl tar
+    as_root yum install -y git gcc make autoconf automake bison patch pkgconfig libevent-devel utf8proc-devel ncurses-devel curl tar
   elif command -v pacman >/dev/null 2>&1; then
     log "pacman install build dependencies"
-    as_root pacman -S --needed --noconfirm git base-devel autoconf automake bison pkgconf libevent libutf8proc ncurses curl tar
+    as_root pacman -S --needed --noconfirm git base-devel autoconf automake bison patch pkgconf libevent libutf8proc ncurses curl tar
   elif command -v apk >/dev/null 2>&1; then
     log "apk add build dependencies"
-    as_root apk add git build-base autoconf automake bison pkgconf libevent-dev utf8proc-dev ncurses-dev curl tar bash
+    as_root apk add git build-base autoconf automake bison patch pkgconf libevent-dev utf8proc-dev ncurses-dev curl tar bash
   elif command -v zypper >/dev/null 2>&1; then
     log "zypper install build dependencies"
-    as_root zypper --non-interactive install git gcc make autoconf automake bison pkg-config libevent-devel utf8proc-devel ncurses-devel curl tar
+    as_root zypper --non-interactive install git gcc make autoconf automake bison patch pkg-config libevent-devel utf8proc-devel ncurses-devel curl tar
   else
     fail "no supported package manager; install: $(missing_tools)"
   fi
@@ -91,7 +91,7 @@ install_packages() {
 node_major() { "$1" -e 'process.stdout.write(String(process.versions.node.split(".")[0]))' 2>/dev/null || echo 0; }
 
 ensure_node() {
-  if command -v node >/dev/null 2>&1 && [ "$(node_major node)" -ge 20 ]; then
+  if command -v node >/dev/null 2>&1 && [ "$(node_major node)" -ge 22 ]; then
     NODE_BIN="$(command -v node)"
     NPM="npm"
     return

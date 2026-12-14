@@ -299,6 +299,15 @@ describe('parsePanes', () => {
     ]);
   });
 
+  it('parses trailing pid=#{pane_pid} while staying compatible with legacy 9-field lines', () => {
+    const line = ['%3', '0', '0', '80', '24', '1', `fi${SEP}sh`, '1', '主窗格', 'pid=4242'].join(SEP);
+    expect(parsePanes(line)).toEqual([
+      { id: '%3', index: 1, x: 0, y: 0, width: 80, height: 24, active: true, command: `fi${SEP}sh`, label: '主窗格', pid: 4242 },
+    ]);
+    const emptyPid = ['%4', '0', '0', '80', '24', '0', 'bash', '2', '', 'pid='].join(SEP);
+    expect(parsePanes(emptyPid)[0].pid).toBeNull();
+  });
+
   it('returns empty array on empty input', () => {
     expect(parsePanes('')).toEqual([]);
   });

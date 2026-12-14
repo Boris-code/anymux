@@ -43,24 +43,35 @@ export class Loader extends Service {
       const mod = await this.importer(entry.module);
       plugin = mod.default ?? mod;
     } catch (error) {
-      this.failures.set(entry.id, error);
-      this.home.logger('loader').error('cannot import "%s" (%s): %s', entry.id, entry.use, error?.message ?? error);
+      if (!entry.disabled) {
+        this.failures.set(entry.id, error);
+        this.home.logger('loader').error('cannot import "%s" (%s): %s', entry.id, entry.use, error?.message ?? error);
+      }
       return;
     }
+    if (entry.disabled) return;
     let fiber;
     try {
       fiber = this.home.plugin(plugin, entry.config ?? undefined);
     } catch (error) {
-      this.failures.set(entry.id, error);
-      this.home.logger('loader').error('cannot mount "%s": %s', entry.id, error?.message ?? error);
+      if (!entry.disabled) {
+        this.failures.set(entry.id, error);
+        this.home.logger('loader').error('cannot mount "%s": %s', entry.id, error?.message ?? error);
+      }
       return;
     }
     this.fibers.set(entry.id, fiber);
     try {
       await fiber;
     } catch (error) {
-      // The fiber has logged it; remember it for status() and the launcher.
-      this.failures.set(entry.id, error);
+      // The fiber has logged it; drop the failed fiber so setDisabled(id, false) can retry.
+      if (this.fibers.get(entry.id) === fiber) this.fibers.delete(entry.id);
+      if (!entry.disabled) this.failures.set(entry.id, error);
+      return;
+    }
+    if (entry.disabled && this.fibers.get(entry.id) === fiber) {
+      this.fibers.delete(entry.id);
+      await fiber.dispose();
     }
   }
 

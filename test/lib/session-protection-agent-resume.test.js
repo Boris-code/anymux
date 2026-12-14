@@ -29,10 +29,17 @@ function tempDir(prefix = 'anymux-agent-resume-') {
 
 const LIVE_TMUX_BIN = '/Users/massachusetts/.local/share/tmux-web-panel/bin/tmux';
 
+function isolatedTmuxEnv() {
+  const env = { ...process.env };
+  delete env.TMUX;
+  delete env.TMUX_PANE;
+  return env;
+}
+
 afterEach(async () => {
   while (isolatedSockets.length) {
     const { bin, socket } = isolatedSockets.pop();
-    await execFileAsync(bin, ['-L', socket, 'kill-server']).catch(() => {});
+    await execFileAsync(bin, ['-L', socket, 'kill-server'], { windowsHide: true, env: isolatedTmuxEnv() }).catch(() => {});
   }
   while (tempDirs.length) {
     rmSync(tempDirs.pop(), { recursive: true, force: true });
@@ -336,11 +343,12 @@ describe('SessionProtection agent persistence and external continuum mode', () =
 
   it('persists @anymux_agent_type/@anymux_agent_session via agent_pane and pre-seeds restored pane options on a real isolated tmux server', async () => {
     if (!existsSync(LIVE_TMUX_BIN)) return;
-    const socket = `anymux-resume-test-${process.pid}`;
+    const socket = `anymux-resume-test-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     isolatedSockets.push({ bin: LIVE_TMUX_BIN, socket });
 
-    const runTmux = (args) => execFileAsync(LIVE_TMUX_BIN, ['-L', socket, '-f', '/dev/null', ...args], { windowsHide: true });
-    await runTmux(['new-session', '-d', '-s', 'demo', '-x', '80', '-y', '24', 'exec sleep 30']);
+    const env = isolatedTmuxEnv();
+    const runTmux = (args) => execFileAsync(LIVE_TMUX_BIN, ['-L', socket, '-f', '/dev/null', ...args], { windowsHide: true, env });
+    await runTmux(['new-session', '-d', '-s', 'demo', '-x', '80', '-y', '24', 'sleep', '30']);
     const paneOut = (await runTmux(['list-panes', '-t', 'demo', '-F', '#{pane_id}'])).stdout.trim();
 
     await syncPaneAgentBinding(
@@ -360,11 +368,16 @@ describe('SessionProtection agent persistence and external continuum mode', () =
     ].join('\n') + '\n');
     symlinkSync('tmux_resurrect_20261127T121000.txt', join(resDir, 'last'));
 
+    await vi.waitFor(async () => {
+      const cmd = (await runTmux(['list-panes', '-t', 'demo', '-F', '#{pane_current_command}'])).stdout.trim();
+      expect(cmd).toBe('sleep');
+    }, { timeout: 2_000, interval: 25 });
+
     const svc = new SessionProtection({
       configDir: tempDir(),
       projectDir: resolve('.'),
       tmuxBin: LIVE_TMUX_BIN,
-      exec: (_bin, args) => execFileAsync(LIVE_TMUX_BIN, ['-L', socket, ...args], { windowsHide: true }),
+      exec: (_bin, args) => execFileAsync(LIVE_TMUX_BIN, ['-L', socket, ...args], { windowsHide: true, env }),
     });
     await svc._appendAgentPanes({ dir: resDir });
 

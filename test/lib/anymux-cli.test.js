@@ -145,11 +145,19 @@ describe('anymux orchestration CLI & agent-browser bridge', () => {
       },
     }));
 
-    const probe = await request(app).get('/api/browser/agent-browser').expect(200);
-    expect(probe.body.data).toMatchObject({ available: false, installHint: 'npm install -g agent-browser' });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const probe = await request(server).get('/api/browser/agent-browser').expect(200);
+      expect(probe.body.data).toMatchObject({ available: false, installHint: 'npm install -g agent-browser' });
 
-    const invalid = await request(app).post('/api/browser/agent-browser').send({ command: 'eval' }).expect(400);
-    expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
+      const invalid = await request(server).post('/api/browser/agent-browser').send({ command: 'eval' }).expect(400);
+      expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
+    } finally {
+      server.closeIdleConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
 
@@ -553,7 +561,15 @@ describe('declarative specs, multi-server auth isolation, and CLI execution', ()
 
     const splitLongH = await runner.run(['split', '--horizontal', '--cwd=/tmp', 'bash', '-c', 'echo hi'], { execTmux });
     expect(splitLongH.code).toBe(0);
-    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/tmp', '-h', '-t', '%10', 'bash -c echo hi']);
+    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/tmp', '-h', '-t', '%10', '--', 'bash', '-c', 'echo hi']);
+
+    const splitSingleShell = await runner.run(['split', 'echo hi && ls'], { execTmux });
+    expect(splitSingleShell.code).toBe(0);
+    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/repo', '-t', '%10', 'echo hi && ls']);
+
+    const splitCmdWithGlobalFlags = await runner.run(['split', '-h', 'gh', 'pr', 'list', '--json', 'number'], { execTmux });
+    expect(splitCmdWithGlobalFlags.code).toBe(0);
+    expect(tmuxCalls.at(-1)).toEqual(['split-window', '-P', '-F', '#{pane_id}', '-c', '/repo', '-h', '-t', '%10', '--', 'gh', 'pr', 'list', '--json', 'number']);
 
     const splitLongV = await runner.run(['split', '--vertical'], { execTmux });
     expect(splitLongV.code).toBe(0);
@@ -629,19 +645,35 @@ describe('declarative specs, multi-server auth isolation, and CLI execution', ()
     expect(boolWithValue.code).toBe(2);
     expect(JSON.parse(boolWithValue.stdout).error.code).toBe('invalid_argument');
 
+    const emptyOptValue = await runner.run(['open', '--pane=', './README.md', '--json']);
+    expect(emptyOptValue.code).toBe(2);
+    expect(JSON.parse(emptyOptValue.stdout).error.code).toBe('invalid_argument');
+
     // Explicit `--` delimiter still allows literal dash-prefixed text.
     const literal = await runner.run(['worker', 'start', '--agent=codex', '--', '--literal-flag']);
     expect(literal.code).toBe(0);
     expect(calls.at(-1).body.prompt).toBe('--literal-flag');
 
-    // `run` preserves flags after the target command while rejecting unknown leading flags.
+    // `run` preserves flags (including -h, --json, -S/--server) after the target command while rejecting unknown leading flags.
     const runCalls = [];
     const execTmux = (args) => { runCalls.push(args); return ''; };
     const runOk = await runner.run(['run', '-t', '%94', 'ls', '-la'], { execTmux });
     expect(runOk.code).toBe(0);
     expect(runCalls[0]).toEqual(['send-keys', '-t', '%94', '-l', 'ls -la']);
 
-    const runBad = await runner.run(['run', '--bogus', 'ls', '--json'], { execTmux });
+    const runDfH = await runner.run(['run', 'df', '-h'], { execTmux });
+    expect(runDfH.code).toBe(0);
+    expect(runCalls.at(-2)).toEqual(['send-keys', '-t', '%94', '-l', 'df -h']);
+
+    const runGhJson = await runner.run(['run', 'gh', 'pr', 'list', '--json', 'number'], { execTmux });
+    expect(runGhJson.code).toBe(0);
+    expect(runCalls.at(-2)).toEqual(['send-keys', '-t', '%94', '-l', 'gh pr list --json number']);
+
+    const runSshS = await runner.run(['run', 'ssh', '-S', 'none', 'host'], { execTmux });
+    expect(runSshS.code).toBe(0);
+    expect(runCalls.at(-2)).toEqual(['send-keys', '-t', '%94', '-l', 'ssh -S none host']);
+
+    const runBad = await runner.run(['run', '--json', '--bogus', 'ls'], { execTmux });
     expect(runBad.code).toBe(2);
     expect(JSON.parse(runBad.stdout).error.code).toBe('invalid_argument');
   });
@@ -721,6 +753,12 @@ describe('declarative specs, multi-server auth isolation, and CLI execution', ()
     expect(workerStart.usage).toContain('--task');
 
     expect(findCommandSpec(['split']).flags).toEqual(expect.arrayContaining(['h', 'horizontal', 'v', 'vertical', 'c', 'cwd', 't']));
+    expect(findCommandSpec(['split']).flags).not.toContain('server');
+    expect(findCommandSpec(['split']).notes.join(' ')).toContain('--help');
+    expect(findCommandSpec(['server', 'list']).flags).not.toContain('server');
+    expect(findCommandSpec(['events']).flags).not.toContain('json');
+    expect(findCommandSpec(['events']).flags).not.toContain('server');
+    expect(findCommandSpec(['status']).flags).toContain('server');
     expect(COMMAND_SPECS.length).toBe(buildAgentContext().commandCount);
 
     // Hung TLS handshake times out cleanly via timeoutMs.

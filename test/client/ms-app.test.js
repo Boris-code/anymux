@@ -1269,13 +1269,28 @@ describe('MsApp terminal routes under load', () => {
 
     it('still shows what is wrong when the refresh fails and the user stayed', async () => {
       const { ctx, pending, refresh } = await refreshing();
-      const onRoute = vi.spyOn(ctx.MsApp, '_onRoute');
+      ctx.win.showToast = vi.fn();
       pending[0].reject(new Error('network'));
-      await vi.waitFor(() => expect(onRoute).toHaveBeenCalledOnce());
-      // It looks again, and shows the failure if that fails too.
-      await vi.waitFor(() => expect(pending).toHaveLength(2));
-      pending[1].reject(new Error('network'));
       await refresh;
+      // Transient network failure preserves cached workspace (does not blank sidebar)
+      // while surfacing degraded health and an error toast to the user who stayed.
+      expect(pending).toHaveLength(1);
+      expect(ctx.Store.getState().entities.workspaceByServerId.local).toBeTruthy();
+      expect(ctx.win.AppShell.health('local').state).toBe('degraded');
+      expect(ctx.win.AppShell.health('local').error.message).toBe('network');
+      expect(ctx.win.showToast).toHaveBeenCalledWith(expect.stringContaining('network'), 'error');
+      ctx.win.close();
+    });
+
+    it('clears workspace and shows unavailable view on fatal refresh failure when the user stayed', async () => {
+      const { ctx, pending, refresh } = await refreshing();
+      const onRoute = vi.spyOn(ctx.MsApp, '_onRoute');
+      pending[0].reject(Object.assign(new Error('server disabled'), { code: 'SERVER_DISABLED' }));
+      await vi.waitFor(() => expect(onRoute).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(pending).toHaveLength(2));
+      pending[1].reject(Object.assign(new Error('server disabled'), { code: 'SERVER_DISABLED' }));
+      await refresh;
+      expect(ctx.Store.getState().entities.workspaceByServerId.local).toBeNull();
       expect(ctx.document.getElementById('ms-view').textContent).toContain('工作区不可用');
       ctx.win.close();
     });
@@ -2434,7 +2449,7 @@ describe('MsApp closing active Seam workbench windows and sessions', () => {
       win.MsApp.refreshWorkspace = vi.fn(async () => workspace);
       win.MsApp._bindEvents();
 
-      // Clicking pane-switcher opens pane picker; clicking + 新建窗格 calls /api/tmux/split fallback
+      // Clicking pane-switcher opens pane picker; clicking + 新建窗格 calls workspace split endpoint
       const paneBtn = win.document.querySelector('#ms-page-title [data-action="pane-switcher"]');
       expect(paneBtn).not.toBeNull();
       paneBtn.click();
@@ -2447,8 +2462,8 @@ describe('MsApp closing active Seam workbench windows and sessions', () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(win.Api.post).toHaveBeenCalledWith(
-        '/api/tmux/split',
-        expect.objectContaining({ session: 'Work', windowIndex: 0, paneId: '%1' }),
+        '/api/workspace/windows/%401/panes',
+        expect.objectContaining({ direction: 'horizontal', paneId: '%1' }),
       );
 
       // Hovering radar dot opens #ms-rail-radar-popover; leaving closes after 120ms grace timer; Escape closes immediately
@@ -2689,5 +2704,87 @@ describe('MsApp & app.js Wave 2B performance, context menu, and accessible modal
 
     appDom.window.close();
     ctx.win.close();
+  });
+
+  it('skips Workbench new-pane delegation when Workbench is unavailable for the server and falls back to workspace split API', async () => {
+    const ctx = loadStatusShell();
+    const { win, MsApp } = ctx;
+    win.Api.post = vi.fn(async () => ({ id: '%9' }));
+    const wbAction = vi.fn();
+    win.PanelSlots.terminalViews.register({
+      id: 'workbench',
+      routeName: 'workbench',
+      available: (serverId) => serverId === 'local',
+      windowAction: (serverId) => (serverId === 'local' ? 'open-workbench' : null),
+      actions: { 'new-pane': wbAction },
+    });
+    win.Store.setWorkspace('api-linux', {
+      provider: 'tmux',
+      sessions: [{
+        id: '$1',
+        name: 'Work',
+        active: true,
+        windows: [{ id: '@7', index: 0, name: 'Shell', active: true, panes: [{ id: '%1', command: 'zsh', active: true }] }],
+      }],
+    });
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'api-linux', sessionId: '$1', windowId: '@7', paneId: '%1' } });
+    win.AppShell.render();
+    win.AppShell.setTerminalHeader('api-linux', win.AppShell.workspace('api-linux'), { sessionId: '$1', windowId: '@7', paneId: '%1' });
+    MsApp.refreshWorkspace = vi.fn(async () => win.AppShell.workspace('api-linux'));
+    MsApp._bindEvents();
+
+    const trigger = win.document.createElement('button');
+    trigger.dataset.action = 'new-pane';
+    trigger.dataset.serverId = 'api-linux';
+    trigger.dataset.session = '$1';
+    trigger.dataset.window = '@7';
+    trigger.dataset.pane = '%1';
+    win.document.body.appendChild(trigger);
+    trigger.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(wbAction).not.toHaveBeenCalled();
+    expect(win.Api.post).toHaveBeenCalledWith(
+      '/n/api-linux/api/workspace/windows/%407/panes',
+      { paneId: '%1', direction: 'horizontal' },
+    );
+    win.close();
+  });
+
+  it('ignores scroll events inside xterm/terminal/seam-pane/menus while closing menus on outer scroll', () => {
+    const ctx = loadStatusShell();
+    const { win, MsApp, document: doc } = ctx;
+    MsApp._bindEvents();
+
+    const menu = doc.createElement('div');
+    menu.id = 'ms-sidebar-context-menu';
+    menu.hidden = false;
+    doc.body.appendChild(menu);
+
+    const xterm = doc.createElement('div');
+    xterm.className = 'xterm';
+    const xtermChild = doc.createElement('div');
+    xterm.appendChild(xtermChild);
+    doc.body.appendChild(xterm);
+
+    const seamPane = doc.createElement('div');
+    seamPane.className = 'seam-pane';
+    doc.body.appendChild(seamPane);
+
+    // Scroll inside .xterm or .seam-pane must NOT close context menu
+    xtermChild.dispatchEvent(new win.Event('scroll', { bubbles: false }));
+    expect(menu.hidden).toBe(false);
+    seamPane.dispatchEvent(new win.Event('scroll', { bubbles: false }));
+    expect(menu.hidden).toBe(false);
+    menu.dispatchEvent(new win.Event('scroll', { bubbles: false }));
+    expect(menu.hidden).toBe(false);
+
+    // Scroll outside closes the menu
+    const outer = doc.createElement('div');
+    doc.body.appendChild(outer);
+    outer.dispatchEvent(new win.Event('scroll', { bubbles: false }));
+    expect(menu.hidden).toBe(true);
+    win.close();
   });
 });

@@ -61,6 +61,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -79,8 +80,8 @@ public final class MainActivity extends Activity {
     private View connection, errorView, customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private byte[] pendingBytes;
-    private String pendingUrl, nativeScript;
-    private boolean imeVisible;
+    private String pendingUrl, nativeScript, panelThemeBg, panelThemeFg;
+    private boolean imeVisible, sslErrorShown;
     private ScriptHandler themeScript;
 
     @Override public void onCreate(Bundle savedState) {
@@ -120,6 +121,7 @@ public final class MainActivity extends Activity {
 
     private void showConnection() {
         hideIme();
+        updateTheme("#F7F4EE", "#1F2429");
         if (connection != null) root.removeView(connection);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -173,7 +175,10 @@ public final class MainActivity extends Activity {
         });
         spaceAbove(scan, 8); body.addView(scan);
         if (main != null) {
-            Button cancel = button("返回当前工作台", () -> { root.removeView(connection); connection = null; });
+            Button cancel = button("返回当前工作台", () -> {
+                root.removeView(connection); connection = null;
+                if (errorView == null) restorePanelTheme();
+            });
             spaceAbove(cancel, 8); body.addView(cancel);
         }
         TextView footer = text("Android 客户端 · " + BuildConfig.VERSION_NAME, 12, R.color.muted, false);
@@ -190,10 +195,12 @@ public final class MainActivity extends Activity {
         if (main != null) { main.destroy(); main = null; }
         if (browser != null) root.removeView(browser);
         errorView = null;
+        sslErrorShown = false;
         browser = new FrameLayout(this);
         root.addView(browser, 0, fill());
         main = createWebView(true);
         browser.addView(main, fill());
+        restorePanelTheme();
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         FrameLayout.LayoutParams bar = new FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP);
         browser.addView(progress, bar);
@@ -233,6 +240,7 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                if (view == main) sslErrorShown = false;
                 if (view == main && entry.contains(url) && !endpoint.sameOrigin(entry.url())) {
                     endpoint = entry; installBridge(view);
                 }
@@ -245,19 +253,29 @@ public final class MainActivity extends Activity {
                     int previous = history.getCurrentIndex() - 1;
                     // Logging in uses location.href. Do not return to login and
                     // immediately redirect back forever when pressing system Back.
-                    if (!Uri.parse(url).getPath().endsWith("/login.html") && previous >= 0
-                            && endpoint.contains(history.getItemAtIndex(previous).getUrl())
-                            && Uri.parse(history.getItemAtIndex(previous).getUrl()).getPath().endsWith("/login.html")) view.clearHistory();
+                    String currentPath = url != null ? Uri.parse(url).getPath() : null;
+                    android.webkit.WebHistoryItem prevItem = previous >= 0 ? history.getItemAtIndex(previous) : null;
+                    String prevUrl = prevItem != null ? prevItem.getUrl() : null;
+                    String prevPath = prevUrl != null ? Uri.parse(prevUrl).getPath() : null;
+                    if (currentPath != null && !currentPath.endsWith("/login.html")
+                            && prevUrl != null && endpoint.contains(prevUrl)
+                            && prevPath != null && prevPath.endsWith("/login.html")) view.clearHistory();
                     view.evaluateJavascript("window.__tmuxAndroidTheme="
                         + JSONObject.quote(preferences.getString("theme", "oyster")) + ";" + nativeScript, null);
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (view == main && request.isForMainFrame()) showError("暂时无法连接工作台", "请确认地址、网络和电脑上的面板服务。", view);
+                if (view == main && request.isForMainFrame()) {
+                    if (sslErrorShown || (error != null && error.getErrorCode() == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE)) return;
+                    showError("暂时无法连接工作台", "请确认地址、网络和电脑上的面板服务。", view);
+                }
             }
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel();
-                if (view == main && endpoint.sameOrigin(error.getUrl())) showError("连接证书未通过验证", "请安装电脑面板的本地 CA 证书，或使用带有效证书的 HTTPS 地址。", view);
+                if (view == main && endpoint.sameOrigin(error.getUrl())) {
+                    sslErrorShown = true;
+                    showError("连接证书未通过验证", "请安装电脑面板的本地 CA 证书，或使用带有效证书的 HTTPS 地址。", view);
+                }
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -320,16 +338,36 @@ public final class MainActivity extends Activity {
                 case "theme":
                     String themeId = value.optString("id");
                     if (themeId.matches("[a-z0-9-]{1,64}")) preferences.edit().putString("theme", themeId).apply();
-                    updateTheme(value.optString("background"), value.optString("foreground")); break;
+                    String bg = value.optString("background");
+                    String fg = value.optString("foreground");
+                    if (bg.matches("#[0-9a-fA-F]{6}") && fg.matches("#[0-9a-fA-F]{6}")) {
+                        panelThemeBg = bg;
+                        panelThemeFg = fg;
+                        if (connection == null && errorView == null) updateTheme(bg, fg);
+                    }
+                    break;
                 case "clipboard":
                     ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (value.has("text") && value.optString("text").length() <= 1024 * 1024) clipboard.setPrimaryClip(ClipData.newPlainText("Anymux", value.optString("text")));
-                    else if (value.has("pngBase64")) {
-                        byte[] bytes = decode(value.getString("pngBase64"));
-                        File folder = new File(getCacheDir(), "exports"); folder.mkdirs();
-                        File file = new File(folder, "clipboard.png");
-                        try (OutputStream out = new java.io.FileOutputStream(file)) { out.write(bytes); }
-                        clipboard.setPrimaryClip(ClipData.newUri(getContentResolver(), "PNG", FileProvider.getUriForFile(this, getPackageName() + ".files", file)));
+                    if (value.has("text") && value.optString("text").length() <= 1024 * 1024) {
+                        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Anymux", value.optString("text")));
+                    } else if (value.has("pngBase64")) {
+                        String pngBase64 = value.getString("pngBase64");
+                        io.execute(() -> {
+                            try {
+                                byte[] bytes = decode(pngBase64);
+                                File folder = new File(getCacheDir(), "exports"); folder.mkdirs();
+                                File file = new File(folder, "clipboard.png");
+                                try (OutputStream out = new java.io.FileOutputStream(file)) { out.write(bytes); }
+                                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", file);
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                                    if (cm != null) cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "PNG", uri));
+                                });
+                            } catch (Exception e) {
+                                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) toast("这次操作未完成，请重试"); });
+                            }
+                        });
                     }
                     break;
                 case "download": saveDownload(decode(value.getString("data")), null, value.optString("name", "download"), value.optString("mime", "application/octet-stream")); break;
@@ -354,7 +392,10 @@ public final class MainActivity extends Activity {
         pendingBytes = bytes; pendingUrl = url;
         Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
         save.setType(mime != null && mime.contains("/") ? mime.split(";")[0] : "application/octet-stream");
-        save.putExtra(Intent.EXTRA_TITLE, name.replaceAll("[\\\\/\\p{Cntrl}]", "_").substring(0, Math.min(name.length(), 160)));
+        String safeName = (name == null ? "" : name).replaceAll("[\\\\/\\p{Cntrl}]", "_").trim();
+        if (safeName.isEmpty()) safeName = "download";
+        if (safeName.length() > 160) safeName = safeName.substring(0, 160);
+        save.putExtra(Intent.EXTRA_TITLE, safeName);
         try { startActivityForResult(save, SAVE_FILE); }
         catch (Exception e) { pendingBytes = null; pendingUrl = null; toast("没有可用的文件保存位置"); }
     }
@@ -373,7 +414,19 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request == PICK_FILE && fileChooser != null) {
-            fileChooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data)); fileChooser = null;
+            Uri[] picked = null;
+            if (result == RESULT_OK && data != null && data.getClipData() != null) {
+                ClipData clip = data.getClipData();
+                ArrayList<Uri> uris = new ArrayList<>(clip.getItemCount());
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri itemUri = clip.getItemAt(i).getUri();
+                    if (itemUri != null) uris.add(itemUri);
+                }
+                if (!uris.isEmpty()) picked = uris.toArray(new Uri[0]);
+            }
+            if (picked == null) picked = WebChromeClient.FileChooserParams.parseResult(result, data);
+            fileChooser.onReceiveValue(picked);
+            fileChooser = null;
         }
         if (request == SAVE_FILE) {
             byte[] bytes = pendingBytes; String url = pendingUrl;
@@ -431,13 +484,14 @@ public final class MainActivity extends Activity {
 
     private void showError(String title, String description, WebView web) {
         if (browser == null) return;
+        updateTheme("#F7F4EE", "#1F2429");
         if (errorView != null) browser.removeView(errorView);
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER_VERTICAL);
         box.setPadding(dp(28), dp(24), dp(28), dp(24)); box.setBackgroundColor(color(R.color.surface));
         box.addView(text(title, 26, R.color.ink, true));
         TextView explanation = text(description, 15, R.color.muted, false); spaceAbove(explanation, 16); box.addView(explanation);
         Button retry = button("重新连接", () -> { endpoint = entry; openPanel(entry.url()); }); spaceAbove(retry, 24); box.addView(retry);
-        box.addView(button("连接设置", this::showConnection));
+        Button settingsBtn = button("连接设置", this::showConnection); spaceAbove(settingsBtn, 12); box.addView(settingsBtn);
         errorView = box; browser.addView(box, fill());
     }
 
@@ -452,7 +506,14 @@ public final class MainActivity extends Activity {
     private void back() {
         if (imeVisible) { hideIme(); return; }
         if (customView != null) { closeCustomView(); return; }
-        if (connection != null) { if (main == null) finish(); else { root.removeView(connection); connection = null; } return; }
+        if (connection != null) {
+            if (main == null) finish();
+            else {
+                root.removeView(connection); connection = null;
+                if (errorView == null) restorePanelTheme();
+            }
+            return;
+        }
         if (!children.isEmpty()) { closeChild(children.peek()); return; }
         if (main == null) { finish(); return; }
         if (!endpoint.contains(main.getUrl())) { main.loadUrl(endpoint.url()); return; }
@@ -478,8 +539,15 @@ public final class MainActivity extends Activity {
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { toast("没有可用的浏览器"); }
     }
 
+    private void restorePanelTheme() {
+        if (panelThemeBg != null && panelThemeFg != null) updateTheme(panelThemeBg, panelThemeFg);
+        if (main != null && endpoint != null && endpoint.contains(main.getUrl())) {
+            main.evaluateJavascript("document.dispatchEvent(new Event('tmux-theme-change'))", null);
+        }
+    }
+
     private void updateTheme(String background, String foreground) {
-        if (!background.matches("#[0-9a-fA-F]{6}") || !foreground.matches("#[0-9a-fA-F]{6}")) return;
+        if (background == null || foreground == null || !background.matches("#[0-9a-fA-F]{6}") || !foreground.matches("#[0-9a-fA-F]{6}")) return;
         int value = Color.parseColor(background);
         root.setBackgroundColor(value);
         if (main != null) main.setBackgroundColor(value);

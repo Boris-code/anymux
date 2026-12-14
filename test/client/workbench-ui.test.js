@@ -973,4 +973,131 @@ describe('native workbench UI', () => {
     f.close();
   });
 
+  it('requires confirmation before respawnPane when showConfirm is available, makes notice dismissible and auto-clearing, uses nativePath on mobile upload, and adds keyboard navigation to the command menu', async () => {
+    const f = fixture();
+    f.win.MobileUI.isMobile = () => true;
+    const copied = [];
+    f.win._copyToClipboard = vi.fn((t) => copied.push(t));
+    f.win.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ data: { path: '/tmp/u/1.png', nativePath: 'C:/msys64/tmp/u/1.png' } }),
+    }));
+    f.win.FormData = class FakeFormData { append() {} };
+
+    const view = await f.api.create({ serverId: 'dev', ...remote });
+    await f.api.render('dev', view.id, { container: f.host });
+    const session = f.sessions[0];
+
+    // 1. respawnPane prompts showConfirm; cancel aborts with 0 Api.post calls
+    f.win.Api.post.mockClear();
+    f.win.showConfirm = vi.fn(async () => false);
+    const cancelled = await f.api.respawnPane('%1');
+    expect(cancelled).toBeNull();
+    expect(f.win.showConfirm).toHaveBeenCalledOnce();
+    expect(f.win.Api.post).not.toHaveBeenCalled();
+
+    // Confirming proceeds
+    f.win.showConfirm = vi.fn(async () => true);
+    await f.api.respawnPane('%1');
+    expect(f.win.Api.post).toHaveBeenCalledWith('/n/dev/api/workspace/panes/%251/respawn', {});
+
+    // 2. Mobile upload prefers nativePath, pastes into terminal, copies to clipboard, and shows dismissible/auto-clearing notice
+    vi.useFakeTimers();
+    try {
+      const fileInput = f.host.querySelector('input[type="file"]');
+      Object.defineProperty(fileInput, 'files', { value: [{ name: '1.png' }], configurable: true });
+      fileInput.dispatchEvent(new f.win.Event('change'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(session.paste).toHaveBeenCalledWith('C:/msys64/tmp/u/1.png');
+      expect(copied).toEqual(['C:/msys64/tmp/u/1.png']);
+      const notice = f.host.querySelector('.wb-notice');
+      expect(notice.hidden).toBe(false);
+      expect(notice.textContent).toContain('C:/msys64/tmp/u/1.png');
+      const closeNoticeBtn = notice.querySelector('.wb-notice-close');
+      expect(closeNoticeBtn).not.toBeNull();
+      closeNoticeBtn.click();
+      expect(notice.hidden).toBe(true);
+
+      // Re-trigger notice via upload and verify 5s auto-clear
+      fileInput.dispatchEvent(new f.win.Event('change'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(notice.hidden).toBe(false);
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(notice.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 3. Command menu supports ArrowDown / ArrowUp / Escape keyboard navigation
+    const details = f.win.document.querySelector('.wb-workbench-menu');
+    const summary = details.querySelector('summary');
+    const items = [...details.querySelectorAll('.wb-menu-item')];
+    expect(details.querySelector('.wb-command-menu').getAttribute('role')).toBe('menu');
+    expect(items[0].getAttribute('role')).toBe('menuitem');
+    summary.focus();
+    summary.dispatchEvent(new f.win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(details.open).toBe(true);
+    expect(f.win.document.activeElement).toBe(items[0]);
+    items[0].dispatchEvent(new f.win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(f.win.document.activeElement).toBe(items[1]);
+    items[1].dispatchEvent(new f.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(details.open).toBe(false);
+    expect(f.win.document.activeElement).toBe(summary);
+
+    f.close();
+  });
+
+  it('captures focus in LayoutPicker so digits 1-5 never leak to terminal textarea, shows Chinese mode labels, and restores focus on close', async () => {
+    const fs = await import('node:fs');
+    const layoutPickerSrc = fs.readFileSync('plugins/layouts/client/js/layout-picker.js', 'utf8');
+    const dom = new JSDOM('<!doctype html><body><button data-wb-quick="layout"></button><textarea class="xterm-helper-textarea"></textarea></body>', {
+      url: 'https://panel.test/',
+      runScripts: 'outside-only',
+    });
+    const win = dom.window;
+    let mode = 'tile';
+    const session = {
+      setStageMode: vi.fn((m) => { mode = m; }),
+      getStageViewState: () => ({ mode, cockpitLayout: 'right', ribbonWidthPct: 68, workplaneZoom: 1, activePaneId: '%1', paneCount: 2, panes: [] }),
+    };
+    win.Workbench = { focusedSession: () => session };
+    win.TerminalTarget = { serverId: 'local', windowId: '@1' };
+    win.Api = { workspaceUrl: (_id, p) => p, get: vi.fn(async () => ({ panes: [], width: 80, height: 24 })), post: vi.fn(async () => ({})) };
+    win.escapeHtml = (s) => String(s ?? '');
+    win.eval(layoutPickerSrc);
+
+    const xtermTa = win.document.querySelector('.xterm-helper-textarea');
+    const leaked = [];
+    xtermTa.addEventListener('keydown', (e) => leaked.push(e.key));
+    xtermTa.focus();
+    expect(win.document.activeElement).toBe(xtermTa);
+
+    win.LayoutPicker.open();
+    const pop = win.document.getElementById('lp-view-popover');
+    // Focus moved out of terminal textarea into active mode card
+    expect(pop.contains(win.document.activeElement)).toBe(true);
+    expect(win.document.activeElement.dataset.vmode).toBe('tile');
+    // Visible concise Chinese mode labels rendered on cards
+    const labels = [...pop.querySelectorAll('.lp-mode-label')].map((el) => el.textContent);
+    expect(labels).toEqual(['平铺', '驾驶舱', '纵深卡', '卷轴', '画布']);
+
+    // Pressing '2' switches mode to cockpit and never leaks to xterm textarea
+    const k2 = new win.KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true });
+    win.document.activeElement.dispatchEvent(k2);
+    expect(k2.defaultPrevented).toBe(true);
+    expect(session.setStageMode).toHaveBeenCalledWith('cockpit');
+    expect(leaked).toEqual([]);
+
+    // ArrowRight navigates mode cards cleanly
+    const arrow = new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    win.document.activeElement.dispatchEvent(arrow);
+    expect(win.document.activeElement.dataset.vmode).toBe('deck');
+
+    // Escape closes popover and restores focus back to terminal textarea
+    win.document.activeElement.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(pop.hidden).toBe(true);
+    expect(win.document.activeElement).toBe(xtermTa);
+    win.close();
+  });
+
 });

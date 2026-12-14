@@ -190,4 +190,53 @@ describe('ports plugin router caching and parallelism', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('prevents a slower in-flight snapshot from overwriting a newer forceRefresh snapshot', async () => {
+    let releaseSlow;
+    const slowGate = new Promise((resolve) => { releaseSlow = resolve; });
+    let callNum = 0;
+
+    const listPorts = vi.fn(async () => {
+      callNum += 1;
+      if (callNum === 1) {
+        await slowGate;
+        return [{ port: 3001, pid: 200 }];
+      }
+      return [{ port: 4002, pid: 200 }];
+    });
+    const getWorkspace = vi.fn(async () => ({
+      sessions: [{ id: '$1', name: 'main', windows: [{ id: '@1', name: 'dev', panes: [{ id: '%1', pid: 100, command: 'node' }] }] }],
+    }));
+    const getProcessTree = vi.fn(async () => new Map([[100, [200]]]));
+
+    const app = express();
+    app.use('/api/ports', createPortsRouter({
+      workspace: { getWorkspace },
+      listPorts,
+      getProcessTree,
+      now: () => 10_000,
+    }));
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const slowReq = request(server).get('/api/ports').then((r) => r);
+      await vi.waitFor(() => expect(listPorts).toHaveBeenCalledTimes(1));
+
+      // Force refresh completes first with fresher port 4002.
+      const freshRes = await request(server).get('/api/ports?refresh=1').expect(200);
+      expect(freshRes.body.data.byPane['%1'].ports).toEqual([4002]);
+
+      // Slow initial snapshot finishes later with stale port 3001.
+      releaseSlow();
+      await slowReq;
+
+      // Cached value must remain the fresher 4002 snapshot, not stale 3001.
+      const cachedRes = await request(server).get('/api/ports').expect(200);
+      expect(cachedRes.body.data.byPane['%1'].ports).toEqual([4002]);
+      expect(listPorts).toHaveBeenCalledTimes(2);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

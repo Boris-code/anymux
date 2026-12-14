@@ -30,12 +30,51 @@ describe('Android workspace integration', () => {
   it('closes the foremost overlay before leaving a tmux workspace', () => {
     setup('#/terminal');
     let paletteOpen = true;
+    let contextMenuOpen = true;
     win.CommandPalette = { isOpen: () => paletteOpen, close: () => { paletteOpen = false; } };
+    win.ContextMenu = { isOpen: () => contextMenuOpen, close: vi.fn(() => { contextMenuOpen = false; }) };
+    win.AppShell = {
+      isMobileWorkspaceOpen: () => false,
+      hideServerPicker: vi.fn(() => { win.document.getElementById('ms-server-popover').hidden = true; }),
+    };
     win.FilePreview = { closeModal: vi.fn(() => win.document.querySelector('.fp-overlay').remove()) };
-    win.document.body.insertAdjacentHTML('beforeend', '<div class="fp-overlay"></div>');
-    expect(win.__tmuxAndroidBack()).toBe(true);
+    const closeSvg = vi.fn(() => { win.document.__fpActiveSvgDialogClose = null; });
+    const closeMermaid = vi.fn(() => { win.document.__fpActiveMermaidDialogClose = null; });
+    win.document.__fpActiveSvgDialogClose = closeSvg;
+    win.document.__fpActiveMermaidDialogClose = closeMermaid;
+    win.document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div class="fp-overlay"></div>'
+        + '<div class="fp-share-overlay"></div>'
+        + '<div class="modal-overlay"></div>'
+        + '<div class="fab-form-overlay show"></div>'
+        + '<div id="ms-server-popover"></div>',
+    );
+    const shareEl = win.document.querySelector('.fp-share-overlay');
+    shareEl.addEventListener('click', () => shareEl.remove());
+    const modalEl = win.document.querySelector('.modal-overlay');
+    modalEl.addEventListener('click', () => modalEl.remove());
+    const fabEl = win.document.querySelector('.fab-form-overlay');
+    fabEl.addEventListener('click', () => fabEl.remove());
+
+    expect(win.__tmuxAndroidBack()).toBe(true); // CommandPalette
+    expect(closeSvg).not.toHaveBeenCalled();
+    expect(win.__tmuxAndroidBack()).toBe(true); // SVG dialog
+    expect(closeSvg).toHaveBeenCalledOnce();
+    expect(win.__tmuxAndroidBack()).toBe(true); // Mermaid dialog
+    expect(closeMermaid).toHaveBeenCalledOnce();
+    expect(win.__tmuxAndroidBack()).toBe(true); // Share overlay
+    expect(win.document.querySelector('.fp-share-overlay')).toBeNull();
+    expect(win.__tmuxAndroidBack()).toBe(true); // ContextMenu
+    expect(win.ContextMenu.close).toHaveBeenCalledOnce();
+    expect(win.__tmuxAndroidBack()).toBe(true); // .modal-overlay
+    expect(win.document.querySelector('.modal-overlay')).toBeNull();
+    expect(win.__tmuxAndroidBack()).toBe(true); // .fab-form-overlay.show
+    expect(win.document.querySelector('.fab-form-overlay.show')).toBeNull();
+    expect(win.__tmuxAndroidBack()).toBe(true); // #ms-server-popover
+    expect(win.AppShell.hideServerPicker).toHaveBeenCalledOnce();
     expect(win.FilePreview.closeModal).not.toHaveBeenCalled();
-    expect(win.__tmuxAndroidBack()).toBe(true);
+    expect(win.__tmuxAndroidBack()).toBe(true); // FilePreview modal
     expect(win.FilePreview.closeModal).toHaveBeenCalledOnce();
     expect(win.__tmuxAndroidBack()).toBe(false);
   });

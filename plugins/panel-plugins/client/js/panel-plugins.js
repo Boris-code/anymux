@@ -11,6 +11,19 @@
     + (variant ? ' ' + variant : '') + '" data-managed="' + action + '"'
     + (extra ? ' ' + extra : '') + '>' + esc(label) + '</button>';
 
+  async function confirmDestructive(options) {
+    if (typeof global.showConfirm === 'function') return Boolean(await global.showConfirm(options));
+    if (global.Blocks && global.Blocks.ui && typeof global.Blocks.ui.confirmAction === 'function') {
+      return Boolean(await global.Blocks.ui.confirmAction({
+        title: options.title,
+        message: options.message,
+        confirmLabel: options.confirmText,
+        danger: options.danger,
+      }));
+    }
+    return true;
+  }
+
   function pluginStatusBadge(plugin) {
     if (plugin.enabled) return '<span class="ms-badge green">已启用</span>';
     if (plugin.installed) return '<span class="ms-badge yellow">已停用</span>';
@@ -25,7 +38,7 @@
       + '<div class="managed-actions">'
       + (plugin.installed
         ? button(plugin.enabled ? '停用' : '启用', 'plugin-' + (plugin.enabled ? 'disable' : 'enable'), 'data-id="' + esc(plugin.id) + '"')
-          + button('卸载', 'plugin-uninstall', 'data-id="' + esc(plugin.id) + '"', 'danger')
+          + button('卸载', 'plugin-uninstall', 'data-id="' + esc(plugin.id) + '" data-name="' + esc(plugin.name) + '"', 'danger')
         : button('安装并启用', 'plugin-install', 'data-id="' + esc(plugin.id) + '"', 'primary'))
       + (plugin.enabled ? button('Agent 接入配置', 'connection', 'data-id="' + esc(plugin.id) + '"') : '')
       + (plugin.installed ? button('更新插件', 'plugin-update', 'data-id="' + esc(plugin.id) + '"') : '')
@@ -71,6 +84,15 @@
           const link = global.document.createElement('a');
           link.href = url; link.download = 'SKILL.md'; link.click(); URL.revokeObjectURL(url);
           return;
+        }
+        if (action === 'plugin-uninstall') {
+          const ok = await confirmDestructive({
+            title: '卸载插件',
+            message: '确定卸载插件“' + (target.dataset.name || target.dataset.id) + '”？',
+            confirmText: '卸载',
+            danger: true,
+          });
+          if (!ok) return;
         }
         await global.Api.post('/api/plugins/' + target.dataset.id + '/' + action.slice(7));
         global.AppShell.toast('操作完成');

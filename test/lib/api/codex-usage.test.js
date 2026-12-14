@@ -10,20 +10,27 @@ function makeApp(createRouter) {
 
 function get(app, path) {
   return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
+    const server = app.listen(0, '127.0.0.1', () => {
       const port = server.address().port;
-      http.get(`http://localhost:${port}${path}`, (res) => {
+      http.get({ hostname: '127.0.0.1', port, path, agent: false }, (res) => {
         let body = '';
         res.on('data', (chunk) => (body += chunk));
         res.on('end', () => {
-          server.close();
-          resolve({ status: res.statusCode, body: JSON.parse(body) });
+          server.closeIdleConnections?.();
+          server.close(() => {
+            try {
+              resolve({ status: res.statusCode, body: JSON.parse(body) });
+            } catch (err) {
+              reject(err);
+            }
+          });
         });
       }).on('error', (err) => {
-        server.close();
-        reject(err);
+        server.closeIdleConnections?.();
+        server.close(() => reject(err));
       });
     });
+    server.on('error', reject);
   });
 }
 

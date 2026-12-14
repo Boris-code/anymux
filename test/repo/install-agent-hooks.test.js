@@ -34,6 +34,19 @@ async function readJson(path) {
 }
 
 describe('install-agent-hooks', () => {
+  it('prints usage and exits 0 for --help and -h without modifying agent configs', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agent-hooks-help-'));
+    try {
+      for (const flag of ['--help', '-h']) {
+        const res = await runInstaller(home, flag);
+        expect(res.stdout).toContain('Usage: node scripts/install-agent-hooks.js');
+      }
+      expect(await readdir(home)).toEqual([]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('installs Claude, Qoder and Codex lifecycle hooks without writing panel tokens', async () => {
     const home = await mkdtemp(join(tmpdir(), 'agent-hooks-'));
     try {

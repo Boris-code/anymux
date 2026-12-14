@@ -34,14 +34,14 @@ async function startApp(store) {
   app.use(express.json());
   app.use('/api/pins', createPinsRouter(store));
   return new Promise((resolve) => {
-    const server = app.listen(0, () => resolve({ server, port: server.address().port }));
+    const server = app.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
   });
 }
 
 function request(port, method, urlPath, body) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: 'localhost', port, path: urlPath, method, headers: { 'content-type': 'application/json' } },
+      { hostname: '127.0.0.1', port, path: urlPath, method, agent: false, headers: { 'content-type': 'application/json' } },
       (res) => {
         let data = '';
         res.on('data', (chunk) => (data += chunk));
@@ -77,7 +77,8 @@ describe('pins API', () => {
   });
 
   afterEach(async () => {
-    server.close();
+    server.closeIdleConnections?.();
+    await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpDir, { recursive: true, force: true });
     vi.clearAllMocks();
   });

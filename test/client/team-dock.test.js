@@ -428,4 +428,57 @@ describe('AnymuxTeamModel & AnymuxTeamDock zero-occlusion Team UI', () => {
     await vi.advanceTimersByTimeAsync(450);
     expect(hiddenEnv.fetchCalls.some((c) => c.url === '/api/orchestration/workers')).toBe(true);
   });
+
+  it('preserves compose draft on send-mail failure, clears only on success, catches action errors, and guards gate buttons against double-clicks', async () => {
+    const { win, doc, fetchCalls } = bootTeamDockDom();
+    const toasts = [];
+    win.showToast = (msg, tone) => toasts.push({ msg, tone });
+
+    const w1 = { id: 'w1', name: 'worker-a', parent_pane_id: '%94', pane_id: '%101', state: 'running', status_text: 'ok' };
+    const gate = { id: 'gate_1', dispatch_id: 'w1', pane_id: '%101', title: 'Pick mode', question: 'Choose one', status: 'pending', options: ['Option A', 'Option B'] };
+    win.AnymuxTeamDock.setSnapshot({ workers: [w1], gates: [gate] });
+
+    // 1. Gate footer button disables siblings while in flight to prevent double-clicks
+    let resolveGate;
+    win.fetch = vi.fn((url, opts) => {
+      fetchCalls.push({ url, method: opts?.method || 'GET', body: opts?.body ? JSON.parse(opts.body) : null });
+      if (url === '/api/orchestration/gates/gate_1/resolve') {
+        return new Promise((resolve) => { resolveGate = resolve; });
+      }
+      if (url === '/api/orchestration/mail/send') {
+        return Promise.resolve({ ok: false, status: 500, json: async () => ({ error: 'mail failed' }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ workers: [w1], gates: [gate] }) });
+    });
+
+    const gateBtns = [...doc.querySelectorAll('.am-footer-slot [data-slot-action="gate-option"]')];
+    expect(gateBtns).toHaveLength(2);
+    gateBtns[0].click();
+    gateBtns[1].click(); // second click while in-flight must be ignored
+    await Promise.resolve();
+    expect(gateBtns[0].disabled).toBe(true);
+    expect(gateBtns[1].disabled).toBe(true);
+    expect(fetchCalls.filter((c) => c.url === '/api/orchestration/gates/gate_1/resolve')).toHaveLength(1);
+    resolveGate({ ok: true, json: async () => ({ ok: true }) });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // 2. Compose send failure preserves draft and reports error toast (no unhandled rejection)
+    doc.querySelector('.am-header-pill').click();
+    const pop = doc.querySelector('.am-roster-popover');
+    const input = pop.querySelector('.am-compose-input');
+    input.value = 'keep this draft';
+    pop.querySelector('.am-compose').dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(input.value).toBe('keep this draft');
+    expect(toasts.some((t) => t.tone === 'error' && t.msg.includes('mail failed'))).toBe(true);
+
+    // 3. Succeeding mail send clears the draft
+    win.fetch = vi.fn(async (url) => {
+      if (url === '/api/orchestration/mail/send') return { ok: true, json: async () => ({ ok: true }) };
+      return { ok: true, json: async () => ({ workers: [w1], gates: [] }) };
+    });
+    pop.querySelector('.am-compose').dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(input.value).toBe('');
+  });
 });

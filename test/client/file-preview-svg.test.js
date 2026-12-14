@@ -534,4 +534,53 @@ describe('Markdown SVG rendering', () => {
     expect(mdDoc.html).not.toContain('data-fp-svg-src');
     expect(mdDoc.html).not.toContain('token=svg-tok');
   });
+
+  it('closes any open SVG or Mermaid lightbox when FilePreview.close() or disposeRendered() runs', async () => {
+    const mdCtx = createHarness({
+      fetchImpl: async (url) => {
+        const str = String(url);
+        if (str.includes('/api/files/info')) {
+          return {
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { absPath: '/tmp/lightbox.md', size: 100, mtimeMs: 1, isText: true, isMarkdown: true },
+            }),
+          };
+        }
+        if (str.includes('/api/files/content')) {
+          return {
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: {
+                content: '<svg viewBox="0 0 100 50"><rect width="100" height="50"/></svg>',
+                language: 'markdown',
+              },
+            }),
+          };
+        }
+        throw new Error('Unexpected fetch: ' + str);
+      },
+    });
+    mdCtx.window.hljs = { getLanguage: () => false, highlightElement: vi.fn() };
+    mdCtx.window.markdownit = vi.fn(() => createFakeMarkdownIt(mdCtx.testApi));
+    await mdCtx.finish(mdCtx.preview.openFile('/tmp/lightbox.md', '%1'));
+    await tick();
+
+    const zoomBtn = mdCtx.window.document.querySelector('[data-fp-svg-action="zoom"]');
+    zoomBtn.click();
+    await tick();
+    expect(mdCtx.window.document.querySelector('.fp-svg-dialog')).not.toBeNull();
+
+    const mermaidClose = vi.fn(() => {
+      mdCtx.window.document.__fpActiveMermaidDialogClose = null;
+    });
+    mdCtx.window.document.__fpActiveMermaidDialogClose = mermaidClose;
+
+    // Programmatic FilePreview.close() cleans up both SVG & Mermaid lightboxes
+    mdCtx.preview.close();
+    expect(mdCtx.window.document.querySelector('.fp-svg-dialog')).toBeNull();
+    expect(mermaidClose).toHaveBeenCalledTimes(1);
+  });
 });

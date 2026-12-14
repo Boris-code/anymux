@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import request from 'supertest';
+import { listen } from './api-helpers.js';
 import { classifyDoc } from '../../lib/agent-docs/profiles.js';
 import { docSlug, splitDocName, draftLocation, findProjectRoot, pathSpace } from '../../lib/agent-docs/project.js';
 import { parseProposal } from '../../lib/agent-docs/doc-info.js';
@@ -180,9 +181,77 @@ describe('document watcher', () => {
     expect(events).toEqual([]);
     expect(watcher.projects.size).toBe(0);
   });
+
+  it('does not re-announce previously seen files across git branch switches or transient listPanes failures', async () => {
+    const root = await temp();
+    const project = await repo(root);
+    const docsDir = join(project.native, '.anymux', 'docs');
+    await mkdir(docsDir, { recursive: true });
+    const branchDoc = join(docsDir, 'branch-plan.md');
+    await writeFile(branchDoc, '# branch plan');
+
+    const events = [];
+    let failPanes = false;
+    const watcher = new DocWatcher({
+      listPanes: async () => {
+        if (failPanes) throw new Error('tmux busy');
+        return [{ paneId: '%1', windowId: '@1', path: project.api }];
+      },
+      roots: [root.api],
+      emit: (event) => events.push(event),
+      paneRefreshMs: 0,
+    });
+
+    // Initial scan records branch-plan.md without announcing.
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Branch switch removes branch-plan.md.
+    await rm(branchDoc);
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Transient tmux failure must not wipe watched projects / seen history.
+    failPanes = true;
+    await watcher.tick();
+    expect(watcher.projects.size).toBe(1);
+
+    // Branch switch restores branch-plan.md -> must NOT re-announce.
+    failPanes = false;
+    await writeFile(branchDoc, '# branch plan');
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Brand-new doc still announces once.
+    await writeFile(join(docsDir, 'fresh.md'), '# fresh');
+    await watcher.tick();
+    expect(events).toHaveLength(1);
+    expect(events[0].path).toBe(project.api + '/.anymux/docs/fresh.md');
+
+    // Disposing mid-scan suppresses late announcements.
+    let releaseScan;
+    const origScan = watcher._scan.bind(watcher);
+    watcher._scan = async (projectRoot) => {
+      await new Promise((resolve) => { releaseScan = resolve; });
+      return origScan(projectRoot);
+    };
+    await writeFile(join(docsDir, 'after-dispose.md'), '# late');
+    const pendingTick = watcher.tick();
+    await vi.waitFor(() => expect(releaseScan).toBeTypeOf('function'));
+    watcher.dispose();
+    releaseScan();
+    await pendingTick;
+    expect(events).toHaveLength(1);
+  });
 });
 
 describe('agent documents API', () => {
+  async function bindApp(app) {
+    const { server } = await listen(app);
+    cleanup.push(() => new Promise((resolve) => server.close(resolve)));
+    return server;
+  }
+
   async function setup() {
     const root = await temp();
     const project = await repo(root);
@@ -205,7 +274,8 @@ describe('agent documents API', () => {
     }));
     app.use('/api/open', createOpenRouter({ pathGuard, broadcast: (event) => events.push(event),
       resolveSource: async body => ({ paneId: body.paneId || null, windowId: '@1', instanceId: '1:1' }) }));
-    return { root, project, app, typed, events, setInstance: (v) => { liveInstance = v; } };
+    const server = await bindApp(app);
+    return { root, project, app: server, typed, events, setInstance: (v) => { liveInstance = v; } };
   }
 
   it('gives the CLI a draft path and the page the document kind and proposal', async () => {
@@ -304,8 +374,9 @@ describe('agent documents API', () => {
       prefillText: async (paneId, text) => { prefilled.push([paneId, text]); },
       getServerInstance: async () => '18130:1795755662',
     }));
+    const customServer = await bindApp(customApp);
 
-    const okRes = await request(customApp).post('/api/agent-docs/prefill').send({
+    const okRes = await request(customServer).post('/api/agent-docs/prefill').send({
       paneId: '%4',
       text: 'Note line 1\nNote line 2 \x1b',
       serverInstance: '18130:1795755662',
@@ -313,13 +384,13 @@ describe('agent documents API', () => {
     expect(okRes.status).toBe(200);
     expect(prefilled).toEqual([['%4', 'Note line 1\nNote line 2 \u241b']]);
 
-    const overRes = await request(customApp).post('/api/agent-docs/prefill').send({
+    const overRes = await request(customServer).post('/api/agent-docs/prefill').send({
       paneId: '%4',
       text: 'x'.repeat(16 * 1024 + 1),
     });
     expect(overRes.status).toBe(400);
 
-    const staleRes = await request(customApp).post('/api/agent-docs/prefill').send({
+    const staleRes = await request(customServer).post('/api/agent-docs/prefill').send({
       paneId: '%4',
       text: 'stale',
       serverInstance: '9999:1',

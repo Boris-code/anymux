@@ -3265,4 +3265,43 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     expect(removed).toBeTruthy();
     win.close();
   });
+
+  it('focuses cancel in inline pane close-confirm, supports Arrow keys, and cancels on Escape', async () => {
+    const f = fixture();
+    const actions = [];
+    const session = new SeamWindowSession(f.win, {
+      container: f.host,
+      target,
+      onAction: (action, detail) => actions.push([action, detail]),
+    });
+    try {
+      await session.ready;
+      hydrateWindow(f.sockets[0]);
+      const paneEl = f.host.querySelector('.seam-pane[data-pane-id="%1"]');
+      const closeBtn = paneEl.querySelector('[data-pane-action="close"]');
+      const confirmBox = paneEl.querySelector('.pane-confirm');
+      const [confirmYes, confirmNo] = [...confirmBox.querySelectorAll('button')];
+
+      closeBtn.click();
+      expect(confirmBox.hidden).toBe(false);
+      expect(paneEl.classList.contains('is-confirming')).toBe(true);
+      expect(f.win.document.activeElement).toBe(confirmNo);
+
+      // ArrowLeft toggles focus between confirmNo and confirmYes
+      confirmNo.dispatchEvent(new f.win.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+      expect(f.win.document.activeElement).toBe(confirmYes);
+
+      // Escape cancels confirmation and restores focus to closeBtn without closing pane
+      const esc = new f.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      confirmYes.dispatchEvent(esc);
+      expect(esc.defaultPrevented).toBe(true);
+      expect(confirmBox.hidden).toBe(true);
+      expect(paneEl.classList.contains('is-confirming')).toBe(false);
+      expect(f.win.document.activeElement).toBe(closeBtn);
+      expect(actions).toEqual([]);
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
 });

@@ -111,21 +111,29 @@ var CommandPalette = (function () {
 
   /** Every word must match the item's search text; highlights come from both title and meta. */
   function scoreItem(item, words) {
-    if (!words.length) return { score: 0, highlight: [], metaHighlight: [] };
+    if (!words.length) {
+      if (item.isSplitPane) return null;
+      return { score: 0, highlight: [], metaHighlight: [] };
+    }
     var total = 0;
     var rawTitle = item.searchTitle || item.display || '';
     var rawMeta = item.meta || '';
     var highlight = {};
     var metaHighlight = {};
+    var matchedPaneSpecific = !item.isSplitPane;
     for (var i = 0; i < words.length; i++) {
       var inTitle = matchWord(words[i], rawTitle);
       var inMeta = !inTitle ? matchWord(words[i], rawMeta) : null;
       var anywhere = inTitle || inMeta || matchWord(words[i], item.search);
       if (!anywhere) return null;
+      if (item.isSplitPane && !matchedPaneSpecific && (inTitle || matchWord(words[i], item.paneSearch))) {
+        matchedPaneSpecific = true;
+      }
       total += anywhere.score + (inTitle ? 28 : inMeta ? 12 : 0);
       if (inTitle) inTitle.positions.forEach(function (p) { highlight[p] = true; });
       if (inMeta) inMeta.positions.forEach(function (p) { metaHighlight[p] = true; });
     }
+    if (!matchedPaneSpecific) return null;
     total += mruBoostFor(item.key);
     return {
       score: total,
@@ -199,13 +207,44 @@ var CommandPalette = (function () {
             var pane = (typeof AppShell !== 'undefined' && typeof AppShell.resolveWindowPane === 'function')
               ? AppShell.resolveWindowPane(id, win)
               : (panes.find(function (item) { return item.active; }) || panes[0]);
+            var winName = win.name || '窗口 ' + win.index;
+            var winContext = label + ' / ' + session.name;
             var command = pane && pane.command ? commandLabel(pane.command) : '';
-            add({ display: label + ' / ' + session.name + ' / ' + (win.name || '窗口 ' + win.index),
-              title: win.name || '窗口 ' + win.index, context: label + ' / ' + session.name, section: 'windows',
-              meta: panes.length + ' 窗格' + (command ? ' · ' + command : ''), icon: 'terminal',
-              serverId: id, windowId: win.id, keywords: '终端 窗口 ' + win.index + ' ' + command,
+            var activePaneExtras = pane ? [pane.label || '', pane.title || '', command].filter(Boolean).join(' ') : '';
+            add({ display: winName,
+              title: winName, context: winContext, section: 'windows',
+              meta: winContext + ' · ' + panes.length + ' 窗格' + (command ? ' · ' + command : ''), icon: 'terminal',
+              serverId: id, windowId: win.id, keywords: '终端 窗口 ' + win.index + ' ' + activePaneExtras,
               route: { name: 'terminal', params: { serverId: id, sessionId: session.id || session.name,
                 windowId: win.id, paneId: pane ? pane.id : undefined } } });
+            if (panes.length > 1) {
+              panes.forEach(function (splitPane, pIdx) {
+                if (!splitPane || !splitPane.id || (pane && splitPane.id === pane.id)) return;
+                var spCmd = splitPane.command ? commandLabel(splitPane.command) : '';
+                var spTitle = (splitPane.label && String(splitPane.label).trim())
+                  || (splitPane.title && String(splitPane.title).trim())
+                  || spCmd
+                  || ('窗格 ' + (Number.isInteger(splitPane.index) ? splitPane.index : (pIdx + 1)));
+                var spMeta = winContext + ' / ' + winName + (spCmd && spCmd !== spTitle ? ' · ' + spCmd : '');
+                add({
+                  display: spTitle,
+                  title: spTitle,
+                  context: winContext + ' / ' + winName,
+                  section: 'windows',
+                  kind: '窗格',
+                  isSplitPane: true,
+                  paneSearch: normalized([spTitle, spCmd, splitPane.label || '', splitPane.title || '', Number.isInteger(splitPane.index) ? ('窗格 ' + splitPane.index) : ''].filter(Boolean).join(' ')),
+                  meta: spMeta,
+                  icon: 'terminal',
+                  serverId: id,
+                  windowId: win.id,
+                  paneId: splitPane.id,
+                  keywords: '窗格 pane ' + (splitPane.label || '') + ' ' + (splitPane.title || '') + ' ' + spCmd,
+                  route: { name: 'terminal', params: { serverId: id, sessionId: session.id || session.name,
+                    windowId: win.id, paneId: splitPane.id } },
+                });
+              });
+            }
           });
         });
       });
@@ -260,6 +299,7 @@ var CommandPalette = (function () {
   function open(opener, query) {
     if (_overlay) { _input.focus(); return; }
     _opener = opener && typeof opener.focus === 'function' ? opener : document.activeElement;
+    _lastSearchState = { mode: '', query: '', poolRef: null, matches: null };
     _all = destinations().concat(commandItems());
     var mobile = window.MobileUI ? window.MobileUI.isMobile() : window.innerWidth < 768;
     _overlay = document.createElement('div');
@@ -309,13 +349,26 @@ var CommandPalette = (function () {
         event.preventDefault();
         setMode('all');
         search('');
-      } else if (event.target === _input && ['ArrowDown', 'ArrowUp', 'Enter', 'PageDown', 'PageUp'].indexOf(event.key) !== -1) {
-        event.preventDefault(); event.stopPropagation();
-        if (event.key === 'Enter') { if (_items[_selectedIndex]) select(_items[_selectedIndex]); }
-        else {
-          var step = event.key === 'PageDown' ? 8 : event.key === 'PageUp' ? -8 : event.key === 'ArrowDown' ? 1 : -1;
-          _selectedIndex = Math.max(0, Math.min(_items.length - 1, _selectedIndex + step));
-          highlight();
+      } else {
+        var isDown = event.key === 'ArrowDown' || (event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'n' || event.key === 'N'));
+        var isUp = event.key === 'ArrowUp' || (event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'p' || event.key === 'P'));
+        var isPage = event.key === 'PageDown' || event.key === 'PageUp';
+        if (isDown || isUp) {
+          event.preventDefault(); event.stopPropagation();
+          if (_items.length) {
+            _selectedIndex = (_selectedIndex + (isDown ? 1 : -1) + _items.length) % _items.length;
+            highlight();
+          }
+        } else if (isPage) {
+          event.preventDefault(); event.stopPropagation();
+          if (_items.length) {
+            var step = event.key === 'PageDown' ? 8 : -8;
+            _selectedIndex = Math.max(0, Math.min(_items.length - 1, _selectedIndex + step));
+            highlight();
+          }
+        } else if (event.key === 'Enter' && (event.target === _input || (event.target && event.target.tagName !== 'BUTTON'))) {
+          event.preventDefault(); event.stopPropagation();
+          if (_items[_selectedIndex]) select(_items[_selectedIndex]);
         }
       }
     });
@@ -359,6 +412,7 @@ var CommandPalette = (function () {
     _mode = 'all';
     _lastPointerX = null;
     _lastPointerY = null;
+    _lastSearchState = { mode: '', query: '', poolRef: null, matches: null };
     _fileRequest++;
     if (restoreFocus !== false && opener && opener.isConnected && !opener.disabled) opener.focus({ preventScroll: true });
   }
@@ -373,6 +427,7 @@ var CommandPalette = (function () {
         : _all;
     // Incremental prefix narrowing: reuse matched items when extending a prior query.
     var canNarrow = _lastSearchState.mode === _mode
+      && _lastSearchState.poolRef === basePool
       && _lastSearchState.query
       && normText.indexOf(_lastSearchState.query) === 0
       && Array.isArray(_lastSearchState.matches);
@@ -392,7 +447,7 @@ var CommandPalette = (function () {
         });
       }
     });
-    _lastSearchState = { mode: _mode, query: normText, matches: words.length ? matchedItems : null };
+    _lastSearchState = { mode: _mode, query: normText, poolRef: basePool, matches: words.length ? matchedItems : null };
     var topScored;
     if (words.length) {
       topScored = topKEntries(scored, MAX_RESULTS, function (a, b) { return b.score - a.score || a.order - b.order; });
@@ -542,12 +597,14 @@ var CommandPalette = (function () {
       var body = document.createElement('span'); body.className = 'cmd-palette-item-body';
       var title = mobileTitle(item);
       var name = highlighted(title, title === (item.searchTitle || item.display) ? entry.highlight : null);
-      var metaText = item.context && mobile ? item.context + ' · ' + item.meta : item.meta;
-      var meta = highlighted(metaText, !mobile || !item.context ? entry.metaHighlight : null);
+      var metaText = item.meta || '';
+      var meta = highlighted(metaText, entry.metaHighlight);
       meta.className = 'cmd-palette-item-meta';
       body.append(name, meta);
       var kind = document.createElement('span'); kind.className = 'cmd-palette-item-kind';
-      if (item.keys && !mobile) kind.appendChild(keysNode(item.keys));
+      var hasValidKeys = (typeof item.keys === 'string' && item.keys.trim().length > 0)
+        || (Array.isArray(item.keys) && item.keys.some(function (k) { return typeof k === 'string' && k.trim().length > 0; }));
+      if (hasValidKeys && !mobile) kind.appendChild(keysNode(Array.isArray(item.keys) ? item.keys.filter(Boolean).join('+') : item.keys));
       else kind.textContent = item.kind || (item.windowId ? '窗口' : item.icon === 'server' ? '服务器' : '功能');
       row.append(icon, body, kind);
       row.onclick = function () { select(item); };

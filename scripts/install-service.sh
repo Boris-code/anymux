@@ -38,7 +38,7 @@ SERVICE_NAME="anymux"
 TMUX_SERVER_SERVICE="tmux-server"
 PORT="${PORT:-7681}"
 HOST="${HOST:-0.0.0.0}"
-NODE_BIN="${NODE_BIN:-$(command -v node)}"
+NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
 TMUX_INSTALL_PREFIX="${TMUX_INSTALL_PREFIX:-$HOME/.local/share/anymux}"
 TMUX_BIN="$TMUX_INSTALL_PREFIX/bin/tmux"
 TLS_AUTO="${TLS_AUTO:-0}"
@@ -82,7 +82,22 @@ Examples:
   $0 status
   $0 logs
 EOF
-  exit 1
+  exit "${1:-1}"
+}
+
+require_node() {
+  if [[ -z "${NODE_BIN:-}" || ! -x "$NODE_BIN" ]]; then
+    echo "Error: node not found. Install Node.js or set NODE_BIN." >&2
+    exit 1
+  fi
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+systemd_env_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
 }
 
 is_true() {
@@ -95,6 +110,7 @@ is_true() {
 # The panel imports package.json's dependencies. A checkout updated without
 # `npm install` lacks any newly added one, and the panel would not start.
 check_dependencies() {
+  require_node
   if ! (cd "$PROJECT_DIR" && "$NODE_BIN" bin/panel.js --check-dependencies); then
     echo "Error: dependencies are missing. Run 'npm install' in $PROJECT_DIR first." >&2
     exit 1
@@ -299,12 +315,20 @@ install_systemd() {
   if [[ -n "$TMUX_BIN" ]]; then
     service_path="$(dirname "$TMUX_BIN"):${service_path}"
   fi
-  local env_lines="Environment=PATH=${service_path}\nEnvironment=PORT=${PORT}\nEnvironment=HOST=${HOST}\nEnvironment=LANG=C.UTF-8\nEnvironment=LC_CTYPE=C.UTF-8"
+  local env_lines=()
+  append_systemd_env() {
+    env_lines+=("Environment=\"$1=$(systemd_env_escape "$2")\"")
+  }
+  append_systemd_env "PATH" "$service_path"
+  append_systemd_env "PORT" "$PORT"
+  append_systemd_env "HOST" "$HOST"
+  append_systemd_env "LANG" "C.UTF-8"
+  append_systemd_env "LC_CTYPE" "C.UTF-8"
   if [[ -n "${AUTH:-}" ]]; then
-    env_lines+="\nEnvironment=AUTH=${AUTH}"
+    append_systemd_env "AUTH" "$AUTH"
   fi
   if is_true "${NODE_ONLY:-0}"; then
-    env_lines+="\nEnvironment=NODE_ONLY=1"
+    append_systemd_env "NODE_ONLY" "1"
   fi
   # TLS is optional but must be a matched cert+key pair. When set, also wire up the
   # HTTP->HTTPS redirect port (the http plugin only starts the redirect when TLS is on).
@@ -312,13 +336,18 @@ install_systemd() {
     if [[ -z "${TLS_CERT:-}" || -z "${TLS_KEY:-}" ]]; then
       echo "⚠ TLS_CERT and TLS_KEY must BOTH be set — skipping TLS (serving plain HTTP)" >&2
     else
-      env_lines+="\nEnvironment=TLS_CERT=${TLS_CERT}"
-      env_lines+="\nEnvironment=TLS_KEY=${TLS_KEY}"
-      env_lines+="\nEnvironment=HTTP_PORT=${HTTP_PORT:-7680}"
+      append_systemd_env "TLS_CERT" "$TLS_CERT"
+      append_systemd_env "TLS_KEY" "$TLS_KEY"
+      append_systemd_env "HTTP_PORT" "${HTTP_PORT:-7680}"
     fi
   fi
 
-  cat > "$systemd_unit" <<UNIT
+  # The unit embeds the plaintext AUTH password: create owner-only from the start.
+  (
+    umask 077
+    rm -f "$systemd_unit"
+    {
+      cat <<UNIT
 [Unit]
 Description=Anymux
 After=network.target ${TMUX_SERVER_SERVICE}.service
@@ -331,18 +360,20 @@ ExecStart=${NODE_BIN} bin/panel.js
 KillMode=process
 Restart=always
 RestartSec=3
-$(echo -e "$env_lines")
+UNIT
+      printf '%s\n' "${env_lines[@]}"
+      cat <<UNIT
 
 [Install]
 WantedBy=default.target
 UNIT
-
-  # The unit embeds the plaintext AUTH password: owner-only.
+    } > "$systemd_unit"
+  )
   chmod 600 "$systemd_unit"
 
   systemctl --user daemon-reload
   systemctl --user enable "$SERVICE_NAME"
-  systemctl --user start "$SERVICE_NAME"
+  systemctl --user restart "$SERVICE_NAME"
   echo "✓ Installed and started systemd user service"
   echo "  Unit file: $systemd_unit"
 
@@ -498,10 +529,11 @@ install_launchd() {
     fi
   fi
 
-  local env_xml=""
+  local env_xml="" escaped_val
   for i in "${!env_keys[@]}"; do
+    escaped_val="$(xml_escape "${env_vals[$i]}")"
     env_xml+="        <key>${env_keys[$i]}</key>"$'\n'
-    env_xml+="        <string>${env_vals[$i]}</string>"$'\n'
+    env_xml+="        <string>${escaped_val}</string>"$'\n'
   done
 
   local panel_exec="$NODE_BIN"
@@ -531,7 +563,11 @@ install_launchd() {
     fi
   fi
 
-  cat > "$launchd_plist" <<PLIST
+  # The plist embeds the plaintext AUTH password: create owner-only from the start.
+  (
+    umask 077
+    rm -f "$launchd_plist"
+    cat > "$launchd_plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -565,8 +601,7 @@ ${env_xml}    </dict>
 </dict>
 </plist>
 PLIST
-
-  # The plist embeds the plaintext AUTH password: owner-only.
+  )
   chmod 600 "$launchd_plist"
 
   launchctl unload "$launchd_plist" 2>/dev/null || true
@@ -597,6 +632,9 @@ logs_launchd() {
 
 [[ $# -lt 1 ]] && usage
 action="$1"
+if [[ "$action" == "-h" || "$action" == "--help" ]]; then
+  usage 0
+fi
 
 detect_platform() {
   case "$(uname -s)" in

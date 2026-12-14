@@ -1,13 +1,62 @@
 // In-pane terminal search bar powered by @xterm/addon-search + safeFind.
 
-export const SEARCH_DECORATIONS = {
-  matchBorder: 'rgba(122, 162, 247, 0.45)',
-  matchBackground: 'rgba(122, 162, 247, 0.25)',
-  matchOverviewRuler: 'rgba(122, 162, 247, 0.6)',
-  activeMatchBackground: 'rgba(224, 175, 104, 0.55)',
-  activeMatchBorder: 'rgba(224, 175, 104, 0.95)',
-  activeMatchColorOverviewRuler: 'rgba(224, 175, 104, 0.95)',
-};
+function parseCssRgb(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) {
+      return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+    }
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(s);
+  if (rgb) {
+    return [Math.round(Number(rgb[1])), Math.round(Number(rgb[2])), Math.round(Number(rgb[3]))];
+  }
+  return null;
+}
+
+function rgba(rgb, alpha) {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+}
+
+/**
+ * Compute theme-aware xterm search match decorations from `:root` CSS variables
+ * so matches stay legible across all dark and light built-in themes.
+ */
+export function resolveSearchDecorations(globalObj = globalThis) {
+  const doc = globalObj?.document;
+  const root = doc?.documentElement;
+  const scheme = root?.getAttribute?.('data-color-scheme') || root?.style?.colorScheme || '';
+  const isLight = String(scheme).toLowerCase().includes('light');
+  let style = null;
+  try {
+    style = root && typeof globalObj?.getComputedStyle === 'function' ? globalObj.getComputedStyle(root) : null;
+  } catch { /* fallback to defaults */ }
+  const readVar = (names, fallback) => {
+    if (style) {
+      for (const name of names) {
+        const parsed = parseCssRgb(style.getPropertyValue(name));
+        if (parsed) return parsed;
+      }
+    }
+    return fallback;
+  };
+  const matchRgb = readVar(['--workspace-accent', '--accent-blue'], isLight ? [9, 105, 218] : [122, 162, 247]);
+  const activeRgb = readVar(['--accent-yellow', '--accent-orange'], isLight ? [191, 135, 0] : [224, 175, 104]);
+  return {
+    matchBorder: rgba(matchRgb, isLight ? 0.62 : 0.5),
+    matchBackground: rgba(matchRgb, isLight ? 0.22 : 0.26),
+    matchOverviewRuler: rgba(matchRgb, isLight ? 0.72 : 0.62),
+    activeMatchBackground: rgba(activeRgb, isLight ? 0.42 : 0.55),
+    activeMatchBorder: rgba(activeRgb, 0.95),
+    activeMatchColorOverviewRuler: rgba(activeRgb, 0.95),
+  };
+}
+
+export const SEARCH_DECORATIONS = resolveSearchDecorations(null);
 
 function isDecorationPositiveIntegerError(error) {
   return error instanceof Error && /only accepts positive integers/i.test(error.message);
@@ -89,7 +138,7 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
       caseSensitive,
       regex,
       incremental,
-      decorations: SEARCH_DECORATIONS,
+      decorations: resolveSearchDecorations(globalObj),
     };
     const fn = direction === 'prev'
       ? (q, o) => addon.findPrevious(q, o)
@@ -163,15 +212,20 @@ export function createPaneSearchController({ entry, globalObj = globalThis, onFo
     closeBtn.addEventListener('click', (e) => { e.stopPropagation(); close(); });
 
     input.addEventListener('input', () => runSearch('next', true));
-    input.addEventListener('keydown', (e) => {
-      e.stopPropagation();
+    bar.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         close();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        runSearch(e.shiftKey ? 'prev' : 'next', false);
+        return;
       }
+      if (e.key === 'Enter' && e.target === input) {
+        e.preventDefault();
+        e.stopPropagation();
+        runSearch(e.shiftKey ? 'prev' : 'next', false);
+        return;
+      }
+      e.stopPropagation();
     });
     bar.addEventListener('pointerdown', (e) => e.stopPropagation());
 

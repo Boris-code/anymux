@@ -129,6 +129,7 @@ describe('shared desktop and mobile login', () => {
     expect(html).toContain('color-mix(in srgb, var(--login-accent)');
     expect(html).not.toContain('filter:brightness(');
     expect(html).not.toContain('filter: brightness(');
+    expect(html).toMatch(/\.login-field input:focus,\s*\.login-field input:focus-visible\s*\{\s*outline:\s*none;/);
   });
 
   it('handles non-JSON 502/503 gateway responses cleanly without throwing', async () => {

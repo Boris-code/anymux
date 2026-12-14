@@ -722,13 +722,22 @@ function _startApp() {
   statusSocket.connect();
 }
 
+function _isMacShortcutPlatform() {
+  return typeof navigator !== 'undefined' && /(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent || '');
+}
+
 document.addEventListener('keydown', function (e) {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+  var isMac = _isMacShortcutPlatform();
+  // On macOS, panel shortcuts use ⌘ (metaKey && !ctrlKey) so Ctrl+K (kill-to-EOL) and
+  // Ctrl+L (clear-screen) pass untouched to zsh/vim/tmux/Claude/Codex.
+  var primaryMod = isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey || e.metaKey);
+  var lowerKey = String(e.key || '').toLowerCase();
+  if (primaryMod && !e.shiftKey && !e.altKey && lowerKey === 'k') {
     e.preventDefault();
     if (typeof CommandPalette !== 'undefined') CommandPalette.open();
   }
-  // Ctrl+Shift+O: open file from tmux paste buffer
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'O') {
+  // ⌘⇧O (macOS) / Ctrl+Shift+O: open file from tmux paste buffer
+  if (primaryMod && e.shiftKey && !e.altKey && lowerKey === 'o') {
     e.preventDefault();
     if (typeof _openFilePreviewFromBuffer === 'function') {
       _openFilePreviewFromBuffer();
@@ -736,8 +745,8 @@ document.addEventListener('keydown', function (e) {
       FilePreview.openFromBuffer(state.currentPane);
     }
   }
-  // Ctrl+L / Cmd+L: toggle layout picker (both legacy terminal and native workbench)
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l' && !e.shiftKey && !e.altKey) {
+  // ⌘L (macOS) / Ctrl+L: toggle layout picker (both legacy terminal and native workbench)
+  if (primaryMod && lowerKey === 'l' && !e.shiftKey && !e.altKey) {
     var hasLegacyTerm = state.currentTab === 'terminal' && state.currentSession && _isValidWindowIndex(state.currentWindow);
     var hasNativeTerm = typeof TerminalTarget !== 'undefined' && Boolean(TerminalTarget.windowId) && document.body.classList.contains('terminal-active');
     if (hasLegacyTerm || hasNativeTerm) {

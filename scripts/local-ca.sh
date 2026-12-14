@@ -40,14 +40,21 @@ ensure_ca() {
      && openssl x509 -in "$CA_CRT" -noout -checkend "$RENEW_MARGIN" &>/dev/null; then
     return 0
   fi
+  local cnf
+  cnf="$(mktemp "${TMPDIR:-/tmp}/local-ca-root.XXXXXX")"
+  {
+    printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = v3_ca' 'prompt = no'
+    printf '%s\n' '[dn]' 'CN = anymux local CA'
+    printf '%s\n' '[v3_ca]' 'basicConstraints = critical,CA:TRUE' \
+      'keyUsage = critical,keyCertSign,cRLSign'
+  } > "$cnf"
   if ! openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days "$CA_DAYS" \
-      -keyout "$CA_KEY" -out "$CA_CRT" \
-      -subj "/CN=anymux local CA" \
-      -addext "basicConstraints=critical,CA:TRUE" \
-      -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null; then
+      -keyout "$CA_KEY" -out "$CA_CRT" -config "$cnf" 2>/dev/null; then
+    rm -f "$cnf"
     echo "local-ca: failed to generate CA" >&2
     return 1
   fi
+  rm -f "$cnf"
   chmod 600 "$CA_KEY"
   echo "local-ca: generated CA — install this on the phone: $CA_CRT"
 }

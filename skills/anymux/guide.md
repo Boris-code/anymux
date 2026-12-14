@@ -60,10 +60,11 @@ Load full orchestration patterns (`mail ask/reply`, `@all`/`@idle`/`server:<id>/
 ANYMUX doc path <topic> [--html]
 ANYMUX open --dock <file[#heading]> [--pane %N] [--replaces <old>] [--json]
 ANYMUX open --background <file> [--pane %N] [--json]
-ANYMUX open --dock <https://...> [--pane %N] [--json]
+ANYMUX open <https://...> [--pane %N] [--json]
 ANYMUX git show [commit] --background --repo <dir> [--pane %N] [--json]
 ```
 
+- `http(s)://` URLs open via `open-url` (browser block/URL open), not `--dock`.
 - Follow the `agent-docs` skill for long-form writing rules, draft placement, project placement prompts, and HTML `--pp-*` theme integration.
 - When `open --dock` or `git show` fails with `preview_source_ambiguous` or `preview_source_untrusted`, pick your pane from `error.data` / `nextSteps` and retry once with `--pane %N`.
 

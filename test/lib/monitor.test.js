@@ -1131,5 +1131,17 @@ describe('StatusMonitor', () => {
 
       m.stop();
     });
+
+    it('forgetServer removes deleted server status so new subscribers do not receive stale replays', () => {
+      const m = new StatusMonitor();
+      m.broadcastServerStatus({ serverId: 'temp-box', state: 'online' });
+      m.broadcastServerStatus({ serverId: 'keep-box', state: 'online' });
+      m.forgetServer('temp-box');
+
+      const ws = createMockWs();
+      m.subscribe(ws);
+      const replayed = ws.send.mock.calls.map(([msg]) => JSON.parse(msg));
+      expect(replayed.map((m2) => m2.serverId)).toEqual(['keep-box']);
+    });
   });
 });

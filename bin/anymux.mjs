@@ -78,7 +78,7 @@ function appendRetryHint(error, retryCommand) {
   throw error;
 }
 
-function takeOption(args, names, { flag = false } = {}) {
+function takeOption(args, names, { flag = false, allowEmpty = false } = {}) {
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
     if (token === '--') return flag ? false : null;
@@ -99,6 +99,9 @@ function takeOption(args, names, { flag = false } = {}) {
           throw new CliError('invalid_argument', `${optName} does not take a value`, { exitCode: 2 });
         }
         const value = token.slice(eq + 1);
+        if (!allowEmpty && value === '') {
+          throw new CliError('invalid_argument', `${optName} needs a non-empty value`, { exitCode: 2 });
+        }
         args.splice(i, 1);
         return value;
       }
@@ -321,7 +324,35 @@ function extractGlobalOptions(argv, env) {
       clean.push(...args.slice(i));
       break;
     }
-    const isSplit = clean[0] === 'split';
+    const cmd = clean[0];
+    const isRun = cmd === 'run';
+    const isSplit = cmd === 'split';
+    if (isRun || isSplit) {
+      const takesValue = token === '-t' || token === '--pane'
+        || (isSplit && (token === '-c' || token === '--cwd'));
+      if (takesValue) {
+        clean.push(token);
+        if (i + 1 < args.length && args[i + 1] !== '--') {
+          clean.push(args[i + 1]);
+          i += 1;
+        }
+        continue;
+      }
+      const isLeadingOpt = token.startsWith('--pane=')
+        || (isSplit && (
+          token === '-h' || token === '--horizontal'
+          || token === '-v' || token === '--vertical'
+          || token.startsWith('--cwd=')
+        ));
+      if (isLeadingOpt) {
+        clean.push(token);
+        continue;
+      }
+      if (!token.startsWith('-') || token === '-') {
+        clean.push(...args.slice(i));
+        break;
+      }
+    }
     if (token === '--json') {
       json = true;
     } else if (token === '--help' || (token === '-h' && !isSplit)) {
@@ -724,6 +755,9 @@ function cmdSplit({ args, serverId, json, writeOut, env, cwd, execTmux }) {
       remaining.splice(0, 2);
     } else if (token.startsWith('--cwd=')) {
       targetCwd = token.slice('--cwd='.length);
+      if (!targetCwd) {
+        throw new CliError('invalid_argument', '--cwd needs a non-empty value', { exitCode: 2 });
+      }
       remaining.shift();
     } else if (token === '-t' || token === '--pane') {
       if (remaining.length < 2 || remaining[1] === '--') {
@@ -733,6 +767,9 @@ function cmdSplit({ args, serverId, json, writeOut, env, cwd, execTmux }) {
       remaining.splice(0, 2);
     } else if (token.startsWith('--pane=')) {
       target = token.slice('--pane='.length);
+      if (!target) {
+        throw new CliError('invalid_argument', '--pane needs a non-empty value', { exitCode: 2 });
+      }
       remaining.shift();
     } else {
       rejectUnknownOptions([token], ['split']);
@@ -744,7 +781,8 @@ function cmdSplit({ args, serverId, json, writeOut, env, cwd, execTmux }) {
   if (horizontal && !vertical) tmuxArgs.push('-h');
   else if (vertical && !horizontal) tmuxArgs.push('-v');
   if (effectiveTarget) tmuxArgs.push('-t', effectiveTarget);
-  if (remaining.length) tmuxArgs.push(remaining.join(' '));
+  if (remaining.length > 1) tmuxArgs.push('--', ...remaining);
+  else if (remaining.length === 1) tmuxArgs.push(remaining[0]);
   const out = runTmux('split', execTmux, tmuxArgs);
   const paneId = out.trim();
   writeOut(formatCliSuccess({ paneId }, { json, formatText: () => out.trimEnd() }));
@@ -769,6 +807,9 @@ function cmdRun({ args, serverId, json, writeOut, env, execTmux }) {
       remaining.splice(0, 2);
     } else if (token.startsWith('--pane=')) {
       target = token.slice('--pane='.length);
+      if (!target) {
+        throw new CliError('invalid_argument', '--pane needs a non-empty value', { exitCode: 2 });
+      }
       remaining.shift();
     } else {
       rejectUnknownOptions([token], ['run']);

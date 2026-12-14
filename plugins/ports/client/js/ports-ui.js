@@ -3,12 +3,66 @@
   'use strict';
   if (typeof window === 'undefined' || !window.PanelSlots || !window.Blocks) return;
 
+  function modalFocusables(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    return Array.prototype.slice.call(root.querySelectorAll('*')).filter(function (node) {
+      if (node.hidden || (node.closest && node.closest('[hidden]'))) return false;
+      if (node.matches && node.matches('button,input,select,textarea')) return !node.disabled;
+      return Boolean(node.matches && node.matches('a[href],summary,[tabindex]:not([tabindex="-1"])'));
+    });
+  }
+
+  function resolveServer(serverId) {
+    if (window.AppShell && typeof window.AppShell.server === 'function') {
+      var fromShell = window.AppShell.server(serverId);
+      if (fromShell) return fromShell;
+    }
+    var st = window.Store && typeof window.Store.getState === 'function' ? window.Store.getState() : null;
+    return (st && st.entities && st.entities.serversById && st.entities.serversById[serverId]) || null;
+  }
+
+  function buildSshForwardCommand(server, port, fallbackId) {
+    var addr = (server && server.address) || {};
+    var ssh = (server && server.ssh) || {};
+    var host = addr.host || ssh.host || ssh.configHost || (server && server.name) || fallbackId;
+    var user = addr.user || ssh.user || '';
+    var target = user ? (user + '@' + host) : host;
+    var sshPort = Number(addr.port || ssh.port);
+    var portFlag = Number.isInteger(sshPort) && sshPort > 0 && sshPort !== 22 ? (' -p ' + sshPort) : '';
+    return 'ssh -N' + portFlag + ' -L ' + port + ':127.0.0.1:' + port + ' ' + target;
+  }
+
+  function formatHostForUrl(host) {
+    var h = String(host || '').trim();
+    if (!h) return 'localhost';
+    if (h.indexOf(':') !== -1 && h.charAt(0) !== '[') return '[' + h + ']';
+    return h;
+  }
+
+  function buildBrowserUrl(serverId, server, entry, isLoopback) {
+    if (serverId === 'local' || isLoopback) {
+      return 'http://localhost:' + entry.port;
+    }
+    var addr = (server && server.address) || {};
+    var ssh = (server && server.ssh) || {};
+    var host = addr.host || ssh.host || '';
+    if (!host) {
+      var rawAddr = String(entry.address || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+      if (rawAddr && rawAddr !== '*' && rawAddr !== '0.0.0.0' && rawAddr !== '::') host = rawAddr;
+    }
+    return 'http://' + formatHostForUrl(host || 'localhost') + ':' + entry.port;
+  }
+
+  var activeClose = null;
+
   function openPortsModal() {
+    if (activeClose) activeClose(false);
     var existing = document.getElementById('ports-modal-backdrop');
     if (existing) existing.remove();
     var prevFocus = document.activeElement;
     var ctx = window.Blocks.ui.currentContext ? window.Blocks.ui.currentContext() : {};
     var serverId = ctx.serverId || (window.Api?.activeServerId?.() || 'local');
+    var server = resolveServer(serverId);
     var client = window.Blocks.ui.client(serverId);
 
     var backdrop = document.createElement('div');
@@ -24,26 +78,52 @@
     document.body.appendChild(backdrop);
 
     function onKeyDown(e) {
-      if (e.key === 'Escape' && !document.querySelector('.modal-overlay')) {
+      if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+      if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         close();
+        return;
+      }
+      if (e.key === 'Tab') {
+        var items = modalFocusables(modal);
+        if (!items.length) {
+          e.preventDefault();
+          return;
+        }
+        var first = items[0];
+        var last = items[items.length - 1];
+        var current = document.activeElement;
+        if (e.shiftKey) {
+          if (current === first || !modal.contains(current)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (current === last || !modal.contains(current)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     }
-    function close() {
+    function close(restoreFocus) {
       document.removeEventListener('keydown', onKeyDown, true);
+      if (activeClose === close) activeClose = null;
       backdrop.remove();
-      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+      if (restoreFocus !== false && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
     }
+    activeClose = close;
     document.addEventListener('keydown', onKeyDown, true);
     var closeBtn = modal.querySelector('[data-ports-close]');
-    closeBtn.addEventListener('click', close);
+    closeBtn.addEventListener('click', function () { close(); });
     backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
     modal.querySelector('[data-ports-refresh]').focus();
 
     function load() {
       var listEl = modal.querySelector('[data-ports-list]');
       var ownPort = serverId === 'local' ? Number(window.location && window.location.port) : 0;
+      server = resolveServer(serverId);
       client.get('/api/ports').then(function (data) {
+        if (!backdrop.isConnected) return;
         var listeners = (data.listeners || []).filter(function (entry) {
           return entry && entry.port && entry.port !== ownPort;
         });
@@ -66,8 +146,8 @@
           actions.className = 'ports-actions';
           var addr = String(entry.address || '').toLowerCase();
           var isLoopback = !addr || addr.startsWith('127.') || addr === '::1' || addr === '[::1]' || addr === 'localhost' || addr.startsWith('127.0.0.1:') || addr.startsWith('[::1]:');
-          if (serverId !== 'local' && isLoopback) {
-            var forwardCmd = 'ssh -N -L ' + entry.port + ':127.0.0.1:' + entry.port + ' ' + serverId;
+          if (serverId !== 'local') {
+            var forwardCmd = buildSshForwardCommand(server, entry.port, serverId);
             var copyBtn = document.createElement('button');
             copyBtn.type = 'button';
             copyBtn.className = 'ms-btn';
@@ -80,19 +160,22 @@
             });
             actions.appendChild(copyBtn);
           }
+          var targetUrl = buildBrowserUrl(serverId, server, entry, isLoopback);
           var openBtn = document.createElement('button');
           openBtn.type = 'button';
           openBtn.className = 'ms-btn';
           openBtn.textContent = '在浏览器块打开';
+          openBtn.title = targetUrl;
           openBtn.addEventListener('click', function () {
-            close();
-            window.Blocks.openBrowser?.('http://localhost:' + entry.port);
+            close(false);
+            window.Blocks.openBrowser?.(targetUrl);
           });
           actions.appendChild(openBtn);
           row.append(meta, actions);
           listEl.appendChild(row);
         });
       }).catch(function (err) {
+        if (!backdrop.isConnected) return;
         listEl.textContent = '扫描失败：' + (err.message || '');
       });
     }

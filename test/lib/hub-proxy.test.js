@@ -75,7 +75,10 @@ describe('createNodeProxy', () => {
     ({ server, port } = await listen(app));
   });
 
-  afterEach(() => server.close());
+  afterEach(async () => {
+    server.closeIdleConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
 
   it('serves /n/local from this process, without a link', async () => {
     const res = await request(port, 'GET', '/n/local/api/workspace?x=1');
@@ -215,5 +218,22 @@ describe('relayNodeUpgrade', () => {
       expect(s.end.mock.calls[0][0]).toContain(status);
     }
     expect(links.link).not.toHaveBeenCalled();
+  });
+
+  it('normalizes repeated slashes before checking /ws/terminal/ and /ws/pane-stream/ dispatch in relayNodeUpgrade', async () => {
+    const mosh = { wants: vi.fn(() => true), open: vi.fn() };
+    const proxyUpgrade = vi.fn(async () => {});
+    const links = { link: vi.fn(() => ({ proxyUpgrade })), mode: vi.fn(async () => 'node') };
+    const s1 = socket();
+    expect(relayNodeUpgrade({ url: '/n/api-linux//ws/terminal/%251' }, s1, null, { registry, links, authorize: () => true, mosh })).toBe(true);
+    await vi.waitFor(() => expect(mosh.open).toHaveBeenCalledOnce());
+
+    links.mode.mockResolvedValue('basic');
+    const basic = vi.fn();
+    const s2 = socket();
+    expect(relayNodeUpgrade({ url: '/n/api-linux//ws/pane-stream/%251' }, s2, null, { registry, links, authorize: () => true, basic })).toBe(true);
+    await vi.waitFor(() => expect(s2.end).toHaveBeenCalled());
+    expect(s2.end.mock.calls[0][0]).toContain('501');
+    expect(basic).not.toHaveBeenCalled();
   });
 });

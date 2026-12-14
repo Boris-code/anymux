@@ -628,7 +628,7 @@
 
 .pp-rb.pp-active {
   background: var(--workspace-accent, var(--accent-blue));
-  color: var(--workspace-bg, var(--bg-primary));
+  color: var(--ui-on-accent, var(--workspace-bg, var(--bg-primary)));
   border-color: transparent;
   font-weight: 600;
 }
@@ -1124,19 +1124,20 @@ html[data-backdrop-active] .pp-range {
   .pp-pressure-card, .pp-trend-card, .pp-wt-card { padding: 12px; }
   .pp-trend { height: 160px; }
   .pp-wt-head { display: none; }
-  .pp-wt-row { grid-template-columns: 1fr; gap: 6px; padding: 12px 6px; }
+  .pp-wt-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; min-height: 64px; padding: 12px 6px; }
   .pp-wt-spark, .pp-wt-arrow { display: none; }
-  .pp-wt-cpu-val { text-align: left; font-size: 14px; }
+  .pp-wt-cpu-val { text-align: right; font-size: 14px; white-space: nowrap; }
   .pp-wt-cpu-val::before { content: 'CPU '; color: var(--workspace-muted, var(--text-muted)); font-weight: 600; font-size: 11px; }
-  .pp-wt-bar { display: grid; grid-template-columns: 36px 1fr auto; gap: 8px; align-items: center; }
+  .pp-wt-bar { grid-column: 1 / -1; display: grid; grid-template-columns: 36px 1fr auto; gap: 8px; align-items: center; }
   .pp-wt-bar::before {
     content: attr(data-l);
     font-size: 11px;
     color: var(--workspace-muted, var(--text-muted));
     font-weight: 600;
   }
-  .pp-wt-procs { text-align: left; color: var(--workspace-muted, var(--text-muted)); }
+  .pp-wt-procs { grid-column: 1 / -1; text-align: left; color: var(--workspace-muted, var(--text-muted)); }
   .pp-wt-procs::before { content: '进程 '; font-size: 11px; }
+  .pp-wt-drill { grid-column: 1 / -1; overflow: auto; }
   .cu-row-2, .cu-row-3 { grid-template-columns: 1fr; }
   .cu-meter-label { width: 72px; }
   .cu-meter-reset, .cu-extra-nums { margin-left: 82px; }
@@ -1151,5 +1152,13 @@ html[data-backdrop-active] .pp-range {
   .cu-meter-fill {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-backdrop-active] :is(.pp-kpi, .pp-pressure-card, .pp-trend-card, .pp-wt-card, .pp-host-badge, .cu-card, .cu-sub-hero, .ss-card) {
+    background: var(--workspace-panel, var(--bg-card));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }

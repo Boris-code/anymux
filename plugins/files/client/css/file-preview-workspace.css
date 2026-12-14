@@ -12,7 +12,7 @@
   --fp-accent: var(--workspace-accent, var(--accent-blue));
   --fp-line: var(--workspace-line, var(--border-subtle));
   color: var(--fp-text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-ui);
 }
 .fp-overlay ::selection,
 .fp-embedded ::selection {
@@ -30,7 +30,7 @@
   border-color: var(--fp-line);
   box-shadow: none;
 }
-.fp-title { color: var(--fp-text); font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; }
+.fp-title { color: var(--fp-text); font: 500 13px/1.4 var(--font-ui); }
 .fp-actions { border: 0; border-radius: 0; padding: 0; background: none; box-shadow: none; }
 .fp-btn { flex: 0 0 28px; width: 28px; min-width: 28px; height: 28px; border: 0; border-radius: 6px; color: var(--fp-muted); }
 .fp-actions .fp-btn-more { width:auto; min-width:60px; height:28px; flex:0 0 auto; padding:0 8px; gap:5px; font-size:12px; }
@@ -56,7 +56,7 @@
 .fp-body { min-height: 0; background: var(--fp-panel); color: var(--fp-text); overscroll-behavior: contain; }
 :is(.fp-body, .fp-md-wrap, .fp-code-wrap, .fp-dir-list, .fp-xlsx-panes, .fp-colfilter-list, .fp-menu) {
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--fp-muted) 42%, transparent) transparent;
+  scrollbar-color: var(--ui-scrollbar-thumb, color-mix(in srgb, var(--fp-muted) 42%, transparent)) transparent;
 }
 /* The border is the only visible seam; its 12px hit target overlaps both panes. */
 .fp-overlay.fp-side {
@@ -83,12 +83,12 @@ body.fp-side-resizing .fp-side-resizer::after { width: 2px; left: 5px; backgroun
   border-bottom: 1px solid var(--fp-line);
   border-color: var(--fp-line);
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--fp-muted) 42%, transparent) transparent;
+  scrollbar-color: var(--ui-scrollbar-thumb, color-mix(in srgb, var(--fp-muted) 42%, transparent)) transparent;
 }
 .fp-dock-tab-item { border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--fp-muted); transition: background 120ms cubic-bezier(0.2, 0.8, 0.2, 1), color 120ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .fp-dock-tab-item:hover { background: var(--fp-hover); color: var(--fp-text); }
 .fp-dock-tab-item.active { background: var(--fp-bg); color: var(--fp-text); border-color: var(--fp-accent); }
-.fp-dock-tab { padding: 8px 8px; font: 500 12.5px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; }
+.fp-dock-tab { padding: 8px 8px; font: 500 12.5px/1.4 var(--font-ui); }
 /* Dragging a tab: where it lands, before or after the one under the pointer. */
 .fp-dock-tab-item.fp-dragging { opacity: .45; }
 .fp-dock-tab-item.fp-drop-before { box-shadow: inset 2px 0 0 var(--fp-accent); }
@@ -442,10 +442,10 @@ body.fp-side-resizing .fp-side-resizer::after { width: 2px; left: 5px; backgroun
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--workspace-line-strong, var(--fp-line));
-  border-radius: 10px;
+  border-radius: var(--radius-float, 12px);
   background: var(--ui-surface-raised, var(--fp-panel));
   color: var(--fp-text);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34), 0 2px 8px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--ui-shadow-md);
 }
 .fp-md-outline-popover[hidden] {
   display: none;
@@ -521,7 +521,7 @@ body.fp-side-resizing .fp-side-resizer::after { width: 2px; left: 5px; backgroun
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: 'Anymux Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 10.5px;
   opacity: 0.78;
 }
@@ -620,7 +620,7 @@ body.fp-side-resizing .fp-side-resizer::after { width: 2px; left: 5px; backgroun
 .fp-md-wrap pre { background: color-mix(in srgb, var(--fp-bg) 80%, var(--fp-panel)); box-shadow: inset 0 0 0 1px var(--fp-line); }
 .fp-md-wrap :not(pre) > code { background: color-mix(in srgb, var(--fp-bg) 65%, var(--fp-panel)); color: var(--fp-text); box-shadow: inset 0 0 0 1px var(--fp-line); }
 .fp-md-wrap code,
-.fp-code-wrap pre { font-family: 'Anymux Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+.fp-code-wrap pre { font-family: var(--font-mono); }
 .fp-md-wrap th,
 .fp-md-wrap td { border-color: var(--fp-line); padding: 8px 10px; }
 .fp-md-wrap th { background: color-mix(in srgb, var(--fp-bg) 72%, var(--fp-panel)); color: var(--fp-text); font-weight: 500; }
@@ -641,7 +641,7 @@ body.fp-side-resizing .fp-side-resizer::after { width: 2px; left: 5px; backgroun
 :is(.fp-md-wrap, .fp-code-wrap) pre .hljs-addition { color: var(--accent-green, var(--fp-text)); background: color-mix(in srgb, var(--accent-green, var(--fp-text)) 12%, transparent); }
 :is(.fp-md-wrap, .fp-code-wrap) pre .hljs-deletion { color: var(--accent-red, var(--fp-text)); background: color-mix(in srgb, var(--accent-red, var(--fp-text)) 12%, transparent); }
 .fp-mermaid-embed { background: color-mix(in srgb, var(--fp-panel) 94%, var(--fp-bg)); border-color: var(--fp-line); }
-.fp-mermaid-dialog { z-index: var(--z-fp-lightbox, 12800); background: color-mix(in srgb, var(--fp-bg) 70%, transparent); }
+.fp-mermaid-dialog { z-index: var(--z-fp-lightbox, 12800); background: var(--ui-scrim, var(--ui-backdrop-scrim)); }
 .fp-mermaid-dialog-panel, .fp-mermaid-dialog-header { background: var(--fp-panel); border-color: var(--fp-line); }
 .fp-mermaid-dialog-viewport { background: color-mix(in srgb, var(--fp-panel) 88%, var(--fp-bg)); }
 .fp-mermaid-open, .fp-mermaid-tool { background: var(--fp-panel); color: var(--fp-muted); border-color: var(--workspace-line-strong, var(--fp-line)); }
@@ -669,29 +669,42 @@ html[data-native-transparency] .fp-dock .fp-dock-tab-item.active {
 html:is([data-native-transparency], [data-wallpaper-active]) :is(.fp-dock-tabs, .fp-dir-crumb) {
   background: transparent;
 }
+html[data-backdrop-active] .fp-dock-tabs {
+  border-bottom-color: var(--glass-hairline);
+}
 html[data-native-transparency] .fp-overlay.fp-side.fp-side-maximized {
-  background: color-mix(in srgb, var(--fp-bg) 82%, transparent);
+  background: color-mix(in srgb, var(--fp-bg) 88%, transparent);
   -webkit-backdrop-filter: blur(26px) saturate(1.25);
   backdrop-filter: blur(26px) saturate(1.25);
 }
-html[data-native-transparency] .fp-mermaid-dialog-header,
-html[data-native-transparency] .fp-mermaid-dialog-viewport { background: transparent; }
 html[data-native-transparency] .fp-mermaid-embed {
-  background: color-mix(in srgb, var(--fp-panel) 8%, transparent);
-  border-color: color-mix(in srgb, var(--fp-text) 14%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fp-text) 5%, transparent);
-  -webkit-backdrop-filter: blur(14px) saturate(1.08);
-  backdrop-filter: blur(14px) saturate(1.08);
+  background: color-mix(in srgb, var(--fp-panel) 44%, transparent);
+  border-color: var(--glass-hairline, color-mix(in srgb, var(--fp-text) 14%, transparent));
+  box-shadow: inset 0 1px 0 var(--glass-specular-soft, color-mix(in srgb, var(--fp-text) 5%, transparent));
 }
-html[data-native-transparency] .fp-mermaid-dialog-panel {
-  background: color-mix(in srgb, var(--fp-panel) 10%, transparent);
-  -webkit-backdrop-filter: blur(24px) saturate(1.08);
-  backdrop-filter: blur(24px) saturate(1.08);
+html[data-native-transparency] .fp-mermaid-dialog,
+html[data-wallpaper-active] .fp-mermaid-dialog {
+  background: var(--ui-scrim, var(--ui-backdrop-scrim));
+}
+/* Reveal the window's glass, not a second copy of the chart underneath. */
+html[data-native-transparency] body:has(> .fp-mermaid-dialog) > :not(.fp-mermaid-dialog) { visibility: hidden; }
+html[data-native-transparency] .fp-mermaid-dialog-panel,
+html[data-wallpaper-active] .fp-mermaid-dialog-panel {
+  border-color: var(--glass-outer-stroke, var(--fp-line));
+  background: color-mix(in srgb, var(--fp-panel) 95%, transparent);
+  box-shadow: var(--glass-float-shadow, var(--ui-shadow-lg, var(--ui-shadow-md)));
+}
+html[data-native-transparency] .fp-mermaid-dialog-header,
+html[data-wallpaper-active] .fp-mermaid-dialog-header {
+  border-bottom-color: var(--glass-hairline, var(--fp-line));
+  background: color-mix(in srgb, var(--fp-panel) 96%, transparent);
+}
+html[data-native-transparency] .fp-mermaid-dialog-viewport,
+html[data-wallpaper-active] .fp-mermaid-dialog-viewport {
+  background: color-mix(in srgb, var(--fp-bg) 94%, var(--fp-panel));
 }
 html[data-native-transparency] .fp-md-wrap pre {
-  background: color-mix(in srgb, var(--fp-bg) 18%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--fp-bg) 28%, transparent);
 }
 html[data-native-transparency] .fp-md-wrap :not(pre) > code { background: color-mix(in srgb, var(--fp-bg) 18%, transparent); }
 html[data-native-transparency] .fp-md-wrap th { background: color-mix(in srgb, var(--fp-bg) 12%, transparent); }
@@ -707,6 +720,7 @@ html:is([data-native-transparency], [data-wallpaper-active]) .fp-md-outline-popo
 }
 html[data-backdrop-active] :is(.fp-menu, .fp-colfilter-pop, .fp-share-box, .fp-chooser-box) {
   border-color: var(--glass-outer-stroke, var(--fp-line));
+  border-radius: var(--radius-float, 14px);
   background: var(--glass-float-sheen), var(--glass-float-bg, var(--ui-surface-raised, var(--fp-panel)));
   -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
@@ -723,19 +737,8 @@ html[data-backdrop-active] .fp-dock-restore.has-unread {
   border-color: color-mix(in srgb, var(--fp-accent) 52%, var(--glass-outer-stroke, var(--fp-line)));
   background: color-mix(in srgb, var(--fp-accent) 18%, var(--glass-card-bg, var(--fp-panel)));
 }
-@media (prefers-reduced-transparency: reduce) {
-  html[data-backdrop-active] :is(.fp-menu, .fp-colfilter-pop, .fp-share-box, .fp-chooser-box, .fp-dock-restore, .fp-md-outline-popover) {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    background: var(--ui-surface-raised, var(--fp-panel));
-  }
-}
-html[data-native-transparency] .fp-mermaid-dialog { background: color-mix(in srgb, var(--fp-bg) 12%, transparent); }
-/* Reveal the window's glass, not a second copy of the chart underneath. */
-html[data-native-transparency] body:has(> .fp-mermaid-dialog) > :not(.fp-mermaid-dialog) { visibility: hidden; }
-html[data-native-transparency] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-surface="group"] { fill-opacity: .12; }
-html[data-native-transparency] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-surface="node"] { fill-opacity: .72; }
-html[data-wallpaper-active] .fp-overlay.fp-side:not(.fp-side-maximized),
+html[data-native-transparency] .fp-mermaid-embed [data-fp-surface="group"] { fill-opacity: .18; }
+html[data-native-transparency] .fp-mermaid-embed [data-fp-surface="node"] { fill-opacity: .86; }
 html[data-wallpaper-active] .fp-overlay.fp-side:not(.fp-side-maximized) .fp-modal,
 html[data-wallpaper-active] .fp-dock .fp-embedded {
   background: transparent;
@@ -755,33 +758,21 @@ html[data-wallpaper-active] .fp-overlay.fp-side:not(.fp-side-maximized) {
   backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
 }
 html[data-wallpaper-active] .fp-overlay.fp-side.fp-side-maximized {
-  background: color-mix(in srgb, var(--fp-bg) 82%, transparent);
+  background: color-mix(in srgb, var(--fp-bg) 88%, transparent);
   -webkit-backdrop-filter: blur(var(--anymux-float-blur, 26px)) saturate(var(--anymux-wp-saturate, 125%));
   backdrop-filter: blur(var(--anymux-float-blur, 26px)) saturate(var(--anymux-wp-saturate, 125%));
 }
-html[data-wallpaper-active] .fp-mermaid-dialog-header,
-html[data-wallpaper-active] .fp-mermaid-dialog-viewport { background: transparent; }
 html[data-wallpaper-active] .fp-mermaid-embed {
-  background: color-mix(in srgb, var(--fp-panel) 12%, transparent);
-  border-color: color-mix(in srgb, var(--fp-text) 14%, transparent);
-  -webkit-backdrop-filter: blur(14px) saturate(1.08);
-  backdrop-filter: blur(14px) saturate(1.08);
-}
-html[data-wallpaper-active] .fp-mermaid-dialog-panel {
-  background: color-mix(in srgb, var(--fp-panel) 16%, transparent);
-  -webkit-backdrop-filter: blur(24px) saturate(1.08);
-  backdrop-filter: blur(24px) saturate(1.08);
+  background: color-mix(in srgb, var(--fp-panel) 54%, transparent);
+  border-color: var(--glass-hairline, color-mix(in srgb, var(--fp-text) 14%, transparent));
 }
 html[data-wallpaper-active] .fp-md-wrap pre {
-  background: color-mix(in srgb, var(--fp-bg) 22%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--fp-bg) 32%, transparent);
 }
 html[data-wallpaper-active] .fp-md-wrap :not(pre) > code { background: color-mix(in srgb, var(--fp-bg) 22%, transparent); }
 html[data-wallpaper-active] .fp-md-wrap th { background: color-mix(in srgb, var(--fp-bg) 16%, transparent); }
-html[data-wallpaper-active] .fp-mermaid-dialog { background: color-mix(in srgb, var(--fp-bg) 18%, transparent); }
-html[data-wallpaper-active] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-surface="group"] { fill-opacity: .12; }
-html[data-wallpaper-active] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-surface="node"] { fill-opacity: .72; }
+html[data-wallpaper-active] .fp-mermaid-embed [data-fp-surface="group"] { fill-opacity: .18; }
+html[data-wallpaper-active] .fp-mermaid-embed [data-fp-surface="node"] { fill-opacity: .86; }
 .fp-dir-wrap { padding: 0; }
 .fp-dir-crumb { padding: 12px 16px; border-color: var(--fp-line); background: var(--fp-panel); }
 .fp-dir-crumb-seg { color: var(--fp-muted); }
@@ -797,7 +788,7 @@ html[data-wallpaper-active] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-
 .fp-menu-item:hover:not(:disabled) { background: var(--fp-hover); }
 .fp-menu-icon,
 .fp-menu-hint { color: var(--fp-muted); }
-@media (max-width: 600px) {
+@media (max-width: 767px) {
   .fp-modal { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
   .fp-header { flex-wrap: nowrap; padding: 6px 8px; gap: 4px; }
   .fp-title { flex: 1; padding: 6px 4px; }
@@ -1004,7 +995,7 @@ html[data-wallpaper-active] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-
   align-items: center;
   justify-content: center;
   padding: 2vh 2vw;
-  background: color-mix(in srgb, var(--fp-bg, #0d1117) 72%, transparent);
+  background: var(--ui-scrim, var(--ui-backdrop-scrim));
 }
 .fp-svg-dialog-panel {
   width: 96vw;
@@ -1013,9 +1004,9 @@ html[data-wallpaper-active] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--fp-line);
-  border-radius: 12px;
+  border-radius: var(--radius-float, 12px);
   background: var(--fp-panel);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.58);
+  box-shadow: var(--ui-shadow-lg, var(--ui-shadow-md));
 }
 .fp-svg-dialog-header {
   display: flex;
@@ -1108,3 +1099,27 @@ html[data-wallpaper-active] :is(.fp-mermaid-embed, .fp-mermaid-dialog) [data-fp-
   font-size: 12px;
 }
 .fp-md-note-actions { display: flex; gap: 6px; justify-content: flex-end; }
+
+@media (prefers-reduced-transparency: reduce) {
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-overlay.fp-side:not(.fp-side-maximized),
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-overlay.fp-side.fp-side-maximized,
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-overlay.fp-side:not(.fp-side-maximized) .fp-modal,
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-dock .fp-embedded,
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-dock-tabs,
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-mermaid-dialog-viewport {
+    background: var(--fp-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-active]) :is(.fp-menu, .fp-colfilter-pop, .fp-share-box, .fp-chooser-box, .fp-dock-restore, .fp-md-outline-popover, .fp-mermaid-dialog-panel, .fp-mermaid-dialog-header) {
+    background: var(--ui-surface-raised, var(--fp-panel));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-mermaid-embed {
+    background: color-mix(in srgb, var(--fp-panel) 94%, var(--fp-bg));
+  }
+  html:is([data-native-transparency], [data-wallpaper-active]) .fp-md-wrap pre {
+    background: color-mix(in srgb, var(--fp-bg) 80%, var(--fp-panel));
+  }
+}

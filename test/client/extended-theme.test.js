@@ -227,7 +227,7 @@ describe('workbench semantic palettes', () => {
   it('keeps semantic action text readable in all palettes', () => {
     const Theme = loadTheme();
     for (const { id, colors } of Theme.getThemeList()) {
-      for (const color of ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple', '--accent-orange']) {
+      for (const color of ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple', '--accent-orange', '--accent-cyan']) {
         expect(colors[color], id + '/' + color).toMatch(/^#[0-9a-f]{6}$/i);
         for (const surface of ['--bg-primary', '--bg-card', '--bg-deep']) {
           expect(contrastRatio(channels(colors[color]), channels(colors[surface])), id + '/' + color + ' on ' + surface)
@@ -270,6 +270,12 @@ describe('workbench semantic palettes', () => {
       expect(contrastRatio(channels(colors['--ui-on-accent']), channels(colors['--workspace-accent'])), id + '/ui-on-ws-accent')
         .toBeGreaterThanOrEqual(4.6);
       expect(contrastRatio(channels(colors['--ui-on-accent']), channels(colors['--accent-blue'])), id + '/ui-on-blue')
+        .toBeGreaterThanOrEqual(4.6);
+      expect(colors['--ui-on-yellow'], id).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(colors['--ui-on-red'], id).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(contrastRatio(channels(colors['--ui-on-yellow']), channels(colors['--accent-yellow'])), id + '/ui-on-yellow')
+        .toBeGreaterThanOrEqual(4.6);
+      expect(contrastRatio(channels(colors['--ui-on-red']), channels(colors['--accent-red'])), id + '/ui-on-red')
         .toBeGreaterThanOrEqual(4.6);
     }
 
@@ -617,6 +623,58 @@ describe('native window transparency', () => {
     Theme.applyWebPreset('clear');
     expect(root.style.getPropertyValue('--anymux-sidebar-blur')).toBe('0px');
     expect(root.style.getPropertyValue('--anymux-float-blur')).toBe('0px');
+  });
+
+  it('preserves 3-tier text & semantic blue tokens, light raised surfaces, glass scoping, and reduced-transparency cascades', () => {
+    const styleCss = readFileSync('plugins/ui/client/css/style.css', 'utf8');
+    const workspaceCss = readFileSync('plugins/ui/client/css/workspace.css', 'utf8');
+    const blocksCss = readFileSync('plugins/ui/client/css/blocks.css', 'utf8');
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    const fpCss = readFileSync('plugins/files/client/css/file-preview-workspace.css', 'utf8');
+    const managedCss = readFileSync('plugins/managed-resources/client/css/managed-resources.css', 'utf8');
+
+    // P0-1: workspace.css must not clobber --text-secondary, --text-muted, or --accent-blue
+    expect(workspaceCss).not.toMatch(/--text-secondary\s*:\s*var\(--workspace-muted\)/);
+    expect(workspaceCss).not.toMatch(/--text-muted\s*:\s*var\(--workspace-muted/);
+    expect(workspaceCss).not.toMatch(/--accent-blue\s*:\s*var\(--workspace-accent\)/);
+
+    // P0-2: light theme raised surfaces mix toward white, not dark ink
+    expect(styleCss).toMatch(/html\[data-color-scheme="light"\][\s\S]*--ui-surface-raised:\s*color-mix\([^;]*#ffffff/);
+
+    // P0-3: sidebar context menu uses ID selector and context-menu z-index layer
+    expect(workspaceCss).not.toContain('.ms-sidebar-context-menu');
+    expect(workspaceCss).toContain('#ms-sidebar-context-menu');
+    expect(styleCss).toMatch(/#ms-sidebar-context-menu\s*\{[\s\S]*z-index:\s*var\(--z-context-menu,\s*14000\)/);
+
+    // P0-4: outer #perf-panel wrapper excluded from glass card blur; inner cards included
+    expect(styleCss).toContain('.ms-app .pp-card:not(#perf-panel)');
+    for (const cls of ['.ms-app .pp-host-badge', '.ms-app .cu-card', '.ms-app .cu-sub-hero', '.ms-app .ss-card', '.ms-app .ah-activity-list', '.ms-app .ah-current-profile']) {
+      expect(styleCss).toContain(cls);
+    }
+
+    // P0-5: Claude & Codex icons use theme-compiled orange and cyan tokens
+    expect(workbenchCss).toContain('.pane-proc-ico.is-claude { color: var(--accent-orange');
+    expect(workbenchCss).toContain('.pane-proc-ico.is-codex { color: var(--accent-cyan');
+
+    // P0-6: reduced-transparency cascade sits at the end of blocks.css after glass rules
+    const blocksGlassIdx = blocksCss.indexOf('/* --- native glass');
+    const blocksReducedIdx = blocksCss.lastIndexOf('@media (prefers-reduced-transparency: reduce)');
+    expect(blocksReducedIdx).toBeGreaterThan(blocksGlassIdx);
+    expect(blocksReducedIdx).toBeGreaterThan(blocksCss.indexOf('.blk-mode-sheet'));
+
+    // P1-3: no nested backdrop-filter on diff filehead or markdown pre; 767px breakpoint aligned
+    expect(blocksCss).not.toMatch(/\.blk-diff-filehead\s*\{[^}]*backdrop-filter:/);
+    expect(fpCss).not.toMatch(/\.fp-md-wrap pre\s*\{[^}]*backdrop-filter:/);
+    expect(fpCss).not.toContain('max-width: 600px');
+
+    // P1-4/P1-5/P1-6: theme-card custom props, light desktop mock, auto-modal, lp-view-popover gating, scoped managed-resources danger
+    expect(workspaceCss).toContain('var(--tc-bg');
+    expect(workspaceCss).toContain('var(--tc-border');
+    expect(styleCss).toContain('html[data-color-scheme="light"] .apv-bg.is-desktop-mock');
+    expect(styleCss).toContain('.ms-modal.auto-modal');
+    expect(workbenchCss).toContain('html:not([data-backdrop-active]) #lp-view-popover');
+    expect(workbenchCss).toContain(':where(.seam-wing-actions, .seam-group-member-row) .am-btn');
+    expect(managedCss).not.toMatch(/(^|\n)\.ms-btn\.danger\b/);
   });
 });
 

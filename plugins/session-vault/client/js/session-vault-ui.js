@@ -3,7 +3,19 @@
   'use strict';
   if (typeof window === 'undefined' || !window.PanelSlots || !window.Blocks) return;
 
+  function modalFocusables(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    return Array.prototype.slice.call(root.querySelectorAll('*')).filter(function (node) {
+      if (node.hidden || (node.closest && node.closest('[hidden]'))) return false;
+      if (node.matches && node.matches('button,input,select,textarea')) return !node.disabled;
+      return Boolean(node.matches && node.matches('a[href],summary,[tabindex]:not([tabindex="-1"])'));
+    });
+  }
+
+  var activeClose = null;
+
   function openSessionVaultModal() {
+    if (activeClose) activeClose(false);
     var existing = document.getElementById('sv-modal-backdrop');
     if (existing) existing.remove();
     var prevFocus = document.activeElement;
@@ -30,19 +42,57 @@
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
 
-    function onKeyDown(e) {
-      if (e.key === 'Escape' && !document.querySelector('.modal-overlay')) {
-        e.preventDefault();
-        close();
+    var searchSeq = 0;
+    var detailSeq = 0;
+    var searchTimer = null;
+
+    function clearSearchTimer() {
+      if (searchTimer !== null) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
       }
     }
-    function close() {
-      document.removeEventListener('keydown', onKeyDown, true);
-      backdrop.remove();
-      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+
+    function onKeyDown(e) {
+      if (document.querySelector('.modal-overlay, .blk-dialog-overlay')) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+        return;
+      }
+      if (e.key === 'Tab') {
+        var items = modalFocusables(modal);
+        if (!items.length) {
+          e.preventDefault();
+          return;
+        }
+        var first = items[0];
+        var last = items[items.length - 1];
+        var current = document.activeElement;
+        if (e.shiftKey) {
+          if (current === first || !modal.contains(current)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (current === last || !modal.contains(current)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     }
+    function close(restoreFocus) {
+      clearSearchTimer();
+      searchSeq += 1;
+      detailSeq += 1;
+      document.removeEventListener('keydown', onKeyDown, true);
+      if (activeClose === close) activeClose = null;
+      backdrop.remove();
+      if (restoreFocus !== false && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus();
+    }
+    activeClose = close;
     document.addEventListener('keydown', onKeyDown, true);
-    modal.querySelector('[data-sv-close]').addEventListener('click', close);
+    modal.querySelector('[data-sv-close]').addEventListener('click', function () { close(); });
     backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
 
     var searchInput = modal.querySelector('[data-sv-query]');
@@ -71,11 +121,13 @@
     }
 
     function loadDetail(session) {
+      var seq = ++detailSeq;
       var detail = modal.querySelector('[data-sv-detail]');
       var sessionId = session.id || session.session_id;
       var resumeCmd = session.resumeCommand || session.resume_command || '';
       detail.textContent = '正在读取会话内容…';
       client.get('/api/session-vault/sessions/' + encodeURIComponent(session.provider) + '/' + encodeURIComponent(sessionId)).then(function (data) {
+        if (seq !== detailSeq || !backdrop.isConnected) return;
         detail.replaceChildren();
         var top = document.createElement('div');
         top.className = 'sv-detail-head';
@@ -113,16 +165,22 @@
           box.textContent = (turn.role === 'user' ? '[User] ' : '[Assistant] ') + turn.text;
           detail.appendChild(box);
         });
-      }).catch(function (err) { detail.textContent = '读取失败：' + (err.message || ''); });
+      }).catch(function (err) {
+        if (seq !== detailSeq || !backdrop.isConnected) return;
+        detail.textContent = '读取失败：' + (err.message || '');
+      });
     }
 
     function refreshList() {
+      clearSearchTimer();
+      var seq = ++searchSeq;
       var provider = modal.querySelector('[data-sv-provider]').value;
       var q = modal.querySelector('[data-sv-query]').value.trim();
       var list = modal.querySelector('[data-sv-list]');
       var typoEl = modal.querySelector('[data-sv-typo]');
       var endpoint = q ? '/api/session-vault/search' : '/api/session-vault/sessions';
       client.get(endpoint, { provider: provider, q: q, limit: 60 }).then(function (res) {
+        if (seq !== searchSeq || !backdrop.isConnected) return;
         var sessions = res.results || res.sessions || [];
         if (typoEl) {
           if (res.correctedQuery) {
@@ -163,11 +221,28 @@
           });
           list.appendChild(item);
         });
-      }).catch(function (err) { list.textContent = '加载失败：' + (err.message || ''); });
+      }).catch(function (err) {
+        if (seq !== searchSeq || !backdrop.isConnected) return;
+        list.textContent = '加载失败：' + (err.message || '');
+      });
+    }
+
+    function scheduleSearch() {
+      clearSearchTimer();
+      searchTimer = setTimeout(function () {
+        searchTimer = null;
+        refreshList();
+      }, 200);
     }
 
     modal.querySelector('[data-sv-provider]').addEventListener('change', refreshList);
-    modal.querySelector('[data-sv-query]').addEventListener('input', refreshList);
+    modal.querySelector('[data-sv-query]').addEventListener('input', scheduleSearch);
+    modal.querySelector('[data-sv-query]').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        refreshList();
+      }
+    });
     modal.querySelector('[data-sv-reindex]').addEventListener('click', function () {
       client.post('/api/session-vault/index', {}).then(function (stats) {
         window.AppShell?.toast?.('索引已更新：' + (stats.indexed || 0) + ' 个会话');

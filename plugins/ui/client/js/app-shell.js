@@ -76,6 +76,10 @@
     _lastAnimatedWindowId: null,
     _lastAnimatedWindowIndex: null,
     _recentCache: null,
+    _worktreeGrouping: false,
+    _collapsedWorktreeGroups: Object.create(null),
+    WORKTREE_GROUPING_KEY: 'anymux_worktree_grouping_v1',
+    WORKTREE_COLLAPSED_KEY: 'anymux_worktree_collapsed_v1',
 
     icon: icon,
     escape: esc,
@@ -746,7 +750,7 @@
         var info = entry.info || {};
         var status = info.status === 'needs_you' ? 'permission' : info.status;
         var rawTitle = pane.label || info.prompt || info.reason || info.lastMessage || info.label || self._paneDisplayTitle(serverId, pane) || '';
-        var title = String(rawTitle).replace(/\s+/g, ' ').trim() || ('窗格 ' + (Number.isInteger(pane.index) ? pane.index + 1 : idx + 1));
+        var title = String(rawTitle).replace(/\s+/g, ' ').trim() || ('窗格 ' + (Number.isInteger(pane.index) ? pane.index : (idx + 1)));
         var target = {
           name: 'terminal',
           params: { serverId: serverId, sessionId: session.id, windowId: win.id, paneId: pane.id },
@@ -782,6 +786,31 @@
       if (popover) popover.hidden = true;
     },
 
+    _loadWorktreePrefs: function () {
+      try {
+        var saved = global.localStorage && global.localStorage.getItem(this.WORKTREE_GROUPING_KEY);
+        if (saved === '1' || saved === 'true') this._worktreeGrouping = true;
+        else if (saved === '0' || saved === 'false') this._worktreeGrouping = false;
+      } catch (_e) { /* ignore storage errors */ }
+      try {
+        var rawCollapsed = global.localStorage && global.localStorage.getItem(this.WORKTREE_COLLAPSED_KEY);
+        if (rawCollapsed) {
+          var parsed = JSON.parse(rawCollapsed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            this._collapsedWorktreeGroups = Object.assign(Object.create(null), parsed);
+          }
+        }
+      } catch (_e) { /* ignore storage errors */ }
+    },
+
+    _saveWorktreeCollapsed: function () {
+      try {
+        if (global.localStorage) {
+          global.localStorage.setItem(this.WORKTREE_COLLAPSED_KEY, JSON.stringify(this._collapsedWorktreeGroups));
+        }
+      } catch (_e) { /* ignore storage errors */ }
+    },
+
     _renderWorktreeGroupedTree: function (serverId, sessions, params) {
       var groups = Object.create(null);
       var order = [];
@@ -805,18 +834,39 @@
       var self = this;
       return order.map(function (key) {
         var grp = groups[key];
-        var rows = grp.items.map(function (entry) {
-          return self._renderWindowRow(serverId, entry.session, entry.win, params);
-        }).join('');
-        return '<div class="tree-session-group"><div class="tree-session-row" data-entity-name="' + esc(grp.label) + '">'
-          + '<span class="tree-item" title="' + esc(grp.cwd || grp.label) + '"><strong>' + esc(grp.label) + '</strong>'
-          + '<span class="cmd">' + grp.items.length + '</span></span></div>'
-          + '<div class="tree-window-list">' + rows + '</div></div>';
+        var expanded = !self._collapsedWorktreeGroups[key];
+        var rows = expanded
+          ? grp.items.map(function (entry) {
+            return self._renderWindowRow(serverId, entry.session, entry.win, params);
+          }).join('')
+          : '';
+        return '<div class="tree-session-group" data-worktree-group="' + esc(key) + '"><div class="tree-session-row" data-entity-name="' + esc(grp.label) + '" data-worktree-key="' + esc(key) + '">'
+          + '<button type="button" class="tree-item" data-worktree-toggle="' + esc(key) + '" title="' + esc(grp.cwd || grp.label) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">'
+          + '<span class="tree-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5 8 6 4 9.5"/></svg></span>'
+          + '<strong>' + esc(grp.label) + '</strong>'
+          + '<span class="cmd">' + grp.items.length + '</span></button></div>'
+          + (expanded ? '<div class="tree-window-list">' + rows + '</div>' : '')
+          + '</div>';
       }).join('');
     },
 
     setWorktreeGrouping: function (enabled) {
       this._worktreeGrouping = Boolean(enabled);
+      try {
+        if (global.localStorage) {
+          global.localStorage.setItem(this.WORKTREE_GROUPING_KEY, this._worktreeGrouping ? '1' : '0');
+        }
+      } catch (_e) { /* ignore storage errors */ }
+      if (typeof this.render === 'function' && global.Router && typeof global.Router.current === 'function') {
+        try { this.render(global.Router.current()); } catch { /* ignore */ }
+      }
+    },
+
+    toggleWorktreeGroup: function (groupKey) {
+      if (!groupKey) return;
+      if (this._collapsedWorktreeGroups[groupKey]) delete this._collapsedWorktreeGroups[groupKey];
+      else this._collapsedWorktreeGroups[groupKey] = true;
+      this._saveWorktreeCollapsed();
       if (typeof this.render === 'function' && global.Router && typeof global.Router.current === 'function') {
         try { this.render(global.Router.current()); } catch { /* ignore */ }
       }
@@ -1139,18 +1189,82 @@
       var tree = el('ms-mobile-workspace-tree');
       if (!tree) return;
       var q = String(rawQuery || '').trim().toLowerCase();
+      var serverId = this.activeServerId();
+      var workspace = this.workspace(serverId);
+      var route = (global.Store && global.Store.getState && global.Store.getState().route) || {};
+      var params = (route && route.params) || {};
       var groups = tree.querySelectorAll('.tree-session-group');
+      var visibleGroups = 0;
+
       for (var i = 0; i < groups.length; i += 1) {
         var group = groups[i];
         var sessRow = group.querySelector('.tree-session-row');
+        var toggleBtn = sessRow && sessRow.querySelector('[data-session-toggle], [data-worktree-toggle]');
+        var injectedList = group.querySelector('.tree-window-list[data-filter-expanded="1"]');
+        if (!q) {
+          if (injectedList) {
+            injectedList.remove();
+            if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+          }
+          group.hidden = false;
+          var allRows = group.querySelectorAll('.tree-window-row');
+          for (var r = 0; r < allRows.length; r += 1) {
+            allRows[r].hidden = false;
+            var al = allRows[r].nextElementSibling;
+            if (al && al.classList && al.classList.contains('tree-agent-list')) al.hidden = false;
+          }
+          visibleGroups += 1;
+          continue;
+        }
+
         var sessName = ((sessRow && sessRow.getAttribute('data-entity-name')) || '').toLowerCase();
-        var sessMatch = !q || sessName.indexOf(q) >= 0;
+        var sessMatch = sessName.indexOf(q) >= 0;
+
+        // Auto-expand collapsed session/worktree groups so windows inside them are searchable.
+        if (!group.querySelector('.tree-window-list') && sessRow && workspace) {
+          var collapsedHtml = '';
+          var sid = sessRow.getAttribute('data-session');
+          var wtKey = sessRow.getAttribute('data-worktree-key');
+          if (sid) {
+            var sessObj = this._findSession(workspace, sid);
+            if (sessObj && (sessObj.windows || []).length) {
+              collapsedHtml = this._renderWindows(serverId, sessObj, params, true);
+            }
+          } else if (wtKey) {
+            var visibleSessions = this._visibleSessions(workspace);
+            var matchedRows = [];
+            for (var si = 0; si < visibleSessions.length; si += 1) {
+              var sItem = visibleSessions[si];
+              var sWins = sItem.windows || [];
+              for (var wi = 0; wi < sWins.length; wi += 1) {
+                var wItem = sWins[wi];
+                var wPanes = wItem.panes || [];
+                var ap = wPanes.find(function (p) { return p.active; }) || wPanes[0];
+                var cwd = (ap && (ap.cwd || ap.path)) || '';
+                var wKey = cwd || ('session:' + sItem.id);
+                if (wKey === wtKey) matchedRows.push(this._renderWindowRow(serverId, sItem, wItem, params));
+              }
+            }
+            if (matchedRows.length) collapsedHtml = '<div class="tree-window-list">' + matchedRows.join('') + '</div>';
+          }
+          if (collapsedHtml) {
+            var holder = global.document.createElement('div');
+            holder.innerHTML = collapsedHtml;
+            var nextList = holder.firstElementChild;
+            if (nextList) {
+              nextList.setAttribute('data-filter-expanded', '1');
+              group.appendChild(nextList);
+              injectedList = nextList;
+            }
+          }
+        }
+
         var winRows = group.querySelectorAll('.tree-window-row');
         var anyWinMatch = false;
         for (var j = 0; j < winRows.length; j += 1) {
           var row = winRows[j];
           var winName = (row.getAttribute('data-entity-name') || row.textContent || '').toLowerCase();
-          var hit = !q || sessMatch || winName.indexOf(q) >= 0;
+          var hit = sessMatch || winName.indexOf(q) >= 0;
           row.hidden = !hit;
           var agentList = row.nextElementSibling;
           if (agentList && agentList.classList && agentList.classList.contains('tree-agent-list')) {
@@ -1158,7 +1272,30 @@
           }
           if (hit) anyWinMatch = true;
         }
-        group.hidden = !(sessMatch || anyWinMatch);
+        var groupVisible = sessMatch || anyWinMatch;
+        group.hidden = !groupVisible;
+        if (injectedList) {
+          if (groupVisible) {
+            if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
+          } else {
+            injectedList.remove();
+            if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+          }
+        }
+        if (groupVisible) visibleGroups += 1;
+      }
+
+      var emptyEl = tree.querySelector('.ms-mobile-filter-empty');
+      if (q && groups.length > 0 && visibleGroups === 0) {
+        if (!emptyEl) {
+          emptyEl = global.document.createElement('div');
+          emptyEl.className = 'workspace-missing ms-mobile-filter-empty';
+          emptyEl.setAttribute('role', 'status');
+          emptyEl.textContent = '没有匹配的会话或窗口';
+          tree.appendChild(emptyEl);
+        }
+      } else if (emptyEl) {
+        emptyEl.remove();
       }
     },
 
@@ -2062,7 +2199,9 @@
             ? global.AgentStatus.getPane(sid, pane.id)
             : null;
           var isCurrent = Boolean(activePaneId ? pane.id === activePaneId : pane.active);
-          var paneTitle = self._paneDisplayTitle(sid, pane) || pane.id || ('窗格 ' + (idx + 1));
+          var rawDisplay = self._paneDisplayTitle(sid, pane);
+          var genericIdxFallback = Number.isInteger(pane.index) && rawDisplay === ('窗格 ' + pane.index);
+          var paneTitle = genericIdxFallback ? '窗格' : (rawDisplay || '窗格');
           var rawCue = (paneInfo && (paneInfo.interactivePrompt || paneInfo.reason || paneInfo.toolName
             || paneInfo.lastMessage || paneInfo.prompt)) || pane.command || '';
           var cue = String(rawCue).replace(/\s+/g, ' ').trim();
@@ -2211,7 +2350,7 @@
     setSidebarCollapsed: function (collapsed) {
       var next = Boolean(collapsed);
       this._sidebarAutoCollapsed = false;
-      this._sidebarManualNarrowOverride = !next && global.innerWidth >= 768 && global.innerWidth < 960;
+      this._sidebarManualNarrowOverride = !next && !mobileLayout() && global.innerWidth >= 768 && global.innerWidth < 960;
       this._applySidebarCollapsedDom(next);
       global.Store.setUi({ sidebarCollapsed: next });
     },
@@ -2220,7 +2359,7 @@
       var ui = global.Store && global.Store.getState && global.Store.getState().ui;
       if (!ui) return;
       var w = Number(global.innerWidth) || 0;
-      if (w >= 768 && w < 960) {
+      if (!mobileLayout() && w >= 768 && w < 960) {
         if (!ui.sidebarCollapsed && !this._sidebarManualNarrowOverride) {
           this._sidebarAutoCollapsed = true;
           this._applySidebarCollapsedDom(true);
@@ -2231,6 +2370,34 @@
           this._sidebarAutoCollapsed = false;
           this._applySidebarCollapsedDom(Boolean(ui.sidebarCollapsed));
         }
+      } else if (w < 768) {
+        this._sidebarManualNarrowOverride = false;
+        if (this._sidebarAutoCollapsed) {
+          this._sidebarAutoCollapsed = false;
+          this._applySidebarCollapsedDom(Boolean(ui.sidebarCollapsed));
+        }
+      }
+    },
+
+    _isMacPlatform: function () {
+      var nav = global.navigator;
+      return Boolean(nav && /Mac|iPhone|iPad|iPod/i.test(nav.platform || nav.userAgent || ''));
+    },
+
+    _syncShortcutHints: function () {
+      if (!global.document || typeof global.document.querySelector !== 'function') return;
+      var modK = this._isMacPlatform() ? '⌘K' : 'Ctrl+K';
+      var jump = global.document.querySelector('.workspace-jump');
+      if (jump) {
+        jump.title = '搜索窗口与命令 (' + modK + ')';
+        var kbd = jump.querySelector('kbd');
+        if (kbd) kbd.textContent = modK;
+      }
+      var railSearch = global.document.querySelector('.nav-rail-search');
+      if (railSearch) {
+        railSearch.title = '快速切换 (' + modK + ')';
+        var railKbd = railSearch.querySelector('kbd');
+        if (railKbd) railKbd.textContent = modK;
       }
     },
 
@@ -2251,9 +2418,11 @@
 
     applyUiPrefs: function () {
       var ui = global.Store.getState().ui;
+      this._loadWorktreePrefs();
       this.setSidebarWidth(ui.sidebarWidth);
       this.setSidebarCollapsed(ui.sidebarCollapsed);
       this.syncResponsiveSidebar();
+      this._syncShortcutHints();
     },
   };
 
@@ -2283,7 +2452,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -2322,7 +2491,7 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,dialog';
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,dialog';
     var IGNORED_MUTATION_SUBTREE = '.seam-stage, .xterm, .wb-stage, #ms-sidebar';
     var nodeTouchesOverlay = function (list) {
       for (var j = 0; j < (list ? list.length : 0); j++) {
@@ -2392,11 +2561,20 @@
   });
 
   global.document.addEventListener('click', function (event) {
+    var wtGroupBtn = event.target && event.target.closest && event.target.closest('[data-worktree-toggle]');
+    if (wtGroupBtn) {
+      event.preventDefault();
+      AppShell.toggleWorktreeGroup(wtGroupBtn.dataset.worktreeToggle);
+      return;
+    }
     var wtBtn = event.target && event.target.closest && event.target.closest('[data-action="toggle-worktree-grouping"]');
     if (!wtBtn) return;
     event.preventDefault();
     AppShell.setWorktreeGrouping(!AppShell._worktreeGrouping);
   });
+
+  AppShell._loadWorktreePrefs();
+  AppShell._syncShortcutHints();
 
   global.AppShell = AppShell;
 })(typeof window !== 'undefined' ? window : globalThis);

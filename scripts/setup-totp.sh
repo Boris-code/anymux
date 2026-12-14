@@ -10,13 +10,17 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ACCOUNT="${TOTP_ACCOUNT:-${USER:-panel}}"
 
-out="$(node --input-type=module -e "
-import { enrollTotp, otpauthUri, totpCode } from '${PROJECT_DIR}/lib/totp.js';
+out="$(node --input-type=module - "$PROJECT_DIR" "$ACCOUNT" <<'JS'
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [projectDir, account] = process.argv.slice(2);
+const { enrollTotp, otpauthUri, totpCode } = await import(pathToFileURL(join(projectDir, 'lib/totp.js')).href);
 const secret = enrollTotp();
 console.log(secret);
-console.log(otpauthUri(secret, '${ACCOUNT}'));
+console.log(otpauthUri(secret, account));
 console.log(totpCode(secret));
-")"
+JS
+)"
 
 secret="$(printf '%s\n' "$out" | sed -n 1p)"
 uri="$(printf '%s\n' "$out" | sed -n 2p)"

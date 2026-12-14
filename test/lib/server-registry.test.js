@@ -437,6 +437,24 @@ describe('ServerRegistry', () => {
       await expect(registry.update(LOCAL_SERVER_ID, { name: 'Nope' })).rejects.toThrow('EIO');
       expect(registry.get(LOCAL_SERVER_ID).name).toBe('本机');
     });
+
+    it('isolates rollback of a failing write from a concurrent queued mutation', async () => {
+      const origWrite = registry._writeUnsafe.bind(registry);
+      let attempt = 0;
+      registry._writeUnsafe = async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('ENOSPC');
+        return origWrite();
+      };
+
+      const p1 = registry.create({ ...REMOTE, id: 'first', name: 'First' });
+      const p2 = registry.create({ ...REMOTE, id: 'second', name: 'Second' });
+
+      await expect(p1).rejects.toThrow('ENOSPC');
+      await expect(p2).resolves.toMatchObject({ id: 'second' });
+      expect(registry.get('first')).toBeNull();
+      expect(registry.get('second')).toMatchObject({ id: 'second', name: 'Second' });
+    });
   });
 
   it('reload drops records that are no longer in the file', async () => {

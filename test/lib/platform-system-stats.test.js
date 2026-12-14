@@ -5,6 +5,7 @@ import {
   parseDarwinIostat,
   parseDarwinSwap,
   parseDarwinVmStat,
+  sampleDarwinDiskIoDelta,
   sampleSystemCpuPercent,
 } from '../../lib/platform-system-stats.js';
 
@@ -66,5 +67,22 @@ describe('system CPU delta sampling', () => {
     const sample = (idle, user) => [{ times: { idle, user, nice: 0, sys: 0, irq: 0 } }];
     expect(sampleSystemCpuPercent(sample(800, 200))).toBeNull();
     expect(sampleSystemCpuPercent(sample(850, 250))).toBeCloseTo(50, 5);
+  });
+
+  it('isolates CPU baselines across caller scopes so metrics and window-stats do not collide', () => {
+    const sample = (idle, user) => [{ times: { idle, user, nice: 0, sys: 0, irq: 0 } }];
+    expect(sampleSystemCpuPercent('metrics', sample(800, 200))).toBeNull();
+    expect(sampleSystemCpuPercent('window-stats', sample(800, 200))).toBeNull();
+    // window-stats samples at 100% utilization while metrics hasn't polled yet
+    expect(sampleSystemCpuPercent('window-stats', sample(800, 300))).toBeCloseTo(100, 5);
+    // metrics sees full delta from its own baseline (50% idle, 50% user)
+    expect(sampleSystemCpuPercent('metrics', sample(900, 300))).toBeCloseTo(50, 5);
+  });
+
+  it('computes instantaneous Darwin disk IO bytes/sec deltas without clamping loss', () => {
+    expect(sampleDarwinDiskIoDelta(10_000_000, 1_000)).toBe(0);
+    expect(sampleDarwinDiskIoDelta(12_000_000, 3_000)).toBeCloseTo(1_000_000, 5);
+    // Counter drop (e.g. external disk ejected) clamps to 0 instead of going negative
+    expect(sampleDarwinDiskIoDelta(5_000_000, 4_000)).toBe(0);
   });
 });

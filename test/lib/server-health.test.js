@@ -482,6 +482,31 @@ describe('HealthService', () => {
     expect(local[local.length - 1].state).toBe(ServerState.ONLINE);
   });
 
+  it('suppresses CHECKING flash during background tick for already-online servers while keeping explicit probe behavior', async () => {
+    const health = makeService();
+    await health.tick();
+    statuses.length = 0;
+
+    // Background tick while already ONLINE must not flash CHECKING.
+    now += IDLE_POLL_MS + 1;
+    await health.tick();
+    const tickStates = statuses.filter((s) => s.serverId === LOCAL_SERVER_ID).map((s) => s.state);
+    expect(tickStates).toEqual([ServerState.ONLINE]);
+
+    // Explicit probe() still publishes CHECKING -> ONLINE.
+    statuses.length = 0;
+    await health.probe(LOCAL_SERVER_ID, { force: true });
+    const explicitStates = statuses.filter((s) => s.serverId === LOCAL_SERVER_ID).map((s) => s.state);
+    expect(explicitStates).toEqual([ServerState.CHECKING, ServerState.ONLINE]);
+  });
+
+  it('invokes onForget when a server is forgotten', () => {
+    const forgotten = [];
+    const health = new HealthService({ registry, links, localInfo, now: () => now, onForget: (id) => forgotten.push(id) });
+    health.forget('api-linux');
+    expect(forgotten).toEqual(['api-linux']);
+  });
+
   it('never publishes connection secrets', async () => {
     await registry.create({ ...REMOTE, ssh: { identityFile: '/keys/secret_key' } });
     const health = makeService();

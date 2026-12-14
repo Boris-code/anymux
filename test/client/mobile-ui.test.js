@@ -106,4 +106,19 @@ describe('mobile workspace viewport', () => {
     ctx.viewport.dispatchEvent(new win.Event('resize'));
     expect(ctx.root.classList.contains('mobile-keyboard-open')).toBe(false);
   });
+
+  it('keeps mobile glass, narrow-phone grids, popover safe-area offset, and focus rings coherent', () => {
+    const mobileCss = readFileSync('plugins/ui/client/css/mobile.css', 'utf8');
+    const styleCss = readFileSync('plugins/ui/client/css/style.css', 'utf8');
+    const metricsCss = readFileSync('plugins/metrics/client/css/metrics.css', 'utf8');
+
+    expect(mobileCss).toContain('html[data-wallpaper-active] .ms-app .mobile-header');
+    expect(mobileCss).toContain('html[data-wallpaper-active] .mobile-dock');
+    expect(mobileCss).toMatch(/@media \(max-width:480px\)[\s\S]*\.ms-app \.ah-source-grid\s*\{\s*grid-template-columns:1fr;/);
+    expect(mobileCss).toContain('.ms-mobile-workspace-filter:focus-visible');
+    expect(mobileCss).toContain('@media (prefers-reduced-transparency:reduce)');
+    expect(metricsCss).toContain('.pp-wt-row { grid-template-columns: minmax(0, 1fr) auto;');
+    expect(styleCss).not.toContain('top: 60px !important;');
+    expect(styleCss).toContain('calc(env(safe-area-inset-top, 0px) + var(--native-titlebar-h, 0px) + var(--mobile-header-height, 48px) + 8px)');
+  });
 });

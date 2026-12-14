@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { nativeFilePath, sanitizeFilename } from '../../lib/api/upload.js';
 
 describe('nativeFilePath', () => {
@@ -138,9 +138,9 @@ describe('createUploadRouter', () => {
       expect(r2.status).toBe(200);
       expect(r1.body.data.nativePath).not.toBe(r2.body.data.nativePath);
 
-      // Give background TTL sweep a brief tick to remove the expired file.
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      expect(existsSync(staleFile)).toBe(false);
+      await vi.waitFor(() => {
+        expect(existsSync(staleFile)).toBe(false);
+      });
     } finally {
       await new Promise((resolve) => srv.close(resolve));
       rmSync(dir, { recursive: true, force: true });

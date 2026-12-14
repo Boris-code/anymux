@@ -270,9 +270,49 @@ export function createWorkbench(global, options = {}) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">'
       + (name === 'more' ? '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>' : '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>') + '</svg>';
   }
-  function notify(error) {
-    const message = typeof error === 'string' ? error : error.message;
-    if (mounted) { mounted.notice.textContent = message; mounted.notice.hidden = false; }
+  function ensureWorkbenchInlineStyles() {
+    if (!doc?.head || doc.getElementById('wb-notice-controls-style')) return;
+    const style = doc.createElement('style');
+    style.id = 'wb-notice-controls-style';
+    style.textContent = [
+      '.wb-notice:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+      '.wb-notice-text{flex:1 1 auto;min-width:0;}',
+      '.wb-notice-close{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer;font-size:15px;line-height:1;opacity:.72;}',
+      '.wb-notice-close:hover{opacity:1;background:var(--workspace-hover,var(--bg-hover));}',
+      '.wb-notice-close:focus-visible{outline:2px solid var(--workspace-accent,var(--accent-blue));outline-offset:-1px;}',
+    ].join('\n');
+    doc.head.appendChild(style);
+  }
+  function clearNotice(owner) {
+    if (!owner) return;
+    if (owner.noticeTimer != null) {
+      global.clearTimeout(owner.noticeTimer);
+      owner.noticeTimer = null;
+    }
+    if (owner.notice) owner.notice.hidden = true;
+    if (owner.noticeText) owner.noticeText.textContent = '';
+  }
+  function notify(error, opts = {}) {
+    const isError = error instanceof Error || opts.level === 'error';
+    const message = typeof error === 'string' ? error : (error?.message || String(error || '操作失败'));
+    if (mounted) {
+      if (mounted.noticeTimer != null) {
+        global.clearTimeout(mounted.noticeTimer);
+        mounted.noticeTimer = null;
+      }
+      if (mounted.noticeText) mounted.noticeText.textContent = message;
+      else mounted.notice.textContent = message;
+      mounted.notice.hidden = false;
+      mounted.notice.setAttribute('role', isError ? 'alert' : 'status');
+      const autoClearMs = opts.persistent ? 0 : (typeof opts.duration === 'number' ? opts.duration : (isError ? 0 : 5000));
+      if (autoClearMs > 0) {
+        const targetOwner = mounted;
+        targetOwner.noticeTimer = global.setTimeout(() => {
+          targetOwner.noticeTimer = null;
+          clearNotice(targetOwner);
+        }, autoClearMs);
+      }
+    }
     global._showToast?.(message, 3500);
   }
   function context() {
@@ -570,8 +610,19 @@ export function createWorkbench(global, options = {}) {
         const response = await global.fetch(nodeUrl(source.serverId, '/api/upload'), { method: 'POST', headers: global.Auth?.headers?.() || {}, body: form });
         if (!response.ok) throw new Error('上传失败');
         const result = await response.json();
-        const path = result.data?.path;
-        if (path) { global._copyToClipboard?.(path); notify('路径已复制：' + path); }
+        const uploadedPath = typeof result.data?.nativePath === 'string' && result.data.nativePath
+          ? result.data.nativePath
+          : result.data?.path;
+        if (uploadedPath) {
+          const currentSource = context().source;
+          const samePane = mounted === owner && currentSource && currentSource.serverId === source.serverId && currentSource.paneId === source.paneId;
+          global._copyToClipboard?.(uploadedPath);
+          if (samePane && owner.session?.paste?.(uploadedPath)) {
+            notify('已插入并复制路径：' + uploadedPath);
+          } else {
+            notify('路径已复制：' + uploadedPath);
+          }
+        }
       } catch (error) { notify(error); }
     });
     owner.tools = tools; owner.smartKeysBar = smartKeysBar; owner.closeDrawer = () => toggleDrawer(false);
@@ -826,6 +877,7 @@ export function createWorkbench(global, options = {}) {
     owner.toolsCleanup?.(); owner.uploadCleanup?.(); for (const reader of owner.histories.values()) reader.close();
     global.clearTimeout(owner.fitTimer);
     global.clearTimeout(owner.hideTimer);
+    clearNotice(owner);
     unbindOwnerEvents(owner);
     owner.session?.dispose(); owner.actions.remove(); owner.root.remove();
   }
@@ -847,6 +899,7 @@ export function createWorkbench(global, options = {}) {
     if (owner.menu) owner.menu.open = false;
     global.clearTimeout(owner.fitTimer); owner.fitTimer = null;
     global.clearTimeout(owner.hideTimer); owner.hideTimer = null;
+    if (owner.noticeTimer != null) { global.clearTimeout(owner.noticeTimer); owner.noticeTimer = null; }
     unbindOwnerEvents(owner);
     owner.actions.remove();
     if (exitTransition && owner.session?.nativeTerminal && owner.session?.nativeTransitions) {
@@ -975,15 +1028,24 @@ export function createWorkbench(global, options = {}) {
         }
         disposeOwner(cached);
       }
-      const owner = { serverId, viewId, host: container, histories: new Map(), session: null, root: element('section', 'wb-stage terminal-view'), eventsBound: false, closeDrawer() {} };
+      const owner = { serverId, viewId, host: container, histories: new Map(), session: null, root: element('section', 'wb-stage terminal-view'), eventsBound: false, noticeTimer: null, closeDrawer() {} };
       mounted = owner; const version = generation;
+      ensureWorkbenchInlineStyles();
       owner.root.dataset.viewId = viewId; owner.root.setAttribute('aria-label', view.title);
       owner.toolbar = element('header', 'wb-toolbar'); owner.actions = element('div', 'wb-toolbar-actions');
       owner.actions.setAttribute('role', 'toolbar'); owner.actions.setAttribute('aria-label', '原生终端操作');
       const more = element('details', 'wb-workbench-menu'); const summary = element('summary', 'wb-icon-button');
       summary.innerHTML = glyph('more'); summary.setAttribute('aria-label', '更多终端操作');
+      summary.setAttribute('aria-haspopup', 'menu');
+      summary.setAttribute('aria-expanded', 'false');
       const menu = element('div', 'wb-command-menu');
-      const command = (label, run) => button(label, label, () => { more.open = false; return run(); }, 'wb-menu-item');
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('aria-label', '更多终端操作');
+      const command = (label, run) => {
+        const item = button(label, label, () => { more.open = false; return run(); }, 'wb-menu-item');
+        item.setAttribute('role', 'menuitem');
+        return item;
+      };
       menu.append(command('左右分割', () => api.split('horizontal')), command('上下分割', () => api.split('vertical')),
         command('快速调整布局 (⌘L)', () => global.LayoutPicker?.open?.()),
         command('拆分富窗格: 网页', () => api.splitRich({ kind: 'browser' })),
@@ -1005,6 +1067,45 @@ export function createWorkbench(global, options = {}) {
           api.closeView(viewId);
           global.Router.go({ name: 'terminal', params: { serverId } });
         }));
+      const getMenuItems = () => Array.from(menu.querySelectorAll('.wb-menu-item:not([disabled])'));
+      more.addEventListener('toggle', () => {
+        summary.setAttribute('aria-expanded', String(more.open));
+        if (more.open && doc.activeElement === summary) {
+          getMenuItems()[0]?.focus({ preventScroll: true });
+        }
+      });
+      more.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && more.open) {
+          event.preventDefault();
+          event.stopPropagation();
+          more.open = false;
+          summary.focus({ preventScroll: true });
+          return;
+        }
+        if (!more.open) {
+          if (event.target === summary && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+            event.preventDefault();
+            event.stopPropagation();
+            more.open = true;
+            const items = getMenuItems();
+            const target = event.key === 'ArrowUp' ? items[items.length - 1] : items[0];
+            target?.focus({ preventScroll: true });
+          }
+          return;
+        }
+        const items = getMenuItems();
+        if (!items.length) return;
+        const idx = items.indexOf(doc.activeElement);
+        let next = -1;
+        if (event.key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % items.length;
+        else if (event.key === 'ArrowUp') next = idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = items.length - 1;
+        else return;
+        event.preventDefault();
+        event.stopPropagation();
+        items[next]?.focus({ preventScroll: true });
+      });
       const quickIconBtn = (id, title, svg, run) => {
         const node = element('button', 'wb-icon-button wb-quick-action');
         node.type = 'button';
@@ -1030,8 +1131,27 @@ export function createWorkbench(global, options = {}) {
         return global.FilePreview.openFile('.', paneId, { source: cur.source || { serverId, paneId } });
       });
       more.append(summary, menu); owner.menu = more; owner.actions.append(quickLayout, quickFiles, more); owner.toolbar.append(owner.actions);
-      owner.dismissMenu = (event) => { if (!more.contains(event.target) || event.key === 'Escape') more.open = false; };
+      owner.dismissMenu = (event) => {
+        if (!more.open) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          more.open = false;
+          summary.focus({ preventScroll: true });
+          return;
+        }
+        if (event.type === 'pointerdown' && !more.contains(event.target)) {
+          more.open = false;
+        }
+      };
       owner.notice = element('p', 'wb-notice'); owner.notice.hidden = true; owner.notice.setAttribute('role', 'status');
+      owner.noticeText = element('span', 'wb-notice-text');
+      const noticeClose = element('button', 'wb-notice-close', '×');
+      noticeClose.type = 'button';
+      noticeClose.setAttribute('aria-label', '关闭提示');
+      noticeClose.title = '关闭提示';
+      noticeClose.addEventListener('click', () => clearNotice(owner));
+      owner.notice.append(owner.noticeText, noticeClose);
       owner.terminal = element('div', 'wb-window-terminal');
       owner.message = element('div', 'wb-window-message', '正在准备原生终端…'); owner.message.setAttribute('role', 'status');
       owner.root.append(owner.toolbar, owner.notice, owner.terminal, owner.message); installTools(owner);
@@ -1173,10 +1293,32 @@ export function createWorkbench(global, options = {}) {
       if (!current.serverId || !targetPane) return;
       await global.Api.post(workspaceApiUrl(current.serverId, '/panes/' + encodeURIComponent(targetPane) + '/clear'), {});
     },
-    async respawnPane(paneId) {
+    async respawnPane(paneId, { skipConfirm = false } = {}) {
       const current = context();
       const targetPane = paneId || current.paneId;
       if (!current.serverId || !targetPane) return;
+      if (!skipConfirm) {
+        let confirmed = true;
+        if (typeof global.showConfirm === 'function') {
+          confirmed = await global.showConfirm({
+            title: '重置窗格？',
+            message: '这会终止当前窗格中运行的进程并重新启动一个新的 shell。',
+            confirmText: '重置',
+            danger: true,
+          });
+        } else if (typeof global.Blocks?.ui?.confirmAction === 'function') {
+          confirmed = await global.Blocks.ui.confirmAction({
+            title: '重置窗格？',
+            message: '这会终止当前窗格中运行的进程并重新启动一个新的 shell。',
+            confirmLabel: '重置',
+            danger: true,
+          });
+        }
+        if (!confirmed) {
+          mounted?.session?.focus?.();
+          return null;
+        }
+      }
       const result = await global.Api.post(workspaceApiUrl(current.serverId, '/panes/' + encodeURIComponent(targetPane) + '/respawn'), {});
       mounted?.session?.requestResync?.(targetPane, true);
       return result;

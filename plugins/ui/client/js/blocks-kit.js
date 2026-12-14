@@ -401,6 +401,14 @@ var Blocks = (function () {
       return Object.keys(params || {}).filter(function (k) { return params[k] != null && params[k] !== ''; })
         .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&');
     }
+    function send(method, path, body, opts) {
+      var sid = server();
+      var sent = opts !== undefined ? Api.request(method, url(path), body, opts) : Api.request(method, url(path), body);
+      // Before the caller hears of it, so the read it asks for next is a new one.
+      var done = function () { _writeGeneration[sid] = (_writeGeneration[sid] || 0) + 1; };
+      sent.then(done, done);
+      return sent;
+    }
     return {
       url: url,
       get: function (path, params) {
@@ -414,14 +422,12 @@ var Blocks = (function () {
         read.then(forget, forget);
         return read;
       },
-      send: function (method, path, body) {
-        var sid = server();
-        var sent = Api.request(method, url(path), body);
-        // Before the caller hears of it, so the read it asks for next is a new one.
-        var done = function () { _writeGeneration[sid] = (_writeGeneration[sid] || 0) + 1; };
-        sent.then(done, done);
-        return sent;
-      },
+      send: send,
+      request: send,
+      post: function (path, body, opts) { return send('POST', path, body, opts); },
+      put: function (path, body, opts) { return send('PUT', path, body, opts); },
+      patch: function (path, body, opts) { return send('PATCH', path, body, opts); },
+      del: function (path, opts) { return send('DELETE', path, null, opts); },
     };
   }
 
@@ -967,13 +973,28 @@ var Blocks = (function () {
     var reviewScopeKey = options.reviewScope || (files.map(function (f) { return f.name; }).join('|') || 'diff');
     var dragState = null;
 
+    function ensureSplitNoteStyles() {
+      var doc = container && container.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (!doc || !doc.head || doc.getElementById('blk-split-note-styles')) return;
+      var style = doc.createElement('style');
+      style.id = 'blk-split-note-styles';
+      style.textContent = [
+        '.blk-split-half:hover .blk-diff-note-btn,.blk-split-half:focus-within .blk-diff-note-btn,.blk-split-half.is-note-range .blk-diff-note-btn{opacity:1;pointer-events:auto;}',
+        '.blk-split-half.is-note-range{background:color-mix(in srgb,var(--b-accent) 14%,transparent);}',
+      ].join('\n');
+      doc.head.appendChild(style);
+    }
+    if (isSplit && options.reviewNotes !== false && typeof window !== 'undefined' && window.ReviewNotes) {
+      ensureSplitNoteStyles();
+    }
+
     function rowLineNo(row) {
       var n = row.dataset.diffLineNew || row.dataset.diffLineOld || '1';
       return Math.max(1, Number(n) || 1);
     }
 
     function clearDragSelection() {
-      container.querySelectorAll('.blk-line.is-note-range').forEach(function (r) {
+      container.querySelectorAll('.blk-line.is-note-range, .blk-split-half.is-note-range').forEach(function (r) {
         r.classList.remove('is-note-range');
       });
     }
@@ -1004,7 +1025,7 @@ var Blocks = (function () {
       if (existing) existing.remove();
       var editor = el('form', 'blk-diff-note-editor');
       editor.setAttribute('data-blk-note-editor', '1');
-      var head = el('div', 'blk-diff-note-editor-head', hCtx.file.name + ':L' + startLine + (endLine > startLine ? '-L' + endLine : ''));
+      var head = el('div', 'blk-diff-note-editor-head', hCtx.file.name + ':L' + startLine + (endLine > startLine ? '-L' + endLine : '') + (side === 'old' ? ' (旧)' : ''));
       var textarea = document.createElement('textarea');
       textarea.className = 'blk-diff-note-input';
       textarea.rows = 2;
@@ -1044,8 +1065,15 @@ var Blocks = (function () {
         editor.remove();
         renderHunkNotes(hCtx);
       });
-      if (anchorRow && anchorRow.nextSibling) hCtx.rows.insertBefore(editor, anchorRow.nextSibling);
-      else hCtx.rows.appendChild(editor);
+      var insertAnchor = anchorRow;
+      if (insertAnchor && insertAnchor.parentNode !== hCtx.rows && insertAnchor.closest) {
+        insertAnchor = insertAnchor.closest('.blk-split-row, .blk-line');
+      }
+      if (insertAnchor && insertAnchor.parentNode === hCtx.rows && insertAnchor.nextSibling) {
+        hCtx.rows.insertBefore(editor, insertAnchor.nextSibling);
+      } else {
+        hCtx.rows.appendChild(editor);
+      }
       textarea.focus();
     }
 
@@ -1053,15 +1081,29 @@ var Blocks = (function () {
       if (!hCtx || !hCtx.notesBar) return;
       hCtx.notesBar.replaceChildren();
       if (!window.ReviewNotes || options.reviewNotes === false) return;
-      var hunkStart = Number((/^@@ -\d+(?:,\d+)? \+(\d+)/.exec(hCtx.hunk.header) || [])[1] || 1);
-      var hunkEnd = hunkStart + Math.max(1, hCtx.hunk.lines.length);
+      var rangeMatch = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?/.exec(hCtx.hunk.header);
+      var oldStart = rangeMatch ? Number(rangeMatch[1]) : 1;
+      var newStart = rangeMatch ? Number(rangeMatch[3]) : 1;
+      var actualOld = 0;
+      var actualNew = 0;
+      hCtx.hunk.lines.forEach(function (l) {
+        var k = l.charAt(0);
+        if (k === ' ' || k === '-') actualOld++;
+        if (k === ' ' || k === '+') actualNew++;
+      });
+      var oldSpan = Math.max(rangeMatch && rangeMatch[2] != null ? Number(rangeMatch[2]) : (actualOld || 1), actualOld);
+      var newSpan = Math.max(rangeMatch && rangeMatch[4] != null ? Number(rangeMatch[4]) : (actualNew || 1), actualNew);
+      var oldEnd = oldSpan > 0 ? oldStart + oldSpan - 1 : oldStart - 1;
+      var newEnd = newSpan > 0 ? newStart + newSpan - 1 : newStart - 1;
       var allNotes = window.ReviewNotes.listNotes(reviewScopeKey).filter(function (n) {
-        return n.path === hCtx.file.name && n.startLine >= hunkStart && n.startLine <= hunkEnd;
+        if (n.path !== hCtx.file.name) return false;
+        if (n.side === 'old') return oldSpan > 0 && n.startLine >= oldStart && n.startLine <= oldEnd;
+        return newSpan > 0 && n.startLine >= newStart && n.startLine <= newEnd;
       });
       if (!allNotes.length) return;
       allNotes.forEach(function (n) {
         var chip = el('div', 'blk-diff-note-chip');
-        var loc = n.path + ':L' + n.startLine + (n.endLine > n.startLine ? '-L' + n.endLine : '');
+        var loc = n.path + ':L' + n.startLine + (n.endLine > n.startLine ? '-L' + n.endLine : '') + (n.side === 'old' ? ' (旧)' : '');
         chip.appendChild(el('strong', 'blk-diff-note-loc', loc));
         chip.appendChild(el('span', 'blk-diff-note-body', n.comment));
         var del = iconButton('close', '删除批注', function (e) {
@@ -1197,6 +1239,43 @@ var Blocks = (function () {
           half.dataset.diffSide = side;
           half.dataset.diffLineOld = side === 'old' ? String(cell.no) : '';
           half.dataset.diffLineNew = side === 'new' ? String(cell.no) : '';
+          if (options.reviewNotes !== false && typeof window !== 'undefined' && window.ReviewNotes) {
+            var noteBtn = document.createElement('button');
+            noteBtn.type = 'button';
+            noteBtn.className = 'blk-diff-note-btn';
+            noteBtn.innerHTML = icon('plus');
+            noteBtn.setAttribute('aria-label', '添加行级评审批注');
+            noteBtn.title = '添加批注（拖拽可选多行）';
+            var handledByDrag = false;
+            noteBtn.addEventListener('mousedown', function (e) {
+              e.stopPropagation();
+              e.preventDefault();
+              handledByDrag = true;
+              dragState = { h: h, side: side, anchorRow: half, endRow: half, rows: [half] };
+              clearDragSelection();
+              half.classList.add('is-note-range');
+              document.addEventListener('mouseup', finishNoteDrag, { once: true });
+            });
+            noteBtn.addEventListener('click', function (e) {
+              e.stopPropagation();
+              e.preventDefault();
+              if (handledByDrag) { handledByDrag = false; return; }
+              openNoteForRows(h, half, half, [half]);
+            });
+            half.addEventListener('mouseenter', function () {
+              if (!dragState || dragState.h !== h || dragState.side !== side) return;
+              dragState.endRow = half;
+              var allHalves = Array.from(h.rows.querySelectorAll('.blk-split-half.is-' + side + ':not(.is-empty)'));
+              var i0 = allHalves.indexOf(dragState.anchorRow);
+              var i1 = allHalves.indexOf(half);
+              if (i0 === -1 || i1 === -1) return;
+              var lo = Math.min(i0, i1), hi = Math.max(i0, i1);
+              clearDragSelection();
+              dragState.rows = allHalves.slice(lo, hi + 1);
+              dragState.rows.forEach(function (r) { r.classList.add('is-note-range'); });
+            });
+            ln.appendChild(noteBtn);
+          }
           if (options.actions && (cell.kind === '+' || cell.kind === '-')) {
             half.classList.add('is-selectable');
             half.addEventListener('click', function () {

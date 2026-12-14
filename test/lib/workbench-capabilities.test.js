@@ -43,4 +43,19 @@ describe('workbench capability across a Hub', () => {
         .toEqual({ available: true, version: 1 });
     }
   });
+  it('forwards richPane, legacyTerminal, and extended windowStream flags', async () => {
+    const windowStream = { available: true, protocol: 1, snapshotVersion: 2, binary: true, richPane: true, binaryOutput: true, reason: null };
+    const richPane = { available: true, version: 1 };
+    const legacyTerminal = { available: false, deprecated: true, primary: 'window-stream' };
+    const info = await collectNodeInfo({
+      tmuxVersion: async () => 'next',
+      windowStream: async () => windowStream,
+      richPane: async () => richPane,
+      legacyTerminal: () => legacyTerminal,
+    });
+    const status = statusFromNodeInfo('remote', info, { transport: 'ssh', latencyMs: 4, now: 0 });
+    expect(status.capabilities.windowStream).toEqual(windowStream);
+    expect(status.capabilities.richPane).toEqual(richPane);
+    expect(status.capabilities.legacyTerminal).toEqual(legacyTerminal);
+  });
 });

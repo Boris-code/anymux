@@ -41,7 +41,7 @@
       --login-hover: var(--workspace-hover, var(--bg-hover, #292e42));
       --login-text: var(--workspace-text, var(--text-primary, #c0caf5));
       --login-secondary: var(--text-secondary, #a9b1d6);
-      --login-muted: var(--text-muted, var(--workspace-muted, #8a91ae));
+      --login-muted: var(--workspace-muted, var(--text-muted, #8c95be));
       --login-accent: var(--workspace-accent, var(--accent-blue, #7aa2f7));
       --login-on-accent: var(--workspace-on-accent, var(--ui-on-accent, #1a1b26));
       --login-line: var(--workspace-line, var(--border-subtle, #2f3450));
@@ -127,19 +127,17 @@
       transition: border-color 140ms ease, box-shadow 140ms ease;
     }
     .login-field input::placeholder {
-      color: var(--login-muted);
-      opacity: 0.78;
+      color: var(--workspace-muted, var(--login-muted, #8c95be));
+      opacity: 1;
     }
     .login-field input:hover {
       border-color: color-mix(in srgb, var(--login-line-strong) 70%, var(--login-text));
     }
-    .login-field input:focus {
-      border-color: var(--login-accent);
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--login-accent) 20%, transparent);
-    }
+    .login-field input:focus,
     .login-field input:focus-visible {
-      outline: 2px solid var(--login-accent);
-      outline-offset: 2px;
+      outline: none;
+      border-color: var(--login-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--login-accent) 26%, transparent);
     }
     .login-field input:-webkit-autofill,
     .login-field input:-webkit-autofill:hover,

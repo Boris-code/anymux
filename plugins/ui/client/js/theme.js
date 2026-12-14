@@ -197,6 +197,7 @@ var Theme = (function () {
         '--text-primary': '#e8e5f2', '--text-secondary': '#beb9d0', '--text-muted': '#948fa8',
         '--accent-blue': '#a6a5f8', '--accent-green': '#a7c7ad', '--accent-red': '#ef9ba9',
         '--accent-yellow': '#e7c78e', '--accent-purple': '#c4a4e8', '--accent-orange': '#efa57b',
+        '--accent-cyan': '#92cbd3',
       },
       workspace: { '--workspace-accent': '#b9a6ee' },
       terminal: {
@@ -216,6 +217,7 @@ var Theme = (function () {
         '--text-primary': '#e9e9e6', '--text-secondary': '#c2c2bc', '--text-muted': '#94948e',
         '--accent-blue': '#a8bdd5', '--accent-green': '#a9c7a4', '--accent-red': '#e8a0a0',
         '--accent-yellow': '#dbc58d', '--accent-purple': '#c5adcf', '--accent-orange': '#e0a875',
+        '--accent-cyan': '#9dc9c7',
       },
       workspace: { '--workspace-accent': '#c9c7bf' },
       terminal: {
@@ -235,6 +237,7 @@ var Theme = (function () {
         '--text-primary': '#e5efeb', '--text-secondary': '#b4cac7', '--text-muted': '#89a4a1',
         '--accent-blue': '#7aa2f7', '--accent-green': '#9ece6a', '--accent-red': '#f7768e',
         '--accent-yellow': '#e0af68', '--accent-purple': '#bb9af7', '--accent-orange': '#f2a266',
+        '--accent-cyan': '#7dcfff',
       },
       workspace: { '--workspace-accent': '#edbd8b' },
       terminal: {
@@ -254,6 +257,7 @@ var Theme = (function () {
         '--text-primary': '#e2ebde', '--text-secondary': '#bdd0ba', '--text-muted': '#8fa68d',
         '--accent-blue': '#a1b9ca', '--accent-green': '#baca84', '--accent-red': '#e49c8b',
         '--accent-yellow': '#ddc48e', '--accent-purple': '#c2acd0', '--accent-orange': '#e2a673',
+        '--accent-cyan': '#91c9b7',
       },
       workspace: { '--workspace-accent': '#baca84' },
       terminal: {
@@ -283,6 +287,7 @@ var Theme = (function () {
         '--accent-yellow': '#e0af68',
         '--accent-purple': '#bb9af7',
         '--accent-orange': '#ff9e64',
+        '--accent-cyan': '#7dcfff',
       },
       terminal: {
         background: '#1a1b26',
@@ -327,6 +332,7 @@ var Theme = (function () {
         '--accent-yellow': '#ebcb8b',
         '--accent-purple': '#b48ead',
         '--accent-orange': '#d08770',
+        '--accent-cyan': '#88c0d0',
       },
       workspace: { '--workspace-accent': '#88c0d0' },
       terminal: {
@@ -372,6 +378,7 @@ var Theme = (function () {
         '--accent-yellow': '#fabd2f',
         '--accent-purple': '#d3869b',
         '--accent-orange': '#fe8019',
+        '--accent-cyan': '#8ec07c',
       },
       workspace: { '--workspace-accent': '#fabd2f' },
       terminal: {
@@ -407,6 +414,7 @@ var Theme = (function () {
         '--text-primary': '#282522', '--text-secondary': '#50473e', '--text-muted': '#6a5f54',
         '--accent-blue': '#315e88', '--accent-green': '#3d603d', '--accent-red': '#a33735',
         '--accent-yellow': '#725014', '--accent-purple': '#795184', '--accent-orange': '#b85d19',
+        '--accent-cyan': '#27676b',
       },
       workspace: { '--workspace-accent': '#a74a34' },
       terminal: {
@@ -436,6 +444,7 @@ var Theme = (function () {
         '--accent-yellow': '#b58900',
         '--accent-purple': '#6c71c4',
         '--accent-orange': '#cb4b16',
+        '--accent-cyan': '#2aa198',
       },
       terminal: {
         background: '#fdf6e3',
@@ -480,6 +489,7 @@ var Theme = (function () {
         '--accent-yellow': '#9a6700',
         '--accent-purple': '#8250df',
         '--accent-orange': '#bc4c00',
+        '--accent-cyan': '#1b7c83',
       },
       terminal: {
         background: '#ffffff',
@@ -602,6 +612,7 @@ var Theme = (function () {
       '--accent-orange': (term.red && term.yellow)
         ? hex(mix(rgb(term.red), rgb(term.yellow), 0.5))
         : (light ? '#bc4c00' : '#ff9e64'),
+      '--accent-cyan': term.cyan || (light ? '#1b7c83' : '#7dcfff'),
     };
   }
 
@@ -621,7 +632,7 @@ var Theme = (function () {
       yellow: ui['--accent-yellow'] || '#e0af68',
       blue: ui['--accent-blue'] || '#7aa2f7',
       magenta: ui['--accent-purple'] || '#bb9af7',
-      cyan: light ? '#1b7c83' : '#7dcfff',
+      cyan: ui['--accent-cyan'] || (light ? '#1b7c83' : '#7dcfff'),
       white: light ? '#6e7781' : '#c0caf5',
       brightBlack: light ? '#57606a' : '#565f89',
       brightRed: ui['--accent-red'] || '#f7768e',
@@ -649,6 +660,7 @@ var Theme = (function () {
         red: normalizeHex(rawTerm.red),
         yellow: normalizeHex(rawTerm.yellow),
         magenta: normalizeHex(rawTerm.magenta),
+        cyan: normalizeHex(rawTerm.cyan),
       };
       var derivedUi = deriveUiFromTerminal(seedTerm, light);
       Object.keys(derivedUi).forEach(function (k) {
@@ -681,6 +693,9 @@ var Theme = (function () {
       ui['--accent-orange'] = (normalizeHex(ui['--accent-red']) && normalizeHex(ui['--accent-yellow']))
         ? hex(mix(rgb(ui['--accent-red']), rgb(ui['--accent-yellow']), 0.5))
         : (light ? '#bc4c00' : '#ff9e64');
+    }
+    if (!normalizeHex(ui['--accent-cyan'])) {
+      ui['--accent-cyan'] = normalizeHex(rawTerm.cyan) || (light ? '#1b7c83' : '#7dcfff');
     }
 
     var safeAccent = normalizeHex(accentOverride);
@@ -716,7 +731,7 @@ var Theme = (function () {
     workspace['--workspace-line-strong'] = readable(workspace['--workspace-line-strong'], backdrops, light, 3.1);
 
     // Evaluate semantic accents against real primary/sidebar/panel surfaces without +8% white inflation.
-    ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple', '--accent-orange'].forEach(function (key) {
+    ['--accent-blue', '--accent-green', '--accent-red', '--accent-yellow', '--accent-purple', '--accent-orange', '--accent-cyan'].forEach(function (key) {
       if (ui[key]) ui[key] = readable(ui[key], coreSurfaces, light, 4.55);
     });
 
@@ -729,6 +744,8 @@ var Theme = (function () {
     var onAccentTargets = [workspace['--workspace-accent']];
     if (ui['--accent-blue']) onAccentTargets.push(ui['--accent-blue']);
     ui['--ui-on-accent'] = computeOnAccent(onAccentTargets, workspace['--workspace-bg'], light);
+    ui['--ui-on-yellow'] = computeOnAccent([ui['--accent-yellow']], workspace['--workspace-bg'], light);
+    ui['--ui-on-red'] = computeOnAccent([ui['--accent-red']], workspace['--workspace-bg'], light);
 
     Object.assign(ui, workspace);
 

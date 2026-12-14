@@ -37,6 +37,7 @@ export function apply(ctx) {
   ctx.http.mount('/api/mosh', createMoshRouter({ mosh: service, isNodeToken: ctx.node.isNodeToken, refreshComponents }));
   ctx.effect(() => ctx.node.setCapability('mosh', () => service.capability()), 'mosh.capability');
   ctx.on('mosh/refresh-components', () => refreshComponents());
+  ctx.effect(() => ctx.terminals.addClientOwner(service), 'mosh.client-owner');
   ctx.effect(() => () => service.stopAll().catch(() => false), 'mosh.sessions');
 
   ctx.provide('mosh', service);

@@ -91,7 +91,7 @@ MCP 使用官方 `@modelcontextprotocol/sdk`，不自行实现协议。
 ```bash
 npm test
 # 额外使用临时独立 tmux socket 验证真实执行，不操作用户会话
-TMUX_AGENT_INTEGRATION=1 npx vitest run test/tmux-agent-integration.test.js
+TMUX_AGENT_INTEGRATION=1 npx vitest run test/repo/tmux-agent-integration.test.js
 ```
 
 设计参考了 [bnomei/tmux-mcp](https://github.com/bnomei/tmux-mcp) 的命令跟踪和

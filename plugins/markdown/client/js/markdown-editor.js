@@ -240,6 +240,7 @@
 
     var mode = 'visual';
     var dirty = false;
+    var saving = false;
     var destroyed = false;
     var editor = null;
     var core = null;
@@ -337,6 +338,8 @@
 
     function setDirty(nextDirty) {
       dirty = !!nextDirty;
+      if (dirty) wrap.setAttribute('data-fp-dirty', '1');
+      else wrap.removeAttribute('data-fp-dirty');
       statusEl.classList.toggle('is-dirty', dirty);
       if (dirty) {
         statusEl.classList.remove('is-error');
@@ -988,8 +991,10 @@
       mountSourceMode(current);
     });
 
-    function onSave() {
-      if (destroyed) return;
+    function onSave(saveOpts) {
+      var stayInEditor = !!(saveOpts && saveOpts.stayInEditor);
+      if (destroyed || saving) return;
+      saving = true;
       var finalContent = getFinalContent();
       var done = ui.busy(saveBtn, '保存中');
       ui.client(fileObj.serverId).send('PUT', '/api/files/content', {
@@ -998,7 +1003,9 @@
         expectedMtimeMs: expected.mtimeMs,
         expectedSize: expected.size,
       }).then(function (res) {
+        saving = false;
         done();
+        if (destroyed) return;
         if (res && typeof res === 'object') {
           if (res.mtimeMs != null) {
             expected.mtimeMs = res.mtimeMs;
@@ -1010,13 +1017,23 @@
           }
         }
         fileObj.rawContent = finalContent;
+        var savedFm = reconciler.extractFrontmatterRaw(finalContent);
+        frontmatter = savedFm.frontmatter;
+        originalBody = savedFm.body;
+        if (mode === 'visual' && editor) {
+          baseCanonical = getEditorMarkdown(editor);
+        }
+        syncFmCapsule();
         setDirty(false);
         setStatus('已保存', false);
         ui.toast('已保存 ' + fileName);
+        if (stayInEditor) return;
         destroy();
         if (typeof refresh === 'function') refresh();
       }).catch(function (err) {
+        saving = false;
         done();
+        if (destroyed) return;
         var msg = (err && err.message === 'file_changed_on_disk')
           ? '磁盘上的文件已变化，未保存（复制改动后刷新）'
           : ui.errorText(err);
@@ -1081,13 +1098,25 @@
       if (doclinkState.open && handleActiveMenuKey(e, doclinkState, doclinkEl, executeDoclinkItem)) return;
     }
 
+    function isParked() {
+      return !!(wrap.closest && wrap.closest('[data-fp-parked="1"]'));
+    }
+
+    function isFocusInsideEditor(e) {
+      if (e && e.target && wrap.contains(e.target)) return true;
+      var active = ownerDoc && ownerDoc.activeElement;
+      return !!(active && wrap.contains(active));
+    }
+
     function onDocumentKeyDown(e) {
       if (destroyed || !wrap.isConnected) return;
-      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 's') {
-        if (document.querySelector('.blk-dialog-overlay')) return;
+      if (wrap.closest && wrap.closest('[hidden]')) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key || '').toLowerCase() === 's') {
+        if (!isFocusInsideEditor(e)) return;
+        if (ownerDoc && ownerDoc.querySelector('.blk-dialog-overlay')) return;
         e.preventDefault();
         e.stopPropagation();
-        onSave();
+        onSave({ stayInEditor: true });
       }
     }
 
@@ -1135,9 +1164,22 @@
     if (ownerWin) ownerWin.addEventListener('resize', onViewportChange);
 
     var unmountObserver = null;
-    if (typeof MutationObserver !== 'undefined') {
+    function bindUnmountObserver() {
+      if (destroyed || typeof MutationObserver === 'undefined') return;
+      if (unmountObserver) {
+        unmountObserver.disconnect();
+        unmountObserver = null;
+      }
       unmountObserver = new MutationObserver(function () {
-        if (!wrap.isConnected) destroy();
+        if (destroyed) return;
+        if (!wrap.isConnected) {
+          if (isParked()) {
+            cancelViewportRaf();
+            hideAllPopovers();
+            return;
+          }
+          destroy();
+        }
       });
       var obsTarget = body;
       var stopBody = ownerDoc ? ownerDoc.body : null;
@@ -1148,10 +1190,23 @@
         obsTarget = obsTarget.parentNode;
       }
     }
+    bindUnmountObserver();
+
+    function pauseForPark() {
+      if (destroyed) return;
+      cancelViewportRaf();
+      hideAllPopovers();
+    }
+
+    wrap.__fpEditorDirty = function () { return !destroyed && dirty; };
+    wrap.__fpEditorDispose = destroy;
+    wrap.__fpEditorPause = pauseForPark;
+    wrap.__fpEditorRebindObserver = bindUnmountObserver;
 
     function destroy() {
       if (destroyed) return;
       destroyed = true;
+      wrap.removeAttribute('data-fp-dirty');
       cancelViewportRaf();
       destroyVisualEditor();
       wrap.removeEventListener('keydown', onWrapKeyDownCapture, true);
@@ -1176,6 +1231,7 @@
       destroy: destroy,
       getMode: function () { return mode; },
       getContent: getFinalContent,
+      isDirty: function () { return !destroyed && dirty; },
     };
   }
 

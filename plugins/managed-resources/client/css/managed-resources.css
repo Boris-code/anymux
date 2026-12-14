@@ -37,7 +37,7 @@
 .managed-plugin-head h3 small {
   color: var(--workspace-muted, var(--text-muted));
   font-size: 11.5px;
-  font-family: var(--ms-mono, ui-monospace, monospace);
+  font-family: var(--font-mono);
   font-weight: 500;
 }
 
@@ -54,7 +54,7 @@
 
 .managed-skill .mono,
 .managed-card .mono {
-  font-family: var(--ms-mono, ui-monospace, monospace);
+  font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--workspace-muted, var(--text-secondary));
 }
@@ -75,17 +75,14 @@
   cursor: pointer;
 }
 
-.managed-card .ms-btn.danger,
-.ms-btn.danger {
+.managed-card .ms-btn.danger {
   color: var(--accent-red);
   border-color: color-mix(in srgb, var(--accent-red) 42%, var(--workspace-line, var(--border)));
   background: color-mix(in srgb, var(--accent-red) 8%, transparent);
 }
 
 .managed-card .ms-btn.danger:hover,
-.managed-card .ms-btn.danger:focus-visible,
-.ms-btn.danger:hover,
-.ms-btn.danger:focus-visible {
+.managed-card .ms-btn.danger:focus-visible {
   color: var(--accent-red);
   border-color: var(--accent-red);
   background: color-mix(in srgb, var(--accent-red) 15%, transparent);

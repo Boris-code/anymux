@@ -523,24 +523,40 @@
       setTimeout(function () { labelInput.focus(); }, 100);
     }
 
+    function loadCustomScenes() {
+      var customs = [];
+      try {
+        var raw = localStorage.getItem('fab-scenes-v1');
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) customs = parsed;
+        }
+      } catch (_e) {}
+      return customs;
+    }
+
+    function ensureCustomScene(customs, sceneId) {
+      for (var i = 0; i < customs.length; i++) {
+        if (customs[i] && customs[i].id === sceneId) return customs[i];
+      }
+      var builtins = global.FabScene && typeof global.FabScene.getBuiltinScenes === 'function'
+        ? global.FabScene.getBuiltinScenes() : [];
+      for (var bi = 0; bi < builtins.length; bi++) {
+        if (builtins[bi].id === sceneId) {
+          var clone = JSON.parse(JSON.stringify(builtins[bi]));
+          clone.builtin = false;
+          customs.push(clone);
+          return clone;
+        }
+      }
+      return null;
+    }
+
     function addItemToScene(sceneId, tabKey, item) {
       // Persist into custom scene override
-      var customs = [];
-      try { var raw = localStorage.getItem('fab-scenes-v1'); if (raw) customs = JSON.parse(raw); } catch (_e) {}
-      var target = null;
-      for (var i = 0; i < customs.length; i++) {
-        if (customs[i].id === sceneId) { target = customs[i]; break; }
-      }
-      if (!target) {
-        // Clone builtin to make it customizable
-        var builtins = global.FabScene.getBuiltinScenes();
-        for (var bi = 0; bi < builtins.length; bi++) {
-          if (builtins[bi].id === sceneId) { target = JSON.parse(JSON.stringify(builtins[bi])); break; }
-        }
-        if (!target) return;
-        target.builtin = false;
-        customs.push(target);
-      }
+      var customs = loadCustomScenes();
+      var target = ensureCustomScene(customs, sceneId);
+      if (!target) return;
       if (!target.defaultItems) target.defaultItems = {};
       if (!target.defaultItems[tabKey]) target.defaultItems[tabKey] = [];
       target.defaultItems[tabKey].push(item);
@@ -552,14 +568,9 @@
     }
 
     function removeItemFromScene(sceneId, tabKey, itemId) {
-      var customs = [];
-      try { var raw = localStorage.getItem('fab-scenes-v1'); if (raw) customs = JSON.parse(raw); } catch (_e) {}
-      var target = null;
-      for (var i = 0; i < customs.length; i++) {
-        if (customs[i].id === sceneId) { target = customs[i]; break; }
-      }
-      if (!target) return;
-      if (!target.defaultItems || !target.defaultItems[tabKey]) return;
+      var customs = loadCustomScenes();
+      var target = ensureCustomScene(customs, sceneId);
+      if (!target || !target.defaultItems || !Array.isArray(target.defaultItems[tabKey])) return;
       target.defaultItems[tabKey] = target.defaultItems[tabKey].filter(function (it) { return it.id !== itemId; });
       localStorage.setItem('fab-scenes-v1', JSON.stringify(customs));
       state.scenes = global.FabScene.loadScenes();
@@ -588,11 +599,23 @@
       var grid = h('div', { class: 'fab-drawer-grid' });
       items.forEach(function (item) {
         var btn = renderHeatBtn(item);
-        // Long press to delete
-        var lpTimer = null, lpFired = false;
-        btn.addEventListener('touchstart', function () {
+        // Long press to delete (cancel if finger moves > 8px while scrolling)
+        var lpTimer = null, lpFired = false, startX = 0, startY = 0;
+        function cancelLongPress() {
+          if (lpTimer !== null) {
+            clearTimeout(lpTimer);
+            lpTimer = null;
+          }
+        }
+        repeatCleanups.push(cancelLongPress);
+        btn.addEventListener('touchstart', function (e) {
+          cancelLongPress();
           lpFired = false;
+          var touch = e.touches && e.touches[0];
+          startX = touch ? touch.clientX : 0;
+          startY = touch ? touch.clientY : 0;
           lpTimer = setTimeout(function () {
+            lpTimer = null;
             lpFired = true;
             if (navigator.vibrate) navigator.vibrate(30);
             confirmDeleteItem(item.label, function () {
@@ -601,8 +624,17 @@
             });
           }, 600);
         }, { passive: true });
+        btn.addEventListener('touchmove', function (e) {
+          if (lpTimer === null) return;
+          var touch = e.touches && e.touches[0];
+          if (!touch) return;
+          var dx = touch.clientX - startX;
+          var dy = touch.clientY - startY;
+          if (dx * dx + dy * dy > 64) cancelLongPress();
+        }, { passive: true });
+        btn.addEventListener('touchcancel', cancelLongPress);
         btn.addEventListener('touchend', function (e) {
-          clearTimeout(lpTimer);
+          cancelLongPress();
           if (lpFired) { e.preventDefault(); e.stopPropagation(); }
         });
         btn.addEventListener('contextmenu', function (e) {

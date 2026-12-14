@@ -145,7 +145,7 @@
   .notification-sheet-overlay {
     position: fixed;
     inset: 0;
-    background: var(--ui-backdrop-scrim, rgba(0, 0, 0, 0.45));
+    background: var(--ui-scrim, var(--ui-backdrop-scrim));
     z-index: calc(var(--z-sheet, 12500) - 1);
     animation: modal-fade-in 0.2s ease;
   }
@@ -162,7 +162,7 @@
     max-height: 75vh;
     max-height: 75dvh;
     border-radius: 16px 16px 0 0;
-    box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.4);
+    box-shadow: var(--ui-shadow-sheet, var(--ui-shadow-md));
     animation: sheetSlideUp 0.3s cubic-bezier(0.32, 0.72, 0, 1);
     padding-bottom: env(safe-area-inset-bottom, 0);
   }
@@ -317,11 +317,11 @@ html[data-backdrop-active] .notification-needs-you-item {
   color: var(--workspace-text, var(--text-primary));
   font-size: 12px;
 }
-.notification-reply-input:focus {
-  border-color: var(--workspace-accent, var(--accent-blue));
-}
-.notification-reply-input:focus:not(:focus-visible) {
+.notification-reply-input:focus,
+.notification-reply-input:focus-visible {
   outline: none;
+  border-color: var(--workspace-accent, var(--accent-blue));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 24%, transparent);
 }
 .notification-reply-btn {
   height: 26px;

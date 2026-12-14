@@ -1244,7 +1244,7 @@ describe('TerminalManager PTY termination', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('escalates after the PTY leader exits without targeting its raw PID', () => {
+  it.skipIf(process.platform === 'win32')('escalates to process-group SIGKILL without targeting raw PID when PTY has not exited', () => {
     vi.useFakeTimers();
     const kill = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
       if (target === -4242 && signal === 'SIGKILL') throw new Error('ESRCH');
@@ -1258,7 +1258,6 @@ describe('TerminalManager PTY termination', () => {
 
       manager.create(ws, '%1');
       ws.listeners.close();
-      term.handlers.exit({ exitCode: 0, signal: null });
       vi.advanceTimersByTime(500);
 
       expect(kill).toHaveBeenCalledTimes(2);
@@ -1268,6 +1267,54 @@ describe('TerminalManager PTY termination', () => {
       kill.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it.skipIf(process.platform === 'win32')('cancels the SIGKILL timer when the PTY exits cleanly after WebSocket close', () => {
+    vi.useFakeTimers();
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      const term = fakeTerm();
+      spawn.mockReturnValue(term);
+      const manager = new TerminalManager();
+      const ws = fakeWs();
+
+      manager.create(ws, '%1');
+      ws.listeners.close();
+      expect(manager.connections.size).toBe(0);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledWith(-4242, 'SIGTERM');
+
+      // PTY exits cleanly after ws.close already removed the connection from the map
+      term.handlers.exit({ exitCode: 0, signal: null });
+      vi.advanceTimersByTime(500);
+
+      // SIGKILL must NOT fire against an already-exited / potentially recycled PID
+      expect(kill).toHaveBeenCalledTimes(1);
+    } finally {
+      kill.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('guards pty.resize and pty.write against invalid dimensions and exited-PTY errors', () => {
+    const term = fakeTerm();
+    term.resize.mockImplementation(() => { throw new Error('EIO: pty closed'); });
+    term.write.mockImplementation(() => { throw new Error('EIO: pty closed'); });
+    spawn.mockReturnValue(term);
+    const manager = new TerminalManager({ platform: 'linux' });
+    const ws = fakeWs();
+
+    manager.create(ws, '%1');
+    // Non-integer or non-positive dimensions are ignored without calling resize.
+    ws.listeners.message(Buffer.from(JSON.stringify({ type: 'resize', cols: 80.5, rows: 24 })));
+    ws.listeners.message(Buffer.from(JSON.stringify({ type: 'resize', cols: 0, rows: 24 })));
+    expect(term.resize).not.toHaveBeenCalled();
+
+    // Valid integer resize and input write catch PTY errors instead of crashing.
+    expect(() => ws.listeners.message(Buffer.from(JSON.stringify({ type: 'resize', cols: 100, rows: 30 })))).not.toThrow();
+    expect(term.resize).toHaveBeenCalledWith(100, 30);
+    expect(() => ws.listeners.message(Buffer.from(JSON.stringify({ type: 'input', data: 'ls\n' })))).not.toThrow();
+    expect(term.write).toHaveBeenCalledWith('ls\n');
   });
 });
 

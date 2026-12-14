@@ -157,17 +157,43 @@
         }
         for (const entry of global.PanelSlots?.terminalViews?.list() || []) entry.reconcileWorkspace?.(serverId, workspace);
         this._workspaceReadAt[serverId] = Date.now();
+        const prevHealth = global.AppShell.health(serverId);
+        if (prevHealth && prevHealth.error && prevHealth.error.transient) {
+          global.Store.setHealth(serverId, {
+            ...prevHealth,
+            state: prevHealth.state === 'degraded' ? 'online' : prevHealth.state,
+            error: null,
+          });
+        }
         global.Store.setWorkspace(serverId, workspace);
         return workspace;
       } catch (err) {
         if (!global.Store.isCurrentRequest('workspace', serverId, token)) return replaced();
+        const code = err && err.code;
+        const shouldClear = code === 'SERVER_DISABLED'
+          || code === 'SERVER_NOT_FOUND'
+          || code === 'SSH_AUTH_REQUIRED'
+          || code === 'SSH_HOST_KEY_ERROR'
+          || (err && err.status === 404);
+        const existing = global.AppShell.workspace(serverId);
         // Keep the previous tree: a failed refresh must not blank the sidebar.
-        global.Store.setWorkspace(serverId, null);
-        if (err && err.code !== 'ABORTED') {
+        if (shouldClear || !existing) {
+          global.Store.setWorkspace(serverId, null);
+        }
+        if (err && code !== 'ABORTED') {
+          const prevHealth = global.AppShell.health(serverId);
+          const transient = !shouldClear && !!existing;
+          const nextState = code === 'SERVER_DISABLED'
+            ? 'disabled'
+            : code === 'SSH_AUTH_REQUIRED'
+              ? 'auth_required'
+              : code === 'SSH_HOST_KEY_ERROR'
+                ? 'host_key_error'
+                : (transient && prevHealth.state === 'online' ? 'degraded' : prevHealth.state);
           global.Store.setHealth(serverId, {
-            ...global.AppShell.health(serverId),
-            state: err.code === 'SERVER_DISABLED' ? 'disabled' : global.AppShell.health(serverId).state,
-            error: { code: err.code, message: err.message, action: err.action },
+            ...prevHealth,
+            state: nextState,
+            error: { code: err.code, message: err.message, action: err.action, transient },
           });
         }
         return null;
@@ -388,10 +414,11 @@
       const missing = workspace && params.windowId
         && !global.AppShell._findWindow(global.AppShell._findSession(workspace, params.sessionId), params.windowId);
       if (!workspace || missing) {
-        workspace = await this.refreshWorkspace(serverId, { shared: true });
+        const fetched = await this.refreshWorkspace(serverId, { shared: true });
         // The user moved on while that was running, and what they moved to is on
         // screen by now: nothing here may touch the page, the target or the dock.
         if (generation !== this._routeGeneration) return;
+        workspace = fetched || global.AppShell.workspace(serverId);
       }
       if (global.TerminalTrace) global.TerminalTrace.mark('workspace');
 
@@ -539,12 +566,16 @@
      * handler, and each of those rebuilt a full legacy header with a back button
      * and a duplicate toolbar.
      */
+    _isMobileLayout() {
+      return global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768;
+    },
+
     /** The visible bar for this viewport; the other one is display:none. */
     _chromeTarget() {
       const sheetTools = global.document.getElementById('ms-mobile-workspace-tools');
       const mobile = sheetTools || global.document.getElementById('ms-mobile-tools');
       const desktop = global.document.getElementById('ms-top-actions');
-      if ((global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768) && mobile) return { target: mobile, other: desktop };
+      if (this._isMobileLayout() && mobile) return { target: mobile, other: desktop };
       return { target: desktop, other: mobile };
     },
 
@@ -664,7 +695,7 @@
       const pills = header.querySelector('.terminal-header-pills');
       if (pills) {
         pills.classList.add('ms-hoisted-pills');
-        if (global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768) {
+        if (this._isMobileLayout()) {
           pills.classList.add('mobile-pane-strip');
           const mobileHeader = global.document.querySelector('.mobile-header');
           (mobileHeader || root).appendChild(pills);
@@ -673,7 +704,7 @@
         }
       }
       if (toolbar) {
-        if (global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768) {
+        if (this._isMobileLayout()) {
           const refresh = toolbar.querySelector('.terminal-refresh-btn');
           const mobileHeader = global.document.querySelector('.mobile-header');
           if (refresh && mobileHeader) {
@@ -681,7 +712,7 @@
             mobileHeader.appendChild(refresh);
           }
         }
-        const secondary = ((global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768)
+        const secondary = (this._isMobileLayout()
           ? ['.terminal-label-btn', '.terminal-popout-btn', '.terminal-fullscreen-btn']
           : ['.terminal-refresh-btn', '.terminal-font-toggle', '.terminal-label-btn', '.terminal-popout-btn', '.terminal-fullscreen-btn'])
           .map((selector) => toolbar.querySelector(selector)).filter(Boolean);
@@ -737,6 +768,15 @@
         return;
       }
       if (!workspace) {
+        if (global.AppShell.workspace(serverId)) {
+          const health = global.AppShell.health(serverId);
+          const reason = (health && health.error && health.error.message) || '网络异常';
+          global.AppShell.render();
+          if (typeof global.showToast === 'function') {
+            global.showToast('刷新工作区失败：' + reason, 'error');
+          }
+          return;
+        }
         await this._onRoute(route);
         return;
       }
@@ -1405,7 +1445,14 @@
         event.preventDefault();
         this._hideSidebarContextMenu({ restoreFocus: true });
       });
-      global.document.addEventListener('scroll', () => {
+      global.document.addEventListener('scroll', (event) => {
+        const rawTarget = event && event.target;
+        const targetEl = rawTarget && (rawTarget.nodeType === 1 ? rawTarget : rawTarget.parentElement);
+        if (targetEl && typeof targetEl.closest === 'function') {
+          if (targetEl.closest('.xterm, .terminal, .seam-pane, #ms-sidebar-context-menu, #ms-rail-radar-popover, .context-menu, #ms-server-popover')) {
+            return;
+          }
+        }
         this._hideSidebarContextMenu();
         cancelRadarClose();
         global.AppShell?.hideRailRadarPopover?.();
@@ -1415,7 +1462,7 @@
         cancelRadarClose();
         global.AppShell?.hideRailRadarPopover?.();
         global.AppShell.hideServerPicker();
-        if (!(global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768)) global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+        if (!this._isMobileLayout()) global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
       });
 
       this._bindResizer();
@@ -1464,7 +1511,7 @@
         }
       };
       resizer.addEventListener('pointerdown', (event) => {
-        if (global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768) return;
+        if (this._isMobileLayout()) return;
         this._resizing = true;
         global.AppShell.setSidebarCollapsed(false);
         const app = global.document.querySelector('.ms-app');
@@ -1503,7 +1550,15 @@
         name: node.dataset.entityName || (row && row.dataset.entityName) || null,
       };
 
-      const owner = (global.PanelSlots?.terminalViews?.list() || []).find(entry => entry.actions?.[action]);
+      const owner = (global.PanelSlots?.terminalViews?.list() || []).find((entry) => {
+        if (!entry.actions?.[action]) return false;
+        if (action === 'new-pane') {
+          if (typeof entry.available === 'function' && !entry.available(serverId)) return false;
+          if (typeof entry.windowAction === 'function' && !entry.windowAction(serverId)) return false;
+          if (typeof global.Workbench?.available === 'function' && !global.Workbench.available(serverId)) return false;
+        }
+        return true;
+      });
       if (owner) {
         const generation = this._routeGeneration, route = global.Router.current();
         await owner.actions[action]({ serverId, node, row,
@@ -1574,10 +1629,11 @@
         const win = global.AppShell._findWindow(session, windowId);
         const activePane = (win && global.AppShell._findPane(win, node.dataset.pane || null)) || null;
         if (session && win && global.Api && typeof global.Api.post === 'function') {
-          const created = await global.Api.post(global.Api.nodeUrl(serverId, '/api/tmux/split'), {
-            session: session.name,
-            windowIndex: win.index,
-            paneId: activePane ? activePane.id : undefined,
+          const url = typeof global.Api.workspaceUrl === 'function'
+            ? global.Api.workspaceUrl(serverId, '/windows/' + encodeURIComponent(win.id) + '/panes')
+            : global.Api.nodeUrl(serverId, '/api/workspace/windows/' + encodeURIComponent(win.id) + '/panes');
+          const created = await global.Api.post(url, {
+            ...(activePane ? { paneId: activePane.id } : {}),
             direction: 'horizontal',
           });
           await this.refreshWorkspace(serverId);
@@ -1689,6 +1745,8 @@
             global.ServersPage._showImportPanel = !global.ServersPage._showImportPanel;
             const panel = global.document.getElementById('theme-import-panel');
             if (panel) panel.hidden = !global.ServersPage._showImportPanel;
+            const trigger = global.document.querySelector('[data-action="toggle-import-theme"]');
+            if (trigger) trigger.setAttribute('aria-expanded', String(global.ServersPage._showImportPanel));
             return;
           }
           if (action === 'submit-import-theme') {
@@ -1775,6 +1833,7 @@
             return;
           }
           if (action === 'toggle-cursor-blink') {
+            node.setAttribute('aria-checked', String(Boolean(node.checked)));
             if (global.Theme?.setTerminalTypography) {
               global.Theme.setTerminalTypography({ cursorBlink: Boolean(node.checked) });
               global.ServersPage?.updateAppearancePreview?.();
