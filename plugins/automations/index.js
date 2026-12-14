@@ -29,7 +29,7 @@ export function apply(ctx) {
   ctx.http.mount('/api/automations', createAutomationsRouter(service), {
     json: {
       limit: '100kb',
-      verify: (req, _res, buf) => { req.rawBody = buf.toString('utf8'); },
+      verify: (req, _res, buf) => { req.rawBody = Buffer.from(buf); },
     },
   });
   ctx.effect(() => {

@@ -88,17 +88,34 @@ describe('Automations v2: precheck, drift tolerance, webhook matcher, and SOUL.m
     await expect(svc.create({ name: 'bad-sess', schedule: '0 0 * * *', cwd: dir, command: 'echo 1', sessionId: 'bad' })).rejects.toThrow(/sessionId/);
     await expect(svc.update(hookJob.id, { sessionId: 'bad;id' })).rejects.toThrow(/sessionId/);
 
-    // Router masks webhookSecret in GET /api/automations
+    // Router masks webhookSecret in GET /api/automations and preserves it on PATCH with '***' sentinel
     const express = (await import('express')).default;
     const request = (await import('supertest')).default;
     const { createAutomationsRouter } = await import('../../lib/api/automations.js');
     const app = express();
-    app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf.toString('utf8'); } }));
+    app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = Buffer.from(buf); } }));
     app.use('/api/automations', createAutomationsRouter(svc));
     const listRes = await request(app).get('/api/automations').expect(200);
     const listedHook = listRes.body.data.jobs.find((j) => j.id === hookJob.id);
     expect(listedHook.hasWebhookSecret).toBe(true);
     expect(listedHook.webhookSecret).not.toBe(secret);
+
+    // Submitting the masked sentinel '***' on PATCH must NOT overwrite the stored secret
+    await request(app)
+      .patch(`/api/automations/${hookJob.id}`)
+      .send({ name: 'hook-job-renamed', webhookSecret: '***' })
+      .expect(200);
+    const prettyRaw = '{  "env":  "prod"  }';
+    const prettySig = 'sha256=' + createHmac('sha256', secret).update(prettyRaw).digest('hex');
+    const hookHttpRes = await request(app)
+      .post('/api/automations/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-anymux-event', 'deploy')
+      .set('x-anymux-signature', prettySig)
+      .send(prettyRaw)
+      .expect(200);
+    expect(hookHttpRes.body.data.triggered).toHaveLength(1);
+    expect(hookHttpRes.body.data.triggered[0].jobId).toBe(hookJob.id);
 
     // dispose() terminates an in-flight precheck child cleanly
     if (process.platform !== 'win32') {

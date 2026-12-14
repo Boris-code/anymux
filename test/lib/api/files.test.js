@@ -449,6 +449,24 @@ describe('files archive API', () => {
     expect(txt.size).toBe(6);
   });
 
+  it('rejects negative octal sizes in malformed tar headers without looping', async () => {
+    const { root, app } = await setup();
+    const header = Buffer.alloc(512);
+    header.write('evil.txt', 0, 'utf8');
+    header.write('0000644 ', 100, 'latin1');
+    header.write('-0000001000', 124, 'latin1'); // -512 in signed octal would stall offset forever
+    header.write('00000000000 ', 136, 'latin1');
+    header.write('0', 156, 'latin1');
+    header.write('ustar', 257, 'latin1');
+    const file = join(root, 'malformed.tar');
+    await writeFile(file, Buffer.concat([header, Buffer.alloc(1024)]));
+
+    const res = await request(app).get('/api/files/archive').query({ path: file });
+    expect(res.status).toBe(200);
+    expect(res.body.data.archiveType).toBe('tar');
+    expect(res.body.data.entries[0]?.size).toBe(0);
+  });
+
   it('lists tar and tar.gz entries', async () => {
     const { root, app } = await setup();
     const entries = [

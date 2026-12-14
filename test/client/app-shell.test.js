@@ -2360,7 +2360,7 @@ describe('native titlebar drag regions', () => {
     const radarRows = [...radarPop.querySelectorAll('button.rail-radar-row')];
     expect(radarRows).toHaveLength(4);
     expect(radarRows[0].dataset.route).toContain('%2510');
-    expect(radarRows[2].textContent.trim()).toBe('窗格 2');
+    expect(radarRows[2].textContent.trim()).toBe('窗格 3');
     expect(radarPop.querySelector('.rail-radar-more')?.textContent).toBe('+2 个窗格');
 
     // Active settings nav item has aria-current="page" and type="button"
@@ -2533,17 +2533,30 @@ describe('native titlebar drag regions', () => {
     await Promise.resolve();
     expect(messages.at(-1)).toMatchObject({ height: 44 });
 
-    // Round 4: .blk-dialog-overlay, .fp-svg-dialog, .fp-table-filter-pop drop drag height to 0
-    for (const cls of ['blk-dialog-overlay', 'fp-svg-dialog', 'fp-table-filter-pop']) {
+    // Round 4/5: .blk-dialog-overlay, .fp-svg-dialog, .fp-colfilter-pop, .fp-menu, .pane-git-popover & #ms-sidebar-context-menu drop drag height to 0
+    for (const cls of ['blk-dialog-overlay', 'fp-svg-dialog', 'fp-colfilter-pop', 'fp-menu', 'pane-git-popover']) {
       const el = win.document.createElement('div');
       el.className = cls;
       win.document.body.appendChild(el);
       await Promise.resolve();
-      expect(messages.at(-1)).toMatchObject({ height: 0 });
+      expect(messages.at(-1), cls).toMatchObject({ height: 0 });
       el.remove();
       await Promise.resolve();
-      expect(messages.at(-1)).toMatchObject({ height: 44 });
+      expect(messages.at(-1), cls).toMatchObject({ height: 44 });
     }
+    const ctxMenu = win.document.createElement('div');
+    ctxMenu.id = 'ms-sidebar-context-menu';
+    ctxMenu.hidden = true;
+    win.document.body.appendChild(ctxMenu);
+    await Promise.resolve();
+    expect(messages.at(-1)).toMatchObject({ height: 44 });
+    ctxMenu.hidden = false;
+    await Promise.resolve();
+    expect(messages.at(-1)).toMatchObject({ height: 0 });
+    ctxMenu.hidden = true;
+    await Promise.resolve();
+    expect(messages.at(-1)).toMatchObject({ height: 44 });
+    ctxMenu.remove();
 
     dom.window.close();
   });

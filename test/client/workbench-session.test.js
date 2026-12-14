@@ -3370,6 +3370,33 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       session._settledViewportEnv = null;
       session.fit();
       expect(chromeSpy.mock.calls.length).toBeLessThanOrEqual(1);
+
+      // Unnamed panes use 1-based fallback titles matching the 1-based badge.
+      session._updatePaneMeta(p1, { id: '%1', index: 0, title: '', command: '', label: null });
+      expect(p1.num.textContent).toBe('1');
+      expect(p1.titleEl.textContent).toBe('窗格 1');
+
+      // _renderLeaseBar() and onEdgeOpenChange() schedule native geometry sync when nativeTerminal is active.
+      const geoSpy = vi.spyOn(session, '_scheduleNativeGeometry');
+      session.nativeTerminal = { sync: vi.fn() };
+      geoSpy.mockClear();
+      session.sizeLease = 'observer';
+      session._leaseCollapsed = false;
+      session._renderLeaseBar();
+      expect(geoSpy).toHaveBeenCalledTimes(1);
+      session._leaseCollapsed = true;
+      session._renderLeaseBar();
+      expect(geoSpy).toHaveBeenCalledTimes(2);
+      session.sizeLease = 'owner';
+      session.foreignClient = false;
+      session.sizeOverridden = false;
+      session._renderLeaseBar();
+      expect(geoSpy).toHaveBeenCalledTimes(3);
+      const spatialOpts = session._buildSpatialRenderOpts({ targetEntry: p1, getStatus: () => 'idle' });
+      spatialOpts.onEdgeOpenChange(true);
+      expect(session._edgeDrawerOpen).toBe(true);
+      expect(geoSpy).toHaveBeenCalledTimes(4);
+      session.nativeTerminal = null;
     } finally {
       session.dispose();
       f.close();

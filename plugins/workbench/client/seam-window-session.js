@@ -3691,7 +3691,7 @@ export class SeamWindowSession {
         ? (parsedPayload?.path && parsedPayload.path !== '.' ? 'Git · ' + basenameOf(parsedPayload.path) : 'Git 预览')
         : '[' + kind + '] ' + (parsedPayload?.url || parsedPayload?.path || kind))
       : '';
-    let fallbackTitle = entry.meta.title || entry.meta.command || ('窗格 ' + idx);
+    let fallbackTitle = entry.meta.title || entry.meta.command || ('窗格 ' + numText);
     if (!isRich && !entry.meta.label && !entry.agentStateEl.hidden && agentIcons?.stripTitle && entry.meta.title) {
       fallbackTitle = agentIcons.stripTitle(entry.meta.title) || fallbackTitle;
     }
@@ -4285,7 +4285,10 @@ export class SeamWindowSession {
           if (wasFrozen) this._refreshSpatialCards({ deferDuringFlip: true });
         }
       },
-      onEdgeOpenChange: (open) => { this._edgeDrawerOpen = open; },
+      onEdgeOpenChange: (open) => {
+        this._edgeDrawerOpen = open;
+        if (this.nativeTerminal) this._scheduleNativeGeometry();
+      },
       onTeamAction: (action, payload) => dock?.performAction?.(action, payload),
       ...(teamInfo || {}),
     };
@@ -5050,161 +5053,165 @@ export class SeamWindowSession {
   }
 
   _renderLeaseBar() {
-    const doc = this.global.document;
-    this.leaseBar.replaceChildren();
-    if (this.sizeLease === 'observer') {
-      if (!this._leaseCollapsed) {
+    try {
+      const doc = this.global.document;
+      this.leaseBar.replaceChildren();
+      if (this.sizeLease === 'observer') {
+        if (!this._leaseCollapsed) {
+          this.leaseBar.hidden = false;
+          this.leaseBar.className = 'seam-lease-bar is-overlay is-driving';
+          this.leaseBar.setAttribute('role', 'dialog');
+          this.leaseBar.setAttribute('aria-live', 'assertive');
+
+          const card = doc.createElement('div');
+          card.className = 'seam-takeover-card';
+
+          const iconWrap = doc.createElement('div');
+          iconWrap.className = 'seam-takeover-icon';
+          iconWrap.innerHTML = PANE_ICONS.device;
+          const dot = doc.createElement('span');
+          dot.className = 'seam-takeover-dot';
+          dot.setAttribute('aria-hidden', 'true');
+          iconWrap.append(dot);
+
+          const body = doc.createElement('div');
+          body.className = 'seam-takeover-body';
+          const title = doc.createElement('div');
+          title.className = 'seam-takeover-title';
+          title.textContent = '其他端正在控制此窗口';
+          const desc = doc.createElement('div');
+          desc.className = 'seam-takeover-desc';
+          desc.textContent = '当前端输入已暂停，输出仍在实时同步（' + this.windowCols + '×' + this.windowRows + '）。';
+
+          const actions = doc.createElement('div');
+          actions.className = 'seam-takeover-actions';
+          const btn = doc.createElement('button');
+          btn.type = 'button';
+          btn.className = 'seam-lease-btn is-primary';
+          btn.disabled = this._leasePending;
+          btn.textContent = this._leasePending ? '正在接管…' : '接管控制';
+          btn.addEventListener('click', () => this.takeover());
+          actions.append(btn);
+
+          body.append(title, desc, actions);
+
+          const minBtn = doc.createElement('button');
+          minBtn.type = 'button';
+          minBtn.className = 'seam-takeover-min';
+          minBtn.title = '最小化为角标';
+          minBtn.setAttribute('aria-label', '最小化');
+          minBtn.innerHTML = PANE_ICONS.minimize;
+          minBtn.addEventListener('click', () => {
+            this._leaseCollapsed = true;
+            this._renderLeaseBar();
+          });
+
+          card.append(iconWrap, body, minBtn);
+          this.leaseBar.append(card);
+          return;
+        }
+
         this.leaseBar.hidden = false;
-        this.leaseBar.className = 'seam-lease-bar is-overlay is-driving';
-        this.leaseBar.setAttribute('role', 'dialog');
-        this.leaseBar.setAttribute('aria-live', 'assertive');
+        this.leaseBar.className = 'seam-lease-bar is-chip is-driving';
+        this.leaseBar.setAttribute('role', 'status');
+        this.leaseBar.removeAttribute('aria-live');
 
-        const card = doc.createElement('div');
-        card.className = 'seam-takeover-card';
+        const chip = doc.createElement('div');
+        chip.className = 'seam-takeover-chip';
 
-        const iconWrap = doc.createElement('div');
-        iconWrap.className = 'seam-takeover-icon';
+        const iconWrap = doc.createElement('span');
+        iconWrap.className = 'seam-takeover-icon is-compact';
         iconWrap.innerHTML = PANE_ICONS.device;
         const dot = doc.createElement('span');
         dot.className = 'seam-takeover-dot';
         dot.setAttribute('aria-hidden', 'true');
         iconWrap.append(dot);
 
-        const body = doc.createElement('div');
-        body.className = 'seam-takeover-body';
-        const title = doc.createElement('div');
-        title.className = 'seam-takeover-title';
-        title.textContent = '其他端正在控制此窗口';
-        const desc = doc.createElement('div');
-        desc.className = 'seam-takeover-desc';
-        desc.textContent = '当前端输入已暂停，输出仍在实时同步（' + this.windowCols + '×' + this.windowRows + '）。';
-
-        const actions = doc.createElement('div');
-        actions.className = 'seam-takeover-actions';
-        const btn = doc.createElement('button');
-        btn.type = 'button';
-        btn.className = 'seam-lease-btn is-primary';
-        btn.disabled = this._leasePending;
-        btn.textContent = this._leasePending ? '正在接管…' : '接管控制';
-        btn.addEventListener('click', () => this.takeover());
-        actions.append(btn);
-
-        body.append(title, desc, actions);
-
-        const minBtn = doc.createElement('button');
-        minBtn.type = 'button';
-        minBtn.className = 'seam-takeover-min';
-        minBtn.title = '最小化为角标';
-        minBtn.setAttribute('aria-label', '最小化');
-        minBtn.innerHTML = PANE_ICONS.minimize;
-        minBtn.addEventListener('click', () => {
-          this._leaseCollapsed = true;
+        const expandBtn = doc.createElement('button');
+        expandBtn.type = 'button';
+        expandBtn.className = 'seam-chip-expand';
+        expandBtn.textContent = '其他端控制中';
+        expandBtn.title = '展开控制详情';
+        expandBtn.addEventListener('click', () => {
+          this._leaseCollapsed = false;
           this._renderLeaseBar();
         });
 
-        card.append(iconWrap, body, minBtn);
-        this.leaseBar.append(card);
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seam-lease-btn is-primary is-compact';
+        btn.disabled = this._leasePending;
+        btn.textContent = this._leasePending ? '正在接管…' : '接管';
+        btn.addEventListener('click', () => this.takeover());
+
+        chip.append(iconWrap, expandBtn, btn);
+        this.leaseBar.append(chip);
         return;
       }
 
-      this.leaseBar.hidden = false;
-      this.leaseBar.className = 'seam-lease-bar is-chip is-driving';
-      this.leaseBar.setAttribute('role', 'status');
+      if (this.sizeLease === 'follow-foreign' || this.sizeLease === 'follow-peer') {
+        this.leaseBar.hidden = false;
+        this.leaseBar.className = 'seam-lease-bar is-chip is-held';
+        this.leaseBar.setAttribute('role', 'status');
+        this.leaseBar.removeAttribute('aria-live');
+
+        const chip = doc.createElement('div');
+        chip.className = 'seam-takeover-chip';
+        const iconWrap = doc.createElement('span');
+        iconWrap.className = 'seam-takeover-icon is-compact';
+        iconWrap.innerHTML = PANE_ICONS.device;
+        const label = doc.createElement('span');
+        label.className = 'seam-chip-label';
+        const activePane = this.activePaneId && this.panes.get(this.activePaneId);
+        const dispCols = this.sizeLease === 'follow-peer' ? (activePane?.meta?.width || this.windowCols) : this.windowCols;
+        const dispRows = this.sizeLease === 'follow-peer' ? (activePane?.meta?.height || this.windowRows) : this.windowRows;
+        label.title = this.sizeLease === 'follow-peer'
+          ? '桌面端控制窗口布局，当前窗格可直接操作并自动缩放适配'
+          : '其他客户端正在控制窗口尺寸，当前可继续输入';
+        label.textContent = (this.sizeLease === 'follow-peer' ? '跟随尺寸 ' : '其他端尺寸 ') + dispCols + '×' + dispRows;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seam-lease-btn is-primary is-compact';
+        btn.disabled = this._leasePending;
+        btn.textContent = this._leasePending ? '正在接管…' : (this.sizeLease === 'follow-peer' ? '适配尺寸' : '接管尺寸');
+        btn.addEventListener('click', () => (
+          this.sizeLease === 'follow-peer'
+            ? this.takeover({ paneId: this.activePaneId, claimSize: true })
+            : this.takeover()
+        ));
+        chip.append(iconWrap, label, btn);
+        this.leaseBar.append(chip);
+        return;
+      }
+
+      if (this.sizeLease === 'owner' && (this.foreignClient || this.sizeOverridden)) {
+        this.leaseBar.hidden = false;
+        this.leaseBar.className = 'seam-lease-bar is-chip is-taken';
+        this.leaseBar.setAttribute('role', 'status');
+        this.leaseBar.removeAttribute('aria-live');
+
+        const chip = doc.createElement('div');
+        chip.className = 'seam-takeover-chip';
+        const label = doc.createElement('span');
+        label.className = 'seam-chip-label';
+        label.textContent = '已接管尺寸 ' + this.windowCols + '×' + this.windowRows;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seam-lease-btn is-compact';
+        btn.textContent = '恢复跟随';
+        btn.addEventListener('click', () => this.releaseTakeover());
+        chip.append(label, btn);
+        this.leaseBar.append(chip);
+        return;
+      }
+
+      this.leaseBar.hidden = true;
+      this.leaseBar.className = 'seam-lease-bar';
+      this.leaseBar.removeAttribute('role');
       this.leaseBar.removeAttribute('aria-live');
-
-      const chip = doc.createElement('div');
-      chip.className = 'seam-takeover-chip';
-
-      const iconWrap = doc.createElement('span');
-      iconWrap.className = 'seam-takeover-icon is-compact';
-      iconWrap.innerHTML = PANE_ICONS.device;
-      const dot = doc.createElement('span');
-      dot.className = 'seam-takeover-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      iconWrap.append(dot);
-
-      const expandBtn = doc.createElement('button');
-      expandBtn.type = 'button';
-      expandBtn.className = 'seam-chip-expand';
-      expandBtn.textContent = '其他端控制中';
-      expandBtn.title = '展开控制详情';
-      expandBtn.addEventListener('click', () => {
-        this._leaseCollapsed = false;
-        this._renderLeaseBar();
-      });
-
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'seam-lease-btn is-primary is-compact';
-      btn.disabled = this._leasePending;
-      btn.textContent = this._leasePending ? '正在接管…' : '接管';
-      btn.addEventListener('click', () => this.takeover());
-
-      chip.append(iconWrap, expandBtn, btn);
-      this.leaseBar.append(chip);
-      return;
+    } finally {
+      if (this.nativeTerminal) this._scheduleNativeGeometry();
     }
-
-    if (this.sizeLease === 'follow-foreign' || this.sizeLease === 'follow-peer') {
-      this.leaseBar.hidden = false;
-      this.leaseBar.className = 'seam-lease-bar is-chip is-held';
-      this.leaseBar.setAttribute('role', 'status');
-      this.leaseBar.removeAttribute('aria-live');
-
-      const chip = doc.createElement('div');
-      chip.className = 'seam-takeover-chip';
-      const iconWrap = doc.createElement('span');
-      iconWrap.className = 'seam-takeover-icon is-compact';
-      iconWrap.innerHTML = PANE_ICONS.device;
-      const label = doc.createElement('span');
-      label.className = 'seam-chip-label';
-      const activePane = this.activePaneId && this.panes.get(this.activePaneId);
-      const dispCols = this.sizeLease === 'follow-peer' ? (activePane?.meta?.width || this.windowCols) : this.windowCols;
-      const dispRows = this.sizeLease === 'follow-peer' ? (activePane?.meta?.height || this.windowRows) : this.windowRows;
-      label.title = this.sizeLease === 'follow-peer'
-        ? '桌面端控制窗口布局，当前窗格可直接操作并自动缩放适配'
-        : '其他客户端正在控制窗口尺寸，当前可继续输入';
-      label.textContent = (this.sizeLease === 'follow-peer' ? '跟随尺寸 ' : '其他端尺寸 ') + dispCols + '×' + dispRows;
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'seam-lease-btn is-primary is-compact';
-      btn.disabled = this._leasePending;
-      btn.textContent = this._leasePending ? '正在接管…' : (this.sizeLease === 'follow-peer' ? '适配尺寸' : '接管尺寸');
-      btn.addEventListener('click', () => (
-        this.sizeLease === 'follow-peer'
-          ? this.takeover({ paneId: this.activePaneId, claimSize: true })
-          : this.takeover()
-      ));
-      chip.append(iconWrap, label, btn);
-      this.leaseBar.append(chip);
-      return;
-    }
-
-    if (this.sizeLease === 'owner' && (this.foreignClient || this.sizeOverridden)) {
-      this.leaseBar.hidden = false;
-      this.leaseBar.className = 'seam-lease-bar is-chip is-taken';
-      this.leaseBar.setAttribute('role', 'status');
-      this.leaseBar.removeAttribute('aria-live');
-
-      const chip = doc.createElement('div');
-      chip.className = 'seam-takeover-chip';
-      const label = doc.createElement('span');
-      label.className = 'seam-chip-label';
-      label.textContent = '已接管尺寸 ' + this.windowCols + '×' + this.windowRows;
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'seam-lease-btn is-compact';
-      btn.textContent = '恢复跟随';
-      btn.addEventListener('click', () => this.releaseTakeover());
-      chip.append(label, btn);
-      this.leaseBar.append(chip);
-      return;
-    }
-
-    this.leaseBar.hidden = true;
-    this.leaseBar.className = 'seam-lease-bar';
-    this.leaseBar.removeAttribute('role');
-    this.leaseBar.removeAttribute('aria-live');
   }
 
   _renderPaneTakeovers() {

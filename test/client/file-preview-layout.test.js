@@ -387,12 +387,20 @@ describe('file preview dock tabs', () => {
     expect(embed.classList.contains('is-wide')).toBe(true);
     expect(embed.querySelector('[aria-label="放大查看 Mermaid 图表"]')).not.toBeNull();
 
+    const toast = dom.window.document.createElement('div');
+    toast.id = 'ms-toast';
+    const cmdOverlay = dom.window.document.createElement('div');
+    cmdOverlay.className = 'cmd-palette-overlay';
+    dom.window.document.body.append(toast, cmdOverlay);
+
     embed.querySelector('[aria-label="放大查看 Mermaid 图表"]').click();
     const dialog = dom.window.document.querySelector('.fp-mermaid-dialog');
     expect(dialog).not.toBeNull();
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dom.window.getComputedStyle(embed).visibility).toBe('hidden');
     expect(dom.window.getComputedStyle(dialog).visibility).toBe('visible');
+    expect(dom.window.getComputedStyle(toast).visibility).toBe('visible');
+    expect(dom.window.getComputedStyle(cmdOverlay).visibility).toBe('visible');
     expect(dialog.querySelector('.fp-mermaid-percent').textContent).toBe('75%');
 
     dialog.querySelector('.fp-mermaid-zoom-in').click();

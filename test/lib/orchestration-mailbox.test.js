@@ -415,4 +415,40 @@ describe('Orchestration Bidirectional Mailbox & Pointer Delivery', () => {
     expect(res2).toEqual({ resolved: true, value: true });
     expect(enterCalls).toBe(0);
   });
+
+  it('exits cleanly without unhandled rejection when disposed mid-verifyAndResubmit', async () => {
+    const svc = createSvc();
+    let releaseCapture;
+    const captureStarted = new Promise((resolve) => {
+      releaseCapture = resolve;
+    });
+    let resolveCapture;
+    let sendEnterAfterDispose = 0;
+    let disposed = false;
+    const delivery = new MailboxPointerDelivery({
+      store: svc.mailbox,
+      getPaneState: () => ({ state: 'idle', status: 'done' }),
+      writePointer: async () => {},
+      sendEnter: async () => {
+        if (disposed) sendEnterAfterDispose += 1;
+      },
+      capturePane: async () => {
+        releaseCapture();
+        return new Promise((r) => { resolveCapture = r; });
+      },
+      enterDelayMs: 5,
+      verifyDelayMs: 5,
+    });
+    cleanups.push(() => delivery.dispose());
+
+    svc.mailbox.sendMessage({ fromAddr: 'pane:%94', toAddr: 'pane:%203', body: 'Dispose mid verify' });
+    const p = delivery.deliverForAddress('pane:%203');
+    await captureStarted;
+    disposed = true;
+    delivery.dispose();
+    resolveCapture('anymux mail check --pane %203');
+    await expect(p).resolves.toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sendEnterAfterDispose).toBe(0);
+  });
 });

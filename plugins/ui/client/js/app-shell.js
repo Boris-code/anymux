@@ -760,7 +760,7 @@
         var info = entry.info || {};
         var status = info.status === 'needs_you' ? 'permission' : info.status;
         var rawTitle = pane.label || info.prompt || info.reason || info.lastMessage || info.label || self._paneDisplayTitle(serverId, pane) || '';
-        var title = String(rawTitle).replace(/\s+/g, ' ').trim() || ('窗格 ' + (Number.isInteger(pane.index) ? pane.index : (idx + 1)));
+        var title = String(rawTitle).replace(/\s+/g, ' ').trim() || ('窗格 ' + (Number.isInteger(pane.index) ? (pane.index + 1) : (idx + 1)));
         var target = {
           name: 'terminal',
           params: { serverId: serverId, sessionId: session.id, windowId: win.id, paneId: pane.id },
@@ -1776,7 +1776,7 @@
         cmd = cmd.replace(/\.exe$/i, '').trim();
         if (cmd) return cmd;
       }
-      if (Number.isInteger(pane.index)) return '窗格 ' + pane.index;
+      if (Number.isInteger(pane.index)) return '窗格 ' + (pane.index + 1);
       return pane.id ? String(pane.id) : '';
     },
 
@@ -2210,7 +2210,8 @@
             : null;
           var isCurrent = Boolean(activePaneId ? pane.id === activePaneId : pane.active);
           var rawDisplay = self._paneDisplayTitle(sid, pane);
-          var genericIdxFallback = Number.isInteger(pane.index) && rawDisplay === ('窗格 ' + pane.index);
+          var genericIdxFallback = Number.isInteger(pane.index)
+            && (rawDisplay === ('窗格 ' + (pane.index + 1)) || rawDisplay === ('窗格 ' + pane.index));
           var paneTitle = genericIdxFallback ? '窗格' : (rawDisplay || '窗格');
           var rawCue = (paneInfo && (paneInfo.interactivePrompt || paneInfo.reason || paneInfo.toolName
             || paneInfo.lastMessage || paneInfo.prompt)) || pane.command || '';
@@ -2471,7 +2472,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-table-filter-pop,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -2510,7 +2511,7 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-table-filter-pop,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,.ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,#ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
     var observedOverlays = typeof global.WeakSet === 'function' ? new global.WeakSet() : null;
     var overlayAttrObserver = new global.MutationObserver(syncTitlebar);
     var watchOverlayNode = function (node) {

@@ -1599,8 +1599,8 @@ describe('native-bridge spatial obstructions', () => {
     expect(wpGeo.blocked).toBe(true);
     expect(wpGeo.obscured).toBe(true);
 
-    // Desktop notifications, team roster popover, and CSV/XLSX filter popovers occlude & block Metal overlay.
-    for (const cls of ['notification-panel', 'am-roster-popover', 'fp-colfilter-pop', 'fp-table-filter-pop']) {
+    // Desktop notifications, team roster popover, and CSV/XLSX/Git/File popovers occlude & block Metal overlay.
+    for (const cls of ['notification-panel', 'am-roster-popover', 'fp-colfilter-pop', 'fp-menu', 'pane-git-popover']) {
       overlay.id = 'overlay';
       overlay.className = cls;
       overlay.hidden = false;

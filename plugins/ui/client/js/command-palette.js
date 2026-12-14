@@ -221,10 +221,11 @@ var CommandPalette = (function () {
               panes.forEach(function (splitPane, pIdx) {
                 if (!splitPane || !splitPane.id || (pane && splitPane.id === pane.id)) return;
                 var spCmd = splitPane.command ? commandLabel(splitPane.command) : '';
+                var spNum = Number.isInteger(splitPane.index) ? (splitPane.index + 1) : (pIdx + 1);
                 var spTitle = (splitPane.label && String(splitPane.label).trim())
                   || (splitPane.title && String(splitPane.title).trim())
                   || spCmd
-                  || ('窗格 ' + (Number.isInteger(splitPane.index) ? splitPane.index : (pIdx + 1)));
+                  || ('窗格 ' + spNum);
                 var spMeta = winContext + ' / ' + winName + (spCmd && spCmd !== spTitle ? ' · ' + spCmd : '');
                 add({
                   display: spTitle,
@@ -233,7 +234,7 @@ var CommandPalette = (function () {
                   section: 'windows',
                   kind: '窗格',
                   isSplitPane: true,
-                  paneSearch: normalized([spTitle, spCmd, splitPane.label || '', splitPane.title || '', Number.isInteger(splitPane.index) ? ('窗格 ' + splitPane.index) : ''].filter(Boolean).join(' ')),
+                  paneSearch: normalized([spTitle, spCmd, splitPane.label || '', splitPane.title || '', '窗格 ' + spNum, Number.isInteger(splitPane.index) ? ('窗格 ' + splitPane.index) : ''].filter(Boolean).join(' ')),
                   meta: spMeta,
                   icon: 'terminal',
                   serverId: id,

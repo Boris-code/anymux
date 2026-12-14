@@ -147,7 +147,9 @@ describe('ShareStore & share API security hardening', () => {
     const srv = await listenLocal(app);
     const res = await request(srv).get(`/s/${created.id}`);
     expect(res.status).toBe(200);
-    expect(res.headers['content-security-policy']).toBe('sandbox allow-scripts');
+    expect(res.headers['content-security-policy']).toBe(
+      'sandbox allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox'
+    );
     expect(res.headers['content-security-policy']).not.toContain('allow-same-origin');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
