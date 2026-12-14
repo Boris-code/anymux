@@ -715,11 +715,11 @@ describe('MsApp sidebar window navigation', () => {
     ctx.MsApp._bindEvents();
     const button = ctx.document.querySelector('[data-sidebar-entity="window"][data-window="@2"] .tree-item');
     expect(button.dataset.route).toBe(ctx.Router.serialize({ name: 'terminal', params: {
-      serverId: 'api-linux', sessionId: '$4', windowId: '@2', paneId: '%8',
+      serverId: 'api-linux', sessionId: '$4', windowId: '@2', paneId: '%9',
     } }));
     button.querySelector('.tree-item-name').dispatchEvent(new ctx.win.MouseEvent('click', { bubbles: true }));
     expect(ctx.Router.current()).toEqual({ name: 'terminal', params: {
-      serverId: 'api-linux', sessionId: '$4', windowId: '@2', paneId: '%8',
+      serverId: 'api-linux', sessionId: '$4', windowId: '@2', paneId: '%9',
     } });
     ctx.win.close();
   });

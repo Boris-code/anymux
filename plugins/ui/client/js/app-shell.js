@@ -665,17 +665,18 @@
       sessions.forEach(function (session) {
         (session.windows || []).forEach(function (win) {
           var paneEntries = hasAgentPanes ? global.AgentStatus.getWindowAgentPanes(serverId, win) : [];
-          var primary = paneEntries.find(function (entry) {
+          var activePrimary = paneEntries.find(function (entry) {
             var status = entry.info && entry.info.status;
             return status === 'permission' || status === 'needs_you' || status === 'failed' || status === 'working'
               || (status === 'done' && entry.info.unread === true);
-          }) || paneEntries[0] || null;
+          }) || null;
+          var primary = activePrimary || paneEntries[0] || null;
           var isCurrent = win.id === currentWindowId;
           if (!isCurrent && !primary) return;
           var status = primary && primary.info.status === 'needs_you' ? 'permission'
             : primary && primary.info.status || (isCurrent ? 'current' : '');
           var pane = (currentPaneId && isCurrent && (win.panes || []).find(function (item) { return item.id === currentPaneId; }))
-            || (primary && primary.pane)
+            || (activePrimary && activePrimary.pane)
             || (win.panes || []).find(function (item) { return item.active; }) || (win.panes || [])[0] || null;
           windows.push({ session: session, win: win, pane: pane, info: primary && primary.info, status: status, current: isCurrent });
         });
@@ -689,15 +690,14 @@
         return entry.windowAction && entry.windowAction(serverId);
       }).find(Boolean);
       var html = windows.slice(0, 6).map(function (entry) {
-        var paneId = entry.pane && entry.pane.id || '';
         var target = { name: 'terminal', params: {
-          serverId: serverId, sessionId: entry.session.id, windowId: entry.win.id, paneId: paneId || undefined,
+          serverId: serverId, sessionId: entry.session.id, windowId: entry.win.id,
         } };
         var navAttrs = windowAction
           ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '"'
             + ' data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"'
-            + (paneId ? ' data-pane="' + esc(paneId) + '"' : '')
-          : ' data-route="' + esc(global.Router.serialize(target)) + '"';
+          : ' data-route="' + esc(global.Router.serialize(target)) + '"'
+            + ' data-server-id="' + esc(serverId) + '" data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"';
         var appKind = (entry.info && (entry.info.appKind || entry.info.agentType))
           || (global.AgentIcons && entry.pane ? global.AgentIcons.resolveKind(entry.pane.command || entry.pane.name, entry.pane.agentType) : '');
         var iconHtml = appKind && global.AgentIcons ? global.AgentIcons.appIcon(appKind, 'radar-' + entry.win.id) : '';
@@ -705,9 +705,8 @@
         var isAsciiWin = /^[A-Za-z0-9]/.test(winNameStr);
         var badge = isAsciiWin ? winNameStr.slice(0, 2) : winNameStr.slice(0, 1);
         return '<button type="button" class="radar-dot-btn' + (entry.current ? ' is-current' : '') + '"'
-          + navAttrs + (windowAction ? '' : ' data-server-id="' + esc(serverId) + '"') + ' data-locate="1"'
-          + ' data-session="' + esc(entry.session.id) + '" data-window="' + esc(entry.win.id) + '"'
-          + ' data-pane="' + esc(paneId) + '" data-status="' + esc(entry.status) + '"'
+          + navAttrs + ' data-locate="1"'
+          + ' data-status="' + esc(entry.status) + '"'
           + ' aria-label="' + esc(entry.win.name + ' · ' + entry.session.name) + '"'
           + ' title="' + esc(entry.win.name + ' · ' + entry.session.name) + '">'
           + '<span class="radar-window-badge">' + esc(badge) + '</span>'
@@ -889,13 +888,14 @@
       var active = params.windowId === win.id || !!(focused && focused.onTerminal && focused.serverId === serverId && focused.windowId === win.id);
       var pane = (win.panes || [])[0];
       var displayPane = (win.panes || []).find(function (item) { return item.active; }) || pane;
+      var targetPane = this.resolveWindowPane(serverId, win);
       var target = {
         name: 'terminal',
         params: {
           serverId: serverId,
           sessionId: session.id,
           windowId: win.id,
-          paneId: pane ? pane.id : undefined,
+          paneId: targetPane ? targetPane.id : undefined,
         },
       };
       var command = displayPane ? String(displayPane.command || displayPane.name || '').split(/[\\/]+/).filter(Boolean).pop() || '' : '';
@@ -1625,11 +1625,68 @@
       return null;
     },
 
+    /**
+     * Resolves the landing pane for a window in priority order:
+     * explicit preferredPaneId > remembered leaving pane > live running/attention pane > tmux active > panes[0].
+     */
+    resolveWindowPane: function (serverId, win, opts) {
+      var panes = (win && win.panes) || [];
+      if (!panes.length) return null;
+      var preferredPaneId = opts && opts.preferredPaneId;
+      if (preferredPaneId) {
+        var explicit = panes.find(function (p) { return p.id === preferredPaneId; });
+        if (explicit) return explicit;
+      }
+      var remembered = win.id ? this.recentPaneFor(serverId, win.id) : null;
+      if (remembered) {
+        var recentPane = panes.find(function (p) { return p.id === remembered; });
+        if (recentPane) return recentPane;
+      }
+      if (global.AgentStatus) {
+        var agentMap = Object.create(null);
+        if (typeof global.AgentStatus.getWindowAgentPanes === 'function') {
+          (global.AgentStatus.getWindowAgentPanes(serverId, win) || []).forEach(function (entry) {
+            if (entry && entry.pane && entry.pane.id && entry.info) {
+              agentMap[entry.pane.id] = entry.info;
+            }
+          });
+        }
+        var bestPane = null;
+        var bestScore = 0;
+        var bestUpdated = 0;
+        var bestIdx = Infinity;
+        for (var i = 0; i < panes.length; i += 1) {
+          var candidate = panes[i];
+          var info = (typeof global.AgentStatus.getPane === 'function' && global.AgentStatus.getPane(serverId, candidate.id))
+            || agentMap[candidate.id]
+            || null;
+          if (!info) continue;
+          var score = info.status === 'permission' || info.status === 'needs_you' ? 4
+            : info.status === 'failed' ? 3
+              : info.status === 'working' ? 2
+                : (info.status === 'done' && info.unread === true) ? 1
+                  : 0;
+          if (score <= 0) continue;
+          var updatedAt = Number(info.updatedAt || 0);
+          var idx = Number.isInteger(candidate.index) ? candidate.index : i;
+          var beats = score > bestScore
+            || (score === bestScore && Boolean(candidate.active) !== Boolean(bestPane && bestPane.active) && Boolean(candidate.active))
+            || (score === bestScore && Boolean(candidate.active) === Boolean(bestPane && bestPane.active) && updatedAt > bestUpdated)
+            || (score === bestScore && Boolean(candidate.active) === Boolean(bestPane && bestPane.active) && updatedAt === bestUpdated && idx < bestIdx);
+          if (beats) {
+            bestPane = candidate;
+            bestScore = score;
+            bestUpdated = updatedAt;
+            bestIdx = idx;
+          }
+        }
+        if (bestPane) return bestPane;
+      }
+      return panes.find(function (p) { return p.active; }) || panes[0];
+    },
+
     _targetFrom: function (serverId, session, win, preferredPaneId) {
-      var panes = win.panes || [];
-      var pane = (preferredPaneId && panes.find(function (p) { return p.id === preferredPaneId; }))
-        || panes.find(function (p) { return p.active; })
-        || panes[0];
+      var pane = this.resolveWindowPane(serverId, win, { preferredPaneId: preferredPaneId });
       return {
         name: 'terminal',
         params: {
@@ -1655,6 +1712,18 @@
       var all = this._recentAll();
       for (var i = 0; i < all.length; i += 1) {
         if (all[i].serverId === serverId) return all[i];
+      }
+      return null;
+    },
+
+    recentPaneFor: function (serverId, windowId) {
+      if (!serverId || !windowId) return null;
+      var all = this._recentAll();
+      for (var i = 0; i < all.length; i += 1) {
+        var entry = all[i];
+        if (entry && entry.serverId === serverId && entry.windowId === windowId) {
+          return entry.paneId || null;
+        }
       }
       return null;
     },

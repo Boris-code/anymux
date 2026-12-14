@@ -85,6 +85,8 @@ export function registerWorkbenchShell(global, api) {
   async function openOrCreate({ serverId, instanceId, session, win = null, paneId = null, replace = false, isCurrent = () => true }) {
     const existing = api.list?.(serverId).find(item => item.instanceId === instanceId
       && item.sessionId === session.id && item.windowId === win?.id);
+    const alreadyWarm = Boolean(existing?.id && api.isWarm?.(existing.id));
+    const targetPaneId = paneId || (!alreadyWarm && win ? global.AppShell?.resolveWindowPane?.(serverId, win)?.id || null : null);
     const created = existing || await api.create({ serverId, sessionId: session.id, instanceId,
       ...(win ? { windowId: win.id } : {}), title: win?.name || session.name });
     if (isCurrent() && created?.id) {
@@ -92,12 +94,12 @@ export function registerWorkbenchShell(global, api) {
         noteRecentWindow(serverId, session.id, win.id, paneId || null);
         global.AgentStatus?.acknowledge?.(serverId, {
           windowId: win.id,
-          paneId: paneId || '',
+          paneId: targetPaneId || '',
         });
       }
       if (replace) api.open(created.id, { replace: true });
       else api.open(created.id);
-      if (paneId) api.selectPane?.(paneId);
+      if (targetPaneId) api.selectPane?.(targetPaneId);
     }
     return created;
   }

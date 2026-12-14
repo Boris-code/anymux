@@ -229,6 +229,7 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const contextLevel = contextPct >= 85 ? 'danger' : (contextPct >= 70 ? 'warn' : null);
   const updatedAt = Number(info?.updatedAt ?? summary?.updatedAt ?? 0) || null;
   const startedAt = Number(info?.startedAt ?? 0) || null;
+  const lastFocusedAt = Number(ctx.lastFocusedAt || 0) || 0;
 
   let scenario = 'shell_or_tool';
   let compact = false;
@@ -313,7 +314,7 @@ export function buildPaneCardModel(entry, ctx = {}) {
   return {
     paneId, index, title, status, scenario, compact, staleDone, unread: Boolean(info?.unread), iconSvg,
     actionVerb, primaryText, primaryTone, progress, metaItems, metaLeft: [...metaItems], metaRight,
-    contextPct, contextLevel, updatedAt, startedAt, spineSnippet, openUrl,
+    contextPct, contextLevel, updatedAt, startedAt, lastFocusedAt, spineSnippet, openUrl,
   };
 }
 
@@ -371,11 +372,18 @@ export function buildPaneGroupCardModel({
   workersByPaneId = new Map(),
   gates = [],
   resolveWorkerStatus = null,
+  paneLastFocusedAt = null,
 } = {}) {
   const leafPaneIds = [...collectStagePaneIds(root)];
   const rootSet = new Set(leafPaneIds);
   const emittedWorkerIds = new Set();
   const members = [];
+
+  const readLastFocusedAt = (pid) => {
+    if (!pid || !paneLastFocusedAt) return 0;
+    const raw = typeof paneLastFocusedAt.get === 'function' ? paneLastFocusedAt.get(pid) : paneLastFocusedAt[pid];
+    return Number(raw || 0) || 0;
+  };
 
   const buildSubagentMember = (worker, parentPaneId, { isJoined, unparented }) => {
     const resolved = typeof resolveWorkerStatus === 'function' ? resolveWorkerStatus(worker) : null;
@@ -394,6 +402,8 @@ export function buildPaneGroupCardModel({
       title: worker.name || worker.id,
       worktree: shortWorkerWorktree(worker.worktree_path),
       status,
+      unread: Boolean(worker.agentStatus?.unread ?? worker.unread),
+      updatedAt: Number(worker.agentStatus?.updatedAt ?? worker.updated_at ?? 0) || 0,
       needsAttention,
       matchedGate,
       excerpt: workerMemberExcerpt(worker, matchedGate),
@@ -424,6 +434,9 @@ export function buildPaneGroupCardModel({
       shortTitle: paneTitle,
       iconSvg: model?.iconSvg || '',
       status: model?.status || 'idle',
+      unread: Boolean(model?.unread),
+      staleDone: Boolean(model?.staleDone),
+      updatedAt: Number(model?.updatedAt || 0) || 0,
       excerpt: model?.spineSnippet || '',
       primaryTone: model?.primaryTone || 'default',
       openUrl: model?.openUrl || null,
@@ -478,6 +491,16 @@ export function buildPaneGroupCardModel({
   const hasTeam = members.some((m) => m.isSubagent);
   const canDissolve = !isImplicit && countStagePanes(root) >= 2;
   const spineSnippet = highestMember?.excerpt || members.find((m) => m.excerpt)?.excerpt || '';
+  const hasUnreadDone = members.some((m) => m.status === 'done' && m.unread === true);
+  const doneMembers = members.filter((m) => m.status === 'done');
+  const staleDone = status === 'done' && !hasUnreadDone && doneMembers.length > 0 && doneMembers.every((m) => m.staleDone);
+  const matchingUpdatedMembers = members.filter((m) => m.status === status && m.updatedAt > 0);
+  const updatedPool = matchingUpdatedMembers.length ? matchingUpdatedMembers : members;
+  const updatedAt = updatedPool.reduce((max, m) => Math.max(max, Number(m.updatedAt || 0) || 0), 0);
+  const lastFocusedAt = leafPaneIds.reduce(
+    (max, pid) => Math.max(max, readLastFocusedAt(pid), Number(cardModelsByPaneId?.get?.(pid)?.lastFocusedAt || 0) || 0),
+    0,
+  );
 
   return {
     groupId,
@@ -487,6 +510,10 @@ export function buildPaneGroupCardModel({
     minIndex,
     status,
     hasNeedsYou: status === 'needs_you',
+    hasUnreadDone,
+    staleDone,
+    updatedAt,
+    lastFocusedAt,
     hasTeam,
     hasBackgroundSubagents,
     canDissolve,
@@ -505,6 +532,40 @@ function sameOrder(left, right) {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
+function rankWingEntry(id, entry, getStatus, now) {
+  const status = normalizeStatus(getStatus(entry));
+  const meta = entry?.groupModel || entry?.cardModel || entry;
+  const unread = Boolean(meta?.hasUnreadDone ?? meta?.unread);
+  const updatedAt = Number(meta?.updatedAt || 0) || 0;
+  const staleDone = Boolean(meta?.staleDone)
+    || (status === 'done' && !unread && updatedAt > 0 && now - updatedAt > DONE_FRESH_MS);
+  const lastFocusedAt = Number(entry?.lastFocusedAt ?? meta?.lastFocusedAt ?? 0) || 0;
+  const index = entryOrderIndex(entry);
+  let tier = 6;
+  if (status === 'needs_you') tier = 0;
+  else if (status === 'failed') tier = 1;
+  else if (status === 'working') tier = 2;
+  else if (status === 'done' && unread) tier = 3;
+  else if (status === 'done' && !staleDone) tier = 4;
+  else if (lastFocusedAt > 0) tier = 5;
+
+  let primaryRecency = 0;
+  if (tier === 2 || tier === 5) primaryRecency = lastFocusedAt;
+  else if (tier === 3) primaryRecency = updatedAt;
+  else if (tier === 4) primaryRecency = Math.max(lastFocusedAt, updatedAt);
+  else if (tier === 6) primaryRecency = updatedAt > 0 ? Math.floor(updatedAt / 60000) : 0;
+
+  return { id, tier, updatedAt, lastFocusedAt, primaryRecency, index };
+}
+
+function compareRankedEntries(a, b) {
+  if (a.tier !== b.tier) return a.tier - b.tier;
+  if (a.tier === 0 || a.tier === 1 || a.tier === 3) {
+    return (b.updatedAt - a.updatedAt) || (b.lastFocusedAt - a.lastFocusedAt) || (a.index - b.index);
+  }
+  return (b.primaryRecency - a.primaryRecency) || (a.index - b.index);
+}
+
 export function createStableOrderController({ settleMs = 3000 } = {}) {
   let frozen = false;
   let visible = [];
@@ -512,10 +573,14 @@ export function createStableOrderController({ settleMs = 3000 } = {}) {
   let pendingSince = 0;
 
   return {
-    freeze() { frozen = true; pending = []; },
+    freeze() { frozen = true; pending = []; pendingSince = 0; },
     unfreeze() { frozen = false; },
     isFrozen() { return frozen; },
     reset() { frozen = false; visible = []; pending = []; pendingSince = 0; },
+    nextSettleIn(now = Date.now()) {
+      if (frozen || !pending.length) return 0;
+      return Math.max(0, settleMs - (now - pendingSince));
+    },
     sort(entries, getStatus, now = Date.now()) {
       const current = new Map(entries.map((entry) => [paneIdOf(entry) ?? entry, entry]));
       const remaining = visible.filter((id) => current.has(id));
@@ -523,20 +588,33 @@ export function createStableOrderController({ settleMs = 3000 } = {}) {
       if (frozen) {
         visible = remaining.concat([...current.keys()].filter((id) => !known.has(id)));
       } else {
-        const ranked = [...current].map(([id, entry]) => ({
-          id, rank: STATUS_RANK[normalizeStatus(getStatus(entry))], index: entryOrderIndex(entry),
-        })).sort((a, b) => a.rank - b.rank || a.index - b.index);
-        const urgent = ranked.filter(({ rank }) => rank < STATUS_RANK.working).map(({ id }) => id);
-        const candidate = ranked.filter(({ rank }) => rank >= STATUS_RANK.working).map(({ id }) => id);
+        const ranked = [...current].map(([id, entry]) => rankWingEntry(id, entry, getStatus, now))
+          .sort(compareRankedEntries);
+        const urgent = ranked.filter(({ tier }) => tier < 2).map(({ id }) => id);
+        const candidate = ranked.filter(({ tier }) => tier >= 2).map(({ id }) => id);
+        const candidatePos = new Map(candidate.map((id, i) => [id, i]));
         const regular = new Set(candidate);
-        const held = remaining.filter((id) => regular.has(id)).concat(candidate.filter((id) => !known.has(id)));
+        const held = remaining.filter((id) => regular.has(id));
+        for (const newId of candidate) {
+          if (known.has(newId)) continue;
+          const wantPos = candidatePos.get(newId) ?? held.length;
+          let insertAt = held.findIndex((existingId) => (candidatePos.get(existingId) ?? Infinity) > wantPos);
+          if (insertAt < 0) insertAt = held.length;
+          held.splice(insertAt, 0, newId);
+        }
         if (sameOrder(held, candidate)) {
           pending = [];
+          pendingSince = 0;
         } else if (!sameOrder(pending, candidate)) {
           pending = candidate;
           pendingSince = now;
         }
-        visible = urgent.concat(pending.length && now - pendingSince < settleMs ? held : candidate);
+        const settled = !pending.length || now - pendingSince >= settleMs;
+        if (settled) {
+          pending = [];
+          pendingSince = 0;
+        }
+        visible = urgent.concat(settled ? candidate : held);
       }
       return visible.map((id) => current.get(id));
     },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildPaneCardModel, cleanTerminalLines, createStableOrderController, DONE_FRESH_MS,
+  buildPaneCardModel, buildPaneGroupCardModel, cleanTerminalLines, createStableOrderController, DONE_FRESH_MS,
 } from '../../plugins/workbench/client/stage-card-model.js';
 
 const entry = (meta = {}) => ({ paneId: '%3', meta: { index: 2, command: 'zsh', cwd: '/work/anymux', ...meta } });
@@ -283,5 +283,91 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       'R', 'ctx', '）。', '已完成部署验证',
     ]), { status: 'done' });
     expect(shardFallback.primaryText).toBe('已完成部署验证');
+  });
+
+  it('ranks wing cards across 7 tiers with unread/fresh/stale done, MRU working-set recency, non-jittering working panes, immediate entrant insertion, and group metadata', () => {
+    const now = 10_000_000;
+    const item = (id, index, cardModel) => ({
+      orderKey: 'pane:' + id,
+      minIndex: index,
+      paneId: id,
+      lastFocusedAt: cardModel.lastFocusedAt || 0,
+      cardModel,
+    });
+    const ctrl = createStableOrderController({ settleMs: 3000 });
+
+    const pNeeds = item('%1', 9, { status: 'needs_you', updatedAt: now - 5000 });
+    const pFail = item('%2', 8, { status: 'failed', updatedAt: now - 4000 });
+    const pWorkOlderFocus = item('%3', 0, { status: 'working', lastFocusedAt: now - 20_000, updatedAt: now - 100 });
+    const pWorkNewerFocus = item('%4', 1, { status: 'working', lastFocusedAt: now - 5_000, updatedAt: now - 9_000 });
+    const pDoneUnreadNew = item('%5', 6, { status: 'done', unread: true, updatedAt: now - 1000 });
+    const pDoneUnreadOld = item('%6', 2, { status: 'done', unread: true, updatedAt: now - 8000 });
+    const pDoneFreshRead = item('%7', 5, { status: 'done', unread: false, staleDone: false, updatedAt: now - 60_000 });
+    const pMruStaleDone = item('%8', 4, { status: 'done', unread: false, staleDone: true, lastFocusedAt: now - 3000, updatedAt: now - DONE_FRESH_MS - 60_000 });
+    const pMruIdle = item('%9', 3, { status: 'idle', lastFocusedAt: now - 10_000, updatedAt: now - 200_000 });
+    const pColdStaleDone = item('%10', 0, { status: 'done', unread: false, staleDone: true, updatedAt: 0 });
+    const pColdIdle = item('%11', 1, { status: 'idle', updatedAt: 0 });
+
+    const first = ctrl.sort([
+      pColdIdle, pColdStaleDone, pMruIdle, pMruStaleDone, pDoneFreshRead,
+      pDoneUnreadOld, pDoneUnreadNew, pWorkOlderFocus, pWorkNewerFocus, pFail, pNeeds,
+    ], (e) => e.cardModel.status, now);
+    expect(first.map((x) => x.paneId)).toEqual([
+      '%1', '%2', '%4', '%3', '%5', '%6', '%7', '%8', '%9', '%10', '%11',
+    ]);
+
+    // Concurrent working panes keep order when raw updatedAt ticks (must not ping-pong)
+    pWorkOlderFocus.cardModel.updatedAt = now + 500;
+    const afterTick = ctrl.sort(first, (e) => e.cardModel.status, now + 500);
+    expect(afterTick.map((x) => x.paneId)).toEqual(first.map((x) => x.paneId));
+    expect(ctrl.nextSettleIn(now + 500)).toBe(0);
+
+    // Newly demoted stage pane (%12, MRU idle) lands directly in its ranked slot (between %7 fresh done and %8 older MRU),
+    // NOT shoved to the bottom behind %11, while existing items hold steady during background churn.
+    const ctrl2 = createStableOrderController({ settleMs: 3000 });
+    const wA = item('%a', 0, { status: 'working', lastFocusedAt: now - 20_000 });
+    const wD = item('%d', 1, { status: 'done', unread: true, updatedAt: now - 1000 });
+    const wCold = item('%z', 2, { status: 'idle', lastFocusedAt: 0 });
+    expect(ctrl2.sort([wA, wD, wCold], (e) => e.cardModel.status, now).map((x) => x.paneId)).toEqual(['%a', '%d', '%z']);
+
+    // Just-left stage pane enters between %d (tier 3) and %z (tier 6); meanwhile %z becomes working -> held 3s while %left places immediately
+    const wLeft = item('%left', 5, { status: 'idle', lastFocusedAt: now + 100 });
+    wCold.cardModel.status = 'working';
+    const withEntrant = ctrl2.sort([wA, wD, wLeft, wCold], (e) => e.cardModel.status, now + 100);
+    expect(withEntrant.map((x) => x.paneId)).toEqual(['%a', '%d', '%z', '%left']);
+
+    // Pure background promotion hold & exact nextSettleIn(now) countdown / settle reset
+    const ctrl3 = createStableOrderController({ settleMs: 3000 });
+    const s1 = item('%s1', 0, { status: 'working', lastFocusedAt: 100 });
+    const s2 = item('%s2', 1, { status: 'idle', lastFocusedAt: 0 });
+    const s3 = item('%s3', 2, { status: 'idle', lastFocusedAt: 0 });
+    expect(ctrl3.sort([s1, s2, s3], (e) => e.cardModel.status, 1000).map((x) => x.paneId)).toEqual(['%s1', '%s2', '%s3']);
+    const sLeft = item('%sleft', 4, { status: 'idle', lastFocusedAt: 1050 });
+    expect(ctrl3.sort([s1, sLeft, s2, s3], (e) => e.cardModel.status, 1050).map((x) => x.paneId)).toEqual(['%s1', '%sleft', '%s2', '%s3']);
+    // Now background %s3 turns working -> held for 3s until 4100
+    s3.cardModel.status = 'working';
+    expect(ctrl3.sort([s1, sLeft, s2, s3], (e) => e.cardModel.status, 1100).map((x) => x.paneId)).toEqual(['%s1', '%sleft', '%s2', '%s3']);
+    expect(ctrl3.nextSettleIn(1100)).toBe(3000);
+    expect(ctrl3.nextSettleIn(3100)).toBe(1000);
+    expect(ctrl3.sort([s1, sLeft, s2, s3], (e) => e.cardModel.status, 4100).map((x) => x.paneId)).toEqual(['%s1', '%s3', '%sleft', '%s2']);
+    expect(ctrl3.nextSettleIn(4100)).toBe(0);
+
+    // buildPaneGroupCardModel propagates hasUnreadDone, staleDone, updatedAt, lastFocusedAt
+    const groupModel = buildPaneGroupCardModel({
+      groupId: 'g-rank',
+      root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }] },
+      cardModelsByPaneId: new Map([
+        ['%1', { index: 0, title: 'A', status: 'done', unread: true, staleDone: false, updatedAt: 4200 }],
+        ['%2', { index: 1, title: 'B', status: 'done', unread: false, staleDone: true, updatedAt: 1000 }],
+      ]),
+      paneLastFocusedAt: new Map([['%1', 2500], ['%2', 5100]]),
+    });
+    expect(groupModel).toMatchObject({
+      status: 'done',
+      hasUnreadDone: true,
+      staleDone: false,
+      updatedAt: 4200,
+      lastFocusedAt: 5100,
+    });
   });
 });

@@ -2185,4 +2185,97 @@ describe('native titlebar drag regions', () => {
     expect(viewAnimSpy).toHaveBeenCalledTimes(1);
     win.close();
   });
+
+  it('resolves window landing panes by preferred > recent > running/attention > active > panes[0] and keeps radar buttons free of data-pane', () => {
+    const dom = new JSDOM(
+      SHELL_DOM.replace(
+        '<div id="ms-server-popover" hidden></div>',
+        '<div id="ms-rail-radar"></div><div id="ms-server-popover" hidden></div><div id="ms-rail-radar-popover" hidden></div>',
+      ),
+      { url: 'http://localhost/', runScripts: 'outside-only' },
+    );
+    const win = dom.window;
+    loadSlots(win);
+    win.eval(ROUTER);
+    win.eval(STORE);
+    win.eval(SHELL);
+
+    const statusByPane = {
+      '%5': { status: 'idle', updatedAt: 100 },
+      '%84': { status: 'working', updatedAt: 200 },
+      '%172': { status: 'done', unread: false, updatedAt: 300 },
+      '%199': { status: 'permission', updatedAt: 400 },
+    };
+    win.AgentStatus = {
+      getPane: (_sid, pid) => statusByPane[pid] || null,
+      getWindowAgentPanes: (_sid, w) => (w?.panes || [])
+        .map((p) => ({ pane: p, info: statusByPane[p.id] }))
+        .filter((x) => x.info),
+      subscribe: () => () => {},
+    };
+    win.AgentIcons = {
+      isAgentKind: () => true,
+      resolveKind: () => 'antigravity',
+      appIcon: (k) => '<svg data-app="' + k + '"></svg>',
+      statusIcon: (s) => '<i data-status="' + s + '"></i>',
+      formatRelativeTime: () => 'now',
+    };
+
+    const targetWin = {
+      id: '@4',
+      index: 1,
+      name: 'tmux panel',
+      active: true,
+      panes: [
+        { id: '%5', index: 0, command: 'agy', active: false, label: '浏览器插件' },
+        { id: '%84', index: 1, command: 'agy', active: false, label: '工作视图优化' },
+        { id: '%172', index: 2, command: 'agy', active: true, label: 'markdown' },
+      ],
+    };
+    seedLocalTmux(win.Store, {
+      sessions: [{ id: '$1', name: '工作环境管理', active: true, windows: [targetWin] }],
+    });
+
+    // Priority 1: explicit preferredPaneId
+    expect(win.AppShell.resolveWindowPane('local', targetWin, { preferredPaneId: '%5' })?.id).toBe('%5');
+
+    // Priority 3 (no recent recorded yet): working pane %84 beats inactive %5 and read-done %172
+    expect(win.AppShell.resolveWindowPane('local', targetWin)?.id).toBe('%84');
+
+    // Needs_you/permission beats working
+    const urgentWin = {
+      ...targetWin,
+      panes: [...targetWin.panes, { id: '%199', index: 3, command: 'agy', active: false }],
+    };
+    expect(win.AppShell.resolveWindowPane('local', urgentWin)?.id).toBe('%199');
+
+    // When no pane is running/attention, falls back to tmux active pane (%172) before panes[0] (%5)
+    statusByPane['%84'] = { status: 'idle', updatedAt: 200 };
+    expect(win.AppShell.resolveWindowPane('local', targetWin)?.id).toBe('%172');
+
+    // Priority 2: remembered leaving pane beats running/active
+    win.AppShell.noteRecent({ serverId: 'local', sessionId: '$1', windowId: '@4', paneId: '%172', at: 500 });
+    statusByPane['%84'] = { status: 'working', updatedAt: 600 };
+    expect(win.AppShell.resolveWindowPane('local', targetWin)?.id).toBe('%172');
+
+    // Fallback data-route in _renderWindowRow encodes the resolved pane (%172), not panes[0] (%5)
+    win.Store.setSessionExpanded('local', '$1', true);
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local' } });
+    win.AppShell.render();
+    const rowBtn = win.document.querySelector('.tree-window-row[data-window="@4"] .tree-item');
+    expect(win.Router.parse(rowBtn.dataset.route).params.paneId).toBe('%172');
+
+    // Collapsed radar in workbench mode omits data-pane (and has no duplicate attributes)
+    win.PanelSlots.terminalViews.register({
+      id: 'workbench',
+      mount: vi.fn(),
+      unmount: vi.fn(),
+      windowAction: () => 'open-workbench',
+    });
+    win.AppShell.render();
+    const radarDot = win.document.querySelector('#ms-rail-radar .radar-dot-btn[data-window="@4"]');
+    expect(radarDot).not.toBeNull();
+    expect(radarDot.hasAttribute('data-pane')).toBe(false);
+    win.close();
+  });
 });

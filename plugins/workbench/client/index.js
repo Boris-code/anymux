@@ -220,6 +220,10 @@ export function createWorkbench(global, options = {}) {
     if (!localStage && remoteRaw) {
       const restored = normalizeStageViewSnapshot(remoteRaw);
       if (!restored || mounted !== owner || !owner.session || owner.session.disposed || owner.stageViewDirty) return;
+      if (owner.initialTargetPaneId && restored.stageGroup?.type === 'pane' && restored.stageGroup.paneId !== owner.initialTargetPaneId) {
+        restored.stageGroup = { type: 'pane', paneId: owner.initialTargetPaneId };
+        delete restored.activeStageGroupId;
+      }
       store.update(view.id, (saved) => { saved.stageView = restored; });
       owner.session.applyStageViewPrefs?.(restored);
       syncLayoutBtn(owner, owner.session.getStageViewState?.());
@@ -581,6 +585,8 @@ export function createWorkbench(global, options = {}) {
     if (!view?.windowId || mounted !== owner || owner.session) return;
     const target = validateWindowTarget({ ...view, clientId: view.clientId + '-' + tabId });
     const savedStageView = view.stageView || null;
+    const initialPaneId = pendingFocusPane || null;
+    owner.initialTargetPaneId = initialPaneId;
     owner.stageViewDirty = false;
     owner.session = new Session(global, { container: owner.terminal, target,
       stageMode: savedStageView?.mode || 'tile',
@@ -589,6 +595,7 @@ export function createWorkbench(global, options = {}) {
       stageGroup: savedStageView?.stageGroup || null,
       stageGroups: savedStageView?.stageGroups || null,
       activeStageGroupId: savedStageView?.activeStageGroupId || null,
+      initialPaneId,
       hasSavedStageView: Boolean(savedStageView),
       fontDelta: Number.isFinite(view.fontDelta) ? view.fontDelta : 0,
       fontSize: Number.isFinite(view.fontDelta) ? undefined : view.fontSize,
@@ -866,6 +873,7 @@ export function createWorkbench(global, options = {}) {
 
   const api = {
     list: (serverId) => store.list(serverId), get: (id) => store.get(id), supported,
+    isWarm: (id) => Boolean(id && (mounted?.viewId === id || warmCache.has(id))),
     currentContext: context,
     async focusedContext() {
       const owner = mounted, selected = context();

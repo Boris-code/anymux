@@ -481,7 +481,10 @@
 
       global.state.currentSession = session.name;
       global.state.currentWindow = String(win.index);
-      global.state.currentPane = params.paneId || (win.panes && win.panes[0] ? win.panes[0].id : null);
+      const resolvedPane = global.AppShell?.resolveWindowPane?.(serverId, win, { preferredPaneId: params.paneId })
+        || (win.panes && (win.panes.find((p) => p.active) || win.panes[0]))
+        || null;
+      global.state.currentPane = params.paneId || (resolvedPane ? resolvedPane.id : null);
       global.state.panes = win.panes || [];
       global.state.currentTab = 'terminal';
       if (global.NotificationPanel && global.NotificationPanel._markReadByWindow) {

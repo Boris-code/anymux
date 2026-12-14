@@ -194,7 +194,10 @@ var CommandPalette = (function () {
         (workspace && workspace.sessions || []).forEach(function (session) {
           if (!session || session.internal || session.name === '_anymux-internal') return;
           (session.windows || []).forEach(function (win) {
-            var panes = win.panes || [], pane = panes.find(function (item) { return item.active; }) || panes[0];
+            var panes = win.panes || [];
+            var pane = (typeof AppShell !== 'undefined' && typeof AppShell.resolveWindowPane === 'function')
+              ? AppShell.resolveWindowPane(id, win)
+              : (panes.find(function (item) { return item.active; }) || panes[0]);
             var command = pane && pane.command ? commandLabel(pane.command) : '';
             add({ display: label + ' / ' + session.name + ' / ' + (win.name || '窗口 ' + win.index),
               title: win.name || '窗口 ' + win.index, context: label + ' / ' + session.name, section: 'windows',

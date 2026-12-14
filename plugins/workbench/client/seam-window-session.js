@@ -793,6 +793,7 @@ export class SeamWindowSession {
     stageGroup = null,
     stageGroups = null,
     activeStageGroupId = null,
+    initialPaneId = null,
     hasSavedStageView = false,
     fontSize,
     fontDelta,
@@ -850,6 +851,7 @@ export class SeamWindowSession {
       if (activeEntry) this.stageGroup = activeEntry.root;
     }
     this._hasSavedStageView = Boolean(hasSavedStageView || stageMode !== 'tile' || this._initialStageGroup || this.stageGroups.length > 0);
+    this._initialPaneId = typeof initialPaneId === 'string' && /^%\d+$/.test(initialPaneId) ? initialPaneId : null;
     this._tmuxDrivenStage = false;
     this._lastAutoRezoomAt = 0;
     this._paneSummaries = new Map();
@@ -864,6 +866,9 @@ export class SeamWindowSession {
     this._wingPointerReleaseTimer = null;
     this._wingPointerSafetyTimer = null;
     this._wingPointerCleanup = null;
+    this._wingSettleTimer = null;
+    this._paneLastFocusedAt = new Map();
+    this._focusClock = 0;
     this._deferredCardRefreshPending = false;
     this._dirtyAgentVisualsWhileParked = false;
     this._dirtySpatialCardsWhileParked = false;
@@ -1942,6 +1947,44 @@ export class SeamWindowSession {
     this.activePaneId = insertedStagePaneId && (!this.soloClient || this._isMobile())
       ? (this._localActivePaneId = insertedStagePaneId)
       : (preserveLocalPane ? this._localActivePaneId : this._serverActivePaneId);
+    let initialSelectPane = null;
+    if (isFirstLayout && this._initialPaneId) {
+      const requestedInitial = liveIds.has(this._initialPaneId) ? this._initialPaneId : null;
+      this._initialPaneId = null;
+      if (requestedInitial) {
+        this.activePaneId = requestedInitial;
+        if (this._isMobile() || !this.soloClient) {
+          this._localActivePaneId = requestedInitial;
+        }
+        if (this.stageGroup && !containsStagePane(this.stageGroup, requestedInitial) && countStagePanes(this.stageGroup) > 1) {
+          this._syncActiveStageGroupEntry({ activePaneId: prevActivePaneId || this._serverActivePaneId });
+          const matchedGroup = findStageGroupByPane(this.stageGroups, requestedInitial);
+          if (matchedGroup) {
+            this.activeStageGroupId = matchedGroup.id;
+            this.stageGroup = matchedGroup.root;
+            matchedGroup.activePaneId = requestedInitial;
+          } else {
+            this.activeStageGroupId = null;
+            this.stageGroup = createStageGroup(requestedInitial);
+          }
+        }
+        if (requestedInitial !== this._serverActivePaneId) {
+          const canZoomInitial = hadSpatial && isForeground && this.soloClient && this.sizeLease === 'owner'
+            && !this._isMobile() && panes.length > 1 && !(this.stageGroup && countStagePanes(this.stageGroup) > 1);
+          if (canZoomInitial) {
+            nextZoomed = true;
+            this.zoomed = true;
+            this.layoutZoomed = true;
+            shouldRezoomActive = true;
+            shouldUnzoomForSavedMode = false;
+            shouldUnzoomForStageSplit = false;
+          } else {
+            initialSelectPane = requestedInitial;
+            this._pendingSelectPane = requestedInitial;
+          }
+        }
+      }
+    }
     const pendingSelect = this._pendingStageNewSelect;
     if (pendingSelect && (pendingSelect.paneId === this._serverActivePaneId || !liveIds.has(pendingSelect.paneId) || Date.now() >= pendingSelect.until)) {
       this._pendingStageNewSelect = null;
@@ -1988,12 +2031,21 @@ export class SeamWindowSession {
       if (standaloneNewPaneId) {
         this._zoomNewStagePane(standaloneNewPaneId, restoringTile);
       } else {
-        this._pendingZoomTarget = { value: true, until: Date.now() + 2000 };
+        this._pendingZoomTarget = { value: true, paneId: this.activePaneId, preserveFocus: true, until: Date.now() + 2000 };
         this.zoomPane(this.activePaneId, true);
       }
+    } else if (initialSelectPane && this.status === 'live' && (this.soloClient || this._isMobile() || this.sizeLease === 'owner')) {
+      this._pendingSelectPane = null;
+      this._send({ type: 'select-pane', paneId: initialSelectPane });
     }
     if (!standaloneNewPaneId && targetNewFocusId) this._selectNewOverviewPane(targetNewFocusId);
     const externalPaneSwitch = Boolean(hadSpatial && prevActivePaneId && this.activePaneId && prevActivePaneId !== this.activePaneId && !this._isMobileSinglePane());
+    if (prevActivePaneId && prevActivePaneId !== this.activePaneId && liveIds.has(prevActivePaneId)) {
+      this._recordPaneFocusTime(prevActivePaneId);
+    }
+    if (this.activePaneId && liveIds.has(this.activePaneId)) {
+      this._recordPaneFocusTime(this.activePaneId);
+    }
     this._renderTree({ animate: Boolean(targetNewFocusId || (paneRemoved && hadSpatial && panes.length > 1) || externalPaneSwitch) });
     if (panesTopologyChanged) this._emitPanesChanged();
     for (const meta of panes) {
@@ -3859,6 +3911,35 @@ export class SeamWindowSession {
     this.activeStageGroupId = res.activeGroupId;
   }
 
+  _recordPaneFocusTime(paneId, { stamp = null } = {}) {
+    if (!paneId || this.disposed) return 0;
+    const nextStamp = Number.isFinite(Number(stamp)) && Number(stamp) > 0
+      ? Number(stamp)
+      : (this._focusClock = Math.max(Date.now(), (this._focusClock || 0) + 1));
+    this._paneLastFocusedAt.set(paneId, nextStamp);
+    return nextStamp;
+  }
+
+  _cancelWingSettleTimer() {
+    if (this._wingSettleTimer != null) {
+      this.global.clearTimeout(this._wingSettleTimer);
+      this._wingSettleTimer = null;
+    }
+  }
+
+  _scheduleWingOrderSettle(waitMs) {
+    this._cancelWingSettleTimer();
+    const delay = Number(waitMs);
+    if (this.disposed || !(delay > 0) || this.parked || !this.visible || this._wingHoverFrozen) return false;
+    this._wingSettleTimer = this.global.setTimeout(() => {
+      this._wingSettleTimer = null;
+      if (!this.disposed && !this.parked && this.visible && !this._wingHoverFrozen) {
+        this._refreshSpatialCards({ deferDuringFlip: true });
+      }
+    }, Math.min(delay, 10000));
+    return true;
+  }
+
   _buildSpatialRenderOpts({ targetEntry, getStatus }) {
     const stageGroup = this.stageGroup && [...collectStagePaneIds(this.stageGroup)].some((id) => this.panes.has(id))
       ? this.stageGroup
@@ -3904,6 +3985,7 @@ export class SeamWindowSession {
         ports,
         teamWorker: workersByPaneId.get(entry.paneId) || null,
         windowContext,
+        lastFocusedAt: this._paneLastFocusedAt.get(entry.paneId) || 0,
         now,
       });
       cardModels.set(entry.paneId, model);
@@ -3932,11 +4014,13 @@ export class SeamWindowSession {
         workersByPaneId,
         gates: activeGates,
         resolveWorkerStatus: (w) => this.global?.AnymuxTeamModel?.normalizeWorkerStatus?.(w),
+        paneLastFocusedAt: this._paneLastFocusedAt,
       });
       rawItems.push({
         kind: 'group',
         orderKey: groupModel.orderKey,
         minIndex: groupModel.minIndex,
+        lastFocusedAt: groupModel.lastFocusedAt || 0,
         groupModel,
       });
     }
@@ -3956,11 +4040,13 @@ export class SeamWindowSession {
           workersByPaneId,
           gates: activeGates,
           resolveWorkerStatus: (w) => this.global?.AnymuxTeamModel?.normalizeWorkerStatus?.(w),
+          paneLastFocusedAt: this._paneLastFocusedAt,
         });
         rawItems.push({
           kind: 'group',
           orderKey: groupModel.orderKey,
           minIndex: groupModel.minIndex,
+          lastFocusedAt: groupModel.lastFocusedAt || 0,
           groupModel,
         });
         continue;
@@ -3970,6 +4056,7 @@ export class SeamWindowSession {
         kind: 'pane',
         orderKey: 'pane:' + entry.paneId,
         minIndex: entry.meta?.index ?? 0,
+        lastFocusedAt: cardModel?.lastFocusedAt || 0,
         paneId: entry.paneId,
         entry,
         cardModel,
@@ -3981,6 +4068,12 @@ export class SeamWindowSession {
       (item) => (item.kind === 'group' ? item.groupModel.status : (item.cardModel?.status || getStatus(item.entry))),
       now,
     );
+    const wingSettleWait = this._wingOrderCtrl.nextSettleIn?.(now) || 0;
+    if (wingSettleWait > 0 && !this.parked && this.visible && !this._wingHoverFrozen) {
+      this._scheduleWingOrderSettle(wingSettleWait + 16);
+    } else {
+      this._cancelWingSettleTimer();
+    }
     const bgEntries = [...this.panes.values()].filter((e) => !stageIdSet.has(e.paneId));
 
     return {
@@ -4018,9 +4111,16 @@ export class SeamWindowSession {
       onOpenUrl: (url) => this._openCardUrl(url),
       onClosePane: (paneId) => this._requestCloseCollapsedPane(paneId),
       onHoverFreezeChange: (frozen) => {
-        this._wingHoverFrozen = Boolean(frozen);
-        if (frozen) this._wingOrderCtrl.freeze();
-        else this._wingOrderCtrl.unfreeze();
+        const nextFrozen = Boolean(frozen);
+        const wasFrozen = Boolean(this._wingHoverFrozen);
+        this._wingHoverFrozen = nextFrozen;
+        if (nextFrozen) {
+          this._cancelWingSettleTimer();
+          this._wingOrderCtrl.freeze();
+        } else {
+          this._wingOrderCtrl.unfreeze();
+          if (wasFrozen) this._refreshSpatialCards({ deferDuringFlip: true });
+        }
       },
       onEdgeOpenChange: (open) => { this._edgeDrawerOpen = open; },
       onTeamAction: (action, payload) => dock?.performAction?.(action, payload),
@@ -6813,15 +6913,23 @@ export class SeamWindowSession {
     this._pendingStageNewSelect = null;
     const prev = this.activePaneId;
     const isSpatial = this._isSpatialFocusMode();
+    const prevStageIds = isSpatial ? this._stagePaneIds() : [];
     const alreadyStaged = isSpatial && containsStagePane(this.stageGroup, paneId);
     const shouldSwapStage = isSpatial && !this._isMobileSinglePane() && this.panes.size > 1 && !alreadyStaged;
+    if (shouldSwapStage) {
+      for (const leftId of prevStageIds) {
+        if (leftId !== paneId && this.panes.has(leftId)) this._recordPaneFocusTime(leftId);
+      }
+    }
     if (prev && prev !== paneId) {
+      this._recordPaneFocusTime(prev);
       this._capturePaneScrollAnchor(this.panes.get(prev), { lock: true });
       const targetEntry = this.panes.get(paneId);
       if (targetEntry?.scrollAnchor?.locked) {
         targetEntry.scrollAnchor = { ...targetEntry.scrollAnchor, lockUntil: Date.now() + 1500 };
       }
     }
+    this._recordPaneFocusTime(paneId);
     let stageGroupsChanged = false;
     if (shouldSwapStage) {
       this._syncActiveStageGroupEntry({ activePaneId: prev });
@@ -7706,6 +7814,7 @@ export class SeamWindowSession {
       this._flushDeferredFlipSnapshots();
       this._cancelResizeTimer();
       this._cancelStageLayoutTimer();
+      this._cancelWingSettleTimer();
       this._cancelStableFit();
       const box = readContainerClientSize(this.treeHost);
       if (box.width > 0 && box.height > 0) this._lastFitContainerSize = box;
@@ -8263,6 +8372,7 @@ export class SeamWindowSession {
     const entry = this.panes.get(paneId);
     if (!entry) return;
     this.panes.delete(paneId);
+    this._paneLastFocusedAt.delete(paneId);
     this.workplaneState.positions.delete(paneId);
     if (this.activePaneId === paneId) this.activePaneId = this.panes.keys().next().value || null;
     if (this._localActivePaneId === paneId) this._localActivePaneId = null;
@@ -8351,6 +8461,7 @@ export class SeamWindowSession {
     this.disposed = true;
     this._cancelWebglAttach();
     this._cancelStableFit();
+    this._cancelWingSettleTimer();
     this._clearWingPointerGuard({ flush: false });
     this._activeDragCleanup?.(false);
     this._clearJunctions();

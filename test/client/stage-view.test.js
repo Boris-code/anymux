@@ -4107,4 +4107,82 @@ describe('collapsed pane close actions across spatial views', () => {
       f.close();
     }
   });
+
+  it('cold-mounts requested initialPaneId without flashing panes[0], keeps MRU left pane above cold idle panes, and settles background promotions', async () => {
+    vi.useFakeTimers();
+    const f = createSessionFixture();
+    const statuses = { '%1': 'idle', '%2': 'idle', '%3': 'idle', '%4': 'working' };
+    f.win.AgentStatus = {
+      getPane: (_sid, pid) => ({ status: statuses[pid] || 'idle', updatedAt: 1000 }),
+    };
+    const session = new SeamWindowSession(f.win, {
+      container: f.host,
+      target,
+      stageMode: 'cockpit',
+      stageGroup: { type: 'pane', paneId: '%1' },
+      hasSavedStageView: true,
+      initialPaneId: '%3',
+    });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      ws.readyState = 1;
+      ws.onopen?.();
+      ws.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 120, windowRows: 36, zoomed: true, sizeLease: 'owner', inputAllowed: true, foreignClient: false, soloClient: true,
+      }) });
+
+      // Server reports %1 active while initialPaneId requested %3 -> stage renders %3 on first layout without flashing %1
+      ws.onmessage({ data: JSON.stringify({
+        type: 'layout',
+        windowCols: 120,
+        windowRows: 36,
+        zoomed: true,
+        activePaneId: '%1',
+        layoutString: '120x36,0,0{30x36,0,0,1,30x36,31,0,2,30x36,62,0,3,27x36,93,0,4}',
+        tree: {
+          type: 'split', dir: 'row', children: [
+            { type: 'pane', id: '%1', index: 0, width: 30, height: 36 },
+            { type: 'pane', id: '%2', index: 1, width: 30, height: 36 },
+            { type: 'pane', id: '%3', index: 2, width: 30, height: 36 },
+            { type: 'pane', id: '%4', index: 3, width: 27, height: 36 },
+          ],
+        },
+        panes: [
+          { id: '%1', index: 0, active: true, command: 'agy', width: 30, height: 36 },
+          { id: '%2', index: 1, active: false, command: 'agy', width: 30, height: 36 },
+          { id: '%3', index: 2, active: false, command: 'agy', width: 30, height: 36 },
+          { id: '%4', index: 3, active: false, command: 'agy', width: 27, height: 36 },
+        ],
+      }) });
+
+      expect(session.activePaneId).toBe('%3');
+      expect(f.host.querySelector('.seam-cockpit-stage .seam-pane')?.dataset.paneId).toBe('%3');
+      expect(ws.sent.some((m) => m.type === 'zoom-pane' && m.paneId === '%3' && m.zoomed === true)).toBe(true);
+
+      // Hydrate all panes so session becomes live
+      for (const pid of ['%1', '%2', '%3', '%4']) {
+        ws.onmessage({ data: encodeSnapshotBinary({ paneId: pid, seq: 1, cols: 120, rows: 36, text: 'ready ' + pid }) });
+      }
+      expect(session.status).toBe('live');
+
+      // Switch to %2 -> just-left %3 receives freshest MRU stamp and sits right under working %4 and above untouched idle %1
+      session.selectPane('%2');
+      const wingOrderAfterSwitch = [...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId);
+      expect(wingOrderAfterSwitch).toEqual(['%4', '%3', '%1']);
+
+      // Background pane %1 starts working -> held for 3s, then auto-promotes above %3 via _wingSettleTimer (index 0 < index 3 among zero-MRU working panes)
+      statuses['%1'] = 'working';
+      session._refreshSpatialCards();
+      expect([...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId)).toEqual(['%4', '%3', '%1']);
+
+      await vi.advanceTimersByTimeAsync(3100);
+      expect([...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId)).toEqual(['%1', '%4', '%3']);
+    } finally {
+      vi.useRealTimers();
+      session.dispose();
+      f.close();
+    }
+  });
 });

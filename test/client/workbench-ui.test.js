@@ -886,4 +886,91 @@ describe('native workbench UI', () => {
     f.close();
   });
 
+  it('preserves warm leaving pane and resolves cold landing pane without letting stale remote single-pane stageView hijack it', async () => {
+    const f = fixture();
+    const registered = [];
+    f.win.PanelSlots = {
+      hasPlugin: () => true,
+      terminalViews: { register: (entry) => { registered.push(entry); return () => {}; } },
+    };
+    const workspace = {
+      instanceId: '42:123',
+      sessions: [{
+        id: '$1',
+        name: '工作环境管理',
+        windows: [
+          { id: '@1', name: 'win1', panes: [{ id: '%1', active: true }] },
+          {
+            id: '@4',
+            name: 'tmux panel',
+            panes: [
+              { id: '%5', index: 0, active: false },
+              { id: '%84', index: 1, active: false },
+              { id: '%172', index: 2, active: true },
+            ],
+          },
+        ],
+      }],
+    };
+    let resolveRemoteStageView;
+    const origGet = f.win.Api.get;
+    f.win.Api.put = vi.fn(async () => ({ ok: true }));
+    f.win.Api.get = vi.fn((url) => {
+      if (String(url).includes('/api/workbench/stage-views')) {
+        return new Promise((resolve) => { resolveRemoteStageView = resolve; });
+      }
+      return origGet(url);
+    });
+    f.win.AppShell = {
+      workspace: () => workspace,
+      health: () => ({ capabilities: { windowStream: { available: true, protocol: 1 }, stageViews: { available: true } } }),
+      _findSession: (ws, sid) => ws?.sessions?.find((s) => s.id === sid),
+      _findWindow: (sess, wid) => sess?.windows?.find((w) => w.id === wid),
+      resolveWindowPane: vi.fn(() => ({ id: '%84' })),
+      setTerminalHeader: vi.fn(),
+      setHeader: vi.fn(),
+      noteRecent: vi.fn(),
+      render: vi.fn(),
+    };
+    f.win.MsApp = { refreshWorkspace: vi.fn(async () => workspace) };
+    f.win.TerminalTarget = { set: vi.fn() };
+    f.win.Router = { current: () => ({ name: 'workbench', params: { serverId: 'dev', viewId: 'v-cold' } }), go: vi.fn(), isSame: () => false };
+
+    const { registerWorkbenchShell } = await import('../../plugins/workbench/client/shell.js');
+    const disposeShell = registerWorkbenchShell(f.win, f.api);
+
+    // Cold click without data-pane resolves via AppShell.resolveWindowPane -> %84
+    const node4 = f.win.document.createElement('button');
+    node4.dataset.session = '$1';
+    node4.dataset.window = '@4';
+    await registered[0].actions['open-workbench']({ serverId: 'dev', node: node4, row: null, isCurrent: () => true });
+
+    const createdView = f.api.list('dev').find((v) => v.windowId === '@4');
+    await f.api.render('dev', createdView.id, { container: f.host });
+    const coldSession = f.sessions.at(-1);
+    expect(coldSession.options.initialPaneId).toBe('%84');
+    coldSession.applyStageViewPrefs = vi.fn();
+
+    await vi.waitFor(() => expect(resolveRemoteStageView).toBeTypeOf('function'));
+    // Server stage-views returns stale single-pane '%5' -> rewritten to initialTargetPaneId '%84'
+    resolveRemoteStageView({
+      version: 1,
+      instanceId: '42:123',
+      windows: { '@4': { mode: 'cockpit', stageGroup: { type: 'pane', paneId: '%5' } } },
+    });
+    await vi.waitFor(() => expect(coldSession.applyStageViewPrefs).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'cockpit',
+      stageGroup: { type: 'pane', paneId: '%84' },
+    })));
+
+    // Warm window click without data-pane preserves live leaving pane (no selectPane override)
+    const selectSpy = vi.spyOn(f.api, 'selectPane');
+    expect(f.api.isWarm(createdView.id)).toBe(true);
+    await registered[0].actions['open-workbench']({ serverId: 'dev', node: node4, row: null, isCurrent: () => true });
+    expect(selectSpy).not.toHaveBeenCalled();
+
+    disposeShell();
+    f.close();
+  });
+
 });
