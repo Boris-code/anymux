@@ -58,7 +58,23 @@ var NotificationPanel = (function () {
     var previous = _documents.find(function (n) { return previewKey(n) === key; });
     // Replayed commits stay acknowledged; an explicit file open can carry new content.
     if (previous && entry.type === 'git' && (previous.commit === entry.commit || (entry.commit === 'WORKTREE' && previous.reminderSeen))) {
-      if (typeof open === 'function') _documentOpeners[previous.id] = open;
+      if (previous.commit === entry.commit) {
+        if (typeof open === 'function') _documentOpeners[previous.id] = open;
+        var nextPaneId = (entry.target && entry.target.paneId) || entry.paneId || null;
+        if (nextPaneId && (previous.paneId !== nextPaneId || (previous.target && previous.target.paneId !== nextPaneId))) {
+          previous.paneId = nextPaneId;
+          if (previous.target) previous.target.paneId = nextPaneId;
+          if (entry.commit === 'WORKTREE') {
+            if (entry.dirtyCount != null) previous.dirtyCount = entry.dirtyCount;
+            if (entry.message) previous.message = entry.message;
+          }
+          _saveDocuments();
+          if (!notice.skipServerSync && window.DockSync && typeof window.DockSync.sendNoticeOp === 'function'
+            && !(window.DockSync.isApplyingRemote && window.DockSync.isApplyingRemote())) {
+            window.DockSync.sendNoticeOp(previous.serverId, { type: 'upsert', notice: previous });
+          }
+        }
+      }
       return;
     }
     entry.read = notice.read == null ? !!(exact && exact.read) : !!notice.read;

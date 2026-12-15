@@ -99,7 +99,23 @@ describe('DockStore', () => {
       path: '/repo', commit: 'WORKTREE', dirtyCount: 3, paneId: '%4', windowId: '@2', instanceId: '100:1700000000', activate: false,
     });
     expect(bgGit.window.items.some((i) => i.type === 'block')).toBe(false);
-    expect(store.getSnapshot().notices.some((n) => n.type === 'git' && n.commit === 'WORKTREE')).toBe(true);
+    expect(store.getSnapshot().notices.some((n) => n.type === 'git' && n.commit === 'WORKTREE' && n.paneId === '%4')).toBe(true);
+
+    // Later WORKTREE arrival from another pane updates target paneId without duplicating the notice
+    const bgGitUpdated = await store.recordGitArrival({
+      path: '/repo', commit: 'WORKTREE', dirtyCount: 5, paneId: '%9', windowId: '@2', instanceId: '100:1700000000', activate: false,
+    });
+    expect(bgGitUpdated.notice.paneId).toBe('%9');
+    expect(bgGitUpdated.notice.target.paneId).toBe('%9');
+    expect(bgGitUpdated.notice.dirtyCount).toBe(5);
+    expect(store.getSnapshot().notices.filter((n) => n.type === 'git')).toHaveLength(1);
+
+    // Repeating the same WORKTREE pane is a no-op
+    const revBefore = store.getSnapshot().revision;
+    await store.recordGitArrival({
+      path: '/repo', commit: 'WORKTREE', dirtyCount: 5, paneId: '%9', windowId: '@2', instanceId: '100:1700000000', activate: false,
+    });
+    expect(store.getSnapshot().revision).toBe(revBefore);
 
     // activate: true Git arrival creates/updates Git block
     const fgGit = await store.recordGitArrival({

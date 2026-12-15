@@ -4183,7 +4183,8 @@
 
   function openCommitNotice(notice) {
     var target = notice.target;
-    var serverId = notice.serverId;
+    var serverId = notice.serverId || (target && target.serverId);
+    var wantedPaneId = (target && target.paneId) || notice.paneId || null;
     var blockParams = notice.commit && notice.commit !== 'WORKTREE'
       ? { path: notice.path, commit: notice.commit }
       : { path: notice.path };
@@ -4191,11 +4192,8 @@
       // Pane IDs can be reused after a tmux restart. Only follow the stable
       // source window within the same instance; otherwise open explicitly here.
       var current = target && workspace.instanceId === target.instanceId
-        ? ui.windowTarget(serverId, (workspace.sessions || []).flatMap(function (session) {
-          return (session.windows || []).filter(function (win) { return win.id === target.windowId; }).flatMap(function (win) {
-            return (win.panes || []).map(function (pane) { return pane.id; });
-          });
-        }), workspace) : null;
+        ? ui.windowTarget(serverId, wantedPaneId ? [wantedPaneId] : [], workspace, target)
+        : null;
       if (current && window.Router) {
         BlockHost.openInWindow('git', blockParams, current);
         return ui.revealWindow(current, function () {
@@ -4232,8 +4230,10 @@
     var workspace = window.AppShell && AppShell.workspace ? AppShell.workspace(serverId) : null;
     var paneIds = event.paneId ? [event.paneId] : [];
     var target = ui.windowTarget(serverId, paneIds, workspace, event);
-    var resolveTarget = target ? Promise.resolve(target)
-      : ui.client(serverId).get('/api/workspace').then(function (data) { return ui.windowTarget(serverId, paneIds, data, event); });
+    var resolveTarget = (target && (!event.paneId || target.paneId)) ? Promise.resolve(target)
+      : ui.client(serverId).get('/api/workspace').then(function (data) {
+        return ui.windowTarget(serverId, paneIds, data, event) || target;
+      }, function () { return target; });
     return resolveTarget.then(function (target) {
       var isWorktree = event.commit === 'WORKTREE';
       var openParams = isWorktree ? { path: event.path } : { path: event.path, commit: event.commit };

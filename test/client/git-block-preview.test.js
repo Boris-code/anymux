@@ -372,6 +372,78 @@ describe('agent commit previews', () => {
     expect(doc.querySelectorAll('.fp-dock-tab-item')).toHaveLength(2);
     expect(JSON.parse(win.localStorage.getItem(key)).tabs.map((tab) => tab.path)).toContain('/notes.txt');
   });
+
+  it('jumps directly to the source pane of a Git/WORKTREE notice instead of the first pane of its window', async () => {
+    const workspace = {
+      instanceId: INSTANCE,
+      sessions: [{ id: '$1', windows: [{ id: '@2', panes: [{ id: '%10' }, { id: '%11' }, { id: '%15' }] }] }],
+    };
+    const { win } = setup({ '/api/workspace': () => workspace }); await settled();
+    win.Router = { go: vi.fn((route) => win.setTimeout(() => win.FilePreview.switchDockContext('local', route.params.windowId, INSTANCE), 10)) };
+
+    // WORKTREE notice from pane %15 (3rd pane) must route directly to %15, not %10
+    await win.Blocks.openGitNotice({
+      serverId: 'local',
+      path: '/repo',
+      commit: 'WORKTREE',
+      paneId: '%15',
+      target: { instanceId: INSTANCE, windowId: '@2', sessionId: '$1', paneId: '%15' },
+    });
+    expect(win.Router.go).toHaveBeenCalledWith({
+      name: 'terminal',
+      params: { serverId: 'local', sessionId: '$1', windowId: '@2', paneId: '%15' },
+    });
+
+    // Falls back to top-level notice.paneId when target.paneId is omitted
+    win.Router.go.mockClear();
+    await win.Blocks.openGitNotice({
+      serverId: 'local',
+      path: '/repo',
+      commit: COMMIT,
+      paneId: '%11',
+      target: { instanceId: INSTANCE, windowId: '@2' },
+    });
+    expect(win.Router.go).toHaveBeenCalledWith({
+      name: 'terminal',
+      params: { serverId: 'local', sessionId: '$1', windowId: '@2', paneId: '%11' },
+    });
+
+    // When the source pane no longer exists (or is unknown), passes paneId: null rather than forcing panes[0]
+    win.Router.go.mockClear();
+    await win.Blocks.openGitNotice({
+      serverId: 'local',
+      path: '/repo',
+      commit: 'WORKTREE',
+      paneId: '%99',
+      target: { instanceId: INSTANCE, windowId: '@2', paneId: '%99' },
+    });
+    expect(win.Router.go).toHaveBeenCalledWith({
+      name: 'terminal',
+      params: { serverId: 'local', sessionId: '$1', windowId: '@2', paneId: null },
+    });
+  });
+
+  it('refreshes workspace on open-git arrival when cached workspace lacks the newly created source pane', async () => {
+    const freshWorkspace = {
+      instanceId: INSTANCE,
+      sessions: [{ id: '$1', name: 'dev', windows: [{ id: '@2', index: 2, name: 'Anymux', panes: [{ id: '%10' }, { id: '%25' }] }] }],
+    };
+    const { win } = setup({ '/api/workspace': () => freshWorkspace }); await settled();
+    win.AppShell = {
+      workspace: () => ({
+        instanceId: INSTANCE,
+        sessions: [{ id: '$1', name: 'dev', windows: [{ id: '@2', index: 2, name: 'Anymux', panes: [{ id: '%10' }] }] }],
+      }),
+    };
+    const addPreview = vi.fn(); win.NotificationPanel = { addPreview };
+    await win.PanelSlots.openers.get('open-git').run({
+      serverId: 'local', path: '/repo', paneId: '%25', windowId: '@2', instanceId: INSTANCE, commit: 'WORKTREE', activate: false,
+    });
+    expect(addPreview).toHaveBeenCalledWith(expect.objectContaining({
+      paneId: '%25',
+      target: expect.objectContaining({ windowId: '@2', paneId: '%25' }),
+    }), expect.any(Function));
+  });
 });
 
 describe('large worktree file groups', () => {

@@ -4,6 +4,7 @@ import { TileRegistry } from './tile-registry.js';
 import { openHistory } from './history.js';
 import { registerWorkbenchShell } from './shell.js';
 import { STAGE_MODE_ICONS, STAGE_MODE_LABELS } from './stage-view.js';
+import { containsStagePane, findStageGroupByPane } from './stage-group.js';
 import {
   STICKY_MODIFIER_DOUBLE_TAP_MS,
   encodeTerminalKeyForModes,
@@ -231,9 +232,15 @@ export function createWorkbench(global, options = {}) {
     if (!localStage && remoteRaw) {
       const restored = normalizeStageViewSnapshot(remoteRaw);
       if (!restored || mounted !== owner || !owner.session || owner.session.disposed || owner.stageViewDirty) return;
-      if (owner.initialTargetPaneId && restored.stageGroup?.type === 'pane' && restored.stageGroup.paneId !== owner.initialTargetPaneId) {
-        restored.stageGroup = { type: 'pane', paneId: owner.initialTargetPaneId };
-        delete restored.activeStageGroupId;
+      if (owner.initialTargetPaneId && restored.stageGroup && !containsStagePane(restored.stageGroup, owner.initialTargetPaneId)) {
+        const matched = findStageGroupByPane(restored.stageGroups, owner.initialTargetPaneId);
+        if (matched) {
+          restored.stageGroup = matched.root;
+          restored.activeStageGroupId = matched.id;
+        } else {
+          restored.stageGroup = { type: 'pane', paneId: owner.initialTargetPaneId };
+          delete restored.activeStageGroupId;
+        }
       }
       store.update(view.id, (saved) => { saved.stageView = restored; });
       owner.session.applyStageViewPrefs?.(restored);

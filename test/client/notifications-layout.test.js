@@ -254,6 +254,49 @@ describe('window preview feedback', () => {
     expect(openNewest).toHaveBeenCalledOnce();
     expect(row.querySelector('.preview-window-notice')).toBeNull();
   });
+
+  it('updates WORKTREE notice target pane when a newer pane reports changes without resurrecting dismissed reminders', () => {
+    const { win, panel, notice } = setup();
+    const row = win.document.querySelector('#source');
+    const worktreeBase = {
+      ...notice,
+      id: 'git-worktree',
+      commit: 'WORKTREE',
+      paneId: '%10',
+      target: { ...notice.target, paneId: '%10' },
+      message: '工作区有 1 处待审阅变更',
+    };
+    panel.addPreview(worktreeBase);
+    expect(row.querySelector('.preview-window-notice')).not.toBeNull();
+
+    // Another pane in the same window finishes with dirty worktree while reminder is still visible
+    panel.addPreview({
+      ...worktreeBase,
+      paneId: '%15',
+      dirtyCount: 3,
+      message: '工作区有 3 处待审阅变更',
+      target: { ...notice.target, paneId: '%15' },
+    });
+    let saved = JSON.parse(win.localStorage.getItem('anymux_document_notifications_v1'));
+    expect(saved).toHaveLength(1);
+    expect(saved[0].paneId).toBe('%15');
+    expect(saved[0].target.paneId).toBe('%15');
+    expect(saved[0].reminderSeen).toBe(false);
+
+    // Dismissing keeps reminder hidden even if another pane later triggers WORKTREE, while keeping latest paneId
+    row.querySelector('.preview-window-dismiss').click();
+    expect(row.querySelector('.preview-window-notice')).toBeNull();
+    panel.addPreview({
+      ...worktreeBase,
+      paneId: '%18',
+      target: { ...notice.target, paneId: '%18' },
+    });
+    expect(row.querySelector('.preview-window-notice')).toBeNull();
+    saved = JSON.parse(win.localStorage.getItem('anymux_document_notifications_v1'));
+    expect(saved[0].paneId).toBe('%18');
+    expect(saved[0].target.paneId).toBe('%18');
+    expect(saved[0].reminderSeen).toBe(true);
+  });
 });
 
 describe('notification viewport layout', () => {

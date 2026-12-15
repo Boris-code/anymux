@@ -952,11 +952,22 @@ describe('native workbench UI', () => {
     coldSession.applyStageViewPrefs = vi.fn();
 
     await vi.waitFor(() => expect(resolveRemoteStageView).toBeTypeOf('function'));
-    // Server stage-views returns stale single-pane '%5' -> rewritten to initialTargetPaneId '%84'
+    // Server stage-views returns a stale split stageGroup (%5 + %172) without initialTargetPaneId '%84'
     resolveRemoteStageView({
       version: 1,
       instanceId: '42:123',
-      windows: { '@4': { mode: 'cockpit', stageGroup: { type: 'pane', paneId: '%5' } } },
+      windows: {
+        '@4': {
+          mode: 'cockpit',
+          stageGroup: {
+            type: 'split',
+            direction: 'horizontal',
+            ratios: [0.5, 0.5],
+            children: [{ type: 'pane', paneId: '%5' }, { type: 'pane', paneId: '%172' }],
+          },
+          activeStageGroupId: 'sg-1',
+        },
+      },
     });
     await vi.waitFor(() => expect(coldSession.applyStageViewPrefs).toHaveBeenCalledWith(expect.objectContaining({
       mode: 'cockpit',

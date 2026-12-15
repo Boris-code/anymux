@@ -79,7 +79,8 @@
 
   function revealDocument(event, target) {
     if (!window.FilePreview) return;
-    var serverId = target ? target.serverId : event.serverId;
+    var serverId = (target && target.serverId) || event.serverId;
+    var wantedPaneId = (target && target.paneId) || event.paneId || null;
     function modal() { return FilePreview.openFile(event.path, null, { source: { serverId: serverId, paneId: null } }); }
     if (!target) return modal();
     // Notices outlive moves, pane closures and server restarts. Resolve the
@@ -91,8 +92,8 @@
         (session.windows || []).forEach(function (win) {
           if (win.id !== target.windowId) return;
           var panes = win.panes || [];
-          var pane = panes.filter(function (p) { return p.id === target.paneId; })[0];
-          if (panes.length) current = Object.assign({}, target, { sessionId: session.id, paneId: pane ? pane.id : null });
+          var pane = wantedPaneId ? panes.filter(function (p) { return p.id === wantedPaneId; })[0] : null;
+          if (panes.length) current = Object.assign({}, target, { serverId: serverId, sessionId: session.id, paneId: pane ? pane.id : null });
         });
       });
       if (!current) return modal();
@@ -155,8 +156,11 @@
     var paneIds = Array.isArray(event.paneIds) && event.paneIds.length ? event.paneIds : (event.paneId ? [event.paneId] : []);
     var workspace = window.AppShell && AppShell.workspace ? AppShell.workspace(serverId) : null;
     var target = documentTarget(serverId, paneIds, workspace, event);
-    var resolveTarget = target || (!paneIds.length && !event.windowId) ? Promise.resolve(target)
-      : ui.client(serverId).get('/api/workspace').then(function (workspace) { return documentTarget(serverId, paneIds, workspace, event); }, function () { return null; });
+    var needsWorkspace = !target || (event.origin !== 'agent-doc' && paneIds.length > 0 && !target.paneId);
+    var resolveTarget = (!needsWorkspace || (!paneIds.length && !event.windowId)) ? Promise.resolve(target)
+      : ui.client(serverId).get('/api/workspace').then(function (workspace) {
+        return documentTarget(serverId, paneIds, workspace, event) || target;
+      }, function () { return target; });
     return resolveTarget.then(function (target) {
       if (!target && event.origin === 'agent-doc') return;
       if (!rememberDocumentRequest(event, target, sequence)) return;

@@ -485,6 +485,25 @@ describe('documents announced by a pane', () => {
     } });
   });
 
+  it('jumps directly to the source pane of a document notice even when target.paneId was omitted', async () => {
+    const { window } = setup();
+    window.AppShell.workspace = () => ({
+      instanceId: INSTANCE,
+      sessions: [{ id: '$1', windows: [{ id: '@5', panes: [{ id: '%6' }, { id: '%7' }] }] }],
+    });
+    window.Router = { go: vi.fn(route => window.setTimeout(() => window.FilePreview.switchDockContext('local', route.params.windowId, INSTANCE), 10)) };
+    await window.Blocks.openDocumentNotice({
+      serverId: 'local',
+      path: '/w/plan.html',
+      paneId: '%7',
+      target: { instanceId: INSTANCE, windowId: '@5' },
+    });
+    expect(window.Router.go).toHaveBeenCalledWith({
+      name: 'terminal',
+      params: { serverId: 'local', sessionId: '$1', windowId: '@5', paneId: '%7' },
+    });
+  });
+
   it('preserves a newer activation received while the same saved path is being restored', async () => {
     const { window, preview, fetch, openers } = setup();
     await preview.openDocked('/w/a.html', '%1');
