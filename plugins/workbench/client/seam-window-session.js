@@ -5266,6 +5266,25 @@ export class SeamWindowSession {
           this.leaseBar.removeAttribute('aria-live');
           return;
         }
+        const activePane = this.activePaneId && this.panes.get(this.activePaneId);
+        const dispCols = this.sizeLease === 'follow-peer' ? (activePane?.meta?.width || this.windowCols) : this.windowCols;
+        const dispRows = this.sizeLease === 'follow-peer' ? (activePane?.meta?.height || this.windowRows) : this.windowRows;
+        const mobileTarget = this._isMobile() && this.sizeLease === 'follow-peer' ? this._measureMobileTargetGrid(activePane) : null;
+        if (
+          this._multiClientLayoutSupported
+          && this.panes.size > 1
+          && mobileTarget
+          && dispCols > 0
+          && dispRows > 0
+          && Math.abs(dispCols - mobileTarget.cols) <= 2
+          && Math.abs(dispRows - mobileTarget.rows) <= 2
+        ) {
+          this.leaseBar.hidden = true;
+          this.leaseBar.className = 'seam-lease-bar';
+          this.leaseBar.removeAttribute('role');
+          this.leaseBar.removeAttribute('aria-live');
+          return;
+        }
         this.leaseBar.hidden = false;
         this.leaseBar.className = 'seam-lease-bar is-chip is-held';
         this.leaseBar.setAttribute('role', 'status');
@@ -5278,10 +5297,6 @@ export class SeamWindowSession {
         iconWrap.innerHTML = PANE_ICONS.device;
         const label = doc.createElement('span');
         label.className = 'seam-chip-label';
-        const activePane = this.activePaneId && this.panes.get(this.activePaneId);
-        const dispCols = this.sizeLease === 'follow-peer' ? (activePane?.meta?.width || this.windowCols) : this.windowCols;
-        const dispRows = this.sizeLease === 'follow-peer' ? (activePane?.meta?.height || this.windowRows) : this.windowRows;
-        const mobileTarget = this._isMobile() && this.sizeLease === 'follow-peer' ? this._measureMobileTargetGrid(activePane) : null;
         const isMobileTooNarrow = Boolean(mobileTarget && dispCols > 0 && dispCols < Math.floor(mobileTarget.cols * 0.6));
         label.title = this.sizeLease === 'follow-peer'
           ? (isMobileTooNarrow
@@ -5306,7 +5321,7 @@ export class SeamWindowSession {
         return;
       }
 
-      if (this.sizeLease === 'owner' && (this.foreignClient || this.sizeOverridden)) {
+      if (this.sizeLease === 'owner' && this.foreignClient && !this._isMobile()) {
         this.leaseBar.hidden = false;
         this.leaseBar.className = 'seam-lease-bar is-chip is-taken';
         this.leaseBar.setAttribute('role', 'status');

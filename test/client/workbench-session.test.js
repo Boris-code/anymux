@@ -3562,6 +3562,50 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       fitBtn.click();
       expect(socket.sent.some((m) => m.type === 'takeover' && m.paneId === '%2' && m.claimSize === true)).toBe(true);
 
+      // 2b. Once mobile takes over size (or even with foreignClient on mobile), no '恢复跟随' pill lingers
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 49, windowRows: 35, zoomed: true, sizeLease: 'owner', sizeOverridden: true, inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true,
+        paneLeases: { '%1': { owner: false, inputAllowed: false, driverDevice: 'desktop' }, '%2': { owner: true, inputAllowed: true } },
+      }) });
+      expect(session.leaseBar.hidden).toBe(true);
+      expect(session.leaseBar.textContent).not.toContain('恢复跟随');
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 49, windowRows: 35, zoomed: true, sizeLease: 'owner', sizeOverridden: true, inputAllowed: true,
+        foreignClient: true, soloClient: false, multiClientLayout: true,
+        paneLeases: { '%1': { owner: false, inputAllowed: false, driverDevice: 'desktop' }, '%2': { owner: true, inputAllowed: true } },
+      }) });
+      expect(session.leaseBar.hidden).toBe(true);
+
+      // 2c. When multiClientLayout already sized mobile's active follow-peer pane to match its viewport, hide redundant '适配尺寸' pill
+      const targetGrid = session._measureMobileTargetGrid(session.panes.get('%2'));
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 122, windowRows: Math.max(targetGrid.rows, 35), zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true,
+        paneLeases: { '%1': { owner: false, inputAllowed: false, driverDevice: 'desktop' }, '%2': { owner: true, inputAllowed: true } },
+      }) });
+      sendLayout(socket, {
+        windowCols: 122,
+        windowRows: Math.max(targetGrid.rows, 35),
+        zoomed: false,
+        activePaneId: '%2',
+        panes: [
+          { id: '%1', index: 0, active: false, width: 122 - targetGrid.cols - 1, height: targetGrid.rows, command: 'zsh' },
+          { id: '%2', index: 1, active: true, width: targetGrid.cols, height: targetGrid.rows, command: 'agy' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 122, height: targetGrid.rows,
+          children: [
+            { type: 'pane', paneId: '%1', width: 122 - targetGrid.cols - 1, height: targetGrid.rows },
+            { type: 'pane', paneId: '%2', width: targetGrid.cols, height: targetGrid.rows },
+          ],
+        },
+      });
+      expect(session.leaseBar.hidden).toBe(true);
+
       // 3. Alt-screen vertical overflow translates Y so cursor row stays visible
       const pane2 = session.panes.get('%2');
       Object.defineProperties(pane2.body, {
@@ -3622,6 +3666,14 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       await vi.advanceTimersByTimeAsync(150);
       expect(dSocket.sent.filter((m) => m.type === 'resize-window')).toHaveLength(0);
       expect(dSocket.sent.some((m) => m.type === 'viewport-demand' && m.mode === 'spatial' && m.panes?.[0]?.paneId === '%1')).toBe(true);
+
+      // 5. Desktop peer size takeover (sizeOverridden without foreignClient) also hides '恢复跟随' pill
+      dSocket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 122, windowRows: 19, zoomed: false, sizeLease: 'owner', sizeOverridden: true, inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true,
+      }) });
+      expect(desktop.leaseBar.hidden).toBe(true);
 
       desktop.dispose();
     } finally {

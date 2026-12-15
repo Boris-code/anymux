@@ -1782,6 +1782,26 @@ describe('ControlPool multi-pane window-stream', () => {
     expect(await desktop.input('%3', Buffer.from('ls\n'))).toBe(true);
     expect(await mobile.zoomPane('%4', true)).toBe(true);
 
+    // Desktop proactively grabs size back via claimSize: true -> clears mobile override & unzooms tmux cleanly
+    await desktop.takeover({ paneId: '%3', claimSize: true });
+    const desktopAfterReclaim = desktopFrames.filter(f => f.type === 'ready').at(-1);
+    const mobileAfterReclaim = mobileFrames.filter(f => f.type === 'ready').at(-1);
+    expect(desktopAfterReclaim).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
+    expect(desktopAfterReclaim.sizeOverridden).toBeUndefined();
+    expect(mobileAfterReclaim).toMatchObject({ sizeLease: 'follow-peer', inputAllowed: true });
+    expect(mobileAfterReclaim.sizeOverridden).toBeUndefined();
+    expect(mobileAfterReclaim.paneLeases['%4']?.inputAllowed).toBe(true);
+    expect(liveZoomed).toBe(false);
+
+    // Full-window mobile takeover leaves no stale sizeOwnerOverride when desktop grabs back a single pane
+    await mobile.takeover();
+    expect(mobileFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
+    expect(mobileFrames.filter(f => f.type === 'ready').at(-1).sizeOverridden).toBeUndefined();
+    await desktop.takeover({ paneId: '%3' });
+    expect(desktopFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
+    expect(mobileFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'follow-peer', inputAllowed: true });
+    expect(mobileFrames.filter(f => f.type === 'ready').at(-1).sizeOverridden).toBeUndefined();
+
     mobile.close();
     desktop.close();
     pool.dispose();
