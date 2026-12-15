@@ -399,6 +399,71 @@ describe('mobile agent/shell input-zone detection and touch tap click encoding',
     expect(detectMobileInputZone(termApproval, { agentKind: 'antigravity' })).toBeNull();
   });
 
+  it('targets the actual agy prompt box when background-task, subagent, or queued-message trays sit below it', () => {
+    // 1. Single-line background command tray below composer (3 horizontal rules)
+    const bgTray = Array.from({ length: 31 }, (_, i) => `Output ${i}`);
+    bgTray[24] = '─'.repeat(44);
+    bgTray[25] = '>';
+    bgTray[26] = '─'.repeat(44);
+    bgTray[27] = '  ● [17:31:45] set -e SCRATCH="/U... running';
+    bgTray[28] = '─'.repeat(44);
+    bgTray[29] = '● READY [AUTO] ╱ Orchestrator (Neon) ╱ repo';
+    bgTray[30] = 'ctx ██······ 28.8% · 5h 98% · wk 73% · sub 3';
+    for (const cursorHidden of [false, true]) {
+      const termBg = makeTerm(bgTray, { cursorY: 25, cursorHidden });
+      expect(detectMobileInputZone(termBg, { agentKind: 'antigravity' })).toEqual({
+        topAbsRow: 24,
+        bottomAbsRow: 26,
+        kind: 'box',
+      });
+      expect(isTapInMobileInputZone(termBg, { col: 4, row: 25 }, { agentKind: 'antigravity' })).toBe(true);
+      expect(isTapInMobileInputZone(termBg, { col: 4, row: 27 }, { agentKind: 'antigravity' })).toBe(false);
+    }
+
+    // 2. Tall subagent tray (bottom rule of composer is lastContentRow - 7) + history prompt above
+    const subTray = Array.from({ length: 34 }, (_, i) => `Output ${i}`);
+    subTray[18] = '─'.repeat(57);
+    subTray[19] = '> older user message';
+    subTray[24] = '─'.repeat(57);
+    subTray[25] = '> 都按推荐开始';
+    subTray[26] = '─'.repeat(57);
+    subTray[27] = '  ● Agent(self: Implementer 1) Running · 4m23s';
+    subTray[28] = '  ● Agent(self: Implementer 2) Running · 4m24s';
+    subTray[29] = '  ● Agent(self: Implementer 3) Running · 4m25s';
+    subTray[30] = '  ↓ 3 more';
+    subTray[31] = '─'.repeat(57);
+    subTray[32] = '● READY [AUTO] ╱ Gemini 4 Neon (XHigh) ╱ windows';
+    subTray[33] = 'ctx ██······ 27.7% · 5h 90% · wk 89% · sub 3/6';
+    for (const cursorHidden of [false, true]) {
+      const termSub = makeTerm(subTray, { cursorY: 25, cursorHidden });
+      expect(detectMobileInputZone(termSub, { agentKind: 'antigravity' })).toEqual({
+        topAbsRow: 24,
+        bottomAbsRow: 26,
+        kind: 'box',
+      });
+      expect(isTapInMobileInputZone(termSub, { col: 8, row: 25 }, { agentKind: 'antigravity' })).toBe(true);
+      expect(isTapInMobileInputZone(termSub, { col: 8, row: 28 }, { agentKind: 'antigravity' })).toBe(false);
+      expect(isTapInMobileInputZone(termSub, { col: 8, row: 19 }, { agentKind: 'antigravity' })).toBe(false);
+    }
+
+    // 3. Non-bullet queued-message tray below composer still loses to the actual prompt box
+    const queuedTray = Array.from({ length: 31 }, (_, i) => `Output ${i}`);
+    queuedTray[23] = '─'.repeat(52);
+    queuedTray[24] = '> next prompt';
+    queuedTray[25] = '─'.repeat(52);
+    queuedTray[26] = '  Queued: run integration suite';
+    queuedTray[27] = '  Press up to edit queued messages';
+    queuedTray[28] = '─'.repeat(52);
+    queuedTray[29] = '● READY [AUTO] ╱ Orchestrator (Neon) ╱ repo';
+    queuedTray[30] = 'ctx ████···· 52.3%';
+    const termQueued = makeTerm(queuedTray, { cursorY: 24, cursorHidden: true });
+    expect(detectMobileInputZone(termQueued, { agentKind: 'antigravity' })).toEqual({
+      topAbsRow: 23,
+      bottomAbsRow: 25,
+      kind: 'box',
+    });
+  });
+
   it('detects Codex shaded and bare prompt boxes, Claude dual-rule boxes, and dsh prompts', () => {
     const codexShaded = Array.from({ length: 24 }, (_, i) => `Codex output ${i}`);
     codexShaded[21] = '› Ask Codex to do anything';

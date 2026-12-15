@@ -9,6 +9,7 @@ const APPROVAL_OPTION_RE = /^\s*(?:[│┃║▌▎]\s*)?(?:❯|▸|›|>)\s*\d+
 const AGENT_PROMPT_RE = /^\s*(?:[│┃║▌▎]\s*)?(?:⌸\s*)?(?:❯|›|>)(?:\s|$)/;
 const DISTINCTIVE_PROMPT_RE = /^\s*(?:[│┃║▌▎]\s*)?(?:⌸\s*❯|❯|›)(?:\s|$)/;
 const STATUS_BULLET_RE = /^\s*[●○◆✓✔✅✗✘❌⚠\u2801-\u28FF]/u;
+const TRAY_MORE_RE = /^\s*(?:[↓↑▸▾]\s*\d+\s+more\b|\+\d+\s+more\b)/i;
 const FOOTER_HINT_RE = new RegExp([
   '\\?\\s*for\\s+shortcuts',
   '\\besc\\s+(?:to\\s+(?:cancel|interrupt)|中断|取消)',
@@ -64,6 +65,11 @@ function isApprovalOptionLine(text) {
 function isPromptLine(text) {
   const s = String(text || '');
   return !isApprovalOptionLine(s) && AGENT_PROMPT_RE.test(s);
+}
+
+function isTrayStatusLine(text) {
+  const s = String(text || '');
+  return STATUS_BULLET_RE.test(s) || TRAY_MORE_RE.test(s) || isFooterLine(s);
 }
 
 function analyzeRowCells(line, cols) {
@@ -156,7 +162,22 @@ export function detectMobileInputZone(term, { agentKind = '' } = {}) {
     return null;
   }
 
-  const searchTop = Math.max(0, lastContentRow - Math.min(rows - 1, 16));
+  const hasVisibleCursor = !cursorHidden && cursorY >= 0 && cursorY <= lastContentRow;
+  const searchTop = Math.max(
+    0,
+    Math.min(
+      lastContentRow - Math.min(rows - 1, 24),
+      hasVisibleCursor ? cursorY - 6 : lastContentRow,
+    ),
+  );
+  const maxBoxBottomBack = Math.min(rows - 1, 14);
+  const boxBottomLimit = Math.max(
+    searchTop + 2,
+    Math.min(
+      lastContentRow - maxBoxBottomBack,
+      hasVisibleCursor ? cursorY + 1 : lastContentRow - maxBoxBottomBack,
+    ),
+  );
   const hasFooterInRange = (from, to) => {
     for (let r = Math.max(0, from); r <= Math.min(lastContentRow, to); r++) {
       if (isFooterLine(getText(r))) return true;
@@ -170,8 +191,11 @@ export function detectMobileInputZone(term, { agentKind = '' } = {}) {
     return false;
   };
 
-  // 1. Boxed or dual-horizontal-rule composer (Claude Code, Antigravity/agy, OpenCode, Ratatui/Ink)
-  for (let bottomRule = lastContentRow; bottomRule >= Math.max(searchTop, lastContentRow - 6); bottomRule--) {
+  // 1. Boxed or dual-horizontal-rule composer (Claude Code, Antigravity/agy, OpenCode, Ratatui/Ink).
+  // Score candidates so a background-task / subagent tray rendered below the composer never steals
+  // the match from the actual prompt box above it.
+  let bestBox = null;
+  for (let bottomRule = lastContentRow; bottomRule >= boxBottomLimit; bottomRule--) {
     const bText = getText(bottomRule);
     const bottomIsBox = isBoxBottom(bText, cols);
     if (!bottomIsBox && !isHorizontalRule(bText, cols)) continue;
@@ -179,59 +203,132 @@ export function detectMobileInputZone(term, { agentKind = '' } = {}) {
     for (let topRule = bottomRule - 2; topRule >= Math.max(searchTop, bottomRule - 12); topRule--) {
       const tText = getText(topRule);
       if (bottomIsBox ? !isBoxTop(tText, cols) : !isHorizontalRule(tText, cols)) continue;
-      if (hasApprovalInRange(topRule + 1, bottomRule - 1)) break;
+      if (hasApprovalInRange(topRule + 1, lastContentRow)) break;
 
       let hasPrompt = false;
       let hasInverse = false;
       let hasShaded = false;
+      let nonEmptyCount = 0;
+      let trayLineCount = 0;
+      let firstNonEmpty = '';
       for (let r = topRule + 1; r < bottomRule; r++) {
-        if (isPromptLine(getText(r))) hasPrompt = true;
+        const lineText = getText(r);
+        if (lineText.trim().length > 0) {
+          nonEmptyCount++;
+          if (!firstNonEmpty) firstNonEmpty = lineText;
+          if (isTrayStatusLine(lineText)) trayLineCount++;
+        }
+        if (isPromptLine(lineText)) hasPrompt = true;
         const m = getMeta(r);
         if (m.hasInverse) hasInverse = true;
         if (m.shadedBg) hasShaded = true;
       }
-      const cursorInside = !cursorHidden && cursorY > topRule && cursorY < bottomRule;
+      const cursorInside = hasVisibleCursor && cursorY > topRule && cursorY < bottomRule;
       const footerBelow = hasFooterInRange(bottomRule + 1, lastContentRow);
-      if (hasPrompt || cursorInside || hasInverse || hasShaded || footerBelow || isAgentPane) {
-        return { ...clampZone(topRule, bottomRule, baseY, rows), kind: 'box' };
+      const isTrayOnly = nonEmptyCount > 0 && trayLineCount === nonEmptyCount;
+      const startsWithStatus = Boolean(firstNonEmpty) && STATUS_BULLET_RE.test(firstNonEmpty);
+
+      let score = -1;
+      if (cursorInside) {
+        score = 4;
+      } else if (hasPrompt && !startsWithStatus) {
+        score = 3;
+      } else if (hasInverse && !isTrayOnly) {
+        score = 2;
+      } else if (hasShaded && !isTrayOnly && !startsWithStatus) {
+        score = 1;
+      } else if (
+        (footerBelow || isAgentPane)
+        && !isTrayOnly
+        && !startsWithStatus
+        && bottomRule >= lastContentRow - 6
+      ) {
+        score = 0;
+      }
+
+      if (score >= 0 && (!bestBox || score > bestBox.score)) {
+        bestBox = { topRule, bottomRule, score };
       }
       break;
     }
+    if (bestBox && bestBox.score >= 4) break;
+  }
+  if (bestBox) {
+    return { ...clampZone(bestBox.topRule, bestBox.bottomRule, baseY, rows), kind: 'box' };
   }
 
   // 2. Shaded background composer block near the bottom (Codex, OpenCode, Agy tinted input bar)
-  for (let r = lastContentRow; r >= Math.max(searchTop, lastContentRow - 6); r--) {
+  let bestShaded = null;
+  const shadedBottomLimit = Math.max(
+    searchTop,
+    Math.min(
+      lastContentRow - 12,
+      hasVisibleCursor ? cursorY : lastContentRow - 12,
+    ),
+  );
+  for (let r = lastContentRow; r >= shadedBottomLimit; r--) {
     if (!getMeta(r).shadedBg || isFooterLine(getText(r))) continue;
     const bgBottom = r;
     let bgTop = r;
     while (bgTop > searchTop && bgBottom - bgTop < 10 && getMeta(bgTop - 1).shadedBg && !isFooterLine(getText(bgTop - 1))) {
       bgTop--;
     }
-    if (hasApprovalInRange(bgTop, bgBottom)) {
+    if (hasApprovalInRange(bgTop, lastContentRow)) {
       r = bgTop;
       continue;
     }
     let hasPrompt = false;
     let hasInverse = false;
+    let nonEmptyCount = 0;
+    let trayLineCount = 0;
+    let firstNonEmpty = '';
     for (let i = bgTop; i <= bgBottom; i++) {
-      if (isPromptLine(getText(i))) hasPrompt = true;
+      const lineText = getText(i);
+      if (lineText.trim().length > 0) {
+        nonEmptyCount++;
+        if (!firstNonEmpty) firstNonEmpty = lineText;
+        if (isTrayStatusLine(lineText)) trayLineCount++;
+      }
+      if (isPromptLine(lineText)) hasPrompt = true;
       if (getMeta(i).hasInverse) hasInverse = true;
     }
-    const cursorInside = !cursorHidden && cursorY >= bgTop && cursorY <= bgBottom;
+    const cursorInside = hasVisibleCursor && cursorY >= bgTop && cursorY <= bgBottom;
     const footerBelow = hasFooterInRange(bgBottom + 1, lastContentRow);
     const tallBlock = bgBottom - bgTop >= 1;
-    if (hasPrompt || cursorInside || hasInverse || footerBelow || (isAgentPane && tallBlock)) {
-      return { ...clampZone(bgTop, bgBottom, baseY, rows, { cushion: true }), kind: 'shaded-box' };
+    const isTrayOnly = nonEmptyCount > 0 && trayLineCount === nonEmptyCount;
+    const startsWithStatus = Boolean(firstNonEmpty) && STATUS_BULLET_RE.test(firstNonEmpty);
+
+    let score = -1;
+    if (cursorInside) {
+      score = 3;
+    } else if (hasPrompt && !startsWithStatus) {
+      score = 2;
+    } else if (hasInverse && !isTrayOnly) {
+      score = 1;
+    } else if ((footerBelow || (isAgentPane && tallBlock)) && !isTrayOnly && !startsWithStatus && bgBottom >= lastContentRow - 6) {
+      score = 0;
+    }
+    if (score >= 0 && (!bestShaded || score > bestShaded.score)) {
+      bestShaded = { bgTop, bgBottom, score };
     }
     r = bgTop;
+    if (bestShaded && bestShaded.score >= 3) break;
+  }
+  if (bestShaded) {
+    return { ...clampZone(bestShaded.bgTop, bestShaded.bgBottom, baseY, rows, { cushion: true }), kind: 'shaded-box' };
   }
 
   // 3. Bare prompt line near the bottom (Codex `› `, Agy `>`, Claude `❯ `, dsh `⌸ ❯ `)
-  const promptSearchTop = Math.max(searchTop, lastContentRow - 10);
-  if (!hasApprovalInRange(promptSearchTop, lastContentRow)) {
+  const promptSearchTop = Math.max(
+    searchTop,
+    Math.min(lastContentRow - 14, hasVisibleCursor ? cursorY - 2 : lastContentRow - 14),
+  );
+  const approvalBottomTop = Math.max(searchTop, lastContentRow - 8);
+  if (!hasApprovalInRange(approvalBottomTop, lastContentRow)) {
     for (let p = lastContentRow; p >= promptSearchTop; p--) {
       const pText = getText(p);
       if (!isPromptLine(pText)) continue;
+      if (hasApprovalInRange(p, lastContentRow)) continue;
       const footerBelow = hasFooterInRange(p + 1, lastContentRow);
       const distinctive = DISTINCTIVE_PROMPT_RE.test(pText) && lastContentRow - p <= 6;
       const nearCursor = !cursorHidden && cursorY >= 0 && Math.abs(cursorY - p) <= 2;
@@ -252,7 +349,7 @@ export function detectMobileInputZone(term, { agentKind = '' } = {}) {
   }
 
   // 4. Fallback for standard shells / editors when hardware cursor is visible (skip approval menus)
-  if (!cursorHidden && cursorY >= 0 && cursorY < rows && !hasApprovalInRange(promptSearchTop, lastContentRow)) {
+  if (!cursorHidden && cursorY >= 0 && cursorY < rows && !hasApprovalInRange(approvalBottomTop, lastContentRow)) {
     return { ...clampZone(cursorY, cursorY, baseY, rows, { cushion: true }), kind: 'cursor' };
   }
 
