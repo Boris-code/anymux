@@ -743,4 +743,52 @@ describe('PerfPanel skeleton', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders the compact desktop horizontal metric strip with hover tooltips, disk-count metadata, and responsive CSS contracts', async () => {
+    const stripDom = bootDom({
+      windowStats: {
+        capabilities: { processIo: true, diskIoPerDevice: true, systemCpu: true, systemMemory: true },
+        total: {
+          cpuCount: 8, systemCpuPercent: 34, windowCpuPercent: 120,
+          systemMemTotal: 16 * 1024 ** 3, systemMemUsed: 8 * 1024 ** 3,
+          systemMemCached: 2 * 1024 ** 3, systemDiskIoBps: 4 * 1024 ** 2,
+          windowIoBps: 1024 ** 2, hostname: 'zen-host', load1: 1.4, uptime: 7200,
+        },
+        windows: [{ session: 'main', windowIndex: 0, windowName: 'dev', cpuPercent: 60, memBytes: 5e8, ioBps: 5e5, procCount: 4 }],
+        external: [],
+        disks: [
+          { mount: '/', percent: 52, readBps: 2 * 1024 ** 2, writeBps: 1024 ** 2 },
+          { mount: '/data', percent: 71, readBps: 0, writeBps: 512 * 1024 },
+        ],
+      },
+    });
+    const win = stripDom.window;
+    win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton('performance');
+    win.PerfPanel.start('performance');
+    await flush();
+
+    const strip = win.document.querySelector('.pp-kpis.pp-kpi-strip');
+    expect(strip).not.toBeNull();
+    expect(strip.getAttribute('role')).toBe('region');
+    expect(strip.querySelectorAll('.pp-kpi')).toHaveLength(4);
+
+    const cpuEl = strip.querySelector('.pp-kpi-cpu');
+    const memEl = strip.querySelector('.pp-kpi-mem');
+    const ioEl = strip.querySelector('.pp-kpi-io');
+    const diskEl = strip.querySelector('.pp-kpi-disk');
+    expect(cpuEl.getAttribute('title')).toContain('CPU 34%');
+    expect(memEl.getAttribute('title')).toContain('内存 50%');
+    expect(ioEl.getAttribute('title')).toContain('磁盘 IO');
+    expect(diskEl.dataset.diskCount).toBe('2');
+    expect(diskEl.getAttribute('title')).toContain('/ 52%');
+    expect(diskEl.getAttribute('title')).toContain('/data 71%');
+    expect(cpuEl.querySelector('.pp-kpi-bar').getAttribute('aria-hidden')).toBe('true');
+
+    const metricsCss = fs.readFileSync('plugins/metrics/client/css/metrics.css', 'utf8');
+    expect(metricsCss).toContain('@media (min-width: 1024px)');
+    expect(metricsCss).toMatch(/@media \(min-width: 1024px\)[\s\S]*?\.pp-kpis\.pp-kpi-strip[\s\S]*?grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\);[\s\S]*?gap:\s*0;/);
+    expect(metricsCss).toContain('@media (max-width: 1023px)');
+    expect(metricsCss).toContain('@media (min-width: 1024px) and (prefers-reduced-transparency: reduce)');
+    win.PerfPanel.stop();
+  });
 });

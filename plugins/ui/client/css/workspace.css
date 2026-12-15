@@ -461,10 +461,10 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
   background:color-mix(in srgb,var(--workspace-bg) 80%,var(--workspace-sidebar));
 }
 .ms-app.mode-terminal:not(.sidebar-collapsed) .sidebar-footer .nav-item {
-  flex:1 1 0; width:auto; height:30px; min-height:30px; padding:0 6px; justify-content:center; border-radius:7px;
+  flex:1 1 0; width:auto; height:30px; min-height:30px; padding:0; justify-content:center; border-radius:7px;
 }
-.ms-app.mode-terminal:not(.sidebar-collapsed) .sidebar-footer .nav-item .ms-icon { width:15px; height:15px; }
-.ms-app.mode-terminal:not(.sidebar-collapsed) .sidebar-footer .nav-item span { display:inline; }
+.ms-app.mode-terminal:not(.sidebar-collapsed) .sidebar-footer .nav-item .ms-icon { width:16px; height:16px; }
+.ms-app.mode-terminal:not(.sidebar-collapsed) .sidebar-footer .nav-item span { display:none; }
 .ms-app.mode-settings.sidebar-collapsed { --ms-sidebar-effective-width:var(--ms-sidebar-width); }
 .ms-app.mode-terminal.sidebar-collapsed { --ms-sidebar-effective-width:54px; }
 .ms-app.mode-terminal.sidebar-collapsed .workspace-chrome .brand { padding:0; justify-content:center; }

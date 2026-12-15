@@ -1077,9 +1077,10 @@ describe('native workbench UI', () => {
     // Focus moved out of terminal textarea into active mode card
     expect(pop.contains(win.document.activeElement)).toBe(true);
     expect(win.document.activeElement.dataset.vmode).toBe('tile');
-    // Visible concise Chinese mode labels rendered on cards
-    const labels = [...pop.querySelectorAll('.lp-mode-label')].map((el) => el.textContent);
-    expect(labels).toEqual(['平铺', '驾驶舱', '纵深卡', '卷轴', '画布']);
+    // Icon-only mode cards keep accessible Chinese labels without visible text captions
+    expect(pop.querySelectorAll('.lp-mode-label')).toHaveLength(0);
+    const ariaLabels = [...pop.querySelectorAll('.lp-mode-card')].map((el) => el.getAttribute('aria-label'));
+    expect(ariaLabels).toEqual(['平铺', '驾驶舱', '纵深卡', '卷轴', '画布']);
 
     // Pressing '2' switches mode to cockpit and never leaks to xterm textarea
     const k2 = new win.KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true });

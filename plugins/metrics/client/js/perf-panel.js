@@ -100,6 +100,7 @@ var PerfPanel = (function () {
   // === Renderers (filled in by Tasks 8–12) ===
   function renderDiskKpi(disks, capabilities) {
     var count = disks.length;
+    var tipParts = [];
     var rows = disks.map(function(d) {
       var pct = Number.isFinite(Number(d.percent)) ? Number(d.percent) : 0;
       var color = pct >= 95 ? 'var(--accent-red)' : pct >= 80 ? 'var(--accent-yellow)' : 'var(--accent-green)';
@@ -111,16 +112,21 @@ var PerfPanel = (function () {
         if (d.writeBps > 100) ioParts.push('W ' + U.fmtBps(d.writeBps));
       }
       var ioLine = ioParts.join(' · ') || 'I/O 0 B/s';
-      return '<div class="pp-disk-row">' +
+      var rowTip = d.mount + ' ' + pct + '% · ' + ioLine;
+      tipParts.push(rowTip);
+      return '<div class="pp-disk-row" title="' + escapeHtml(rowTip) + '">' +
         '<div class="pp-disk-head">' +
-          '<span class="pp-disk-mount" title="' + escapeHtml(d.mount) + '">' + escapeHtml(d.mount) + '</span>' +
+          '<span class="pp-disk-mount">' + escapeHtml(d.mount) + '</span>' +
           '<span class="pp-disk-pct">' + pct + '%</span>' +
         '</div>' +
-        '<div class="pp-disk-bar"><div class="pp-disk-fill" style="width:' + pct + '%;background:' + color + '"></div></div>' +
+        '<div class="pp-disk-bar" aria-hidden="true"><div class="pp-disk-fill" style="width:' + pct + '%;background:' + color + '"></div></div>' +
         '<div class="pp-disk-io">' + escapeHtml(ioLine) + '</div>' +
       '</div>';
     }).join('');
-    return '<div class="pp-kpi pp-kpi-disk">' +
+    var diskTip = count > 0
+      ? ('磁盘 (' + count + ' 个挂载点) · ' + tipParts.join(' | '))
+      : '磁盘 · 0 个挂载点';
+    return '<div class="pp-kpi pp-kpi-disk" data-disk-count="' + count + '" title="' + escapeHtml(diskTip) + '">' +
       '<div class="pp-kpi-row">' +
         '<span class="pp-kpi-label">磁盘</span>' +
         '<span class="pp-kpi-count">' + count + ' 个挂载点</span>' +
@@ -162,9 +168,12 @@ var PerfPanel = (function () {
     function kpi(cls, label, valueText, unit, sub, sparkValues, color, bar) {
       var sp = sparkValues && sparkValues.length ? U.sparkPath(sparkValues, 160, 32, { pad: 2 }) : null;
       var spId = 'pp-sg-' + cls;
-      var spSvg = sp ? '<svg viewBox="0 0 160 32" preserveAspectRatio="none" class="pp-kpi-spark"><defs><linearGradient id="' + spId + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + color + '" stop-opacity=".4"/><stop offset="100%" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs><path d="' + sp.fill + '" fill="url(#' + spId + ')"/><path d="' + sp.line + '" fill="none" stroke="' + color + '" stroke-width="1.6"/></svg>' : '';
-      var barHtml = bar != null ? '<div class="pp-kpi-bar"><div style="width:' + Math.min(100, bar) + '%;background:' + color + '"></div></div>' : '';
-      return '<div class="pp-kpi pp-kpi-' + cls + '">' +
+      var spSvg = sp ? '<svg viewBox="0 0 160 32" preserveAspectRatio="none" class="pp-kpi-spark" aria-hidden="true"><defs><linearGradient id="' + spId + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + color + '" stop-opacity=".4"/><stop offset="100%" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs><path d="' + sp.fill + '" fill="url(#' + spId + ')"/><path d="' + sp.line + '" fill="none" stroke="' + color + '" stroke-width="1.6"/></svg>' : '';
+      var pctWidth = bar != null ? Math.max(0, Math.min(100, Number(bar) || 0)) : null;
+      var barHtml = pctWidth != null ? '<div class="pp-kpi-bar" aria-hidden="true"><div style="width:' + pctWidth + '%;background:' + color + '"></div></div>' : '';
+      var valWithUnit = unit ? (unit === '%' ? valueText + '%' : valueText + ' ' + unit) : valueText;
+      var tip = label + ' ' + valWithUnit + (sub ? ' · ' + sub : '');
+      return '<div class="pp-kpi pp-kpi-' + cls + '" title="' + escapeHtml(tip) + '">' +
         '<div class="pp-kpi-row"><span class="pp-kpi-label">' + label + '</span></div>' +
         '<div class="pp-kpi-value">' + valueText + '<span class="pp-kpi-unit">' + unit + '</span></div>' +
         '<div class="pp-kpi-sub">' + escapeHtml(sub) + '</div>' +
@@ -198,7 +207,7 @@ var PerfPanel = (function () {
     });
     html += '</div></div>';
     html += '</div>';
-    html += '<div class="pp-kpis">' + renderKpisInner(s) + '</div>';
+    html += '<div class="pp-kpis pp-kpi-strip" role="region" aria-label="核心性能指标">' + renderKpisInner(s) + '</div>';
     return html;
   }
 

@@ -95,14 +95,12 @@ var LayoutPicker = (function () {
       '.lp-sec:last-child{border-bottom:0;overflow-y:auto;}',
       '.lp-mode-bar{display:flex;align-items:center;gap:6px;}',
       '.lp-mode-grid{flex:1 1 auto;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;}',
-      '.lp-mode-card{border-radius:10px;border:1px solid var(--workspace-line,var(--border,#3b4261));background:color-mix(in srgb,var(--workspace-bg,#0d0e17) 58%,transparent);padding:7px 4px 6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;color:var(--workspace-accent,var(--accent-blue,#7aa2f7));transition:border-color 140ms ease,background 140ms ease;}',
+      '.lp-mode-card{border-radius:10px;border:1px solid var(--workspace-line,var(--border,#3b4261));background:color-mix(in srgb,var(--workspace-bg,#0d0e17) 58%,transparent);padding:8px 4px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--workspace-accent,var(--accent-blue,#7aa2f7));transition:border-color 140ms ease,background 140ms ease;}',
       '.lp-mode-card:hover:not(:disabled){border-color:var(--workspace-line-strong,var(--border));background:var(--workspace-hover,#292e42);}',
       '.lp-mode-card.is-active{border-color:var(--workspace-accent,var(--accent-blue,#7aa2f7));background:color-mix(in srgb,var(--workspace-accent,var(--accent-blue,#7aa2f7)) 18%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--workspace-accent,#7aa2f7) 35%,transparent);}',
       '.lp-mode-card:disabled{opacity:.35;cursor:not-allowed;}',
       '.lp-mode-card:focus-visible,.lp-pill:focus-visible,.lp-saved-del:focus-visible,.lp-mini-edge-seg:focus-visible{outline:2px solid var(--workspace-accent,var(--accent-blue,#7aa2f7));outline-offset:2px;}',
-      '.lp-mode-thumb{width:100%;max-width:50px;height:24px;display:block;}',
-      '.lp-mode-label{font-size:11px;font-weight:500;line-height:1.15;color:var(--workspace-muted,var(--text-secondary,#a9b1d6));white-space:nowrap;}',
-      '.lp-mode-card.is-active .lp-mode-label,.lp-mode-card:hover:not(:disabled) .lp-mode-label{color:var(--workspace-text,var(--text-primary,#c0caf5));}',
+      '.lp-mode-thumb{width:50px;height:26px;display:block;}',
       '.lp-save-btn{flex:none;width:30px;height:30px;border-radius:9px;}',
       '.lp-params-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-height:26px;}',
       '.lp-param-sep{width:1px;height:14px;background:var(--workspace-line,var(--border,#3b4261));flex:none;margin:0 2px;}',
@@ -538,7 +536,7 @@ var LayoutPicker = (function () {
           var m = item[0], lbl = item[1], key = item[2];
           var act = st.mode === m;
           var dis = !session && m !== 'tile' ? ' disabled' : '';
-          return '<button type="button" class="lp-mode-card' + (act ? ' is-active' : '') + '" role="radio" data-vmode="' + m + '" data-mode="' + m + '" aria-checked="' + act + '" aria-keyshortcuts="' + key + '" title="' + lbl + ' (' + key + ')" aria-label="' + lbl + '"' + dis + '>' + MODE_ICONS[m] + '<span class="lp-mode-label">' + lbl + '</span></button>';
+          return '<button type="button" class="lp-mode-card' + (act ? ' is-active' : '') + '" role="radio" data-vmode="' + m + '" data-mode="' + m + '" aria-checked="' + act + '" aria-keyshortcuts="' + key + '" title="' + lbl + ' (' + key + ')" aria-label="' + lbl + '"' + dis + '>' + MODE_ICONS[m] + '</button>';
         }).join('') +
       '</div>' +
       '<button type="button" class="lp-pill icon-only lp-save-btn" id="lp-save-view" title="保存视图" aria-label="保存视图">' + PARAM_ICONS.save + '</button>' +
