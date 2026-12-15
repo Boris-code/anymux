@@ -1262,6 +1262,7 @@
       var route = global.Store.getState().route || {};
       if (!mobileLayout() || this.isMobileWorkspaceOpen()) return;
       this.hideServerPicker();
+      if (global.NotificationPanel && global.NotificationPanel.close) global.NotificationPanel.close();
       var focused = global.document.activeElement;
       if (focused && focused.matches('.xterm-helper-textarea')) focused.blur();
       this._mobileWorkspaceOrigin = focused;

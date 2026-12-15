@@ -2528,9 +2528,29 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     session.mobilePaneBar.querySelector('.seam-mobile-pane-step.is-prev').click();
     expect(session.activePaneId).toBe('%1');
 
-    // + split button invokes horizontal split
+    // + split button invokes horizontal split and auto-collapses open pane drawer
+    session.mobilePaneBar.querySelector('.seam-mobile-pane-count').click();
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(false);
     session.mobilePaneBar.querySelector('.seam-mobile-pane-add').click();
     expect(actions).toContainEqual({ action: 'split', detail: { direction: 'horizontal', paneId: '%1' } });
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(true);
+
+    // Tapping outside the drawer or pressing Escape auto-collapses the pane drawer
+    session.mobilePaneBar.querySelector('.seam-mobile-pane-count').click();
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(false);
+    session.treeHost.dispatchEvent(new f.win.Event('pointerdown', { bubbles: true }));
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(true);
+
+    session.mobilePaneBar.querySelector('.seam-mobile-pane-count').click();
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(false);
+    f.win.document.dispatchEvent(new f.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(true);
+
+    // Tapping the already-active pane tab inside the drawer collapses it
+    session.mobilePaneBar.querySelector('.seam-mobile-pane-count').click();
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(false);
+    session.mobilePaneBar.querySelector('.seam-mobile-pane-tab[data-pane-id="%1"]').click();
+    expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(true);
 
     session.dispose();
     f.close();
