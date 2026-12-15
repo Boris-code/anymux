@@ -1397,11 +1397,12 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     hydrateWindow(socket, { sizeLease: 'observer', foreignClient: false });
     socket.onmessage({ data: JSON.stringify({ type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1', windowCols: 48, windowRows: 33, zoomed: false, sizeLease: 'observer', inputAllowed: false, foreignClient: false }) });
 
-    // Non-blocking centered floating overlay card
+    // Compact bottom-floating pill overlay (Option D)
     expect(session.leaseBar.hidden).toBe(false);
     expect(session.leaseBar.classList.contains('is-overlay')).toBe(true);
     expect(session.leaseBar.classList.contains('is-driving')).toBe(true);
-    expect(session.leaseBar.textContent).toContain('其他端正在控制此窗口');
+    expect(session.leaseBar.textContent).toContain('其他端控制中');
+    expect(session.leaseBar.querySelector('.seam-takeover-desc')).toBeNull();
     expect(f.terminals[0].options.disableStdin).toBe(true);
     expect(session.send('ls\r')).toBe(false);
 
@@ -2166,7 +2167,8 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     const pane2El = f.host.querySelector('.seam-pane[data-pane-id="%2"]');
     expect(pane1El.querySelector('.seam-pane-takeover').hidden).toBe(true);
     expect(pane2El.querySelector('.seam-pane-takeover').hidden).toBe(false);
-    expect(pane2El.querySelector('.seam-pane-takeover').textContent).toContain('手机端正在控制此窗格');
+    expect(pane2El.querySelector('.seam-pane-takeover').textContent).toContain('手机端控制中');
+    expect(pane2El.querySelector('.seam-pane-takeover .seam-takeover-desc')).toBeNull();
     expect(session.send('ok', true, '%1')).toBe(true);
     expect(session.send('blocked', true, '%2')).toBe(false);
 

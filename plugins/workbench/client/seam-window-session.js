@@ -4982,53 +4982,46 @@ export class SeamWindowSession {
       if (!this._leaseCollapsed) {
         this.leaseBar.hidden = false;
         this.leaseBar.className = 'seam-lease-bar is-overlay is-driving';
-        this.leaseBar.setAttribute('role', 'dialog');
-        this.leaseBar.setAttribute('aria-live', 'assertive');
+        this.leaseBar.setAttribute('role', 'status');
+        this.leaseBar.setAttribute('aria-live', 'polite');
 
         const card = doc.createElement('div');
         card.className = 'seam-takeover-card';
 
         const iconWrap = doc.createElement('div');
-        iconWrap.className = 'seam-takeover-icon';
+        iconWrap.className = 'seam-takeover-icon is-compact';
         iconWrap.innerHTML = PANE_ICONS.device;
         const dot = doc.createElement('span');
         dot.className = 'seam-takeover-dot';
         dot.setAttribute('aria-hidden', 'true');
         iconWrap.append(dot);
 
-        const body = doc.createElement('div');
-        body.className = 'seam-takeover-body';
-        const title = doc.createElement('div');
+        const title = doc.createElement('span');
         title.className = 'seam-takeover-title';
-        title.textContent = '其他端正在控制此窗口';
-        const desc = doc.createElement('div');
-        desc.className = 'seam-takeover-desc';
-        desc.textContent = '当前端输入已暂停，输出仍在实时同步（' + this.windowCols + '×' + this.windowRows + '）。';
+        title.textContent = '其他端控制中';
 
         const actions = doc.createElement('div');
         actions.className = 'seam-takeover-actions';
         const btn = doc.createElement('button');
         btn.type = 'button';
-        btn.className = 'seam-lease-btn is-primary';
+        btn.className = 'seam-lease-btn is-primary is-compact';
         btn.disabled = this._leasePending;
         btn.textContent = this._leasePending ? '正在接管…' : '接管控制';
         btn.addEventListener('click', () => this.takeover());
         actions.append(btn);
 
-        body.append(title, desc, actions);
-
         const minBtn = doc.createElement('button');
         minBtn.type = 'button';
         minBtn.className = 'seam-takeover-min';
-        minBtn.title = '最小化为角标';
-        minBtn.setAttribute('aria-label', '最小化');
-        minBtn.innerHTML = PANE_ICONS.minimize;
+        minBtn.title = '收起到右侧';
+        minBtn.setAttribute('aria-label', '收起');
+        minBtn.innerHTML = PANE_ICONS.close;
         minBtn.addEventListener('click', () => {
           this._leaseCollapsed = true;
           this._renderLeaseBar();
         });
 
-        card.append(iconWrap, body, minBtn);
+        card.append(iconWrap, title, actions, minBtn);
         this.leaseBar.append(card);
         return;
       }
@@ -5172,27 +5165,22 @@ export class SeamWindowSession {
         card.className = 'seam-takeover-card is-pane';
 
         const iconWrap = doc.createElement('div');
-        iconWrap.className = 'seam-takeover-icon';
+        iconWrap.className = 'seam-takeover-icon is-compact';
         iconWrap.innerHTML = PANE_ICONS.device;
         const dot = doc.createElement('span');
         dot.className = 'seam-takeover-dot';
         dot.setAttribute('aria-hidden', 'true');
         iconWrap.append(dot);
 
-        const body = doc.createElement('div');
-        body.className = 'seam-takeover-body';
-        const title = doc.createElement('div');
+        const title = doc.createElement('span');
         title.className = 'seam-takeover-title';
-        title.textContent = driverLabel + '正在控制此窗格';
-        const desc = doc.createElement('div');
-        desc.className = 'seam-takeover-desc';
-        desc.textContent = '当前窗格已锁定只读同步，其余窗格可继续独立操作。';
+        title.textContent = driverLabel + '控制中';
 
         const actions = doc.createElement('div');
         actions.className = 'seam-takeover-actions';
         const paneBtn = doc.createElement('button');
         paneBtn.type = 'button';
-        paneBtn.className = 'seam-lease-btn is-primary';
+        paneBtn.className = 'seam-lease-btn is-primary is-compact';
         paneBtn.disabled = this._leasePending;
         paneBtn.textContent = this._leasePending ? '正在接管…' : '接管此窗格';
         paneBtn.addEventListener('click', (event) => {
@@ -5204,7 +5192,7 @@ export class SeamWindowSession {
         if (this.panes.size > 1) {
           const allBtn = doc.createElement('button');
           allBtn.type = 'button';
-          allBtn.className = 'seam-lease-btn';
+          allBtn.className = 'seam-lease-btn is-compact is-secondary-action';
           allBtn.disabled = this._leasePending;
           allBtn.textContent = '接管全部';
           allBtn.addEventListener('click', (event) => {
@@ -5213,21 +5201,20 @@ export class SeamWindowSession {
           });
           actions.append(allBtn);
         }
-        body.append(title, desc, actions);
 
         const minBtn = doc.createElement('button');
         minBtn.type = 'button';
         minBtn.className = 'seam-takeover-min';
-        minBtn.title = '最小化为角标';
-        minBtn.setAttribute('aria-label', '最小化');
-        minBtn.innerHTML = PANE_ICONS.minimize;
+        minBtn.title = '收起到右侧';
+        minBtn.setAttribute('aria-label', '收起');
+        minBtn.innerHTML = PANE_ICONS.close;
         minBtn.addEventListener('click', (event) => {
           event.stopPropagation();
           entry.takeoverCollapsed = true;
           this._renderPaneTakeovers();
         });
 
-        card.append(iconWrap, body, minBtn);
+        card.append(iconWrap, title, actions, minBtn);
         entry.takeoverEl.replaceChildren(card);
       } else {
         entry.takeoverEl.className = 'seam-pane-takeover is-chip';
@@ -5245,7 +5232,8 @@ export class SeamWindowSession {
         const expandBtn = doc.createElement('button');
         expandBtn.type = 'button';
         expandBtn.className = 'seam-chip-expand';
-        expandBtn.textContent = driverLabel + '控制中';
+        expandBtn.textContent = driverLabel;
+        expandBtn.title = '展开操作';
         expandBtn.addEventListener('click', (event) => {
           event.stopPropagation();
           entry.takeoverCollapsed = false;
@@ -5256,7 +5244,7 @@ export class SeamWindowSession {
         btn.type = 'button';
         btn.className = 'seam-lease-btn is-primary is-compact';
         btn.disabled = this._leasePending;
-        btn.textContent = this._leasePending ? '正在接管…' : '接管此窗格';
+        btn.textContent = this._leasePending ? '正在接管…' : '接管';
         btn.addEventListener('click', (event) => {
           event.stopPropagation();
           this.takeover({ paneId: entry.paneId });
