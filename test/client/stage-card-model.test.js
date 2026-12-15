@@ -370,4 +370,42 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       lastFocusedAt: 5100,
     });
   });
+
+  it('bypasses freeze and settleMs on immediate sort without unfreezing passive background updates', () => {
+    const ctrl = createStableOrderController({ settleMs: 3000 });
+    const a = { paneId: '%a', meta: { index: 0 }, lastFocusedAt: 100 };
+    const b = { paneId: '%b', meta: { index: 1 }, lastFocusedAt: 0 };
+    const c = { paneId: '%c', meta: { index: 2 }, lastFocusedAt: 0 };
+    const st = { '%a': 'idle', '%b': 'working', '%c': 'idle' };
+
+    expect(ctrl.sort([a, b, c], (x) => st[x.paneId], 1000).map((x) => x.paneId)).toEqual(['%b', '%a', '%c']);
+
+    ctrl.freeze();
+    expect(ctrl.isFrozen()).toBe(true);
+
+    // Passive update while frozen appends new entrant at the end
+    const passiveEntrant = { paneId: '%d', meta: { index: 3 }, lastFocusedAt: 9999 };
+    st['%d'] = 'idle';
+    expect(ctrl.sort([a, b, c, passiveEntrant], (x) => st[x.paneId], 1100).map((x) => x.paneId)).toEqual(['%b', '%a', '%c', '%d']);
+
+    // Immediate user-swap places newly demoted MRU card directly into its ranked slot even while frozen
+    const leftStage = { paneId: '%stage', meta: { index: 4 }, lastFocusedAt: 12_000 };
+    st['%stage'] = 'idle';
+    const immediateRes = ctrl.sort([a, b, c, passiveEntrant, leftStage], (x) => st[x.paneId], 1200, { immediate: true });
+    expect(immediateRes.map((x) => x.paneId)).toEqual(['%b', '%stage', '%d', '%a', '%c']);
+    expect(ctrl.isFrozen()).toBe(true);
+
+    // Subsequent passive update while still frozen remains frozen and preserves immediate order
+    st['%c'] = 'working';
+    expect(ctrl.sort([a, b, c, passiveEntrant, leftStage], (x) => st[x.paneId], 1300).map((x) => x.paneId))
+      .toEqual(['%b', '%stage', '%d', '%a', '%c']);
+
+    // Unfreezing schedules only the passive %c promotion, NOT a delayed jump of %stage (whose order is already settled)
+    ctrl.unfreeze();
+    expect(ctrl.nextSettleIn(1300)).toBe(0);
+    st['%c'] = 'idle';
+    expect(ctrl.sort([a, b, c, passiveEntrant, leftStage], (x) => st[x.paneId], 1400).map((x) => x.paneId))
+      .toEqual(['%b', '%stage', '%d', '%a', '%c']);
+    expect(ctrl.nextSettleIn(1400)).toBe(0);
+  });
 });
