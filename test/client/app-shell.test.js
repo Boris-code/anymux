@@ -1700,10 +1700,12 @@ describe('native titlebar drag regions', () => {
     dom.window.close();
   });
 
-  it('centers compact icon buttons in the expanded terminal sidebar footer and styles .tree-view-toggle', () => {
+  it('keeps compact icon-only sidebar footer consistent across terminal, status, and settings views', () => {
     const css = readFileSync(new URL('../../plugins/ui/client/css/workspace.css', import.meta.url), 'utf8');
-    expect(css).toMatch(/\.ms-app\.mode-terminal:not\(\.sidebar-collapsed\)\s+\.ms-sidebar\s+\.sidebar-footer\s*\{[^}]*justify-content:\s*center/);
-    expect(css).toMatch(/\.ms-app\.mode-terminal:not\(\.sidebar-collapsed\)\s+\.sidebar-footer\s+\.nav-item\s*\{[^}]*flex:\s*0\s+0\s+40px/);
+    expect(css).toMatch(/\.ms-app\s+\.ms-sidebar\s+\.sidebar-footer\s*,\s*\.ms-app\.sidebar-collapsed\s+\.ms-sidebar\s+\.sidebar-footer\s*\{[^}]*justify-content:\s*center;\s*height:\s*42px/);
+    expect(css).toMatch(/\.ms-app\s+\.sidebar-footer\s+\.nav-item\s*\{[^}]*flex:\s*0\s+0\s+40px/);
+    expect(css).toMatch(/\.ms-app\s+\.sidebar-footer\s+\.nav-item\s+span\s*\{\s*display:\s*none;\s*\}/);
+    expect(css).toMatch(/\.ms-app\.mode-terminal\.sidebar-collapsed\s+\.ms-sidebar\s+\.sidebar-footer\s*\{[^}]*height:\s*auto/);
     expect(css).toMatch(/\.tree-view-toggle\s*,/);
     expect(css).toMatch(/\.ms-app\s+\.tree-row-actions\s*\{[^}]*position:\s*absolute/);
   });
