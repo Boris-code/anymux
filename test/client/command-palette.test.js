@@ -436,4 +436,55 @@ describe('command palette destinations and focus', () => {
     });
     expect(win.fetch).not.toHaveBeenCalled();
   });
+
+  it('surfaces one-way ?lookup and !command handoff rows in all mode when ScratchDrawer is present without breaking > / / @ modes', () => {
+    const { win, doc, palette } = setup();
+    win.eval(router);
+    win.eval(store);
+    win.Store.setServers([{ id: 'local', name: '本机' }]);
+    win.Store.setWorkspace('local', {
+      sessions: [{ id: '$0', name: 'work', windows: [{ id: '@1', name: 'main', panes: [{ id: '%1', command: 'zsh' }] }] }],
+    });
+    win.ScratchDrawer = {
+      openLookup: vi.fn(),
+      runCommand: vi.fn(),
+    };
+
+    palette.open(doc.getElementById('opener'));
+
+    // Empty query does not surface handoff rows
+    expect([...doc.querySelectorAll('[role="option"]')].some((r) => r.textContent.includes('下拉抽屉'))).toBe(false);
+
+    // '?' alone or whitespace does not surface handoff row
+    search(win, doc, '?');
+    expect([...doc.querySelectorAll('[role="option"]')].some((r) => r.textContent.includes('在下拉抽屉速查'))).toBe(false);
+    search(win, doc, '?   ');
+    expect([...doc.querySelectorAll('[role="option"]')].some((r) => r.textContent.includes('在下拉抽屉速查'))).toBe(false);
+
+    // '?ephemeral' surfaces handoff row first and Enter invokes openLookup('ephemeral')
+    const input = search(win, doc, '?ephemeral');
+    const firstLookup = doc.querySelector('[role="option"]');
+    expect(firstLookup).not.toBeNull();
+    expect(firstLookup.textContent).toContain('在下拉抽屉速查：ephemeral');
+    key(win, input, 'Enter');
+    expect(win.ScratchDrawer.openLookup).toHaveBeenCalledWith('ephemeral');
+    expect(palette.isOpen()).toBe(false);
+
+    // '!git status' surfaces handoff row first and Enter invokes runCommand('git status')
+    palette.open(doc.getElementById('opener'));
+    const input2 = search(win, doc, '!git status');
+    const firstRun = doc.querySelector('[role="option"]');
+    expect(firstRun).not.toBeNull();
+    expect(firstRun.textContent).toContain('在下拉抽屉运行：git status');
+    key(win, input2, 'Enter');
+    expect(win.ScratchDrawer.runCommand).toHaveBeenCalledWith('git status');
+    expect(palette.isOpen()).toBe(false);
+
+    // '>' mode does NOT surface ? / ! handoff rows
+    palette.open(doc.getElementById('opener'));
+    search(win, doc, '>');
+    search(win, doc, '?ephemeral');
+    expect([...doc.querySelectorAll('[role="option"]')].some((r) => r.textContent.includes('在下拉抽屉速查'))).toBe(false);
+    palette.close();
+  });
 });

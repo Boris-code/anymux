@@ -605,6 +605,47 @@ var CommandPalette = (function () {
     if (restoreFocus !== false && opener && opener.isConnected && !opener.disabled) opener.focus({ preventScroll: true });
   }
 
+  /** One-way handoff to ScratchDrawer for ?lookup and !command in all mode. */
+  function scratchHandoffEntry(rawText) {
+    if (_mode !== 'all' || typeof window === 'undefined' || !window.ScratchDrawer) return null;
+    var raw = String(rawText || '');
+    if (!raw) return null;
+    var lead = raw.charAt(0);
+    if (lead !== '?' && lead !== '!') return null;
+    var arg = raw.slice(1).trim();
+    if (!arg) return null;
+    if (lead === '?') {
+      if (typeof window.ScratchDrawer.openLookup !== 'function') return null;
+      return {
+        item: {
+          key: 'scratch-handoff:lookup',
+          display: '在下拉抽屉速查：' + arg,
+          meta: '智能速查 · 词典与解析',
+          icon: 'search',
+          kind: '速查',
+          section: 'commands',
+          run: function () { window.ScratchDrawer.openLookup(arg); },
+        },
+        highlight: [],
+        metaHighlight: [],
+      };
+    }
+    if (typeof window.ScratchDrawer.runCommand !== 'function') return null;
+    return {
+      item: {
+        key: 'scratch-handoff:shell',
+        display: '在下拉抽屉运行：' + arg,
+        meta: '临时命令 · _scratch',
+        icon: 'terminal',
+        kind: '运行',
+        section: 'commands',
+        run: function () { window.ScratchDrawer.runCommand(arg); },
+      },
+      highlight: [],
+      metaHighlight: [],
+    };
+  }
+
   function search(text) {
     _clear.hidden = !text && !_modeFromPrefix;
     var normText = normalized(text).trim();
@@ -648,6 +689,10 @@ var CommandPalette = (function () {
       });
     } else {
       topScored = scored.slice(0, MAX_RESULTS);
+    }
+    var handoff = scratchHandoffEntry(text);
+    if (handoff) {
+      topScored = [handoff].concat(topScored.slice(0, MAX_RESULTS - 1));
     }
     var spec = CATEGORY_BY_MODE[_mode] || CATEGORY_BY_MODE.all;
     var grouped = !words.length && _mode === 'all';

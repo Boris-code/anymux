@@ -540,6 +540,9 @@ class StatusSocket {
       if (typeof DockSync !== 'undefined' && DockSync.syncServer) {
         DockSync.syncServer(serverId);
       }
+      if (typeof ScratchDrawer !== 'undefined' && typeof ScratchDrawer.onStatusReconnect === 'function') {
+        ScratchDrawer.onStatusReconnect(serverId);
+      }
       if (typeof AgentStatus !== 'undefined' && AgentStatus.fetch) {
         AgentStatus.fetch(serverId);
       }
@@ -551,6 +554,12 @@ class StatusSocket {
         if (data && data.type === 'dock-changed') {
           if (typeof DockSync !== 'undefined' && DockSync.handleServerEvent) {
             DockSync.handleServerEvent(Object.assign({}, data, { serverId: serverId }));
+          }
+          return;
+        }
+        if (data && data.type === 'scratch-drawer-changed') {
+          if (typeof ScratchDrawer !== 'undefined' && typeof ScratchDrawer.handleStatusEvent === 'function') {
+            ScratchDrawer.handleStatusEvent(Object.assign({}, data, { serverId: serverId }));
           }
           return;
         }

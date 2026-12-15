@@ -1,5 +1,11 @@
 {
   "serve": ["."],
-  "head": [],
-  "body": []
+  "head": [
+    { "order": 65, "style": "/css/scratch-drawer.css" }
+  ],
+  "body": [
+    { "order": 420, "script": "/js/lookup-engine.js" },
+    { "order": 421, "script": "/js/scratch-drawer-settings.js" },
+    { "order": 422, "script": "/js/scratch-drawer.js" }
+  ]
 }
