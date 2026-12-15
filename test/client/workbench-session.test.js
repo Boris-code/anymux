@@ -4007,4 +4007,131 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     session.dispose();
     f.close();
   });
+
+  it('switches panes on mobile horizontal swipe with live preview, wrap-around, flick, zoom-pan priority, and rich pane support', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => true };
+      const session = new SeamWindowSession(f.win, { container: f.host, target });
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      sendLayout(socket, {
+        windowCols: 48, windowRows: 24, zoomed: false, activePaneId: '%1',
+        panes: [
+          { id: '%1', index: 0, active: true, width: 48, height: 24, command: 'fish' },
+          { id: '%2', index: 1, active: false, width: 48, height: 24, command: 'codex' },
+          { id: '%3', index: 2, active: false, width: 48, height: 24, command: 'agy', kind: 'notes', payload: JSON.stringify({ text: 'hello' }) },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 48, height: 24,
+          children: [
+            { type: 'pane', paneId: '%1', width: 16, height: 24 },
+            { type: 'pane', paneId: '%2', width: 16, height: 24 },
+            { type: 'pane', paneId: '%3', width: 16, height: 24 },
+          ],
+        },
+      });
+
+      const swipe = (el, fromX, toX, { fromY = 200, toY = 202, durationMs = 180, cancel = false } = {}) => {
+        const send = (type, touches) => {
+          const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperty(ev, 'touches', { value: touches });
+          el.dispatchEvent(ev);
+          return ev;
+        };
+        send('touchstart', [{ clientX: fromX, clientY: fromY }]);
+        vi.advanceTimersByTime(Math.floor(durationMs / 2));
+        const midX = Math.round((fromX + toX) / 2);
+        const midY = Math.round((fromY + toY) / 2);
+        const mv1 = send('touchmove', [{ clientX: midX, clientY: midY }]);
+        vi.advanceTimersByTime(Math.ceil(durationMs / 2));
+        const mv2 = send('touchmove', [{ clientX: toX, clientY: toY }]);
+        const midTransform = el.closest('.seam-pane')?.style?.transform || '';
+        send(cancel ? 'touchcancel' : 'touchend', []);
+        return { mv1, mv2, midTransform };
+      };
+
+      const p1 = session.panes.get('%1');
+      const p2 = session.panes.get('%2');
+      const p3 = session.panes.get('%3');
+      for (const p of [p1, p2]) {
+        Object.defineProperty(p.body, 'clientWidth', { configurable: true, get: () => 400 });
+      }
+
+      // 1. Swipe left on %1 previews horizontal shift, closes pane drawer, and advances to %2
+      session.mobilePaneBar.querySelector('.seam-mobile-pane-count').click();
+      expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(false);
+      const leftRes = swipe(p1.body, 260, 170, { durationMs: 200 });
+      expect(leftRes.mv2.defaultPrevented).toBe(true);
+      expect(leftRes.midTransform).toContain('translate3d(-');
+      expect(session.activePaneId).toBe('%2');
+      expect(p1.el.style.transform).toBe('');
+      expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-drawer').hidden).toBe(true);
+      expect(session.mobilePaneBar.querySelector('.seam-mobile-pane-current-idx').textContent).toBe('2/3');
+
+      // 2. Fast left flick (dx = -42 in 70ms) on %2 advances to rich pane %3
+      swipe(p2.body, 220, 178, { durationMs: 70 });
+      expect(session.activePaneId).toBe('%3');
+
+      // 3. Swipe left on rich pane %3 wraps around to %1, unless target is a horizontally scrollable ancestor
+      const scroller = f.win.document.createElement('div');
+      Object.defineProperties(scroller, {
+        scrollWidth: { configurable: true, value: 800 },
+        clientWidth: { configurable: true, value: 300 },
+        scrollLeft: { configurable: true, writable: true, value: 0 },
+      });
+      p3.body.append(scroller);
+      swipe(scroller, 260, 160, { durationMs: 180 });
+      expect(session.activePaneId).toBe('%3'); // inner horizontal scroll wins
+
+      scroller.remove();
+      swipe(p3.body, 260, 160, { durationMs: 180 });
+      expect(session.activePaneId).toBe('%1');
+
+      // 4. Swipe right on %1 wraps backward to %3, then swipe right on %3 returns to %2
+      swipe(p1.body, 140, 230, { durationMs: 180 });
+      expect(session.activePaneId).toBe('%3');
+      swipe(p3.body, 140, 230, { durationMs: 180 });
+      expect(session.activePaneId).toBe('%2');
+
+      // 5. Short slow drag or touchcancel springs back / resets without switching pane
+      swipe(p2.body, 220, 190, { durationMs: 280 });
+      expect(session.activePaneId).toBe('%2');
+      expect(p2.el.style.transform).toBe('');
+
+      swipe(p2.body, 260, 160, { durationMs: 180, cancel: true });
+      expect(session.activePaneId).toBe('%2');
+      expect(p2.el.style.transform).toBe('');
+
+      // 6. Visually zoomed pane with horizontal overflow pans first; at left edge (panX=0), swiping right switches pane
+      p2.userScale = 2;
+      p2.fitScale = 1;
+      p2.panX = 0;
+      p2.term.cols = 60;
+      swipe(p2.body, 260, 160, { durationMs: 180 });
+      expect(session.activePaneId).toBe('%2');
+      expect(p2.panX).toBeLessThan(0);
+
+      p2.panX = 0;
+      swipe(p2.body, 140, 240, { durationMs: 180 });
+      expect(session.activePaneId).toBe('%1');
+
+      // 7. Single-pane window does not enter swipe preview or throw
+      sendLayout(socket, {
+        windowCols: 48, windowRows: 24, zoomed: false, activePaneId: '%1',
+        panes: [{ id: '%1', index: 0, active: true, width: 48, height: 24, command: 'fish' }],
+        tree: { type: 'pane', paneId: '%1', width: 48, height: 24 },
+      });
+      const singleRes = swipe(p1.body, 260, 160, { durationMs: 180 });
+      expect(singleRes.midTransform).toBe('');
+      expect(session.activePaneId).toBe('%1');
+
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
 });

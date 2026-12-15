@@ -7,6 +7,11 @@ export const MOMENTUM_MIN_VEL = 0.025;
 export const MOBILE_PINCH_MIN_FONT_SIZE = 11;
 export const MOBILE_PINCH_MAX_FONT_SIZE = 22;
 export const MOBILE_PINCH_COMMIT_THRESHOLD = 0.04;
+export const MOBILE_PANE_SWIPE_MIN_PX = 56;
+export const MOBILE_PANE_SWIPE_FLICK_MIN_PX = 36;
+export const MOBILE_PANE_SWIPE_FLICK_VEL = 0.45;
+export const MOBILE_PANE_SWIPE_FLICK_MIN_MS = 16;
+export const MOBILE_PANE_SWIPE_FLICK_MAX_MS = 240;
 
 /** Smooth EMA velocity estimator avoiding single-frame mobile touch cadence spikes. */
 export function smoothTouchVelocity(prevVel, deltaY, dtMs) {
@@ -107,6 +112,29 @@ export function resolvePinchTargetFontSize(baseFontSize, userScale, {
 } = {}) {
   const scaled = Math.round((Number(baseFontSize) || 13) * (Number(userScale) || 1));
   return Math.max(min, Math.min(max, scaled));
+}
+
+/**
+ * Decide whether a completed mobile horizontal swipe should step to the next (+1)
+ * or previous (-1) pane, or cancel (0).
+ * Swiping left (dx < 0) advances to the next pane (+1); swiping right (dx > 0) goes back (-1).
+ */
+export function resolveHorizontalPaneSwipe(dx, dy, elapsedMs) {
+  const absX = Math.abs(Number(dx) || 0);
+  const absY = Math.abs(Number(dy) || 0);
+  if (absX <= absY * 1.15) return 0;
+  const dir = dx < 0 ? 1 : -1;
+  if (absX >= MOBILE_PANE_SWIPE_MIN_PX) return dir;
+  const ms = Number(elapsedMs) || 0;
+  if (
+    absX >= MOBILE_PANE_SWIPE_FLICK_MIN_PX
+    && ms >= MOBILE_PANE_SWIPE_FLICK_MIN_MS
+    && ms <= MOBILE_PANE_SWIPE_FLICK_MAX_MS
+    && (absX / ms) >= MOBILE_PANE_SWIPE_FLICK_VEL
+  ) {
+    return dir;
+  }
+  return 0;
 }
 
 /**

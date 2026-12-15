@@ -21,6 +21,7 @@ import {
   MOMENTUM_FRICTION_PER_16MS,
   RELEASE_VELOCITY_MAX_AGE_MS,
   computeActiveTerminalKeyboardLift,
+  resolveHorizontalPaneSwipe,
   resolvePinchScaleBounds,
   resolvePinchTargetFontSize,
   smoothTouchVelocity,
@@ -451,5 +452,16 @@ describe('mobile agent/shell input-zone detection and touch tap click encoding',
     expect(encodeMobileTouchTapInput({ term: {}, trackedModes: state, cell: { col: 4, row: 2 } })).toBe('\x1b[<0;5;3M\x1b[<0;5;3m');
     scanMobileTerminalModes(state, '\x1b[?1016h');
     expect(encodeMobileTouchTapInput({ term: {}, trackedModes: state, cell: { col: 4, row: 2 }, pixelX: 35, pixelY: 52 })).toBe('\x1b[<0;35;52M\x1b[<0;35;52m');
+  });
+
+  it('resolves horizontal pane swipe distance, fast flick, zero-elapsed jitter, and diagonal rejection', () => {
+    expect(resolveHorizontalPaneSwipe(-80, 6, 300)).toBe(1);
+    expect(resolveHorizontalPaneSwipe(80, -4, 300)).toBe(-1);
+    expect(resolveHorizontalPaneSwipe(-40, 4, 70)).toBe(1);
+    expect(resolveHorizontalPaneSwipe(40, 4, 70)).toBe(-1);
+    expect(resolveHorizontalPaneSwipe(-45, 4, 300)).toBe(0);
+    expect(resolveHorizontalPaneSwipe(45, 4, 0)).toBe(0);
+    expect(resolveHorizontalPaneSwipe(-70, 68, 120)).toBe(0);
+    expect(resolveHorizontalPaneSwipe(-30, 0, 40)).toBe(0);
   });
 });

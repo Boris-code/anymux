@@ -111,6 +111,7 @@ import { isTapInMobileInputZone } from './mobile/input-zone.js';
 import {
   computeActiveTerminalKeyboardLift,
   MOBILE_PINCH_COMMIT_THRESHOLD,
+  resolveHorizontalPaneSwipe,
   resolvePinchScaleBounds,
   resolvePinchTargetFontSize,
   smoothTouchVelocity,
@@ -2818,6 +2819,7 @@ export class SeamWindowSession {
         onConvertToTerminal: () => this.onAction('set-pane-kind', { paneId: entry.paneId, kind: 'terminal' }),
         onClose: () => (this.panes.size <= 1 ? this.onAction('close-window', { paneId: entry.paneId }) : this.onAction('close-pane', { paneId: entry.paneId })),
       });
+      this._installRichMobilePaneSwipe(entry);
       return;
     }
 
@@ -7761,6 +7763,177 @@ export class SeamWindowSession {
     if (active) this._syncMobileViewportTransform(active);
   }
 
+  _setMobileSwipePreview(entry, totalDx) {
+    if (!entry?.el?.style) return;
+    const visualDx = Math.max(-72, Math.min(72, totalDx * 0.38));
+    entry.el.style.transform = `translate3d(${visualDx.toFixed(1)}px, 0, 0)`;
+    entry.el.style.opacity = String(Math.max(0.86, 1 - Math.abs(visualDx) / 500));
+  }
+
+  _clearMobileSwipePreview(entry, { springBack = false } = {}) {
+    const prevTransform = entry?.el?.style?.transform || '';
+    const prevOpacity = entry?.el?.style?.opacity || '';
+    if (entry?.el?.style) {
+      entry.el.style.transform = '';
+      entry.el.style.opacity = '';
+    }
+    const reducedMotion = Boolean(this.global.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    if (springBack && prevTransform && !reducedMotion && typeof entry?.el?.animate === 'function') {
+      try {
+        entry.el.animate(
+          [
+            { transform: prevTransform, opacity: prevOpacity ? Number(prevOpacity) : 1 },
+            { transform: 'translate3d(0px, 0, 0)', opacity: 1 },
+          ],
+          { duration: 160, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+      } catch { /* animation optional in jsdom */ }
+    }
+  }
+
+  _hasHorizontalScrollAncestor(target, boundary, dx) {
+    let node = target;
+    while (node && node !== boundary) {
+      const overflowX = (node.scrollWidth || 0) - (node.clientWidth || 0);
+      if (overflowX > 2) {
+        const left = node.scrollLeft || 0;
+        if ((dx > 0 && left > 1) || (dx < 0 && left < overflowX - 1)) return true;
+      }
+      node = node.parentElement;
+    }
+    if (boundary) {
+      const overflowX = (boundary.scrollWidth || 0) - (boundary.clientWidth || 0);
+      if (overflowX > 2) {
+        const left = boundary.scrollLeft || 0;
+        if ((dx > 0 && left > 1) || (dx < 0 && left < overflowX - 1)) return true;
+      }
+    }
+    return false;
+  }
+
+  _installRichMobilePaneSwipe(entry) {
+    const { body } = entry;
+    if (!body) return;
+    let start = null;
+    let lastPoint = null;
+    let swiping = false;
+    let lockedOut = false;
+
+    const reset = ({ springBack = false } = {}) => {
+      start = null;
+      lastPoint = null;
+      swiping = false;
+      lockedOut = false;
+      this._clearMobileSwipePreview(entry, { springBack });
+    };
+
+    const onStart = (event) => {
+      if (!this._isMobile() || !entry.isRich || this.panes.size <= 1) return;
+      if (event.touches.length !== 1) {
+        reset();
+        return;
+      }
+      if (event.target?.closest?.('input, textarea, select, [contenteditable="true"], [role="slider"], .wb-sel-overlay')) {
+        reset();
+        return;
+      }
+      const touch = event.touches[0];
+      start = { x: touch.clientX, y: touch.clientY, time: Date.now(), target: event.target };
+      lastPoint = { x: touch.clientX, y: touch.clientY };
+      swiping = false;
+      lockedOut = false;
+      this._clearMobileSwipePreview(entry);
+    };
+
+    const onMove = (event) => {
+      if (!start || lockedOut) return;
+      if (event.touches.length !== 1) {
+        reset();
+        return;
+      }
+      const touch = event.touches[0];
+      const totalDx = touch.clientX - start.x;
+      const totalDy = touch.clientY - start.y;
+      lastPoint = { x: touch.clientX, y: touch.clientY };
+      if (!swiping) {
+        if (Math.hypot(totalDx, totalDy) <= 8) return;
+        if (Math.abs(totalDx) <= Math.abs(totalDy) * 1.25 || this._hasHorizontalScrollAncestor(start.target, body, totalDx)) {
+          lockedOut = true;
+          return;
+        }
+        swiping = true;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      this._setMobileSwipePreview(entry, totalDx);
+    };
+
+    const onEnd = (event) => {
+      if (!swiping || !start || !lastPoint) {
+        reset();
+        return;
+      }
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const dir = resolveHorizontalPaneSwipe(lastPoint.x - start.x, lastPoint.y - start.y, Date.now() - start.time);
+      if (dir !== 0) {
+        reset();
+        this._stepMobilePane(dir);
+      } else {
+        reset({ springBack: true });
+      }
+    };
+
+    const onCancel = () => { reset(); };
+
+    body.addEventListener('touchstart', onStart, { passive: true });
+    body.addEventListener('touchmove', onMove, { passive: false });
+    body.addEventListener('touchend', onEnd, { passive: false });
+    body.addEventListener('touchcancel', onCancel, { passive: true });
+    entry.cleanups.push(() => {
+      body.removeEventListener('touchstart', onStart);
+      body.removeEventListener('touchmove', onMove);
+      body.removeEventListener('touchend', onEnd);
+      body.removeEventListener('touchcancel', onCancel);
+    });
+  }
+
+  _stepMobilePane(direction) {
+    if (this.disposed || !this._isMobile() || this.panes.size <= 1) return false;
+    const step = direction < 0 ? -1 : 1;
+    const sorted = [...this.panes.values()].sort((a, b) => (a.meta?.index ?? 0) - (b.meta?.index ?? 0));
+    if (sorted.length <= 1) return false;
+    const activeIdx = Math.max(0, sorted.findIndex((item) => item.paneId === this.activePaneId));
+    const current = sorted[activeIdx];
+    const target = sorted[(activeIdx + step + sorted.length) % sorted.length];
+    if (!target || target.paneId === this.activePaneId) return false;
+    if (current && !current.isRich) this._dismissMobileKeyboard(current);
+    this._closeMobilePaneDrawer();
+    this.selectPane(target.paneId);
+    const reducedMotion = Boolean(this.global.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    if (!reducedMotion && typeof target.el?.animate === 'function') {
+      try {
+        target.el.animate(
+          [
+            { transform: `translate3d(${step * 28}px, 0, 0)`, opacity: 0.76 },
+            { transform: 'translate3d(0px, 0, 0)', opacity: 1 },
+          ],
+          { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+      } catch { /* animation optional in jsdom */ }
+    }
+    return true;
+  }
+
+  _mobileMinPanX(entry) {
+    if (!entry?.term || !entry.body?.clientWidth) return 0;
+    const availW = Math.max(1, entry.body.clientWidth - PANE_PAD_X);
+    const cell = this._cellMetrics();
+    const contentW = Math.max(1, (entry.term.cols || 80) * cell.width);
+    const totalScale = (entry.fitScale || 1) * Math.max(1, entry.userScale || 1);
+    return Math.min(0, availW - contentW * totalScale);
+  }
+
   _canMobilePinchReflow(entry) {
     if (this.sizeLease === 'owner') return true;
     if (
@@ -8558,10 +8731,11 @@ export class SeamWindowSession {
 
   _installTouchSelection(entry) {
     const { body, term } = entry;
-    let origin, lastTouch, anchor, selecting = false, scrolling = false, panning = false, pinch = null, suppressClick = false;
+    let origin, lastTouch, anchor, selecting = false, scrolling = false, panning = false, swiping = false, swipeStart = null, pinch = null, suppressClick = false;
     let moved = false, gestureBlocked = false, hadMultiTouch = false, suppressMouseUntil = 0;
     let accumPx = 0, velocity = 0, lastMoveTime = 0, stopMomentum = () => {}, lastPoint = { x: 0, y: 0 }, lastTap = null;
     const clearHold = () => { this.global.clearTimeout(entry.holdTimer); entry.holdTimer = null; };
+    const clearSwipePreview = (opts) => this._clearMobileSwipePreview(entry, opts);
     const expandWordAt = (line, col, cols) => {
       const isWordChar = (ch) => /[\p{L}\p{N}_./\\:~-]/u.test(ch || '');
       if (line && typeof this.global.Intl?.Segmenter === 'function' && typeof line.getCell === 'function') {
@@ -8692,7 +8866,8 @@ export class SeamWindowSession {
         hadMultiTouch = true;
         gestureBlocked = true;
         lastTap = null;
-        clearHold(); stopMomentum(); origin = null; lastTouch = null; scrolling = false; panning = false; selecting = false;
+        clearHold(); stopMomentum(); origin = null; lastTouch = null; scrolling = false; panning = false; swiping = false; swipeStart = null; selecting = false;
+        clearSwipePreview();
         dismissStaleKeyboard();
         if (selectionOverlay.isActive()) selectionOverlay.clear();
         event.preventDefault?.();
@@ -8715,7 +8890,8 @@ export class SeamWindowSession {
       if (event.touches.length !== 1) return;
       clearHold();
       const wasMomentum = Boolean(stopMomentum());
-      moved = false; selecting = false; scrolling = false; panning = false; accumPx = 0; velocity = 0;
+      moved = false; selecting = false; scrolling = false; panning = false; swiping = false; accumPx = 0; velocity = 0;
+      clearSwipePreview();
       gestureBlocked = wasMomentum || hadMultiTouch;
       if (wasMomentum) dismissStaleKeyboard();
       if (selectionOverlay.isActive()) selectionOverlay.clear();
@@ -8734,14 +8910,15 @@ export class SeamWindowSession {
         lastTap = { x: touch.clientX, y: touch.clientY, time: now };
       }
       origin = { x: touch.clientX, y: touch.clientY };
+      swipeStart = { x: touch.clientX, y: touch.clientY, time: now };
       lastTouch = { x: touch.clientX, y: touch.clientY };
       lastPoint = { x: touch.clientX, y: touch.clientY };
       lastMoveTime = now;
       anchor = position(touch);
       if (!anchor) return;
       entry.holdTimer = this.global.setTimeout(() => {
-        if (this.disposed || !anchor || scrolling || panning || pinch || moved || gestureBlocked) return;
-        selecting = true; suppressClick = true; gestureBlocked = true;
+        if (this.disposed || !anchor || scrolling || panning || swiping || pinch || moved || gestureBlocked) return;
+        selecting = true; suppressClick = true; gestureBlocked = true; lastTap = null;
         dismissStaleKeyboard();
         this.global.navigator?.vibrate?.(20);
         const line = term.buffer.active.getLine(anchor.row);
@@ -8785,30 +8962,50 @@ export class SeamWindowSession {
         event.preventDefault(); event.stopPropagation();
         entry.panX = (entry.panX || 0) + (touch.clientX - lastTouch.x);
         lastTouch = { x: touch.clientX, y: touch.clientY };
+        lastPoint = { x: touch.clientX, y: touch.clientY };
         this._syncMobileViewportTransform(entry);
+        return;
+      }
+      if (swiping) {
+        event.preventDefault(); event.stopPropagation();
+        lastTouch = { x: touch.clientX, y: touch.clientY };
+        lastPoint = { x: touch.clientX, y: touch.clientY };
+        this._setMobileSwipePreview(entry, totalDx);
         return;
       }
       if (!scrolling) {
         if (Math.hypot(totalDx, totalDy) <= 8) return;
         moved = true;
         gestureBlocked = true;
+        lastTap = null;
         clearHold();
         dismissStaleKeyboard();
-        if (((entry.userScale || 1) > 1.02 || (entry.fitScale || 1) < 0.99) && Math.abs(totalDx) > Math.abs(totalDy)) {
-          panning = true;
-          entry.panX = (entry.panX || 0) + (touch.clientX - lastTouch.x);
-          lastTouch = { x: touch.clientX, y: touch.clientY };
-          event.preventDefault(); event.stopPropagation();
-          this._syncMobileViewportTransform(entry);
-          return;
-        }
-        if (Math.abs(totalDy) >= Math.abs(totalDx)) {
-          scrolling = true;
-        } else {
+        if (Math.abs(totalDx) > Math.abs(totalDy)) {
+          const minPanX = this._mobileMinPanX(entry);
+          const curPanX = entry.panX || 0;
+          const canPanDir = minPanX < -1 && ((totalDx > 0 && curPanX < -1) || (totalDx < 0 && curPanX > minPanX + 1));
+          if (canPanDir) {
+            panning = true;
+            entry.panX = curPanX + (touch.clientX - lastTouch.x);
+            lastTouch = { x: touch.clientX, y: touch.clientY };
+            lastPoint = { x: touch.clientX, y: touch.clientY };
+            event.preventDefault(); event.stopPropagation();
+            this._syncMobileViewportTransform(entry);
+            return;
+          }
+          if (this.panes.size > 1 && Math.abs(totalDx) > Math.abs(totalDy) * 1.25) {
+            swiping = true;
+            lastTouch = { x: touch.clientX, y: touch.clientY };
+            lastPoint = { x: touch.clientX, y: touch.clientY };
+            this._setMobileSwipePreview(entry, totalDx);
+            event.preventDefault(); event.stopPropagation();
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
           return;
         }
+        scrolling = true;
       }
       event.preventDefault();
       event.stopPropagation();
@@ -8830,7 +9027,7 @@ export class SeamWindowSession {
     const onEnd = (event) => {
       clearHold(); origin = null; lastTouch = null;
       const remainingTouches = event.touches?.length || 0;
-      const blocked = gestureBlocked || hadMultiTouch || Boolean(pinch) || panning || selecting || scrolling || moved;
+      const blocked = gestureBlocked || hadMultiTouch || Boolean(pinch) || panning || swiping || selecting || scrolling || moved;
       if (blocked) {
         suppressMouseUntil = Date.now() + 700;
         suppressClick = true;
@@ -8864,6 +9061,20 @@ export class SeamWindowSession {
       } else if (panning) {
         panning = false;
         event.preventDefault?.(); event.stopPropagation?.();
+      } else if (swiping) {
+        swiping = false;
+        const start = swipeStart;
+        swipeStart = null;
+        event.preventDefault?.(); event.stopPropagation?.();
+        const dir = (!hadMultiTouch && start)
+          ? resolveHorizontalPaneSwipe(lastPoint.x - start.x, lastPoint.y - start.y, Date.now() - start.time)
+          : 0;
+        if (dir !== 0) {
+          clearSwipePreview();
+          this._stepMobilePane(dir);
+        } else {
+          clearSwipePreview({ springBack: true });
+        }
       } else if (selecting) {
         event.preventDefault?.(); event.stopPropagation?.();
         selecting = false;
@@ -8945,9 +9156,13 @@ export class SeamWindowSession {
       lastTouch = null;
       pinch = null;
       panning = false;
+      swiping = false;
+      swipeStart = null;
+      clearSwipePreview();
       scrolling = false;
       selecting = false;
       moved = false;
+      lastTap = null;
       hadMultiTouch = false;
       gestureBlocked = false;
       suppressMouseUntil = Date.now() + 700;
