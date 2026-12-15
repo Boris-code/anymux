@@ -848,4 +848,289 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
     ctx.doc.querySelector('[data-sd-action="translucent"]').click();
     expect(ctx.doc.querySelector('.sd-drawer').classList.contains('is-translucent')).toBe(true);
   });
+
+  it('generates stable client IDs for offline prompts, snippets, and clips and enforces 32 KiB clip limit', async () => {
+    const ctx = setupDrawer({ failPut: true });
+
+    // Offline prompt creation + immediate deletion using client ID
+    await ctx.drawer.open('scratchpad', { scope: 'prompts' });
+    const pIn = ctx.doc.querySelector('.sd-prompt-new');
+    pIn.value = 'offline prompt item';
+    ctx.doc.querySelector('[data-sd-action="add-prompt"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    const promptCards = [...ctx.doc.querySelectorAll('.sd-prompt-item')];
+    const newPromptCard = promptCards.find((el) => el.querySelector('.sd-prompt-text').value === 'offline prompt item');
+    expect(newPromptCard).toBeTruthy();
+    const promptId = newPromptCard.dataset.sdPromptId;
+    expect(promptId).toMatch(/^pr_/);
+
+    newPromptCard.querySelector('.sd-btn.is-danger').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.doc.querySelector(`[data-sd-prompt-id="${promptId}"]`)).toBeNull();
+    const boxAfterPromptDel = JSON.parse(ctx.win.localStorage.getItem('anymux_scratch_outbox_v1'));
+    expect(boxAfterPromptDel.promptOps).toContainEqual({ op: 'delete', id: promptId });
+
+    // Offline snippet creation + deletion using client ID
+    await ctx.drawer.open('clips');
+    ctx.doc.querySelector('[data-sd-action="new-snippet"]').click();
+    const snForm = ctx.doc.querySelector('.sd-snippet-form');
+    snForm.querySelector('[data-sd-sn-field="title"]').value = 'Offline Snippet';
+    snForm.querySelector('[data-sd-sn-field="text"]').value = 'uname -a';
+    snForm.dispatchEvent(new ctx.win.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 10));
+
+    const snCard = [...ctx.doc.querySelectorAll('[data-sd-snippet-id]')].find((c) => c.textContent.includes('Offline Snippet'));
+    expect(snCard).toBeTruthy();
+    expect(snCard.dataset.sdSnippetId).toMatch(/^sn_/);
+    const snId = snCard.dataset.sdSnippetId;
+    snCard.querySelector('.sd-btn.is-danger').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.doc.querySelector(`[data-sd-snippet-id="${snId}"]`)).toBeNull();
+
+    // 32 KiB guard on add-clip input
+    const clipIn = ctx.doc.querySelector('.sd-clip-add .sd-input');
+    clipIn.value = 'x'.repeat(33 * 1024);
+    ctx.doc.querySelector('[data-sd-action="add-clip"]').click();
+    expect(ctx.toasts.some((t) => t.msg.includes('32 KiB'))).toBe(true);
+    expect(clipIn.value.length).toBe(33 * 1024);
+
+    // Offline valid clip creation + pin + delete using client ID
+    clipIn.value = 'offline clip text';
+    ctx.doc.querySelector('[data-sd-action="add-clip"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    const clCard = [...ctx.doc.querySelectorAll('[data-sd-clip-id]')].find((c) => c.textContent.includes('offline clip text'));
+    expect(clCard).toBeTruthy();
+    const clId = clCard.dataset.sdClipId;
+    expect(clId).toMatch(/^cl_/);
+
+    clCard.querySelector('.sd-btn.is-danger').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.doc.querySelector(`[data-sd-clip-id="${clId}"]`)).toBeNull();
+    const boxFinal = JSON.parse(ctx.win.localStorage.getItem('anymux_scratch_outbox_v1'));
+    expect(boxFinal.clipOps).toContainEqual({ op: 'delete', id: clId });
+
+    // capture-tmux-buffer emits client-generated cl_ ID
+    ctx.setFailPut(false);
+    await ctx.drawer.onStatusReconnect('local');
+    ctx.doc.querySelector('[data-sd-action="capture-tmux-buffer"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    const bufPut = ctx.apiCalls.put.find((c) => Array.isArray(c.body.clipOps)
+      && c.body.clipOps.some((o) => o.item && o.item.text === 'tmux pasted buffer text'));
+    expect(bufPut.body.clipOps[0].item.id).toMatch(/^cl_/);
+  });
+
+  it('replays pending outbox list ops over remote state, enforces revision monotonicity, and drops non-retryable 4xx batches without stalling', async () => {
+    vi.useFakeTimers();
+    const ctx = setupDrawer();
+    await ctx.drawer.open('clips');
+
+    // Go offline and queue clip, snippet, recentWord, and prompt ops
+    ctx.setFailPut(true);
+    ctx.doc.querySelector('.sd-clip-add .sd-input').value = 'queued offline clip';
+    ctx.doc.querySelector('[data-sd-action="add-clip"]').click();
+    await vi.runAllTimersAsync();
+
+    await ctx.drawer.open('lookup');
+    const lookupIn = ctx.doc.querySelector('.sd-lookup-input');
+    lookupIn.value = 'ephemeral';
+    lookupIn.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(250);
+
+    // Incoming scratch-drawer-changed arrives while offline edits are still queued
+    const serverSnapshot = makeInitialState({ revision: 12 });
+    ctx.setServerState(serverSnapshot);
+    await ctx.drawer.handleStatusEvent({ type: 'scratch-drawer-changed', revision: 12 });
+
+    await ctx.drawer.open('clips');
+    expect(ctx.doc.querySelector('.sd-drawer').textContent).toContain('queued offline clip');
+    await ctx.drawer.open('lookup');
+    expect([...ctx.doc.querySelectorAll('.sd-word-chip')].map((c) => c.textContent)).toContain('ephemeral');
+
+    // Stale lower revision from GET is ignored once server revision 12 is already synced
+    ctx.setServerState(makeInitialState({
+      revision: 8,
+      clipRing: [{ id: 'cl_stale', text: 'STALE CLIP FROM OLD REVISION', from: '本机', pinned: false }],
+    }));
+    await ctx.drawer.handleStatusEvent({ type: 'scratch-drawer-changed', revision: 15 });
+    await ctx.drawer.open('clips');
+    expect(ctx.doc.querySelector('.sd-drawer').textContent).not.toContain('STALE CLIP FROM OLD REVISION');
+
+    // Non-retryable 400 validation error drops invalid batch & clears stall so next valid batch succeeds
+    ctx.setServerState(makeInitialState({ revision: 12 }));
+    ctx.setFailPut(false);
+    let rejectOnceWith400 = true;
+    const origPut = ctx.win.Api.put;
+    ctx.win.Api.put = vi.fn(async (path, body) => {
+      if (path === '/api/scratch-hub/state' && rejectOnceWith400) {
+        rejectOnceWith400 = false;
+        const err = new Error('Validation failed');
+        err.status = 400;
+        throw err;
+      }
+      return origPut(path, body);
+    });
+
+    await ctx.drawer.open('scratchpad');
+    ctx.doc.querySelector('[data-sd-scope="global"]').click();
+    const ta = ctx.doc.querySelector('.sd-note-textarea');
+    ta.value = 'invalid-once edit';
+    ta.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(450);
+
+    expect(ctx.toasts.some((t) => t.msg.includes('校验失败'))).toBe(true);
+    expect(ctx.doc.querySelector('.sd-sync-status').textContent).toContain('已保存');
+
+    ta.value = 'valid follow-up edit';
+    ta.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(450);
+    expect(ctx.getServerState().globalNote.text).toBe('valid follow-up edit');
+  });
+
+  it('cancels prompt debounce timers on delete/sent/reorder and captures window note context synchronously without clobbering sibling windows', async () => {
+    vi.useFakeTimers();
+    const ctx = setupDrawer({
+      workspace: {
+        serverId: 'local',
+        instanceId: 'inst-1',
+        provider: 'tmux',
+        sessions: [{
+          id: '$1',
+          name: 'work',
+          windows: [
+            { id: '@1', index: 0, name: 'win1', panes: [{ id: '%1', command: 'zsh', active: true }] },
+            { id: '@2', index: 1, name: 'win2', panes: [{ id: '%2', command: 'zsh', active: true }] },
+          ],
+        }],
+      },
+      initialState: makeInitialState({
+        promptQueue: [
+          { id: 'pr_1', text: 'first prompt', sent: false, createdAt: 10, updatedAt: 10 },
+          { id: 'pr_2', text: 'second prompt', sent: false, createdAt: 20, updatedAt: 20 },
+        ],
+      }),
+    });
+
+    // 1. Prompt edit + immediate delete must remove item from DOM and never resurrect after 400ms
+    await ctx.drawer.open('scratchpad', { scope: 'prompts' });
+    const firstCard = ctx.doc.querySelector('[data-sd-prompt-id="pr_1"]');
+    const firstTa = firstCard.querySelector('.sd-prompt-text');
+    firstTa.focus();
+    firstTa.value = 'edited then deleted';
+    firstTa.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+
+    firstCard.querySelector('.sd-btn.is-danger').click();
+    expect(ctx.doc.querySelector('[data-sd-prompt-id="pr_1"]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ctx.getServerState().promptQueue.some((p) => p.id === 'pr_1')).toBe(false);
+    expect(ctx.doc.querySelector('[data-sd-prompt-id="pr_1"]')).toBeNull();
+
+    // 2. Prompt edit + immediate checkbox sent must flush edited text alongside sent:true
+    const secondCard = ctx.doc.querySelector('[data-sd-prompt-id="pr_2"]');
+    const secondTa = secondCard.querySelector('.sd-prompt-text');
+    secondTa.focus();
+    secondTa.value = 'second prompt updated';
+    secondTa.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+    const sentCb = secondCard.querySelector('input[type="checkbox"]');
+    sentCb.checked = true;
+    sentCb.dispatchEvent(new ctx.win.Event('change', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(ctx.getServerState().promptQueue.find((p) => p.id === 'pr_2')).toMatchObject({
+      text: 'second prompt updated',
+      sent: true,
+    });
+
+    // 2b. Add another prompt, edit it, and reorder immediately within 400ms -> flushes text alongside reorder
+    ctx.doc.querySelector('.sd-prompt-new').value = 'third prompt';
+    ctx.doc.querySelector('[data-sd-action="add-prompt"]').click();
+    await vi.advanceTimersByTimeAsync(20);
+    const cardsAfterAdd = [...ctx.doc.querySelectorAll('.sd-prompt-item')];
+    const thirdCard = cardsAfterAdd[cardsAfterAdd.length - 1];
+    const thirdTa = thirdCard.querySelector('.sd-prompt-text');
+    thirdTa.focus();
+    thirdTa.value = 'third prompt edited';
+    thirdTa.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+    thirdCard.querySelector('[aria-label="上移"]').click();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(ctx.getServerState().promptQueue.map((p) => p.text)).toEqual(['third prompt edited', 'second prompt updated']);
+
+    // 3. Window note captures window @1 synchronously at input time even if switching to @2 + global within 400ms
+    ctx.doc.querySelector('[data-sd-scope="window"]').click();
+    await vi.runAllTimersAsync();
+    const noteTa = ctx.doc.querySelector('.sd-note-textarea');
+    noteTa.focus();
+    noteTa.value = 'typed on window 1';
+    noteTa.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+
+    // Immediately switch active window to @2 AND scope to global before 400ms debounce fires
+    ctx.win.TerminalTarget.windowId = '@2';
+    ctx.win.Blocks.ui.selectedContext = () => ({
+      serverId: 'local',
+      sessionId: '$1',
+      windowId: '@2',
+      paneId: '%2',
+      instanceId: 'inst-1',
+      onTerminal: true,
+    });
+    ctx.doc.querySelector('[data-sd-scope="global"]').click();
+
+    // Incoming remote update for @2 arrives before timer fires; scope stays 'global' and @2 updates cleanly
+    const nextRemote = makeInitialState({
+      revision: 9,
+      prefs: { activeTab: 'scratchpad', scope: 'window', height: 340, translucent: false, pinned: false, followCwd: true },
+      windowNotes: {
+        'local::inst-1::@1': { serverId: 'local', instanceId: 'inst-1', windowId: '@1', text: 'old win1', updatedAt: 50 },
+        'local::inst-1::@2': { serverId: 'local', instanceId: 'inst-1', windowId: '@2', text: 'remote win2 update', updatedAt: 900 },
+      },
+    });
+    ctx.setServerState(nextRemote);
+    await ctx.drawer.handleStatusEvent({ type: 'scratch-drawer-changed', revision: 9 });
+    expect(ctx.doc.querySelector('[data-sd-scope="global"]').classList.contains('is-active')).toBe(true);
+
+    // Let @1's timer fire: must save to @1 (never @2!)
+    await vi.advanceTimersByTimeAsync(450);
+    expect(ctx.getServerState().windowNotes['local::inst-1::@1'].text).toBe('typed on window 1');
+    expect(ctx.getServerState().windowNotes['local::inst-1::@2'].text).toBe('remote win2 update');
+
+    // Switching back to window @2 shows remote win2 update
+    ctx.doc.querySelector('[data-sd-scope="window"]').click();
+    await vi.runAllTimersAsync();
+    expect(ctx.doc.querySelector('.sd-note-textarea').value).toBe('remote win2 update');
+  });
+
+  it('disposes old Quick Shell Terminal on reconnect, focuses lazily on mount, scopes TextDecoder per connection, and surfaces disconnect recovery', async () => {
+    const ctx = setupDrawer();
+    await ctx.drawer.open('shell');
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(ctx.createdTerms).toHaveLength(1);
+    expect(ctx.createdTerms[0].focus).toHaveBeenCalled();
+    expect(ctx.sockets).toHaveLength(1);
+
+    // Emit incomplete UTF-8 lead byte on old socket, then drop connection unexpectedly
+    const firstSock = ctx.sockets[0];
+    firstSock.emitMessage({ type: 'output', encoding: 'base64', data: Buffer.from([0xe4]).toString('base64') });
+    firstSock.readyState = 3;
+    firstSock.onclose({ code: 1006 });
+
+    const banner = ctx.doc.querySelector('.sd-shell-disconnect-banner');
+    expect(banner.hidden).toBe(false);
+    expect(banner.textContent).toContain('断开');
+
+    // Click reconnect: old Terminal is disposed before creating new Terminal + WebSocket
+    ctx.doc.querySelector('[data-sd-action="shell-reconnect"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.createdTerms[0].dispose).toHaveBeenCalledOnce();
+    expect(ctx.createdTerms).toHaveLength(2);
+    expect(ctx.sockets).toHaveLength(2);
+    expect(banner.hidden).toBe(true);
+
+    // Old socket firing late close/error must NOT clobber the active socket or re-show banner
+    firstSock.onclose({ code: 1006 });
+    expect(banner.hidden).toBe(true);
+
+    // Fresh connection has its own clean TextDecoder (ASCII/UTF-8 starts cleanly without U+FFFD from old 0xe4 byte)
+    ctx.sockets[1].emitMessage({ type: 'output', encoding: 'base64', data: Buffer.from('ok').toString('base64') });
+    expect(ctx.createdTerms[1].write).toHaveBeenCalledWith('ok');
+  });
 });

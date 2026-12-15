@@ -222,6 +222,30 @@
     return out;
   }
 
+  function truncateUtf8Bytes(str, maxBytes) {
+    var s = String(str || '');
+    if (utf8ByteLength(s) <= maxBytes) return s;
+    var lo = 0;
+    var hi = s.length;
+    while (lo < hi) {
+      var mid = Math.ceil((lo + hi) / 2);
+      if (utf8ByteLength(s.slice(0, mid)) <= maxBytes) lo = mid;
+      else hi = mid - 1;
+    }
+    var out = s.slice(0, lo);
+    if (out.length > 0) {
+      var last = out.charCodeAt(out.length - 1);
+      if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+    }
+    return out;
+  }
+
+  var localIdCounter = 0;
+  function makeClientId(prefix) {
+    localIdCounter = (localIdCounter + 1) % 1000000;
+    return prefix + '_' + Date.now().toString(36) + '_' + localIdCounter.toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
   function extractPlaceholders(text) {
     var vars = [];
     var seen = new Set();
@@ -255,18 +279,20 @@
   var outbox = readOutbox();
   var loadedOnce = false;
   var hasServerState = false;
-  var explicitTabOrScope = false;
+  var explicitTab = false;
+  var explicitScope = false;
   var loadPromise = null;
   var flushChain = Promise.resolve();
   var syncStatus = hasPendingOutbox(outbox) ? 'offline' : 'saved';
   var isOpenFlag = false;
   var previousFocus = null;
-  var noteSaveTimer = null;
+  var noteSaveTimers = new Map();
+  var promptSaveTimers = new Map();
   var dictDebounceTimer = null;
   var dictQuerySeq = 0;
   var lastDictResult = null;
   var lastLookupResult = null;
-  var dirty = { windowNote: false, globalNote: false, promptIds: new Set() };
+  var dirty = { windowKeys: new Set(), globalNote: false, promptIds: new Set() };
   var currentRenderedWindowKey = '';
   var snippetSearchQuery = '';
   var snippetFormOpen = false;
@@ -279,9 +305,10 @@
   var shellTerm = null;
   var shellFitAddon = null;
   var shellWs = null;
+  var shellConnectSeq = 0;
   var shellConnecting = false;
   var shellResizeAllowed = true;
-  var shellOutputDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: false }) : null;
+  var pendingFocusShell = false;
   var lastBusyCommand = '';
 
   // DOM refs
@@ -309,6 +336,8 @@
   var shellCwdEl = null;
   var shellBusyBannerEl = null;
   var shellBusyMsgEl = null;
+  var shellDisconnectBannerEl = null;
+  var shellDisconnectMsgEl = null;
   var shellNoticeEl = null;
   var shellTermEl = null;
   var snippetSearchEl = null;
@@ -463,21 +492,39 @@
     }
   }
 
-  function seedStateFromOutbox() {
-    if (!hasPendingOutbox(outbox)) return;
-    applyOptimisticPatch({
-      prefs: outbox.prefs,
-      globalNote: outbox.globalNote,
-      recentWords: outbox.recentWords,
-      promptOps: outbox.promptOps,
-      snippetOps: outbox.snippetOps,
-      clipOps: outbox.clipOps,
-    });
-    if (outbox.windowNotes) {
-      Object.keys(outbox.windowNotes).forEach(function (k) {
-        applyOptimisticPatch({ windowNote: outbox.windowNotes[k] });
+  function applyOutboxToState(targetState, box) {
+    if (!box || !hasPendingOutbox(box)) return;
+    if (box.prefs) {
+      targetState.prefs = Object.assign({}, targetState.prefs, box.prefs);
+    }
+    if (box.globalNote && typeof box.globalNote.text === 'string') {
+      targetState.globalNote = clone(box.globalNote);
+    }
+    if (box.windowNotes) {
+      Object.keys(box.windowNotes).forEach(function (k) {
+        var wn = box.windowNotes[k];
+        if (wn && wn.windowId) {
+          var key = windowNoteKey(wn.serverId || 'local', wn.instanceId || '', wn.windowId);
+          targetState.windowNotes[key] = Object.assign({}, targetState.windowNotes[key] || {}, clone(wn));
+        }
       });
     }
+    if (Array.isArray(box.recentWords)) {
+      targetState.recentWords = box.recentWords.slice(0, 12);
+    }
+    if (Array.isArray(box.promptOps) && box.promptOps.length) {
+      applyLocalListOps(targetState.promptQueue, box.promptOps, false);
+    }
+    if (Array.isArray(box.snippetOps) && box.snippetOps.length) {
+      applyLocalListOps(targetState.snippets, box.snippetOps, false);
+    }
+    if (Array.isArray(box.clipOps) && box.clipOps.length) {
+      applyLocalListOps(targetState.clipRing, box.clipOps, true);
+    }
+  }
+
+  function seedStateFromOutbox() {
+    applyOutboxToState(state, outbox);
   }
 
   seedStateFromOutbox();
@@ -577,6 +624,11 @@
     saveOutbox(outbox);
   }
 
+  function isNonRetryableClientError(err) {
+    if (!err || typeof err.status !== 'number') return false;
+    return err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 408 && err.status !== 429;
+  }
+
   function applyRemoteStateSafely(remoteState) {
     if (!remoteState || typeof remoteState !== 'object') return;
     var isInitialHydration = !hasServerState;
@@ -586,23 +638,67 @@
     var currentScope = state.prefs.scope;
     var hasTypedBeforeLoad = Boolean(noteTextareaEl && noteTextareaEl.value !== '');
     var protectFocusedNote = noteFocused && (!isInitialHydration || hasTypedBeforeLoad);
-    var keepLocalWindow = (protectFocusedNote && currentScope === 'window') || dirty.windowNote || Boolean(outbox.windowNotes && Object.keys(outbox.windowNotes).length);
-    var keepLocalGlobal = (protectFocusedNote && currentScope === 'global') || dirty.globalNote || Boolean(outbox.globalNote);
 
-    var prevWindowNotes = state.windowNotes;
+    var focusedCtx = resolveSyncContext();
+    var activeWinKey = focusedCtx.windowId
+      ? windowNoteKey(focusedCtx.serverId, focusedCtx.instanceId, focusedCtx.windowId)
+      : '';
+
+    var prevWindowNotes = state.windowNotes || {};
     var prevGlobalNote = state.globalNote;
+    var prevPromptQueue = state.promptQueue || [];
     var prevPrefs = state.prefs;
 
-    state = Object.assign(defaultState(), clone(remoteState));
-    if (keepLocalGlobal) state.globalNote = prevGlobalNote;
-    if (keepLocalWindow) state.windowNotes = prevWindowNotes;
-    if (outbox.prefs) state.prefs = Object.assign({}, state.prefs, outbox.prefs);
-    if (!outbox.prefs && isOpenFlag && (!isInitialHydration || explicitTabOrScope)) {
-      // Preserve live activeTab if user explicitly selected a tab or after initial load
-      state.prefs = Object.assign({}, state.prefs, { activeTab: prevPrefs.activeTab });
+    var nextState = Object.assign(defaultState(), clone(remoteState));
+    // Replay pending offline edits so GET/status refreshes never wipe queued outbox ops
+    applyOutboxToState(nextState, outbox);
+
+    // Overlay local unsaved note edits for only the dirty/focused key(s)
+    if ((protectFocusedNote && currentScope === 'global') || dirty.globalNote) {
+      nextState.globalNote = prevGlobalNote;
     }
-    var activeNoteKept = (state.prefs.scope === 'window' && keepLocalWindow) || (state.prefs.scope === 'global' && keepLocalGlobal);
-    renderFromState({ forceSyncNoteInput: Boolean(isInitialHydration && !activeNoteKept) });
+
+    var keysToPreserve = new Set(dirty.windowKeys);
+    if (protectFocusedNote && currentScope === 'window' && activeWinKey) {
+      keysToPreserve.add(activeWinKey);
+    }
+    keysToPreserve.forEach(function (k) {
+      if (Object.prototype.hasOwnProperty.call(prevWindowNotes, k)) {
+        nextState.windowNotes[k] = prevWindowNotes[k];
+      }
+    });
+
+    if (dirty.promptIds.size > 0) {
+      var prevPromptById = new Map();
+      prevPromptQueue.forEach(function (item) {
+        if (item && item.id) prevPromptById.set(item.id, item);
+      });
+      nextState.promptQueue = (nextState.promptQueue || []).map(function (item) {
+        if (item && item.id && dirty.promptIds.has(item.id) && prevPromptById.has(item.id)) {
+          return Object.assign({}, item, { text: prevPromptById.get(item.id).text });
+        }
+        return item;
+      });
+    }
+
+    if (isOpenFlag) {
+      var preservedPrefs = {};
+      if (!outbox.prefs || outbox.prefs.activeTab === undefined) {
+        if (!isInitialHydration || explicitTab) preservedPrefs.activeTab = prevPrefs.activeTab;
+      }
+      if (!outbox.prefs || outbox.prefs.scope === undefined) {
+        if (!isInitialHydration || explicitScope) preservedPrefs.scope = prevPrefs.scope;
+      }
+      nextState.prefs = Object.assign({}, nextState.prefs, preservedPrefs);
+    }
+
+    state = nextState;
+
+    var activeNoteProtected = (state.prefs.scope === 'window' && Boolean(
+      (protectFocusedNote && currentScope === 'window') || (activeWinKey && dirty.windowKeys.has(activeWinKey)),
+    ))
+      || (state.prefs.scope === 'global' && (protectFocusedNote || dirty.globalNote));
+    renderFromState({ forceSyncNoteInput: Boolean(isInitialHydration && !activeNoteProtected) });
   }
 
   function flushOutbox() {
@@ -621,19 +717,33 @@
       return null;
     }
     setSyncStatus('saving');
+    var droppedInvalid = false;
     try {
       while (hasPendingOutbox(outbox)) {
         var batches = buildPayloadBatchFromOutbox();
         if (!batches.length) break;
         var batch = batches[0];
-        var res = unwrapData(await global.Api.put('/api/scratch-hub/state', batch.payload));
-        clearSentFromOutbox(batch);
-        if (res && typeof res.revision === 'number') {
-          state.revision = Math.max(state.revision || 0, res.revision);
+        try {
+          var res = unwrapData(await global.Api.put('/api/scratch-hub/state', batch.payload));
+          clearSentFromOutbox(batch);
+          if (res && typeof res.revision === 'number') {
+            state.revision = Math.max(state.revision || 0, res.revision);
+          }
+          if (res && res.state && !hasPendingOutbox(outbox)) {
+            applyRemoteStateSafely(res.state);
+          }
+        } catch (err) {
+          if (isNonRetryableClientError(err)) {
+            clearSentFromOutbox(batch);
+            droppedInvalid = true;
+            notify('部分离线修改校验失败，已跳过：' + ((err && err.message) || ('HTTP ' + err.status)), true);
+            continue;
+          }
+          throw err;
         }
-        if (res && res.state && !hasPendingOutbox(outbox)) {
-          applyRemoteStateSafely(res.state);
-        }
+      }
+      if (droppedInvalid) {
+        await syncFromServer();
       }
       setSyncStatus(hasPendingOutbox(outbox) ? 'offline' : 'saved');
       return true;
@@ -657,6 +767,10 @@
       var remote = unwrapData(await global.Api.get('/api/scratch-hub/state'));
       if (remote && typeof remote === 'object') {
         loadedOnce = true;
+        if (hasServerState && typeof remote.revision === 'number' && typeof state.revision === 'number'
+          && remote.revision < state.revision) {
+          return state;
+        }
         applyRemoteStateSafely(remote);
         setSyncStatus(hasPendingOutbox(outbox) ? 'offline' : 'saved');
       }
@@ -796,39 +910,50 @@
 
   function scheduleSaveActiveNote(text, immediate) {
     var scope = state.prefs.scope;
-    if (scope === 'window') dirty.windowNote = true;
-    else if (scope === 'global') dirty.globalNote = true;
-
-    global.clearTimeout(noteSaveTimer);
-    var run = function () {
-      noteSaveTimer = null;
-      if (scope === 'global') {
+    if (scope === 'global') {
+      state.globalNote = { text: text, updatedAt: Date.now() };
+      dirty.globalNote = true;
+      var prevGlobalTimer = noteSaveTimers.get('global');
+      if (prevGlobalTimer) global.clearTimeout(prevGlobalTimer);
+      var runGlobal = function () {
+        noteSaveTimers.delete('global');
         dirty.globalNote = false;
         commitPatch({ globalNote: { text: text } });
-        return;
-      }
-      var ctx = resolveSyncContext();
-      if (!ctx.windowId) return;
-      dirty.windowNote = false;
-      commitPatch({
-        windowNote: {
-          serverId: ctx.serverId,
-          instanceId: ctx.instanceId,
-          windowId: ctx.windowId,
-          sessionName: ctx.sessionName,
-          windowIndex: ctx.windowIndex,
-          windowName: ctx.windowName,
-          text: text,
-        },
-      });
+      };
+      if (immediate) runGlobal();
+      else noteSaveTimers.set('global', global.setTimeout(runGlobal, NOTE_DEBOUNCE_MS));
+      return;
+    }
+
+    var ctx = resolveSyncContext();
+    if (!ctx.windowId) return;
+    var winKey = windowNoteKey(ctx.serverId, ctx.instanceId, ctx.windowId);
+    var timerKey = 'window::' + winKey;
+    var payload = {
+      serverId: ctx.serverId,
+      instanceId: ctx.instanceId,
+      windowId: ctx.windowId,
+      sessionName: ctx.sessionName,
+      windowIndex: ctx.windowIndex,
+      windowName: ctx.windowName,
+      text: text,
     };
-    if (immediate) run();
-    else noteSaveTimer = global.setTimeout(run, NOTE_DEBOUNCE_MS);
+    state.windowNotes[winKey] = Object.assign({}, state.windowNotes[winKey] || {}, payload, { updatedAt: Date.now() });
+    dirty.windowKeys.add(winKey);
+    var prevWinTimer = noteSaveTimers.get(timerKey);
+    if (prevWinTimer) global.clearTimeout(prevWinTimer);
+    var runWindow = function () {
+      noteSaveTimers.delete(timerKey);
+      dirty.windowKeys.delete(winKey);
+      commitPatch({ windowNote: payload });
+    };
+    if (immediate) runWindow();
+    else noteSaveTimers.set(timerKey, global.setTimeout(runWindow, NOTE_DEBOUNCE_MS));
   }
 
   function setScope(scope) {
     if (!VALID_SCOPES.has(scope)) return;
-    explicitTabOrScope = true;
+    explicitScope = true;
     if (state.prefs.scope !== scope) {
       commitPatch({ prefs: { scope: scope } });
     } else {
@@ -864,9 +989,10 @@
     }
 
     if (!isPrompts && noteTextareaEl) {
-      var winKey = scope + '::' + windowNoteKey(ctx.serverId, ctx.instanceId, ctx.windowId);
+      var noteScopeKey = windowNoteKey(ctx.serverId, ctx.instanceId, ctx.windowId);
+      var winKey = scope + '::' + noteScopeKey;
       var isFocused = global.document && global.document.activeElement === noteTextareaEl;
-      var isDirty = scope === 'window' ? dirty.windowNote : dirty.globalNote;
+      var isDirty = scope === 'window' ? dirty.windowKeys.has(noteScopeKey) : dirty.globalNote;
       noteTextareaEl.disabled = scope === 'window' && !ctx.windowId;
       if (currentRenderedWindowKey !== winKey || (!isFocused && !isDirty) || (opts && opts.forceSyncNoteInput && !isDirty)) {
         noteTextareaEl.value = getActiveNoteText();
@@ -877,15 +1003,44 @@
     if (isPrompts) renderPromptQueue();
   }
 
+  function cancelPromptSaveTimer(id) {
+    var pending = promptSaveTimers.get(id);
+    if (pending) {
+      global.clearTimeout(pending.timer);
+      promptSaveTimers.delete(id);
+    }
+    dirty.promptIds.delete(id);
+  }
+
+  function takePendingPromptText(id) {
+    var pending = promptSaveTimers.get(id);
+    if (!pending) return null;
+    var text = pending.getText();
+    cancelPromptSaveTimer(id);
+    return text;
+  }
+
+  function drainAllPendingPromptUpserts() {
+    var ops = [];
+    promptSaveTimers.forEach(function (pending, id) {
+      global.clearTimeout(pending.timer);
+      dirty.promptIds.delete(id);
+      if ((state.promptQueue || []).some(function (i) { return i && i.id === id; })) {
+        ops.push({ op: 'upsert', item: { id: id, text: pending.getText() } });
+      }
+    });
+    promptSaveTimers.clear();
+    return ops;
+  }
+
   function renderPromptQueue() {
     if (!promptListEl || !global.document) return;
     var doc = global.document;
-    var activeId = null;
-    if (doc.activeElement && doc.activeElement.closest) {
-      var activeRow = doc.activeElement.closest('.sd-prompt-item');
-      if (activeRow) activeId = activeRow.dataset.sdPromptId || null;
-    }
-    if (activeId && dirty.promptIds.has(activeId)) return;
+    var activeEl = doc.activeElement;
+    var activeRow = (activeEl && activeEl.closest) ? activeEl.closest('.sd-prompt-item') : null;
+    var activeId = activeRow ? (activeRow.dataset.sdPromptId || null) : null;
+    var activeIsTextarea = Boolean(activeEl && activeEl.classList && activeEl.classList.contains('sd-prompt-text'));
+    if (activeIsTextarea && activeId && dirty.promptIds.has(activeId)) return;
 
     promptListEl.replaceChildren();
     var list = state.promptQueue || [];
@@ -903,20 +1058,29 @@
       cb.type = 'checkbox';
       cb.checked = Boolean(item.sent);
       cb.setAttribute('aria-label', '标记已发送');
-      cb.addEventListener('change', function () {
-        commitPatch({ promptOps: [{ op: 'upsert', item: { id: item.id, sent: cb.checked } }] });
-      });
 
       var ta = el(doc, 'textarea', 'sd-textarea sd-prompt-text');
       ta.value = item.text || '';
-      var itemTimer = null;
+
+      cb.addEventListener('change', function () {
+        var pendingText = takePendingPromptText(item.id);
+        var upsert = { id: item.id, sent: cb.checked };
+        if (pendingText !== null) upsert.text = pendingText;
+        commitPatch({ promptOps: [{ op: 'upsert', item: upsert }] });
+      });
+
       ta.addEventListener('input', function () {
+        cancelPromptSaveTimer(item.id);
+        item.text = ta.value;
         dirty.promptIds.add(item.id);
-        global.clearTimeout(itemTimer);
-        itemTimer = global.setTimeout(function () {
+        var timer = global.setTimeout(function () {
+          promptSaveTimers.delete(item.id);
           dirty.promptIds.delete(item.id);
+          var stillExists = (state.promptQueue || []).some(function (p) { return p && p.id === item.id; });
+          if (!stillExists) return;
           commitPatch({ promptOps: [{ op: 'upsert', item: { id: item.id, text: ta.value } }] });
         }, NOTE_DEBOUNCE_MS);
+        promptSaveTimers.set(item.id, { timer: timer, getText: function () { return ta.value; } });
       });
       row.append(cb, ta);
 
@@ -940,6 +1104,7 @@
       var delBtn = el(doc, 'button', 'sd-btn is-sm is-danger', '删除');
       delBtn.type = 'button';
       delBtn.addEventListener('click', function () {
+        cancelPromptSaveTimer(item.id);
         commitPatch({ promptOps: [{ op: 'delete', id: item.id }] });
       });
 
@@ -953,9 +1118,11 @@
     var list = (state.promptQueue || []).slice();
     var target = index + delta;
     if (target < 0 || target >= list.length) return;
+    var ops = drainAllPendingPromptUpserts();
     var moved = list.splice(index, 1)[0];
     list.splice(target, 0, moved);
-    commitPatch({ promptOps: [{ op: 'reorder', ids: list.map(function (i) { return i.id; }) }] });
+    ops.push({ op: 'reorder', ids: list.map(function (i) { return i.id; }) });
+    commitPatch({ promptOps: ops });
   }
 
   // --- Lookup Tab ------------------------------------------------------------
@@ -1123,7 +1290,17 @@
 
   // --- Quick Shell Tab -------------------------------------------------------
 
-  function disposeShellClient() {
+  function showShellDisconnectBanner(message) {
+    if (shellDisconnectMsgEl) shellDisconnectMsgEl.textContent = message || '临时终端连接已断开';
+    if (shellDisconnectBannerEl) shellDisconnectBannerEl.hidden = false;
+  }
+
+  function hideShellDisconnectBanner() {
+    if (shellDisconnectBannerEl) shellDisconnectBannerEl.hidden = true;
+  }
+
+  function disposeShellTransport() {
+    shellConnectSeq += 1;
     if (shellWs) {
       try {
         shellWs.onopen = null;
@@ -1139,12 +1316,18 @@
       shellTerm = null;
     }
     shellFitAddon = null;
-    shellInfo = null;
-    shellServerId = null;
     if (shellTermEl) shellTermEl.replaceChildren();
   }
 
+  function disposeShellClient() {
+    disposeShellTransport();
+    shellInfo = null;
+    shellServerId = null;
+    hideShellDisconnectBanner();
+  }
+
   function showShellUnsupported(message) {
+    hideShellDisconnectBanner();
     if (shellNoticeEl) {
       shellNoticeEl.textContent = message;
       shellNoticeEl.hidden = false;
@@ -1176,8 +1359,18 @@
   }
 
   function connectShellSocket(serverId, info) {
+    if (!info || !info.paneId) {
+      disposeShellClient();
+      showShellUnsupported('无法获取临时终端窗格标识，请点击「重置终端」重试。');
+      return;
+    }
     if (!shellTermEl || typeof global.Terminal !== 'function' || typeof global.WebSocket !== 'function') return;
-    shellTermEl.replaceChildren();
+
+    disposeShellTransport();
+    hideShellDisconnectBanner();
+    var mySeq = ++shellConnectSeq;
+    var outputDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: false }) : null;
+
     var term = new global.Terminal({
       theme: (global.Theme && typeof global.Theme.getTerminalTheme === 'function') ? global.Theme.getTerminalTheme() : undefined,
       fontFamily: "'Anymux Mono', 'JetBrains Mono', monospace",
@@ -1214,14 +1407,34 @@
     shellWs = ws;
     shellResizeAllowed = true;
 
+    if (isOpenFlag && state.prefs.activeTab === 'shell' && pendingFocusShell) {
+      pendingFocusShell = false;
+      if (typeof term.focus === 'function') term.focus();
+    }
+
     term.onData(function (data) {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (shellWs === ws && shellConnectSeq === mySeq && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'input', data: data }));
       }
     });
 
+    function isCurrentSocket() {
+      return shellWs === ws && shellConnectSeq === mySeq;
+    }
+
+    var disconnectHandled = false;
+    function handleSocketDrop(message) {
+      if (!isCurrentSocket() || disconnectHandled) return;
+      disconnectHandled = true;
+      shellWs = null;
+      if (isOpenFlag && state.prefs.activeTab === 'shell') {
+        showShellDisconnectBanner(message || '临时终端连接已断开');
+      }
+    }
+
     ws.onopen = function () {
-      if (shellWs !== ws) return;
+      if (!isCurrentSocket()) return;
+      hideShellDisconnectBanner();
       if (isOpenFlag && state.prefs.activeTab === 'shell') {
         ws.send(JSON.stringify({ type: 'visibility', visible: true }));
         fitShellTerminal();
@@ -1230,8 +1443,18 @@
       }
     };
 
+    ws.onerror = function () {
+      handleSocketDrop('临时终端连接异常断开，可点击重新连接');
+    };
+
+    ws.onclose = function (event) {
+      var code = event && event.code;
+      var msg = (code && code !== 1000) ? ('临时终端连接已断开（' + code + '）') : '临时终端连接已断开';
+      handleSocketDrop(msg);
+    };
+
     ws.onmessage = function (event) {
-      if (shellWs !== ws) return;
+      if (!isCurrentSocket()) return;
       var msg;
       try { msg = JSON.parse(event.data); } catch (_err) { return; }
       if (!msg) return;
@@ -1239,12 +1462,14 @@
         shellResizeAllowed = msg.resizeAllowed !== false;
         fitShellTerminal();
       } else if (msg.type === 'snapshot') {
+        outputDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: false }) : null;
         var snapText = '';
         if (msg.encoding === 'base64' && msg.data) {
           var bytes = decodeBase64Bytes(msg.data);
           var hasRis = bytes.length >= 2 && bytes[0] === 0x1b && bytes[1] === 0x63;
           if (!hasRis && typeof term.reset === 'function') term.reset();
-          snapText = shellOutputDecoder ? shellOutputDecoder.decode(bytes) : '';
+          var snapDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: false }) : null;
+          snapText = snapDecoder ? snapDecoder.decode(bytes) : '';
         } else {
           if (typeof term.reset === 'function') term.reset();
           snapText = String(msg.data || '');
@@ -1254,7 +1479,7 @@
         var outText = '';
         if (msg.encoding === 'base64' && msg.data) {
           var outBytes = decodeBase64Bytes(msg.data);
-          outText = shellOutputDecoder ? shellOutputDecoder.decode(outBytes, { stream: true }) : '';
+          outText = outputDecoder ? outputDecoder.decode(outBytes, { stream: true }) : '';
         } else {
           outText = String(msg.data || '');
         }
@@ -1282,26 +1507,40 @@
       return null;
     }
     hideShellUnsupported();
+    hideShellDisconnectBanner();
 
     if (shellServerId === sid && shellInfo && shellWs && (shellWs.readyState === WebSocket.OPEN || shellWs.readyState === WebSocket.CONNECTING)) {
       if (shellWs.readyState === WebSocket.OPEN) {
         shellWs.send(JSON.stringify({ type: 'visibility', visible: true }));
       }
       fitShellTerminal();
+      if (isOpenFlag && state.prefs.activeTab === 'shell' && pendingFocusShell && shellTerm && typeof shellTerm.focus === 'function') {
+        pendingFocusShell = false;
+        shellTerm.focus();
+      }
       return shellInfo;
     }
 
     if (shellServerId && shellServerId !== sid) {
       disposeShellClient();
+    } else {
+      disposeShellTransport();
     }
     if (shellConnecting) return shellInfo;
     shellConnecting = true;
+    var reqSeq = shellConnectSeq;
     try {
       var body = (state.prefs.followCwd && ctx.paneId) ? { cwdPaneId: ctx.paneId } : {};
       var info = unwrapData(await global.Api.post(nodeUrl(sid, '/api/scratch-drawer/shell'), body));
+      if (reqSeq !== shellConnectSeq) return null;
+      if (resolveSyncContext().serverId !== sid) return null;
+      if (!info || !info.paneId) {
+        showShellUnsupported('无法获取临时终端窗格标识，请点击「重置终端」重试。');
+        return null;
+      }
       shellInfo = info;
       shellServerId = sid;
-      if (shellCwdEl) shellCwdEl.textContent = (info && info.cwd) || '~';
+      if (shellCwdEl) shellCwdEl.textContent = info.cwd || '~';
       connectShellSocket(sid, info);
       return info;
     } catch (err) {
@@ -1599,12 +1838,13 @@
       }
       if (utf8ByteLength(text) > MAX_CLIP_BYTES) {
         notify('tmux 缓冲区超过 32 KiB 上限，已截断', true);
-        text = text.slice(0, 16000);
+        text = truncateUtf8Bytes(text, MAX_CLIP_BYTES);
       }
       await commitPatch({
         clipOps: [{
           op: 'upsert',
           item: {
+            id: makeClientId('cl'),
             text: text,
             from: ctx.serverName || ctx.serverId,
             paneId: ctx.paneId || null,
@@ -1708,12 +1948,13 @@
     var prevActiveTab = state.prefs.activeTab;
     if (tab && VALID_TABS.has(tab)) {
       state.prefs.activeTab = tab;
-      explicitTabOrScope = true;
+      explicitTab = true;
     }
     if (opts.scope && VALID_SCOPES.has(opts.scope)) {
       state.prefs.scope = opts.scope;
-      explicitTabOrScope = true;
+      explicitScope = true;
     }
+    pendingFocusShell = opts.focusInput !== false;
     isOpenFlag = true;
     renderFromState();
     syncOpenClasses();
@@ -1920,8 +2161,18 @@
     addPromptBtn.addEventListener('click', function () {
       var val = promptNewInputEl.value;
       if (!val.trim()) return;
+      if (utf8ByteLength(val) > MAX_CLIP_BYTES) {
+        notify('Prompt 内容超过 32 KiB 上限，请缩短', true);
+        return;
+      }
       promptNewInputEl.value = '';
-      commitPatch({ promptOps: [{ op: 'upsert', item: { text: val, sent: false } }] });
+      var now = Date.now();
+      commitPatch({
+        promptOps: [{
+          op: 'upsert',
+          item: { id: makeClientId('pr'), text: val, sent: false, createdAt: now, updatedAt: now },
+        }],
+      });
     });
     promptAddBoxEl.append(promptNewInputEl, addPromptBtn);
 
@@ -2011,11 +2262,28 @@
     busyDismissBtn.addEventListener('click', hideShellBusyBanner);
     shellBusyBannerEl.append(shellBusyMsgEl, busyPrefillBtn, busyResetBtn, busyDismissBtn);
 
+    shellDisconnectBannerEl = el(doc, 'div', 'sd-shell-busy-banner sd-shell-disconnect-banner');
+    shellDisconnectBannerEl.hidden = true;
+    shellDisconnectBannerEl.setAttribute('role', 'status');
+    shellDisconnectMsgEl = el(doc, 'span', '', '');
+    var reconnectBtn = el(doc, 'button', 'sd-btn is-sm is-primary', '重新连接');
+    reconnectBtn.type = 'button';
+    reconnectBtn.dataset.sdAction = 'shell-reconnect';
+    reconnectBtn.addEventListener('click', function () {
+      hideShellDisconnectBanner();
+      ensureShellConnected();
+    });
+    var disconnectResetBtn = el(doc, 'button', 'sd-btn is-sm', '重置终端');
+    disconnectResetBtn.type = 'button';
+    disconnectResetBtn.dataset.sdAction = 'shell-disconnect-reset';
+    disconnectResetBtn.addEventListener('click', resetShell);
+    shellDisconnectBannerEl.append(shellDisconnectMsgEl, reconnectBtn, disconnectResetBtn);
+
     shellNoticeEl = el(doc, 'div', 'sd-shell-notice');
     shellNoticeEl.hidden = true;
 
     shellTermEl = el(doc, 'div', 'sd-shell-term');
-    p3.append(p3Bar, shellBusyBannerEl, shellNoticeEl, shellTermEl);
+    p3.append(p3Bar, shellBusyBannerEl, shellDisconnectBannerEl, shellNoticeEl, shellTermEl);
     panelEls.shell = p3;
 
     // Tab 4: Snippets & Clip Ring
@@ -2080,9 +2348,18 @@
       var title = snTitleIn.value.trim() || '未命名片段';
       var text = snTextIn.value;
       if (!text.trim()) return;
+      if (utf8ByteLength(text) > MAX_CLIP_BYTES) {
+        notify('片段内容超过 32 KiB 上限，请缩短', true);
+        return;
+      }
       var tags = snTagsIn.value.split(',').map(function (t) { return t.trim(); }).filter(Boolean);
-      var item = { title: title, text: text, tags: tags, pinned: snPinCb.checked };
-      if (editingSnippetId) item.id = editingSnippetId;
+      var item = {
+        id: editingSnippetId || makeClientId('sn'),
+        title: title,
+        text: text,
+        tags: tags,
+        pinned: snPinCb.checked,
+      };
       snippetFormOpen = false;
       snippetFormEl.hidden = true;
       commitPatch({ snippetOps: [{ op: 'upsert', item: item }] });
@@ -2110,10 +2387,22 @@
     addClipBtn.addEventListener('click', function () {
       var val = clipInputEl.value;
       if (!val.trim()) return;
+      if (utf8ByteLength(val) > MAX_CLIP_BYTES) {
+        notify('内容超过 32 KiB 上限，请缩短或分段暂存', true);
+        return;
+      }
       clipInputEl.value = '';
       var ctx = resolveSyncContext();
       commitPatch({
-        clipOps: [{ op: 'upsert', item: { text: val, from: ctx.serverName || ctx.serverId, paneId: ctx.paneId || null } }],
+        clipOps: [{
+          op: 'upsert',
+          item: {
+            id: makeClientId('cl'),
+            text: val,
+            from: ctx.serverName || ctx.serverId,
+            paneId: ctx.paneId || null,
+          },
+        }],
       });
     });
     clAddRow.append(clipInputEl, addClipBtn);
