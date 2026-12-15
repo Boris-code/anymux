@@ -1,7 +1,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile, realpath } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, rm, mkdir, writeFile, readFile, realpath, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+const execFileAsync = promisify(execFile);
 import express from 'express';
 import request from 'supertest';
 import { listen } from './api-helpers.js';
@@ -28,6 +32,32 @@ async function repo(root, name = 'project') {
   const native = join(root.native, name);
   await mkdir(join(native, '.git', 'info'), { recursive: true });
   await mkdir(join(native, 'src'), { recursive: true });
+  return { native, api: pathSpace.toApi(native) };
+}
+
+async function git(cwd, args) {
+  await execFileAsync('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+  });
+}
+
+async function realGitRepo(root, name = 'git-project') {
+  const native = join(root.native, name);
+  await mkdir(native, { recursive: true });
+  await git(native, ['init', '-b', 'main']);
+  await git(native, ['config', 'core.logAllRefUpdates', 'true']);
+  await writeFile(join(native, 'README.md'), '# init\n');
+  await git(native, ['add', 'README.md']);
+  await git(native, ['commit', '-m', 'init']);
   return { native, api: pathSpace.toApi(native) };
 }
 
@@ -242,6 +272,198 @@ describe('document watcher', () => {
     releaseScan();
     await pendingTick;
     expect(events).toHaveLength(1);
+  });
+
+  it('does not announce unseen historical docs checked out by git branch switch, packed refs, or merge', async () => {
+    const root = await temp();
+    const project = await realGitRepo(root);
+
+    // Branch "release" has multiple historical superpowers docs.
+    await git(project.native, ['checkout', '-b', 'release']);
+    await mkdir(join(project.native, 'docs', 'superpowers', 'specs'), { recursive: true });
+    await mkdir(join(project.native, 'docs', 'superpowers', 'plans'), { recursive: true });
+    await writeFile(join(project.native, 'docs', 'superpowers', 'specs', '2026-11-21-a-design.md'), '# A');
+    await writeFile(join(project.native, 'docs', 'superpowers', 'plans', '2026-11-21-a.md'), '# Plan A');
+    await writeFile(join(project.native, 'docs', 'superpowers', 'plans', '2026-11-22-b.md'), '# Plan B');
+    await git(project.native, ['add', 'docs']);
+    await git(project.native, ['commit', '-m', 'docs: add historical specs and plans']);
+
+    // Branch "single" has just ONE historical doc (must still be suppressed on switch/merge).
+    await git(project.native, ['checkout', 'main']);
+    await git(project.native, ['checkout', '-b', 'single']);
+    await mkdir(join(project.native, 'docs', 'superpowers', 'specs'), { recursive: true });
+    await writeFile(join(project.native, 'docs', 'superpowers', 'specs', '2026-11-25-single-design.md'), '# Single');
+    await git(project.native, ['add', 'docs']);
+    await git(project.native, ['commit', '-m', 'docs: single historical spec']);
+
+    // Branch "merged-only" has an unseen doc that is never checked out directly before merging.
+    await git(project.native, ['checkout', 'main']);
+    await git(project.native, ['checkout', '-b', 'merged-only']);
+    await mkdir(join(project.native, 'docs', 'superpowers', 'specs'), { recursive: true });
+    await writeFile(join(project.native, 'docs', 'superpowers', 'specs', '2026-11-26-merged-design.md'), '# Merged');
+    await git(project.native, ['add', 'docs']);
+    await git(project.native, ['commit', '-m', 'docs: unseen merged spec']);
+
+    // Branch "ff-only" has another unseen doc merged via fast-forward (same ref, SHA moves via merge/pull).
+    await git(project.native, ['checkout', 'main']);
+    await git(project.native, ['checkout', '-b', 'ff-only']);
+    await mkdir(join(project.native, 'docs', 'superpowers', 'plans'), { recursive: true });
+    await writeFile(join(project.native, 'docs', 'superpowers', 'plans', '2026-11-27-ff-plan.md'), '# FF Plan');
+    await git(project.native, ['add', 'docs']);
+    await git(project.native, ['commit', '-m', 'docs: unseen ff plan']);
+
+    // Pack refs so branches live in packed-refs like a freshly cloned/gc'd repo.
+    await git(project.native, ['checkout', 'main']);
+    await git(project.native, ['pack-refs', '--all']);
+
+    const events = [];
+    const watcher = new DocWatcher({
+      listPanes: async () => [{ paneId: '%1', windowId: '@1', path: project.api }],
+      roots: [root.api],
+      emit: (event) => events.push(event),
+      paneRefreshMs: 0,
+    });
+
+    // Initial scan on main (0 superpowers docs).
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Switch to release (3 unseen docs appear) -> must NOT announce any of them.
+    await git(project.native, ['switch', 'release']);
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Switch to single (1 unseen doc appears via packed ref) -> must NOT announce.
+    await git(project.native, ['switch', 'single']);
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Switch back to main, fast-forward merge "ff-only", then --no-ff merge "merged-only" -> must NOT announce either unseen doc.
+    await git(project.native, ['switch', 'main']);
+    await watcher.tick();
+    await git(project.native, ['merge', '--ff-only', 'ff-only']);
+    await watcher.tick();
+    expect(events).toEqual([]);
+    await git(project.native, ['merge', '--no-ff', 'merged-only', '-m', 'merge merged-only']);
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // After settling on main, a genuinely new doc written by an agent IS announced once.
+    await writeFile(join(project.native, 'docs', 'superpowers', 'specs', '2026-12-15-live-design.md'), '# Live');
+    await watcher.tick();
+    expect(events).toHaveLength(1);
+    expect(events[0].path).toBe(project.api + '/docs/superpowers/specs/2026-12-15-live-design.md');
+  });
+
+  it('still announces docs written on a newly created branch at the same commit or committed in the same tick', async () => {
+    const root = await temp();
+    const project = await realGitRepo(root);
+    const events = [];
+    const watcher = new DocWatcher({
+      listPanes: async () => [{ paneId: '%1', windowId: '@1', path: project.api }],
+      roots: [root.api],
+      emit: (event) => events.push(event),
+      paneRefreshMs: 0,
+    });
+
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // New branch at the same HEAD commit + writing a brand-new spec -> announces.
+    await git(project.native, ['switch', '-c', 'feat/new-work']);
+    await mkdir(join(project.native, 'docs', 'superpowers', 'specs'), { recursive: true });
+    await writeFile(join(project.native, 'docs', 'superpowers', 'specs', '2026-12-15-same-sha-design.md'), '# Same SHA');
+    await watcher.tick();
+    expect(events).toHaveLength(1);
+    expect(events[0].path).toBe(project.api + '/docs/superpowers/specs/2026-12-15-same-sha-design.md');
+
+    // Agent writes a plan and immediately commits it within the same poll tick -> still announces.
+    await mkdir(join(project.native, 'docs', 'superpowers', 'plans'), { recursive: true });
+    await writeFile(join(project.native, 'docs', 'superpowers', 'plans', '2026-12-15-committed-plan.md'), '# Plan');
+    await git(project.native, ['add', 'docs']);
+    await git(project.native, ['commit', '-m', 'docs: add implementation plan']);
+    await watcher.tick();
+    expect(events).toHaveLength(2);
+    expect(events[1].path).toBe(project.api + '/docs/superpowers/plans/2026-12-15-committed-plan.md');
+  });
+
+  it('suppresses branch-switch docs in linked git worktrees and detects worktree HEAD changes', async () => {
+    const root = await temp();
+    const main = await realGitRepo(root, 'main');
+    await git(main.native, ['checkout', '-b', 'wt-docs']);
+    await mkdir(join(main.native, 'docs', 'superpowers', 'specs'), { recursive: true });
+    await writeFile(join(main.native, 'docs', 'superpowers', 'specs', '2026-11-30-wt-design.md'), '# WT');
+    await git(main.native, ['add', 'docs']);
+    await git(main.native, ['commit', '-m', 'docs: wt spec']);
+    await git(main.native, ['checkout', 'main']);
+
+    const wtNative = join(root.native, 'wt-1');
+    await git(main.native, ['worktree', 'add', '-b', 'wt-empty', wtNative, 'main']);
+    const wtApi = pathSpace.toApi(wtNative);
+
+    const events = [];
+    const watcher = new DocWatcher({
+      listPanes: async () => [{ paneId: '%2', windowId: '@1', path: wtApi }],
+      roots: [root.api],
+      emit: (event) => events.push(event),
+      paneRefreshMs: 0,
+    });
+
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Switch the linked worktree onto wt-docs -> historical spec must NOT open.
+    await git(wtNative, ['switch', 'wt-docs']);
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // New doc written in the linked worktree still opens.
+    await writeFile(join(wtNative, 'docs', 'superpowers', 'specs', '2026-12-15-wt-new-design.md'), '# New WT');
+    await watcher.tick();
+    expect(events).toHaveLength(1);
+    expect(events[0].path).toBe(wtApi + '/docs/superpowers/specs/2026-12-15-wt-new-design.md');
+  });
+
+  it('suppresses bulk bursts without HEAD changes and defers while a fresh git index.lock is held', async () => {
+    const root = await temp();
+    const project = await realGitRepo(root);
+    const plansDir = join(project.native, 'docs', 'superpowers', 'plans');
+    await mkdir(plansDir, { recursive: true });
+
+    let now = 1_700_000_000_000;
+    const events = [];
+    const watcher = new DocWatcher({
+      listPanes: async () => [{ paneId: '%1', windowId: '@1', path: project.api }],
+      roots: [root.api],
+      emit: (event) => events.push(event),
+      now: () => now,
+      paneRefreshMs: 0,
+    });
+
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Bulk drop of 6 files without changing HEAD (e.g. git checkout -- docs/, stash pop, tar extract) -> suppressed.
+    for (let i = 1; i <= 6; i += 1) {
+      await writeFile(join(plansDir, `2026-11-${String(i).padStart(2, '0')}-bulk.md`), `# Bulk ${i}`);
+    }
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Active (fresh) git index.lock defers announcement until lock clears.
+    const lockPath = join(project.native, '.git', 'index.lock');
+    await writeFile(lockPath, '');
+    await utimes(lockPath, now / 1000, now / 1000);
+    await writeFile(join(plansDir, '2026-12-15-during-lock.md'), '# During lock');
+    await watcher.tick();
+    expect(events).toEqual([]);
+
+    // Stale lock (> 60s old) does not permanently freeze watching.
+    now += 120_000;
+    await watcher.tick();
+    expect(events).toHaveLength(1);
+    expect(events[0].path).toBe(project.api + '/docs/superpowers/plans/2026-12-15-during-lock.md');
+    await rm(lockPath, { force: true });
   });
 });
 
