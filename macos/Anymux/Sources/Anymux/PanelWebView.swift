@@ -556,6 +556,7 @@ final class PanelWKWebView: WKWebView {
     nonisolated(unsafe) private var workspaceObserverTokens: [NSObjectProtocol] = []
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         for token in activityObserverTokens {
             NotificationCenter.default.removeObserver(token)
         }
@@ -651,10 +652,6 @@ final class PanelWKWebView: WKWebView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         configureTransparentBackground()
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 
     private func configureTransparentBackground() {
