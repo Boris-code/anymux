@@ -1,0 +1,2746 @@
+{
+  "abort": {
+    "phonetic": "/əˈbɔːrt/",
+    "pos": "v./n.",
+    "meaningZh": "中止，异常终止（取消进行中的请求或操作）",
+    "meaningEn": "To terminate an operation, request, or process before completion.",
+    "example": "Pass an AbortController signal to cancel the fetch on timeout."
+  },
+  "abstraction": {
+    "phonetic": "/æbˈstrækʃən/",
+    "pos": "n.",
+    "meaningZh": "抽象（隐藏底层实现细节、暴露简洁接口的机制）",
+    "meaningEn": "The process of hiding implementation complexity behind a simplified interface.",
+    "example": "Good abstractions isolate storage changes from business logic."
+  },
+  "acid": {
+    "phonetic": "/ˈæsɪd/",
+    "pos": "abbr.",
+    "meaningZh": "数据库事务四特性（原子性、一致性、隔离性、持久性）",
+    "meaningEn": "Atomicity, Consistency, Isolation, and Durability guarantees for database transactions.",
+    "example": "PostgreSQL preserves ACID guarantees across concurrent writes."
+  },
+  "ack": {
+    "phonetic": "/æk/",
+    "pos": "n./v.",
+    "meaningZh": "确认应答（通知发送方已成功接收消息或数据包）",
+    "meaningEn": "An acknowledgment signal confirming receipt of a packet, message, or frame.",
+    "example": "The consumer sends an ack only after persisting the event."
+  },
+  "acyclic": {
+    "phonetic": "/eɪˈsaɪklɪk/",
+    "pos": "adj.",
+    "meaningZh": "无环的（图中不存在闭环路径的，如 DAG）",
+    "meaningEn": "Containing no cycles or closed loops, typical of dependency graphs.",
+    "example": "Task pipelines must form a directed acyclic graph to schedule cleanly."
+  },
+  "adapter": {
+    "phonetic": "/əˈdæptər/",
+    "pos": "n.",
+    "meaningZh": "适配器（将不兼容接口转换为期望接口的设计模式或组件）",
+    "meaningEn": "A wrapper or component that bridges two incompatible interfaces.",
+    "example": "Write a transport adapter to normalize SSH and local PTY streams."
+  },
+  "affinity": {
+    "phonetic": "/əˈfɪnəti/",
+    "pos": "n.",
+    "meaningZh": "亲和性（将线程、进程或请求绑定到特定 CPU 或节点的策略）",
+    "meaningEn": "A scheduling preference that binds workloads or sessions to specific cores or nodes.",
+    "example": "Session affinity keeps WebSocket reconnects hitting the same worker."
+  },
+  "aggregate": {
+    "phonetic": "/ˈæɡrɪɡət/",
+    "pos": "n./v.",
+    "meaningZh": "聚合；聚合根（将多条数据合并统计或封装一致性的领域实体）",
+    "meaningEn": "A combined summary value, or a cluster of domain objects treated as one unit.",
+    "example": "Aggregate per-pane metrics into a single five-second summary."
+  },
+  "algorithm": {
+    "phonetic": "/ˈælɡərɪðəm/",
+    "pos": "n.",
+    "meaningZh": "算法（解决特定计算问题的有限明确步骤）",
+    "meaningEn": "A finite, step-by-step procedure for solving a problem or performing a computation.",
+    "example": "Use a sliding-window algorithm to enforce per-IP rate limits."
+  },
+  "alignment": {
+    "phonetic": "/əˈlaɪnmənt/",
+    "pos": "n.",
+    "meaningZh": "对齐（内存地址按字节边界对齐，或模型与人类意图对齐）",
+    "meaningEn": "Arranging data at word-size memory boundaries, or tuning model behavior to human intent.",
+    "example": "Struct field alignment avoids unaligned reads on ARM64."
+  },
+  "allocator": {
+    "phonetic": "/ˈæləkeɪtər/",
+    "pos": "n.",
+    "meaningZh": "分配器（负责管理堆内存申请与释放的组件）",
+    "meaningEn": "A subsystem responsible for assigning and reclaiming dynamic memory blocks.",
+    "example": "jemalloc reduces fragmentation under multi-threaded allocation workloads."
+  },
+  "amortized": {
+    "phonetic": "/ˈæmərtɑɪzd/",
+    "pos": "adj.",
+    "meaningZh": "摊还的，均摊的（单次操作长期平均复杂度）",
+    "meaningEn": "Averaged over a sequence of operations rather than measured by a single worst case.",
+    "example": "Dynamic array append runs in O(1) amortized time."
+  },
+  "anonymous": {
+    "phonetic": "/əˈnɒnɪməs/",
+    "pos": "adj.",
+    "meaningZh": "匿名的（未命名函数、类型或无身份认证的访问）",
+    "meaningEn": "Lacking a declared name or authenticated user identity.",
+    "example": "Avoid anonymous arrow callbacks when stack trace readability matters."
+  },
+  "append-only": {
+    "phonetic": "/əˈpɛnd ˈoʊnli/",
+    "pos": "adj.",
+    "meaningZh": "只追加的（仅允许在末尾写入而禁止原地修改的数据结构）",
+    "meaningEn": "A storage model where new records are added only at the end without in-place mutation.",
+    "example": "Event logs use an append-only file format for crash safety."
+  },
+  "arena": {
+    "phonetic": "/əˈriːnə/",
+    "pos": "n.",
+    "meaningZh": "内存池/区域分配器（批量分配并在结束时统一释放的内存区）",
+    "meaningEn": "A pre-allocated memory region whose objects are freed together in bulk.",
+    "example": "Use a request-scoped arena allocator to simplify AST cleanup."
+  },
+  "aria": {
+    "phonetic": "/ˈɛəriə/",
+    "pos": "abbr.",
+    "meaningZh": "无障碍富互联网应用规范（为读屏器提供语义属性的标准）",
+    "meaningEn": "Accessible Rich Internet Applications attributes defining UI semantics for assistive tech.",
+    "example": "Set aria-expanded on the drawer toggle button for screen readers."
+  },
+  "artifact": {
+    "phonetic": "/ˈɑːrtɪfækt/",
+    "pos": "n.",
+    "meaningZh": "构建产物，制品（编译、打包或 CI 产出的文件）",
+    "meaningEn": "Any tangible output produced during software build, test, or release.",
+    "example": "Upload the signed DMG and test logs as CI build artifacts."
+  },
+  "ast": {
+    "phonetic": "/ˌeɪɛsˈtiː/",
+    "pos": "abbr.",
+    "meaningZh": "抽象语法树（源码经词法语法解析生成的树状语义结构）",
+    "meaningEn": "Abstract Syntax Tree representing parsed syntactic structure of source code.",
+    "example": "Build a small AST evaluator for arithmetic instead of invoking eval."
+  },
+  "asymmetric": {
+    "phonetic": "/ˌeɪsɪˈmɛtrɪk/",
+    "pos": "adj.",
+    "meaningZh": "非对称的（使用公私钥对进行加密或签名的）",
+    "meaningEn": "Using distinct public and private keys for encryption or digital signatures.",
+    "example": "Verify webhook payloads with Ed25519 asymmetric signatures."
+  },
+  "asymptotic": {
+    "phonetic": "/ˌæsɪmpˈtɒtɪk/",
+    "pos": "adj.",
+    "meaningZh": "渐近的（描述输入规模趋于无穷时算法复杂度的趋势）",
+    "meaningEn": "Describing algorithm growth behavior as input size approaches infinity.",
+    "example": "Asymptotic O(log n) lookup outperforms linear scan on large indexes."
+  },
+  "asynchronous": {
+    "phonetic": "/eɪˈsɪŋkrənəs/",
+    "pos": "adj.",
+    "meaningZh": "异步的（不阻塞调用线程、通过回调/Promise 通知结果的）",
+    "meaningEn": "Executing independently of the caller's main flow without blocking until completion.",
+    "example": "Flush disk writes via an asynchronous queue to keep UI frames smooth."
+  },
+  "atomic": {
+    "phonetic": "/əˈtɒmɪk/",
+    "pos": "adj.",
+    "meaningZh": "原子的（不可分割的，要么全成功要么全不生效的）",
+    "meaningEn": "Indivisible; appearing to execute as a single instantaneous step without partial state.",
+    "example": "Write to a temp file and rename for atomic config replacement."
+  },
+  "atomicity": {
+    "phonetic": "/ˌætəˈmɪsəti/",
+    "pos": "n.",
+    "meaningZh": "原子性（事务或并发操作不可被中途观测的保障）",
+    "meaningEn": "The guarantee that a sequence of operations completes entirely or leaves state unchanged.",
+    "example": "Compare-and-swap instructions provide hardware-level atomicity."
+  },
+  "attention": {
+    "phonetic": "/əˈtɛnʃən/",
+    "pos": "n.",
+    "meaningZh": "注意力机制（Transformer 中对序列各位置加权关联的机制）",
+    "meaningEn": "A neural mechanism that dynamically weights relationships across input tokens.",
+    "example": "Multi-head self-attention captures long-range token dependencies."
+  },
+  "authentication": {
+    "phonetic": "/ɔːˌθɛntɪˈkeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "身份认证（验证用户或服务声称的身份是否真实）",
+    "meaningEn": "Verifying the identity of a user, device, or service before granting access.",
+    "example": "Token authentication runs before any hub state route executes."
+  },
+  "authorization": {
+    "phonetic": "/ˌɔːθərəˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "授权（判定已认证主体是否有权执行特定操作）",
+    "meaningEn": "Determining whether an authenticated entity has permission for an action.",
+    "example": "Separate authentication from fine-grained workspace authorization."
+  },
+  "autoregressive": {
+    "phonetic": "/ˌɔːtoʊrɪˈɡrɛsɪv/",
+    "pos": "adj.",
+    "meaningZh": "自回归的（基于此前生成的序列逐步预测下一输出）",
+    "meaningEn": "Generating each output token conditioned on previously produced tokens.",
+    "example": "Autoregressive decoding emits one token per forward step."
+  },
+  "availability": {
+    "phonetic": "/əˌveɪləˈbɪləti/",
+    "pos": "n.",
+    "meaningZh": "可用性（系统在给定时间内正常响应请求的能力）",
+    "meaningEn": "The proportion of time a system remains operational and able to serve requests.",
+    "example": "Offline glossary fallback preserves lookup availability without internet."
+  },
+  "b-tree": {
+    "phonetic": "/ˈbiː triː/",
+    "pos": "n.",
+    "meaningZh": "B 树（适合磁盘与页缓存的多路平衡查找树）",
+    "meaningEn": "A self-balancing multi-way search tree optimized for block storage and indexes.",
+    "example": "SQLite stores table rows and secondary indexes in B-trees."
+  },
+  "backoff": {
+    "phonetic": "/ˈbækɒf/",
+    "pos": "n.",
+    "meaningZh": "退避（重试前逐步延长等待时间的策略，如指数退避）",
+    "meaningEn": "Progressively increasing delay between retries after transient failures.",
+    "example": "Use exponential backoff with jitter when reconnecting WebSockets."
+  },
+  "backpressure": {
+    "phonetic": "/ˈbækˌprɛʃər/",
+    "pos": "n.",
+    "meaningZh": "背压（下游消费慢于上游产出时向上游施加的限速反馈）",
+    "meaningEn": "A flow-control mechanism signaling producers to slow down when consumers fall behind.",
+    "example": "Pause PTY reads when the WebSocket send buffer signals backpressure."
+  },
+  "backtracking": {
+    "phonetic": "/ˈbækˌtrækɪŋ/",
+    "pos": "n.",
+    "meaningZh": "回溯（搜索失败时退回上一步并尝试其他分支的算法）",
+    "meaningEn": "An algorithmic technique that abandons partial candidates and steps back on conflict.",
+    "example": "Avoid catastrophic regex backtracking on untrusted input strings."
+  },
+  "bandwidth": {
+    "phonetic": "/ˈbændwɪdθ/",
+    "pos": "n.",
+    "meaningZh": "带宽（信道或网络链路单位时间内最大传输速率）",
+    "meaningEn": "The maximum rate of data transfer across a network or bus.",
+    "example": "Binary delta frames conserve bandwidth over cellular SSH links."
+  },
+  "barrier": {
+    "phonetic": "/ˈbæriər/",
+    "pos": "n.",
+    "meaningZh": "内存/同步屏障（强制并发线程或指令在此汇合或排序）",
+    "meaningEn": "A synchronization point forcing threads or memory operations to wait before proceeding.",
+    "example": "Insert a memory barrier before publishing the initialized pointer."
+  },
+  "base64": {
+    "phonetic": "/ˌbeɪs sɪkstiˈfɔːr/",
+    "pos": "n.",
+    "meaningZh": "Base64 编码（用 64 个可见 ASCII 字符安全编码任意字节流）",
+    "meaningEn": "Binary-to-text encoding mapping bytes into 64 printable ASCII characters.",
+    "example": "Support Base64URL padding normalization when decoding JWT tokens."
+  },
+  "bcrypt": {
+    "phonetic": "/ˈbiːkrɪpt/",
+    "pos": "n.",
+    "meaningZh": "Bcrypt 密钥派生函数（带盐且可调计算成本的密码哈希算法）",
+    "meaningEn": "An adaptive password hashing function incorporating salt and tunable work factor.",
+    "example": "Hash user passwords with bcrypt rather than plain SHA-256."
+  },
+  "bearer": {
+    "phonetic": "/ˈbɛərər/",
+    "pos": "n./adj.",
+    "meaningZh": "持有者令牌（凭持有即可鉴权的 HTTP Authorization 认证方案）",
+    "meaningEn": "An authentication scheme granting access to anyone presenting the secret token.",
+    "example": "Send the OpenAI-compatible key via the Authorization Bearer header."
+  },
+  "benchmark": {
+    "phonetic": "/ˈbɛntʃmɑːrk/",
+    "pos": "n./v.",
+    "meaningZh": "基准测试（量化对比吞吐、延迟或模型能力的标准化评测）",
+    "meaningEn": "A standardized test used to measure and compare system or model performance.",
+    "example": "Benchmark cold lookup latency before and after adding the LRU cache."
+  },
+  "binary": {
+    "phonetic": "/ˈbaɪnəri/",
+    "pos": "n./adj.",
+    "meaningZh": "二进制；可执行文件（以 0/1 编码的数据或已编译程序）",
+    "meaningEn": "Base-2 encoded data or a compiled executable artifact.",
+    "example": "Stream raw terminal bytes as binary WebSocket frames."
+  },
+  "blob": {
+    "phonetic": "/blɒb/",
+    "pos": "n.",
+    "meaningZh": "二进制大对象（不透明的非结构化字节块）",
+    "meaningEn": "A Binary Large Object representing unstructured opaque binary data.",
+    "example": "Git stores file snapshots as content-addressed blob objects."
+  },
+  "blocking": {
+    "phonetic": "/ˈblɒkɪŋ/",
+    "pos": "adj.",
+    "meaningZh": "阻塞的（在操作完成前挂起当前执行流）",
+    "meaningEn": "Halting the calling thread or event loop until an I/O or lock operation finishes.",
+    "example": "Avoid blocking filesystem calls inside Express request handlers."
+  },
+  "bloom-filter": {
+    "phonetic": "/bluːm ˈfɪltər/",
+    "pos": "n.",
+    "meaningZh": "布隆过滤器（空间紧凑的概率型集合成员测试结构）",
+    "meaningEn": "A space-efficient probabilistic structure testing set membership with zero false negatives.",
+    "example": "SSTables check a bloom filter before hitting disk for missing keys."
+  },
+  "bootstrap": {
+    "phonetic": "/ˈbuːtstræp/",
+    "pos": "v./n.",
+    "meaningZh": "引导启动，自举（初始化基础运行时或依赖）",
+    "meaningEn": "To initialize a system, runtime environment, or self-hosting toolchain.",
+    "example": "Load persisted config during plugin bootstrap before mounting routes."
+  },
+  "bottleneck": {
+    "phonetic": "/ˈbɒtəlnɛk/",
+    "pos": "n.",
+    "meaningZh": "性能瓶颈（限制整条链路吞吐或延迟的最慢环节）",
+    "meaningEn": "The slowest stage in a pipeline that constrains overall throughput.",
+    "example": "Synchronous regex parsing became the main bottleneck in log indexing."
+  },
+  "bridge": {
+    "phonetic": "/brɪdʒ/",
+    "pos": "n./v.",
+    "meaningZh": "桥接器（连接不同运行时、网络或原生与 Web 层的通道）",
+    "meaningEn": "A layer connecting two distinct protocols, runtimes, or native/web contexts.",
+    "example": "The native bridge relays Cmd+Backslash from Swift into the WebView."
+  },
+  "broadcast": {
+    "phonetic": "/ˈbrɔːdkɑːst/",
+    "pos": "v./n.",
+    "meaningZh": "广播（向所有订阅客户端或节点同时推送事件）",
+    "meaningEn": "Transmitting a message simultaneously to all connected peers or subscribers.",
+    "example": "Broadcast scratch-drawer-changed revisions over the status WebSocket."
+  },
+  "bucket": {
+    "phonetic": "/ˈbʌkɪt/",
+    "pos": "n.",
+    "meaningZh": "桶（哈希桶、令牌桶限流器或对象存储容器）",
+    "meaningEn": "A storage container, hash slot, or rate-limiting token pool.",
+    "example": "Use a token bucket to smooth bursts against the remote dictionary API."
+  },
+  "buffer": {
+    "phonetic": "/ˈbʌfər/",
+    "pos": "n./v.",
+    "meaningZh": "缓冲区（临时存放读写数据以匹配速率差异的内存块）",
+    "meaningEn": "A temporary memory region holding data in transit between producers and consumers.",
+    "example": "Cap response buffering at 64 KiB to prevent memory exhaustion."
+  },
+  "bulkhead": {
+    "phonetic": "/ˈbʌlkhɛd/",
+    "pos": "n.",
+    "meaningZh": "舱壁隔离（将连接池或队列按业务隔离，防单个慢依赖拖垮全局）",
+    "meaningEn": "Isolating resource pools so failure in one dependency cannot exhaust others.",
+    "example": "Run dictionary lookups with independent timeouts as a bulkhead."
+  },
+  "cache": {
+    "phonetic": "/kæʃ/",
+    "pos": "n./v.",
+    "meaningZh": "缓存（将高频计算或请求结果保存在高速存储中复用）",
+    "meaningEn": "High-speed temporary storage that serves repeated lookups without recomputing.",
+    "example": "Store successful macOS and remote definitions in an in-memory LRU cache."
+  },
+  "callback": {
+    "phonetic": "/ˈkɔːlbæk/",
+    "pos": "n.",
+    "meaningZh": "回调函数（作为参数传入并在事件或异步完成时触发的函数）",
+    "meaningEn": "A function passed into another function to be invoked upon completion or event.",
+    "example": "Always clear timeout timers inside the promise finally callback."
+  },
+  "canary": {
+    "phonetic": "/kəˈnɛəri/",
+    "pos": "n./adj.",
+    "meaningZh": "金丝雀发布/探针（先向极小比例流量验证新版本的策略）",
+    "meaningEn": "A phased rollout directing a small fraction of traffic to verify a release safely.",
+    "example": "Run canary checks on one node before rolling the plugin update fleet-wide."
+  },
+  "canonical": {
+    "phonetic": "/kəˈnɒnɪkəl/",
+    "pos": "adj.",
+    "meaningZh": "规范的，标准的（经标准化消除歧义的唯一表示）",
+    "meaningEn": "Reduced to a unique, standardized representation for reliable comparison.",
+    "example": "Normalize paths to canonical POSIX form before comparing workspace roots."
+  },
+  "canvas": {
+    "phonetic": "/ˈkænvəs/",
+    "pos": "n.",
+    "meaningZh": "画布（用于直接像素或矢量绘制的图形表面）",
+    "meaningEn": "A drawable surface API used for rendering custom 2D or GPU graphics.",
+    "example": "xterm.js renders terminal glyphs onto a high-DPI canvas or WebGL layer."
+  },
+  "cardinality": {
+    "phonetic": "/ˌkɑːrdɪˈnælɪti/",
+    "pos": "n.",
+    "meaningZh": "基数（集合或索引列中不重复值的数量）",
+    "meaningEn": "The number of distinct elements in a set, column, or metric label.",
+    "example": "High-cardinality user IDs should never be used as Prometheus metric labels."
+  },
+  "certificate": {
+    "phonetic": "/sərˈtɪfɪkət/",
+    "pos": "n.",
+    "meaningZh": "数字证书（绑定公钥与主体身份的签名凭证，如 X.509）",
+    "meaningEn": "A signed electronic document binding a public key to an identity.",
+    "example": "Pin the TLS certificate fingerprint for self-hosted node connections."
+  },
+  "checkpoint": {
+    "phonetic": "/ˈtʃɛkpɔɪnt/",
+    "pos": "n./v.",
+    "meaningZh": "检查点（持久化一致性状态以缩短故障恢复时间的机制）",
+    "meaningEn": "A saved consistent state snapshot enabling fast crash recovery or training resume.",
+    "example": "WAL checkpointing flushes committed pages back into the main database file."
+  },
+  "checksum": {
+    "phonetic": "/ˈtʃɛksʌm/",
+    "pos": "n.",
+    "meaningZh": "校验和（用于检测数据传输或存储是否损坏的摘要值）",
+    "meaningEn": "A computed digest used to verify data integrity against corruption.",
+    "example": "Verify the downloaded archive checksum before extracting binaries."
+  },
+  "chunking": {
+    "phonetic": "/ˈtʃʌŋkɪŋ/",
+    "pos": "n.",
+    "meaningZh": "分块（将大文件、流响应或检索文档切分为固定片段处理）",
+    "meaningEn": "Splitting large payloads or documents into bounded segments for processing.",
+    "example": "Enforce the byte cap while reading streaming response chunks."
+  },
+  "cipher": {
+    "phonetic": "/ˈsaɪfər/",
+    "pos": "n.",
+    "meaningZh": "密码算法（执行明密文变换的加密算法）",
+    "meaningEn": "An algorithm for performing encryption or decryption.",
+    "example": "Prefer AEAD ciphers such as AES-GCM or ChaCha20-Poly1305."
+  },
+  "ciphertext": {
+    "phonetic": "/ˈsaɪfərtɛkst/",
+    "pos": "n.",
+    "meaningZh": "密文（经加密算法变换后不可直接阅读的数据）",
+    "meaningEn": "Encrypted data produced from plaintext by a cipher.",
+    "example": "Store authentication tags alongside ciphertext to detect tampering."
+  },
+  "circuit-breaker": {
+    "phonetic": "/ˈsɜːrkɪt ˈbreɪkər/",
+    "pos": "n.",
+    "meaningZh": "熔断器（下游连续失败时快速失败以防雪崩的保护模式）",
+    "meaningEn": "A resilience pattern that trips open on repeated failures to avoid cascading hangs.",
+    "example": "A circuit breaker prevents slow upstreams from exhausting worker sockets."
+  },
+  "closure": {
+    "phonetic": "/ˈkloʊʒər/",
+    "pos": "n.",
+    "meaningZh": "闭包（捕获并保持其词法作用域变量引用的函数）",
+    "meaningEn": "A function bundled together with references to its surrounding lexical environment.",
+    "example": "Keep secret keys in a private closure or non-enumerable state."
+  },
+  "cluster": {
+    "phonetic": "/ˈklʌstər/",
+    "pos": "n.",
+    "meaningZh": "集群（协同对外提供计算或存储能力的一组服务器节点）",
+    "meaningEn": "A group of interconnected nodes operating together as a unified system.",
+    "example": "Route commands to any registered node across the server cluster."
+  },
+  "coalesce": {
+    "phonetic": "/ˌkoʊəˈlɛs/",
+    "pos": "v.",
+    "meaningZh": "合并，聚结（将多个相邻事件、请求或空值归并处理）",
+    "meaningEn": "To combine multiple adjacent events, writes, or requests into one.",
+    "example": "Coalesce rapid textarea edits before triggering a debounced save."
+  },
+  "codec": {
+    "phonetic": "/ˈkoʊdɛk/",
+    "pos": "n.",
+    "meaningZh": "编解码器（负责数据压缩编码与解码还原的组件）",
+    "meaningEn": "An encoder/decoder module converting between raw data and wire or media formats.",
+    "example": "Use a UTF-8 TextDecoder codec that handles split multi-byte characters."
+  },
+  "cohesion": {
+    "phonetic": "/koʊˈhiːʒən/",
+    "pos": "n.",
+    "meaningZh": "内聚性（模块内部各元素围绕同一职责紧密关联的程度）",
+    "meaningEn": "The degree to which elements inside a module belong together around one purpose.",
+    "example": "Keep dictionary tiers in one cohesive service separate from Express routing."
+  },
+  "collision": {
+    "phonetic": "/kəˈlɪʒən/",
+    "pos": "n.",
+    "meaningZh": "冲突，碰撞（不同输入映射到同一哈希槽或 ID 的现象）",
+    "meaningEn": "When two distinct inputs map to the same hash bucket, digest, or identifier.",
+    "example": "Include PID and a monotonic sequence counter to prevent temp file collisions."
+  },
+  "combinator": {
+    "phonetic": "/ˈkɒmbɪneɪtər/",
+    "pos": "n.",
+    "meaningZh": "组合子（仅由参数组合而成的高阶函数或解析器构建块）",
+    "meaningEn": "A higher-order function with no free variables used to compose behaviors or parsers.",
+    "example": "Parser combinators build safe expression evaluators without eval."
+  },
+  "compaction": {
+    "phonetic": "/kəmˈpækʃən/",
+    "pos": "n.",
+    "meaningZh": "压缩合并（清理过期版本与墓碑以回收存储空间的过程）",
+    "meaningEn": "Merging segments and discarding tombstones to reclaim disk space and speed reads.",
+    "example": "Background compaction removes deleted keys from LSM-tree levels."
+  },
+  "concurrency": {
+    "phonetic": "/kənˈkɜːrənsi/",
+    "pos": "n.",
+    "meaningZh": "并发（多个任务在重叠时间窗口内推进执行的能力）",
+    "meaningEn": "Structuring a program so multiple tasks make progress over overlapping time intervals.",
+    "example": "Serialize state mutations through a promise queue to tame concurrency."
+  },
+  "condition-variable": {
+    "phonetic": "/kənˈdɪʃən ˈvɛəriəbəl/",
+    "pos": "n.",
+    "meaningZh": "条件变量（让线程挂起等待特定谓词满足的同步原语）",
+    "meaningEn": "A synchronization primitive allowing threads to wait until a shared state condition holds.",
+    "example": "Always wait on a condition variable inside a while loop to guard spurious wakeups."
+  },
+  "congestion": {
+    "phonetic": "/kənˈdʒɛstʃən/",
+    "pos": "n.",
+    "meaningZh": "网络拥塞（链路排队过多导致丢包与高延迟的状态）",
+    "meaningEn": "Network degradation caused when offered traffic exceeds link or queue capacity.",
+    "example": "TCP congestion control backs off the window upon packet loss."
+  },
+  "consensus": {
+    "phonetic": "/kənˈsɛnsəs/",
+    "pos": "n.",
+    "meaningZh": "共识（分布式节点就某个值或日志顺序达成一致）",
+    "meaningEn": "Agreement among distributed nodes on a single state value or log sequence.",
+    "example": "Raft achieves consensus across a cluster despite minority node failures."
+  },
+  "consistency": {
+    "phonetic": "/kənˈsɪstənsi/",
+    "pos": "n.",
+    "meaningZh": "一致性（副本或事务状态满足约束且读写结果符合预期）",
+    "meaningEn": "Ensuring all nodes or views observe valid state transitions under defined guarantees.",
+    "example": "Eventual consistency trades immediate freshness for partition availability."
+  },
+  "context-window": {
+    "phonetic": "/ˈkɒntɛkst ˈwɪndoʊ/",
+    "pos": "n.",
+    "meaningZh": "上下文窗口（语言模型单次推理可处理的最大 Token 容量）",
+    "meaningEn": "The maximum token span an LLM can attend to in a single request.",
+    "example": "Trim verbose logs so prompts stay comfortably inside the context window."
+  },
+  "continuation": {
+    "phonetic": "/kənˌtɪnjuˈeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "续体（将后续计算步骤封装为可传递恢复的抽象控制流）",
+    "meaningEn": "An abstract representation of the remaining computation from a point in execution.",
+    "example": "Async/await lowers sequential syntax into promise continuations."
+  },
+  "contract": {
+    "phonetic": "/ˈkɒntrækt/",
+    "pos": "n.",
+    "meaningZh": "接口契约（调用方与实现方共同遵守的前后置条件与返回结构）",
+    "meaningEn": "An agreed specification of inputs, outputs, invariants, and error semantics.",
+    "example": "Verify profile ordering contracts across panel and node configurations."
+  },
+  "convergence": {
+    "phonetic": "/kənˈvɜːrdʒəns/",
+    "pos": "n.",
+    "meaningZh": "收敛（多节点状态或迭代优化最终趋于一致稳定值）",
+    "meaningEn": "The process of replicas or iterative algorithms settling toward a stable state.",
+    "example": "CRDTs guarantee strong eventual convergence without coordination."
+  },
+  "cookie": {
+    "phonetic": "/ˈkʊki/",
+    "pos": "n.",
+    "meaningZh": "浏览器 Cookie（随 HTTP 请求携带的小型状态凭据键值对）",
+    "meaningEn": "A small HTTP state token stored by browsers and sent with matching requests.",
+    "example": "Mark session cookies HttpOnly and SameSite=Lax to mitigate XSS theft."
+  },
+  "coordinator": {
+    "phonetic": "/koʊˈɔːrdɪneɪtər/",
+    "pos": "n.",
+    "meaningZh": "协调器（统筹多节点事务或并发任务调度的中心角色）",
+    "meaningEn": "A node or module orchestrating phases across distributed participants.",
+    "example": "The hub acts as coordinator for cross-server clip ring state."
+  },
+  "coroutine": {
+    "phonetic": "/ˈkoʊruːtiːn/",
+    "pos": "n.",
+    "meaningZh": "协程（可在特定点挂起并稍后恢复执行的用户态轻量任务）",
+    "meaningEn": "A cooperative execution unit capable of suspending and resuming at yield points.",
+    "example": "Generators and async tasks implement stackless coroutines."
+  },
+  "cors": {
+    "phonetic": "/kɔːrz/",
+    "pos": "abbr.",
+    "meaningZh": "跨源资源共享（浏览器控制跨域请求权限的 HTTP 策略）",
+    "meaningEn": "Cross-Origin Resource Sharing headers controlling cross-site browser requests.",
+    "example": "Protect state mutations with same-origin checks alongside strict CORS."
+  },
+  "coupling": {
+    "phonetic": "/ˈkʌplɪŋ/",
+    "pos": "n.",
+    "meaningZh": "耦合度（模块间相互依赖的紧密程度）",
+    "meaningEn": "The degree of interdependence between separate software modules.",
+    "example": "Keep low coupling between the drawer UI and backend tmux helpers."
+  },
+  "crdt": {
+    "phonetic": "/ˌsiːɑːrdiːˈtiː/",
+    "pos": "abbr.",
+    "meaningZh": "无冲突复制数据类型（可无中心协调自动合并并发编辑的结构）",
+    "meaningEn": "Conflict-free Replicated Data Type supporting deterministic merge across replicas.",
+    "example": "Collaborative editors often use CRDTs to merge offline edits cleanly."
+  },
+  "cron": {
+    "phonetic": "/krɒn/",
+    "pos": "n.",
+    "meaningZh": "定时调度表达式（按分时日月周周期触发后台任务的 Unix 机制）",
+    "meaningEn": "Time-based job scheduler executing recurring commands on calendar expressions.",
+    "example": "Avoid spawning background cron monitors for request-scoped checks."
+  },
+  "csrf": {
+    "phonetic": "/ˌsiːɛsɑːrˈɛf/",
+    "pos": "abbr.",
+    "meaningZh": "跨站请求伪造（诱使已登录浏览器向目标站点发起恶意请求）",
+    "meaningEn": "Cross-Site Request Forgery exploiting trusted browser sessions on state mutations.",
+    "example": "Enforce requireSameOrigin on PUT and POST routes to stop CSRF."
+  },
+  "curl": {
+    "phonetic": "/kɜːrl/",
+    "pos": "n.",
+    "meaningZh": "命令行 HTTP 传输工具（用于快速调试与拉取网络接口数据）",
+    "meaningEn": "A command-line tool and library for transferring data over URLs.",
+    "example": "Test the quick shell tab with a fast curl health check."
+  },
+  "cursor": {
+    "phonetic": "/ˈkɜːrsər/",
+    "pos": "n.",
+    "meaningZh": "游标（分页位置标记，或数据库结果集遍历指针）",
+    "meaningEn": "An opaque pagination pointer or database traversal handle.",
+    "example": "Cursor pagination avoids skipped rows when new items arrive mid-scroll."
+  },
+  "daemon": {
+    "phonetic": "/ˈdiːmən/",
+    "pos": "n.",
+    "meaningZh": "守护进程（在后台长期运行且不依附交互终端的服务进程）",
+    "meaningEn": "A long-running background process managed by the OS service supervisor.",
+    "example": "Let launchd manage the Anymux panel daemon instead of starting it ad hoc."
+  },
+  "dead-letter": {
+    "phonetic": "/dɛd ˈlɛtər/",
+    "pos": "n./adj.",
+    "meaningZh": "死信（多次处理失败后转入隔离队列待人工排查的消息）",
+    "meaningEn": "A message routed to a fallback queue after exhausting retry attempts.",
+    "example": "Inspect the dead-letter queue when malformed payloads stall workers."
+  },
+  "deadlock": {
+    "phonetic": "/ˈdɛdlɒk/",
+    "pos": "n.",
+    "meaningZh": "死锁（多个执行单元互相持有对方所需资源而永久阻塞）",
+    "meaningEn": "A state where competing tasks wait indefinitely for locks held by one another.",
+    "example": "Acquire locks in a consistent global order to prevent deadlocks."
+  },
+  "debounce": {
+    "phonetic": "/diːˈbaʊns/",
+    "pos": "v./n.",
+    "meaningZh": "防抖（连续高频触发时推迟执行，直到静默期结束才触发一次）",
+    "meaningEn": "Delaying execution until a burst of rapid events pauses for a quiet interval.",
+    "example": "Debounce scratchpad autosave by 400ms while the user is typing."
+  },
+  "dependency": {
+    "phonetic": "/dɪˈpɛndənsi/",
+    "pos": "n.",
+    "meaningZh": "依赖项（当前模块运行或构建所必需的外部库或服务）",
+    "meaningEn": "An external package, module, or service required by another component.",
+    "example": "Keep core dictionary helpers free of unnecessary npm dependencies."
+  },
+  "deployment": {
+    "phonetic": "/dɪˈplɔɪmənt/",
+    "pos": "n.",
+    "meaningZh": "部署（将构建版本发布并切换上线运行的过程）",
+    "meaningEn": "Releasing and activating a software version in a target environment.",
+    "example": "Verify static asset hashes after switching the deployment symlink."
+  },
+  "deprecation": {
+    "phonetic": "/ˌdɛprəˈkeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "弃用，废弃声明（标记旧接口即将淘汰并引导迁移）",
+    "meaningEn": "Formal discouragement of a legacy API slated for future removal.",
+    "example": "Emit a deprecation notice before removing the legacy config path."
+  },
+  "deserialization": {
+    "phonetic": "/diːˌsɪəriələˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "反序列化过程（把外部字节或 JSON 字符串解析还原为结构化对象）",
+    "meaningEn": "Parsing wire bytes or JSON text back into structured objects.",
+    "example": "Guard JSON deserialization against corrupt files and oversized responses."
+  },
+  "deterministic": {
+    "phonetic": "/dɪˌtɜːrmɪˈnɪstɪk/",
+    "pos": "adj.",
+    "meaningZh": "确定性的（相同输入永远产生完全相同输出与行为的）",
+    "meaningEn": "Always producing identical output from a given initial state and input.",
+    "example": "Inject mock clocks and fetch stubs to keep unit tests deterministic."
+  },
+  "dispatch": {
+    "phonetic": "/dɪˈspætʃ/",
+    "pos": "v./n.",
+    "meaningZh": "派发，调度（将事件、命令或方法调用路由到对应处理器）",
+    "meaningEn": "Routing an action, event, or call to its appropriate handler or worker.",
+    "example": "Dispatch a synthetic Backslash keydown event when native Cmd+\\ fires."
+  },
+  "distillation": {
+    "phonetic": "/ˌdɪstɪˈleɪʃən/",
+    "pos": "n.",
+    "meaningZh": "知识蒸馏（用大模型输出训练轻量学生模型的压缩方法）",
+    "meaningEn": "Training a compact student model to mimic the predictions of a larger teacher model.",
+    "example": "Model distillation cuts inference latency for edge classifiers."
+  },
+  "distributed": {
+    "phonetic": "/dɪˈstrɪbjuːtɪd/",
+    "pos": "adj.",
+    "meaningZh": "分布式的（跨多台独立主机协同运行并通过网络通信的）",
+    "meaningEn": "Spread across multiple networked machines coordinating via message passing.",
+    "example": "Distributed tracing links spans across the hub and remote node agents."
+  },
+  "dns": {
+    "phonetic": "/ˌdiːɛnˈɛs/",
+    "pos": "abbr.",
+    "meaningZh": "域名系统（将主机域名解析为 IP 地址的分布式目录）",
+    "meaningEn": "Domain Name System translating human-readable hostnames to IP addresses.",
+    "example": "Cache DNS resolution briefly without ignoring TTL expiration."
+  },
+  "dom": {
+    "phonetic": "/dɒm/",
+    "pos": "abbr.",
+    "meaningZh": "文档对象模型（浏览器将 HTML 解析为可编程节点树的接口）",
+    "meaningEn": "Document Object Model representing HTML pages as a manipulable node tree.",
+    "example": "Avoid triggering forced DOM layout reflows during drawer drag."
+  },
+  "dry-run": {
+    "phonetic": "/draɪ rʌn/",
+    "pos": "n./adj.",
+    "meaningZh": "空跑预演（仅模拟校验而不真正修改状态或发送副作用）",
+    "meaningEn": "A trial execution that validates behavior without applying side effects.",
+    "example": "Run database migrations in dry-run mode before touching production."
+  },
+  "durability": {
+    "phonetic": "/ˌdjʊərəˈbɪləti/",
+    "pos": "n.",
+    "meaningZh": "持久性（一旦确认提交即使断电或崩溃也不丢失数据的保证）",
+    "meaningEn": "The guarantee that committed updates survive crashes or power loss.",
+    "example": "Atomic temp-file rename improves config durability on sudden shutdown."
+  },
+  "embedding": {
+    "phonetic": "/ɪmˈbɛdɪŋ/",
+    "pos": "n.",
+    "meaningZh": "向量嵌入（将文本或对象映射为保留语义关系的稠密向量）",
+    "meaningEn": "A dense numerical vector representation encoding semantic properties.",
+    "example": "Index code documentation embeddings for hybrid lexical-vector retrieval."
+  },
+  "encapsulation": {
+    "phonetic": "/ɪnˌkæpsjʊˈleɪʃən/",
+    "pos": "n.",
+    "meaningZh": "封装（将数据状态与操作方法绑定并隐藏内部实现的原则）",
+    "meaningEn": "Bundling state with its operating methods while restricting direct external access.",
+    "example": "Encapsulation ensures apiKey secrets never leak out of ScratchDictService."
+  },
+  "encryption": {
+    "phonetic": "/ɪnˈkrɪpʃən/",
+    "pos": "n.",
+    "meaningZh": "加密（使用密钥将明文变换为未授权方不可读的密文）",
+    "meaningEn": "Transforming plaintext into unreadable ciphertext to protect confidentiality.",
+    "example": "Enforce TLS encryption for remote dictionary API requests."
+  },
+  "endpoint": {
+    "phonetic": "/ˈɛndpɔɪnt/",
+    "pos": "n.",
+    "meaningZh": "端点，接口路径（对外暴露 API 的具体 URL 或网络地址）",
+    "meaningEn": "A specific URL path or network address exposing a service operation.",
+    "example": "Mount /api/scratch-hub/dict exclusively on the hub router."
+  },
+  "entropy": {
+    "phonetic": "/ˈɛntrəpi/",
+    "pos": "n.",
+    "meaningZh": "熵，随机度（密码学随机性强度或信息不确定性的度量）",
+    "meaningEn": "A measure of randomness or uncertainty used in cryptography and information theory.",
+    "example": "Generate session tokens using a CSPRNG with at least 128 bits of entropy."
+  },
+  "ephemeral": {
+    "phonetic": "/ɪˈfɛmərəl/",
+    "pos": "adj.",
+    "meaningZh": "临时的，短生命周期的（随用随建、用完即毁不长期持久化的）",
+    "meaningEn": "Short-lived and transient, created on demand without permanent state.",
+    "example": "Spin up an ephemeral preview container per pull request."
+  },
+  "eval": {
+    "phonetic": "/ɪˈvæl/",
+    "pos": "n./v.",
+    "meaningZh": "评测；动态代码求值（模型效果评估或危险的动态执行）",
+    "meaningEn": "Benchmark evaluation of AI tasks, or dynamic runtime code evaluation.",
+    "example": "Use a recursive-descent math parser instead of eval for user formulas."
+  },
+  "event-loop": {
+    "phonetic": "/ɪˈvɛnt luːp/",
+    "pos": "n.",
+    "meaningZh": "事件循环（监听并派发异步 I/O、定时器与微任务回调的核心循环）",
+    "meaningEn": "The runtime loop polling I/O readiness and dispatching callbacks and microtasks.",
+    "example": "Never block the event loop with synchronous subprocesses in request paths."
+  },
+  "eviction": {
+    "phonetic": "/ɪˈvɪkʃən/",
+    "pos": "n.",
+    "meaningZh": "驱逐淘汰（缓存或环形队列满时按策略移除旧条目）",
+    "meaningEn": "Removing entries from a bounded cache or ring buffer when capacity is reached.",
+    "example": "LRU eviction drops the least recently queried term beyond 500 entries."
+  },
+  "facade": {
+    "phonetic": "/fəˈsɑːd/",
+    "pos": "n.",
+    "meaningZh": "外观模式（为复杂子系统提供统一简化入口的设计模式）",
+    "meaningEn": "A unified interface hiding the complexity of multiple underlying subsystems.",
+    "example": "ScratchDictService acts as a facade over glossary, macOS, and remote tiers."
+  },
+  "failover": {
+    "phonetic": "/ˈfeɪloʊvər/",
+    "pos": "n.",
+    "meaningZh": "故障切换（主节点不可用时自动将流量切至备用节点）",
+    "meaningEn": "Automatic transfer of workload to a standby component when the primary fails.",
+    "example": "Test database failover regularly to verify connection pool recovery."
+  },
+  "fallback": {
+    "phonetic": "/ˈfɔːlbæk/",
+    "pos": "n./adj.",
+    "meaningZh": "降级回退方案（主路径失败或未命中时自动切换的备选路径）",
+    "meaningEn": "A secondary path taken automatically when the primary mechanism fails or misses.",
+    "example": "Fall through from built-in glossary to macOS Dictionary as a local fallback."
+  },
+  "fault-tolerance": {
+    "phonetic": "/fɔːlt ˈtɒlərəns/",
+    "pos": "n.",
+    "meaningZh": "容错能力（组件发生局部故障时系统仍能持续正常运转）",
+    "meaningEn": "The property enabling a system to continue operating properly despite component faults.",
+    "example": "Fallback between lookup tiers gives the drawer practical fault tolerance."
+  },
+  "federation": {
+    "phonetic": "/ˌfɛdəˈreɪʃən/",
+    "pos": "n.",
+    "meaningZh": "联邦（跨独立域或集群互通身份与资源的协作架构）",
+    "meaningEn": "Connecting autonomous systems or identity domains under shared trust protocols.",
+    "example": "Identity federation lets teams sign in through corporate OIDC providers."
+  },
+  "fencing": {
+    "phonetic": "/ˈfɛnsɪŋ/",
+    "pos": "n.",
+    "meaningZh": "隔离护栏，栅栏令牌（防止失效旧主节点继续写入造成脑裂）",
+    "meaningEn": "Isolating a stale node using monotonic tokens so it cannot corrupt shared state.",
+    "example": "Include a fencing token on storage writes after leader handoff."
+  },
+  "few-shot": {
+    "phonetic": "/fjuː ʃɒt/",
+    "pos": "adj.",
+    "meaningZh": "少样本的（在提示词中附带少量示例引导模型输出格式）",
+    "meaningEn": "Prompting a model with a small number of examples to steer task formatting.",
+    "example": "Two few-shot JSON examples stabilize schema compliance on small models."
+  },
+  "fine-tuning": {
+    "phonetic": "/faɪn ˈtjuːnɪŋ/",
+    "pos": "n.",
+    "meaningZh": "微调（在特定领域数据上继续训练预训练模型参数）",
+    "meaningEn": "Adapting a pretrained model's weights on specialized domain examples.",
+    "example": "Fine-tuning on internal API docs improves tool-calling accuracy."
+  },
+  "fork": {
+    "phonetic": "/fɔːrk/",
+    "pos": "v./n.",
+    "meaningZh": "派生子进程；仓库分支拷贝（创建子进程或复制开源仓库）",
+    "meaningEn": "Spawning a child process via POSIX fork or cloning a repository lineage.",
+    "example": "Each worker runs in a forked workspace branch to isolate edits."
+  },
+  "fsync": {
+    "phonetic": "/ˈɛfsɪŋk/",
+    "pos": "v./n.",
+    "meaningZh": "磁盘同步落盘（请求内核将文件脏页真正刷入物理存储介质）",
+    "meaningEn": "A POSIX syscall flushing modified kernel page cache buffers to durable disk.",
+    "example": "Databases pair WAL writes with fsync to guarantee transaction durability."
+  },
+  "gateway": {
+    "phonetic": "/ˈɡeɪtweɪ/",
+    "pos": "n.",
+    "meaningZh": "网关（统一承接认证、限流、协议转换与反向代理的入口）",
+    "meaningEn": "An entry node handling routing, auth, protocol translation, and rate limits.",
+    "example": "The hub serves as an authenticated HTTP gateway for remote nodes."
+  },
+  "gossip": {
+    "phonetic": "/ˈɡɒsɪp/",
+    "pos": "n./v.",
+    "meaningZh": "流言协议（节点周期性随机交换状态以去中心化扩散信息）",
+    "meaningEn": "Epidemic peer-to-peer state dissemination through periodic random exchanges.",
+    "example": "Cluster membership updates propagate across peers via gossip."
+  },
+  "hallucination": {
+    "phonetic": "/həˌluːsɪˈneɪʃən/",
+    "pos": "n.",
+    "meaningZh": "幻觉（AI 模型自信地编造不存在的 API、文件或事实）",
+    "meaningEn": "Confident fabrication of non-existent symbols, facts, or outputs by a model.",
+    "example": "Run real test commands after edits instead of trusting assumptions."
+  },
+  "handshake": {
+    "phonetic": "/ˈhændʃeɪk/",
+    "pos": "n.",
+    "meaningZh": "握手（建立连接前双方协商参数、版本与密钥的初始报文交换）",
+    "meaningEn": "Initial message exchange negotiating parameters before a session begins.",
+    "example": "TLS 1.3 completes its encrypted handshake in a single round-trip."
+  },
+  "hash": {
+    "phonetic": "/hæʃ/",
+    "pos": "n./v.",
+    "meaningZh": "哈希，散列（将任意长度输入映射为定长值的单向函数）",
+    "meaningEn": "A function mapping arbitrary-size data to fixed-size values for lookup or integrity.",
+    "example": "Append content hash query params for immutable static cache busting."
+  },
+  "header": {
+    "phonetic": "/ˈhɛdər/",
+    "pos": "n.",
+    "meaningZh": "请求头/报文头（位于正文之前携带元数据与控制字段的部分）",
+    "meaningEn": "Leading metadata fields preceding a packet, HTTP payload, or file body.",
+    "example": "Strip newline characters before setting custom HTTP auth headers."
+  },
+  "heap": {
+    "phonetic": "/hiːp/",
+    "pos": "n.",
+    "meaningZh": "堆（动态分配对象的内存区，或维持极值序的优先队列树）",
+    "meaningEn": "Dynamic memory pool for allocations, or a tree structure maintaining min/max order.",
+    "example": "Inspect heap snapshots to locate retained WebSocket buffers."
+  },
+  "heartbeat": {
+    "phonetic": "/ˈhɑːrtbiːt/",
+    "pos": "n.",
+    "meaningZh": "心跳包（周期性发送用于探测对端存活与保活连接的短信号）",
+    "meaningEn": "A periodic keepalive signal verifying that a peer or worker remains responsive.",
+    "example": "Send WebSocket ping heartbeats every 25 seconds to detect dead peers."
+  },
+  "heuristic": {
+    "phonetic": "/hjʊˈrɪstɪk/",
+    "pos": "n./adj.",
+    "meaningZh": "启发式策略（不保证绝对最优但能快速给出实用近似解的经验规则）",
+    "meaningEn": "A practical rule-of-thumb method trading optimality guarantees for speed.",
+    "example": "Use a heuristic detector to distinguish Base64 strings from plain English words."
+  },
+  "hook": {
+    "phonetic": "/hʊk/",
+    "pos": "n./v.",
+    "meaningZh": "钩子（生命周期回调点、Git 提交校验脚本或系统事件拦截器）",
+    "meaningEn": "An extension callback invoked at designated lifecycle or workflow events.",
+    "example": "Subscribe to the session-protection restored hook to migrate notes."
+  },
+  "hydration": {
+    "phonetic": "/haɪˈdreɪʃən/",
+    "pos": "n.",
+    "meaningZh": "水合/注水（将服务端渲染的静态 HTML 与客户端事件和状态绑定）",
+    "meaningEn": "Attaching client-side state and event listeners to server-rendered markup.",
+    "example": "Deferred hydration keeps initial interactive latency low on mobile."
+  },
+  "idempotency": {
+    "phonetic": "/ˌaɪdɛmˈpoʊtənsi/",
+    "pos": "n.",
+    "meaningZh": "幂等性（同一操作执行一次与重复执行多次对状态效果一致的性质）",
+    "meaningEn": "The property whereby repeated identical operations produce the same state as a single run.",
+    "example": "Require an Idempotency-Key header on payment and provisioning APIs."
+  },
+  "idempotent": {
+    "phonetic": "/ˌaɪdɛmˈpoʊtənt/",
+    "pos": "adj.",
+    "meaningZh": "幂等的（重复调用也不会产生额外副作用的）",
+    "meaningEn": "Producing the same effect whether applied once or multiple times.",
+    "example": "Make saveConfig idempotent so retrying after network blips stays safe."
+  },
+  "immutable": {
+    "phonetic": "/ɪˈmjuːtəbəl/",
+    "pos": "adj.",
+    "meaningZh": "不可变的（创建后内容不可更改，修改只能生成新副本的）",
+    "meaningEn": "Incapable of being modified after creation; updates produce a new value.",
+    "example": "Freeze DICT_PRESETS so callers cannot mutate shared metadata."
+  },
+  "index": {
+    "phonetic": "/ˈɪndɛks/",
+    "pos": "n./v.",
+    "meaningZh": "索引；下标（加速数据查询的辅助结构，或数组元素位置）",
+    "meaningEn": "A lookup structure accelerating queries, or an integer position in a sequence.",
+    "example": "Maintain an in-memory Map index for O(1) glossary term lookups."
+  },
+  "inference": {
+    "phonetic": "/ˈɪnfərəns/",
+    "pos": "n.",
+    "meaningZh": "推理（用训练好的模型对输入生成预测输出，或类型推导）",
+    "meaningEn": "Running a trained model on new inputs, or deducing static types automatically.",
+    "example": "Lightweight flash models keep dictionary LLM inference under one second."
+  },
+  "injection": {
+    "phonetic": "/ɪnˈdʒɛkʃən/",
+    "pos": "n.",
+    "meaningZh": "注入（依赖注入模式，或 SQL/命令/提示词注入攻击漏洞）",
+    "meaningEn": "Passing untrusted input interpreted as commands, or supplying dependencies externally.",
+    "example": "Pass arguments as arrays to execFile to rule out shell injection."
+  },
+  "interface": {
+    "phonetic": "/ˈɪntərfeɪs/",
+    "pos": "n.",
+    "meaningZh": "接口（模块间约定方法签名与数据结构的契约边界）",
+    "meaningEn": "A formal contract defining inputs, outputs, and methods exposed by a component.",
+    "example": "Keep the public config interface free of raw secret fields."
+  },
+  "invariant": {
+    "phonetic": "/ɪnˈvɛəriənt/",
+    "pos": "n./adj.",
+    "meaningZh": "不变量（系统在任何合法操作前后都必须恒成立的条件）",
+    "meaningEn": "A condition guaranteed to remain true across valid state transitions.",
+    "example": "Preserve the invariant that opening the drawer never resizes the main terminal."
+  },
+  "isolation": {
+    "phonetic": "/ˌaɪsəˈleɪʃən/",
+    "pos": "n.",
+    "meaningZh": "隔离性（控制并发事务互不干扰，或隔离测试与进程环境）",
+    "meaningEn": "Preventing concurrent operations or tenants from observing or interfering with each other.",
+    "example": "Use isolated worktrees so parallel tasks do not stomp uncommitted edits."
+  },
+  "jitter": {
+    "phonetic": "/ˈdʒɪtər/",
+    "pos": "n.",
+    "meaningZh": "抖动（网络延迟的随机波动，或为防惊群向重试间隔加入的随机偏移）",
+    "meaningEn": "Variance in packet latency, or deliberate randomness added to avoid synchronized retries.",
+    "example": "Add random jitter to cron polling schedules to prevent traffic spikes."
+  },
+  "jwt": {
+    "phonetic": "/ˌdʒeɪdʌbəljuːˈtiː/",
+    "pos": "abbr.",
+    "meaningZh": "JSON Web 令牌（由头部、载荷和签名三段 Base64URL 构成的凭证）",
+    "meaningEn": "JSON Web Token carrying signed claims as dot-separated Base64URL segments.",
+    "example": "Decode the JWT payload offline in smart lookup to inspect expiration."
+  },
+  "keepalive": {
+    "phonetic": "/ˈkiːpəlaɪv/",
+    "pos": "n./adj.",
+    "meaningZh": "长连接保活（复用 TCP 连接或定期探测防止 NAT 超时断开）",
+    "meaningEn": "Reusing persistent connections or sending periodic probes to prevent idle timeouts.",
+    "example": "HTTP keepalive avoids repeated TLS handshakes across sequential requests."
+  },
+  "kernel": {
+    "phonetic": "/ˈkɜːrnəl/",
+    "pos": "n.",
+    "meaningZh": "内核（操作系统核心，或插件系统最精简的核心调度底座）",
+    "meaningEn": "The privileged OS core managing hardware, or the minimal core of a plugin system.",
+    "example": "The Cordis kernel wires services and lifecycle hooks across plugins."
+  },
+  "latency": {
+    "phonetic": "/ˈleɪtənsi/",
+    "pos": "n.",
+    "meaningZh": "延迟（从发起请求到收到响应所经过的时间耗时）",
+    "meaningEn": "The elapsed time between initiating a request and observing its response.",
+    "example": "Serving the built-in glossary locally keeps lookup latency near zero."
+  },
+  "leader": {
+    "phonetic": "/ˈliːdər/",
+    "pos": "n.",
+    "meaningZh": "主节点，领导者（集群中负责协调写请求与状态复制的节点）",
+    "meaningEn": "The elected primary node coordinating writes and replication in a cluster.",
+    "example": "Only the active leader accepts write operations in Raft."
+  },
+  "linearizable": {
+    "phonetic": "/ˌlɪniəˈraɪzəbəl/",
+    "pos": "adj.",
+    "meaningZh": "可线性化的（强一致性的严格保证，每次读写似乎在某单一时刻原子发生）",
+    "meaningEn": "Exhibiting strong consistency where every operation appears instantaneous at one point.",
+    "example": "Linearizable reads prevent stale configurations after an immediate write."
+  },
+  "livelock": {
+    "phonetic": "/ˈlaɪvlɒk/",
+    "pos": "n.",
+    "meaningZh": "活锁（双方不断响应彼此重试而持续空转却无法推进的状态）",
+    "meaningEn": "A condition where tasks keep changing state in response to each other without progress.",
+    "example": "Randomized retry jitter resolves symmetric livelock between contending clients."
+  },
+  "liveness": {
+    "phonetic": "/ˈlaɪvnəs/",
+    "pos": "n.",
+    "meaningZh": "活性（健康检查验证进程是否卡死，或系统终将取得进展的性质）",
+    "meaningEn": "Assurance that a process remains responsive or that desired progress eventually occurs.",
+    "example": "Expose a lightweight liveness probe separate from deep dependency readiness."
+  },
+  "lock-free": {
+    "phonetic": "/lɒk friː/",
+    "pos": "adj.",
+    "meaningZh": "无锁的（依靠原子 CAS 指令保证至少一个线程持续推进并发）",
+    "meaningEn": "Concurrent algorithms using atomic primitives instead of mutual exclusion locks.",
+    "example": "A lock-free ring buffer avoids priority inversion on audio threads."
+  },
+  "lru": {
+    "phonetic": "/ˌɛlɑːrˈjuː/",
+    "pos": "abbr.",
+    "meaningZh": "最近最少使用淘汰策略（缓存满时优先驱逐最久未被访问的条目）",
+    "meaningEn": "Least Recently Used cache eviction policy discarding oldest untouched entries.",
+    "example": "Evict the least recently used entry when the cache exceeds 500 words."
+  },
+  "memoization": {
+    "phonetic": "/ˌmɛmoʊaɪˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "记忆化（缓存纯函数给定参数的计算结果以避免重复计算）",
+    "meaningEn": "Caching deterministic function results keyed by their input arguments.",
+    "example": "Memoization turns exponential naive recursion into linear evaluation."
+  },
+  "mesh": {
+    "phonetic": "/mɛʃ/",
+    "pos": "n.",
+    "meaningZh": "服务网格（统一管理服务间 mTLS、观测与流控的旁路网络层）",
+    "meaningEn": "An infrastructure layer handling service-to-service discovery, mTLS, and routing.",
+    "example": "A service mesh enforces mutual TLS transparently across microservices."
+  },
+  "microservice": {
+    "phonetic": "/ˌmaɪkroʊˈsɜːrvɪs/",
+    "pos": "n.",
+    "meaningZh": "微服务（按业务边界拆分、独立部署演进的小型自治服务）",
+    "meaningEn": "An independently deployable service scoped around a focused business capability.",
+    "example": "Avoid splitting into microservices before domain boundaries stabilize."
+  },
+  "middleware": {
+    "phonetic": "/ˈmɪdəlwɛər/",
+    "pos": "n.",
+    "meaningZh": "中间件（处于请求处理管道中负责鉴权、日志、校验的拦截层）",
+    "meaningEn": "Software components sitting in a request pipeline to handle cross-cutting concerns.",
+    "example": "Attach requireSameOrigin middleware to every state-mutating route."
+  },
+  "migration": {
+    "phonetic": "/maɪˈɡreɪʃən/",
+    "pos": "n.",
+    "meaningZh": "迁移（数据库结构演进脚本，或配置键与状态版本平滑升级）",
+    "meaningEn": "Incremental transformation of schemas, persisted state, or keys across versions.",
+    "example": "Migrate saved window notes to the new window ID after tmux restore."
+  },
+  "mmap": {
+    "phonetic": "/ˈɛmmæp/",
+    "pos": "n.",
+    "meaningZh": "内存映射文件（将文件直接映射到进程虚拟地址空间进行读写）",
+    "meaningEn": "A POSIX syscall mapping a file or device directly into virtual memory.",
+    "example": "Vector databases use mmap to share read-only index pages via the OS cache."
+  },
+  "mock": {
+    "phonetic": "/mɒk/",
+    "pos": "n./v.",
+    "meaningZh": "模拟对象（测试中替换外部接口并验证调用参数的替身对象）",
+    "meaningEn": "A programmable test double standing in for external dependencies and verifying calls.",
+    "example": "Pass a fetch mock into ScratchDictService to verify Baidu MD5 signatures."
+  },
+  "monad": {
+    "phonetic": "/ˈmɒnæd/",
+    "pos": "n.",
+    "meaningZh": "单子（封装上下文效应并支持链式组合的计算抽象结构）",
+    "meaningEn": "An algebraic abstraction chaining computations wrapped in context such as errors or async.",
+    "example": "Promises behave similarly to async continuations with flat-map chaining."
+  },
+  "monolith": {
+    "phonetic": "/ˈmɒnəlɪθ/",
+    "pos": "n.",
+    "meaningZh": "单体架构（所有模块打包在同一进程内统一构建部署的应用）",
+    "meaningEn": "An application built and deployed as a single unified codebase and process.",
+    "example": "A modular monolith keeps deployment simple without network serialization."
+  },
+  "multiplexing": {
+    "phonetic": "/ˈmʌltɪplɛksɪŋ/",
+    "pos": "n.",
+    "meaningZh": "多路复用（在单条连接上交错传输多个独立逻辑流，如 HTTP/2）",
+    "meaningEn": "Sharing one physical connection concurrently among multiple logical streams.",
+    "example": "Multiplexing pane output streams avoids opening dozens of sockets."
+  },
+  "mutation": {
+    "phonetic": "/mjuːˈteɪʃən/",
+    "pos": "n.",
+    "meaningZh": "变更操作（修改持久化状态或配置的写接口动作）",
+    "meaningEn": "An operation modifying state, config, or persisted storage.",
+    "example": "Require same-origin checks on every config or state mutation route."
+  },
+  "mutex": {
+    "phonetic": "/ˈmjuːtɛks/",
+    "pos": "n.",
+    "meaningZh": "互斥锁（保证同一时刻最多只有一个执行单元进入临界区的锁）",
+    "meaningEn": "A mutual exclusion lock ensuring only one owner accesses a critical section at a time.",
+    "example": "Use a promise-chain mutex so concurrent saveConfig calls never race."
+  },
+  "mvcc": {
+    "phonetic": "/ˌɛmviːsiːˈsiː/",
+    "pos": "abbr.",
+    "meaningZh": "多版本并发控制（通过保留快照版本使读写互不阻塞的技术）",
+    "meaningEn": "Multi-Version Concurrency Control allowing non-blocking reads against snapshots.",
+    "example": "MVCC lets readers query consistent snapshots while writers append rows."
+  },
+  "namespace": {
+    "phonetic": "/ˈneɪmspeɪs/",
+    "pos": "n.",
+    "meaningZh": "命名空间（隔离标识符、路由或内核资源的逻辑作用域）",
+    "meaningEn": "An isolated scope preventing identifier, route, or resource name collisions.",
+    "example": "Namespace hub-only APIs under /api/scratch-hub so the proxy skips relaying."
+  },
+  "nonce": {
+    "phonetic": "/nɒns/",
+    "pos": "n.",
+    "meaningZh": "一次性随机数（仅使用一次以防重放攻击的临时数值或 CSP 令牌）",
+    "meaningEn": "An arbitrary single-use value preventing replay attacks or authorizing inline scripts.",
+    "example": "Never reuse an AES-GCM nonce under the same encryption key."
+  },
+  "oauth": {
+    "phonetic": "/ˈoʊɔːθ/",
+    "pos": "n.",
+    "meaningZh": "开放授权协议（不暴露密码即可授予第三方有限资源令牌的标准）",
+    "meaningEn": "An open authorization framework granting scoped token access without sharing passwords.",
+    "example": "Use OAuth PKCE flow when authenticating native desktop clients."
+  },
+  "observability": {
+    "phonetic": "/əbˌzɜːrvəˈbɪləti/",
+    "pos": "n.",
+    "meaningZh": "可观测性（通过日志、指标和链路追踪从外部推断系统内部状态）",
+    "meaningEn": "The ability to understand internal system behavior from logs, metrics, and traces.",
+    "example": "Good observability separates real network timeouts from config errors."
+  },
+  "orchestrate": {
+    "phonetic": "/ˈɔːrkɪstreɪt/",
+    "pos": "v.",
+    "meaningZh": "编排（协调多个子任务、容器或服务按依赖顺序协同执行）",
+    "meaningEn": "Coordinating automated workflows across multiple services, containers, or agents.",
+    "example": "Orchestrate parallel worker branches with clean merge checkpoints."
+  },
+  "origin": {
+    "phonetic": "/ˈɒrɪdʒɪn/",
+    "pos": "n.",
+    "meaningZh": "源站/源（由协议、主机名和端口共同构成的浏览器安全边界）",
+    "meaningEn": "The scheme, host, and port tuple defining a browser's security boundary.",
+    "example": "Verify Origin headers on state mutations to block cross-site requests."
+  },
+  "orphan": {
+    "phonetic": "/ˈɔːrfən/",
+    "pos": "n./adj.",
+    "meaningZh": "孤儿进程/孤立记录（父进程退出后被 init/PID 1 收养的残留进程）",
+    "meaningEn": "A child process whose parent terminated, or an unreferenced state record.",
+    "example": "Detect PID-1-adopted orphan processes via environment tags."
+  },
+  "overflow": {
+    "phonetic": "/ˈoʊvərfloʊ/",
+    "pos": "n./v.",
+    "meaningZh": "溢出（数值超位宽上限、缓冲区超容或 CSS 内容超出容器边界）",
+    "meaningEn": "Exceeding numeric range, buffer limits, or visual container boundaries.",
+    "example": "Reject oversized payloads cleanly rather than risking buffer overflow."
+  },
+  "packet": {
+    "phonetic": "/ˈpækɪt/",
+    "pos": "n.",
+    "meaningZh": "数据包（网络层中携带首部地址与有效载荷的传输单元）",
+    "meaningEn": "A formatted block of data routed across a packet-switched network.",
+    "example": "Inspect packet drops when SSH streams feel sluggish over Wi-Fi."
+  },
+  "pagination": {
+    "phonetic": "/ˌpædʒɪˈneɪʃən/",
+    "pos": "n.",
+    "meaningZh": "分页（将海量查询结果拆分成按页或按游标增量拉取）",
+    "meaningEn": "Dividing large result sets into discrete pages or cursor-delimited chunks.",
+    "example": "Add cursor pagination to search logs so large histories load quickly."
+  },
+  "parser": {
+    "phonetic": "/ˈpɑːrsər/",
+    "pos": "n.",
+    "meaningZh": "解析器（将文本、JSON、表达式或词典定义拆解为结构化数据的程序）",
+    "meaningEn": "A module converting raw text or tokens into structured syntax or data.",
+    "example": "Write a safe recursive-descent arithmetic parser without eval."
+  },
+  "partition": {
+    "phonetic": "/pɑːrˈtɪʃən/",
+    "pos": "n./v.",
+    "meaningZh": "分区；网络分区（将数据集切块，或集群间通信链路中断裂成孤岛）",
+    "meaningEn": "A logical data division, or a network split isolating subsets of cluster nodes.",
+    "example": "Choose between consistency and availability during a network partition."
+  },
+  "patch": {
+    "phonetic": "/pætʃ/",
+    "pos": "n./v.",
+    "meaningZh": "补丁，局部更新（增量合并局部状态或修正代码缺陷的改动）",
+    "meaningEn": "An incremental update modifying specific fields or fixing software defects.",
+    "example": "Apply section patches atomically and bump revision on actual changes."
+  },
+  "pattern": {
+    "phonetic": "/ˈpætərn/",
+    "pos": "n.",
+    "meaningZh": "设计模式；匹配模式（可复用的结构方案或正则表达式规则）",
+    "meaningEn": "A reusable architectural solution or a matching template for strings or values.",
+    "example": "Follow the existing atomic temp-file rename pattern in store modules."
+  },
+  "paxos": {
+    "phonetic": "/ˈpæksɒs/",
+    "pos": "n.",
+    "meaningZh": "Paxos 共识算法（在容忍节点宕机与网络延迟下达成一致的经典协议）",
+    "meaningEn": "A foundational fault-tolerant consensus protocol for distributed agreement.",
+    "example": "Multi-Paxos optimizes replicated log consensus to one round-trip per write."
+  },
+  "payload": {
+    "phonetic": "/ˈpeɪloʊd/",
+    "pos": "n.",
+    "meaningZh": "有效载荷（去掉协议头与信封后实际传递的业务数据正文）",
+    "meaningEn": "The core data content carried inside a request, frame, or token envelope.",
+    "example": "Cap incoming drawer state patch payloads at 512 KiB."
+  },
+  "persistence": {
+    "phonetic": "/pərˈsɪstəns/",
+    "pos": "n.",
+    "meaningZh": "持久化（将数据写入磁盘等非易失介质使其跨重启留存）",
+    "meaningEn": "Storing state on durable non-volatile media so it survives restarts.",
+    "example": "Keep scratchpad persistence decoupled from ephemeral UI open state."
+  },
+  "pipe": {
+    "phonetic": "/paɪp/",
+    "pos": "n./v.",
+    "meaningZh": "管道（将前一个进程的标准输出直接连到后一个进程输入）",
+    "meaningEn": "A unidirectional IPC channel connecting one process's output to another's input.",
+    "example": "Pipe stdout through jq instead of loading whole logs into an editor."
+  },
+  "pipeline": {
+    "phonetic": "/ˈpaɪplaɪn/",
+    "pos": "n.",
+    "meaningZh": "流水线（多阶段串联执行、前阶输出喂给后阶的处理链路）",
+    "meaningEn": "A chained sequence of processing stages where each stage feeds the next.",
+    "example": "Run lint, unit tests, and bundle checks in the CI pipeline."
+  },
+  "polling": {
+    "phonetic": "/ˈpoʊlɪŋ/",
+    "pos": "n.",
+    "meaningZh": "轮询（按固定周期主动查询状态变化，相对事件推送开销更高）",
+    "meaningEn": "Periodically checking a resource or status instead of waiting for push events.",
+    "example": "Prefer WebSocket status pushes over aggressive HTTP polling."
+  },
+  "polymorphism": {
+    "phonetic": "/ˌpɒliˈmɔːrfɪzəm/",
+    "pos": "n.",
+    "meaningZh": "多态（同一接口由不同具体类型按各自语义实现并统一调用）",
+    "meaningEn": "Allowing a uniform interface to operate over values of multiple distinct types.",
+    "example": "Use provider polymorphism so OpenAI, Baidu, and REST share one lookup flow."
+  },
+  "port": {
+    "phonetic": "/pɔːrt/",
+    "pos": "n./v.",
+    "meaningZh": "网络端口；移植（传输层复用端点号，或将代码迁移至另一平台）",
+    "meaningEn": "A transport-layer endpoint number, or adapting software to another platform.",
+    "example": "Check which process holds listening TCP port 3000 with lsof."
+  },
+  "predicate": {
+    "phonetic": "/ˈprɛdɪkət/",
+    "pos": "n.",
+    "meaningZh": "谓词（返回布尔真假值的条件判断函数或逻辑表达式）",
+    "meaningEn": "A function or expression evaluating an input to a boolean true or false.",
+    "example": "Pass a predicate to find matching restored windows across sessions."
+  },
+  "preset": {
+    "phonetic": "/ˈpriːsɛt/",
+    "pos": "n./adj.",
+    "meaningZh": "预设配置（内置常见厂商 baseUrl 与默认模型的开箱即用模板）",
+    "meaningEn": "A preconfigured provider profile bundling default endpoint URL and model.",
+    "example": "Include built-in presets for zhipu, siliconflow, and baidu."
+  },
+  "privilege": {
+    "phonetic": "/ˈprɪvəlɪdʒ/",
+    "pos": "n.",
+    "meaningZh": "权限，特权（主体被允许执行的系统能力集合，应遵循最小权限）",
+    "meaningEn": "Authorized capability level; best governed by least-privilege principles.",
+    "example": "Restrict config file mode to 0600 under least-privilege hygiene."
+  },
+  "process": {
+    "phonetic": "/ˈprɒsɛs/",
+    "pos": "n./v.",
+    "meaningZh": "进程（操作系统分配独立虚拟地址空间与资源的运行实例）",
+    "meaningEn": "An executing program instance with isolated virtual memory and descriptors.",
+    "example": "Spawn osascript as a short-lived child process with a 2-second timeout."
+  },
+  "profiler": {
+    "phonetic": "/ˈproʊfaɪlər/",
+    "pos": "n.",
+    "meaningZh": "性能剖析器（采样记录函数 CPU 耗时与内存分配热点）",
+    "meaningEn": "A diagnostic tool measuring CPU time, allocations, and call hotspots.",
+    "example": "Attach the Node inspector profiler to spot synchronous JSON bottlenecks."
+  },
+  "profiling": {
+    "phonetic": "/ˈproʊfaɪlɪŋ/",
+    "pos": "n.",
+    "meaningZh": "性能剖析（采集程序运行时开销分布以指导针对性优化）",
+    "meaningEn": "Measuring runtime resource usage to identify real optimization targets.",
+    "example": "Profile startup latency before optimizing cold glossary loading."
+  },
+  "projection": {
+    "phonetic": "/prəˈdʒɛkʃən/",
+    "pos": "n.",
+    "meaningZh": "投影（只选取必要字段，或事件溯源构建的只读视图）",
+    "meaningEn": "Selecting a subset of fields, or a read view derived from an event stream.",
+    "example": "Project config into a public summary omitting the raw apiKey."
+  },
+  "prompt": {
+    "phonetic": "/prɒmpt/",
+    "pos": "n./v.",
+    "meaningZh": "提示词；命令行提示符（发送给模型的指令，或终端等待输入的标志）",
+    "meaningEn": "Input instructions given to a language model, or a shell's ready indicator.",
+    "example": "Keep the dictionary system prompt crisp so JSON parses reliably."
+  },
+  "protocol": {
+    "phonetic": "/ˈproʊtəkɒl/",
+    "pos": "n.",
+    "meaningZh": "协议（URL 方案 http/https、通信帧约定或双方约定的交互规范）",
+    "meaningEn": "A formal set of communication rules, wire formats, or URL schemes.",
+    "example": "Permit only http: and https: URL protocols in saved provider configs."
+  },
+  "prototype": {
+    "phonetic": "/ˈproʊtətaɪp/",
+    "pos": "n.",
+    "meaningZh": "原型（用于验证想法的早期可运行样本，或 JS 原型链对象）",
+    "meaningEn": "An early exploratory implementation, or JS's object inheritance delegation link.",
+    "example": "Guard plain-object merges against __proto__ prototype pollution."
+  },
+  "provenance": {
+    "phonetic": "/ˈprɒvənəns/",
+    "pos": "n.",
+    "meaningZh": "来源溯源（记录数据条目或构件是由哪一节点、层或构建产出的）",
+    "meaningEn": "Recorded origin and lineage indicating where data or an artifact came from.",
+    "example": "Tag lookup results with source provenance: glossary, macos, or remote."
+  },
+  "proxy": {
+    "phonetic": "/ˈprɒksi/",
+    "pos": "n./v.",
+    "meaningZh": "代理（代为转发请求、拦截属性访问或隐藏后端的中间层）",
+    "meaningEn": "An intermediary forwarding requests or intercepting access on another's behalf.",
+    "example": "Hub proxy forwards /n/:serverId paths while blocking /api/scratch-hub."
+  },
+  "pruning": {
+    "phonetic": "/ˈpruːnɪŋ/",
+    "pos": "n.",
+    "meaningZh": "剪枝（提前舍弃不可能产生更优解的分支或过期缓存条目）",
+    "meaningEn": "Eliminating unpromising search branches or trimming obsolete nodes and weights.",
+    "example": "Alpha-beta pruning cuts search space dramatically in game trees."
+  },
+  "pthread": {
+    "phonetic": "/ˈpiːθrɛd/",
+    "pos": "n.",
+    "meaningZh": "POSIX 线程库（Unix 系统标准多线程创建与同步接口）",
+    "meaningEn": "POSIX Threads API providing native thread management on Unix systems.",
+    "example": "Node worker threads wrap OS pthreads via libuv."
+  },
+  "pty": {
+    "phonetic": "/ˌpiːtiːˈwaɪ/",
+    "pos": "abbr.",
+    "meaningZh": "伪终端（在内核中成对模拟物理终端与行规程的设备对）",
+    "meaningEn": "Pseudoterminal pair emulating a hardware terminal for interactive shell programs.",
+    "example": "Resize only the drawer mini xterm PTY without touching workbench panes."
+  },
+  "quantization": {
+    "phonetic": "/ˌkwɒntəˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "量化（将模型高精度浮点权重压缩为 INT8/INT4 以加速推理）",
+    "meaningEn": "Reducing weight precision from FP16/FP32 to low-bit integers to save memory.",
+    "example": "4-bit quantization halves VRAM needs with minimal quality degradation."
+  },
+  "query": {
+    "phonetic": "/ˈkwɪəri/",
+    "pos": "n./v.",
+    "meaningZh": "查询（向词典、数据库或接口发起的检索词或条件语句）",
+    "meaningEn": "A lookup term or structured request retrieving matching records.",
+    "example": "Validate that the lookup query has no control characters and <= 80 chars."
+  },
+  "queue": {
+    "phonetic": "/kjuː/",
+    "pos": "n./v.",
+    "meaningZh": "队列（按顺序排队等待处理的任务、Prompt 或串行化写操作队列）",
+    "meaningEn": "An ordered FIFO list or async serialization chain scheduling tasks sequentially.",
+    "example": "Chain disk saves onto a promise queue to guarantee write ordering."
+  },
+  "quic": {
+    "phonetic": "/kwɪk/",
+    "pos": "abbr.",
+    "meaningZh": "QUIC 传输协议（基于 UDP 内置 TLS 1.3 与无队头阻塞多路流）",
+    "meaningEn": "A UDP-based transport protocol integrating TLS 1.3 and multiplexed streams.",
+    "example": "HTTP/3 runs atop QUIC to eliminate TCP head-of-line blocking."
+  },
+  "quorum": {
+    "phonetic": "/ˈkwɔːrəm/",
+    "pos": "n.",
+    "meaningZh": "法定人数（分布式协议中推进选举或提交所需的最小多数节点数）",
+    "meaningEn": "The minimum majority of cluster nodes required to commit state or elect a leader.",
+    "example": "A five-node cluster requires a quorum of three nodes to tolerate two failures."
+  },
+  "race-condition": {
+    "phonetic": "/reɪs kənˈdɪʃən/",
+    "pos": "n.",
+    "meaningZh": "竞态条件（结果依赖多并发操作不可控交错时序的缺陷）",
+    "meaningEn": "A defect whose outcome depends on uncontrolled timing of concurrent operations.",
+    "example": "Single-flight deduplication eliminates the race condition on shell creation."
+  },
+  "raft": {
+    "phonetic": "/ræft/",
+    "pos": "n.",
+    "meaningZh": "Raft 共识算法（以可理解性为核心、分选主与日志复制的共识协议）",
+    "meaningEn": "A consensus algorithm decomposed into leader election, log replication, and safety.",
+    "example": "etcd uses Raft to keep distributed cluster metadata consistent."
+  },
+  "rag": {
+    "phonetic": "/ræɡ/",
+    "pos": "abbr.",
+    "meaningZh": "检索增强生成（先检出相关上下文再喂给大模型生成可靠回答）",
+    "meaningEn": "Retrieval-Augmented Generation grounding LLM replies in retrieved context.",
+    "example": "Combine local glossary hits with RAG over team runbooks."
+  },
+  "rate-limit": {
+    "phonetic": "/reɪt ˈlɪmɪt/",
+    "pos": "n./v.",
+    "meaningZh": "速率限制（限定单位时间内最大 API 调用次数防超额或滥用）",
+    "meaningEn": "Restricting the frequency of requests allowed within a time window.",
+    "example": "Caching responses in LRU protects free-tier API quotas from rate-limit errors."
+  },
+  "reactivity": {
+    "phonetic": "/ˌriːækˈtɪvəti/",
+    "pos": "n.",
+    "meaningZh": "响应式机制（数据状态变化自动追踪并驱动依赖视图同步更新）",
+    "meaningEn": "Automatic propagation of state changes to dependent computations and UI views.",
+    "example": "Fine-grained reactivity avoids re-rendering unchanged terminal rows."
+  },
+  "read-replica": {
+    "phonetic": "/riːd ˈrɛplɪkə/",
+    "pos": "n.",
+    "meaningZh": "只读副本（异步复制主库数据以分担只读查询压力的从节点）",
+    "meaningEn": "A read-only database follower serving queries to offload the primary.",
+    "example": "Route reporting queries to a read-replica with acceptable replication lag."
+  },
+  "reasoning": {
+    "phonetic": "/ˈriːzənɪŋ/",
+    "pos": "n.",
+    "meaningZh": "推理能力（模型进行多步逻辑拆解、验证与规划的过程）",
+    "meaningEn": "Multi-step logical deduction and planning performed by a model or solver.",
+    "example": "Skip heavy reasoning models for single-word dictionary lookups."
+  },
+  "reconcile": {
+    "phonetic": "/ˈrɛkənsaɪl/",
+    "pos": "v.",
+    "meaningZh": "协调对账，调谐（比对实际状态与期望状态并修正偏差使其一致）",
+    "meaningEn": "Comparing observed state against desired state and converging any discrepancies.",
+    "example": "Reconcile runtime session state with persisted window notes after restart."
+  },
+  "reconciliation": {
+    "phonetic": "/ˌrɛkənsɪliˈeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "调谐/对账过程（周期或事件触发纠正漂移以恢复一致）",
+    "meaningEn": "The continuous process of resolving drift between actual and desired state.",
+    "example": "UI reconciliation patches only non-focused fields to preserve typing."
+  },
+  "reconnect": {
+    "phonetic": "/ˌriːkəˈnɛkt/",
+    "pos": "v./n.",
+    "meaningZh": "重连（网络中断后重建 WebSocket 或 SSH 会话并重放离线队列）",
+    "meaningEn": "Re-establishing a dropped connection and resynchronizing missed state.",
+    "example": "Replay buffered offline ops automatically after status WebSocket reconnects."
+  },
+  "recursion": {
+    "phonetic": "/rɪˈkɜːrʒən/",
+    "pos": "n.",
+    "meaningZh": "递归（函数在定义中直接或间接调用自身以拆解子问题）",
+    "meaningEn": "Solving a problem by having a function call itself on smaller subproblems.",
+    "example": "Bound AST recursion depth to guard against stack overflow on hostile inputs."
+  },
+  "redact": {
+    "phonetic": "/rɪˈdækt/",
+    "pos": "v.",
+    "meaningZh": "脱敏抹除（在输出或日志前把密钥、口令替换为占位符）",
+    "meaningEn": "Scrubbing or masking confidential strings before logging or returning text.",
+    "example": "Redact stored API keys from every upstream HTTP error message."
+  },
+  "redaction": {
+    "phonetic": "/rɪˈdækʃən/",
+    "pos": "n.",
+    "meaningZh": "信息脱敏（对敏感凭据或个人隐私字段进行遮蔽处理）",
+    "meaningEn": "The systematic removal or masking of secret values from outputs and logs.",
+    "example": "Test secret redaction with error payloads echoing the bearer token."
+  },
+  "redos": {
+    "phonetic": "/ˈriːdɒs/",
+    "pos": "abbr.",
+    "meaningZh": "正则表达式拒绝服务（恶意输入触发正则回溯爆炸耗尽 CPU 的漏洞）",
+    "meaningEn": "Regular Expression Denial of Service exploiting exponential regex backtracking.",
+    "example": "Avoid nested quantifiers in regexes exposed to user input to prevent ReDoS."
+  },
+  "redundancy": {
+    "phonetic": "/rɪˈdʌndənsi/",
+    "pos": "n.",
+    "meaningZh": "冗余（保留多余副本或备用链路以消除单点故障）",
+    "meaningEn": "Duplicating critical components or data so failures do not interrupt service.",
+    "example": "Multi-zone storage redundancy protects snapshots against rack loss."
+  },
+  "reentrant": {
+    "phonetic": "/riːˈɛntrənt/",
+    "pos": "adj.",
+    "meaningZh": "可重入的（中途被打断并再次进入执行仍能保持状态正确的）",
+    "meaningEn": "Safe to re-enter concurrently or recursively while an earlier invocation is active.",
+    "example": "Use reentrant or non-blocking handlers inside signal callbacks."
+  },
+  "refactor": {
+    "phonetic": "/riːˈfæktər/",
+    "pos": "v./n.",
+    "meaningZh": "重构（在不改变外部可观测行为的前提下改善代码内部结构）",
+    "meaningEn": "Restructuring existing code for clarity or maintainability without altering behavior.",
+    "example": "Refactor duplicated HTTP fetch error handling into one helper."
+  },
+  "refactoring": {
+    "phonetic": "/riːˈfæktərɪŋ/",
+    "pos": "n.",
+    "meaningZh": "代码重构（持续优化模块设计、消除重复与坏味道的实践）",
+    "meaningEn": "The disciplined practice of improving code design while keeping tests green.",
+    "example": "Defer speculative refactoring outside the active task scope."
+  },
+  "reflow": {
+    "phonetic": "/ˈriːfloʊ/",
+    "pos": "n./v.",
+    "meaningZh": "重排（浏览器重新计算元素几何尺寸与文档流位置的昂贵阶段）",
+    "meaningEn": "Browser recalculation of element positions and geometry after layout changes.",
+    "example": "Animate transforms rather than widths to skip costly layout reflows."
+  },
+  "regex": {
+    "phonetic": "/ˈrɛɡɛks/",
+    "pos": "n.",
+    "meaningZh": "正则表达式（用于文本模式匹配、校验与提取的紧凑语法）",
+    "meaningEn": "Regular expression pattern syntax for matching and extracting text.",
+    "example": "Prefer simple string checks or linear regexes over complex backtracking."
+  },
+  "registry": {
+    "phonetic": "/ˈrɛdʒɪstri/",
+    "pos": "n.",
+    "meaningZh": "注册表（集中登记可用服务器、插件命令或设置面板的目录）",
+    "meaningEn": "A central directory tracking active plugins, servers, commands, or presets.",
+    "example": "Register the scratch-drawer section in PanelSlots.settingsSections registry."
+  },
+  "regression": {
+    "phonetic": "/rɪˈɡrɛʃən/",
+    "pos": "n.",
+    "meaningZh": "功能回退（新改动意外破坏了原先正常工作的既有功能）",
+    "meaningEn": "A defect reintroducing failure into previously working functionality.",
+    "example": "Add a regression test whenever fixing a subtle config edge case."
+  },
+  "relay": {
+    "phonetic": "/ˈriːleɪ/",
+    "pos": "n./v.",
+    "meaningZh": "中继转发（通过中心节点代为把请求或数据透传到目标端）",
+    "meaningEn": "Forwarding traffic or messages through an intermediary toward the target host.",
+    "example": "Hub relays /api/scratch-drawer requests to remote nodes, never /api/scratch-hub."
+  },
+  "render": {
+    "phonetic": "/ˈrɛndər/",
+    "pos": "v./n.",
+    "meaningZh": "渲染（将数据与模板转换为屏幕上的 DOM 节点或 GPU 图像帧）",
+    "meaningEn": "Generating visual DOM nodes or pixel frames from underlying state.",
+    "example": "Render dictionary lookup fields with safe text nodes rather than HTML."
+  },
+  "repaint": {
+    "phonetic": "/riːˈpeɪnt/",
+    "pos": "n./v.",
+    "meaningZh": "重绘（仅改变颜色背景等视觉样式而不影响几何布局的绘制）",
+    "meaningEn": "Re-rendering pixels of an element whose visual appearance changed without layout shift.",
+    "example": "Toggling accent border color triggers a cheap repaint rather than reflow."
+  },
+  "replay": {
+    "phonetic": "/ˈriːpleɪ/",
+    "pos": "v./n.",
+    "meaningZh": "重放（将离线缓存的操作、WAL 日志或历史通知按序重新执行）",
+    "meaningEn": "Re-executing buffered operations or logged events to restore current state.",
+    "example": "Replay queued localStorage state patches once the hub comes back online."
+  },
+  "replica": {
+    "phonetic": "/ˈrɛplɪkə/",
+    "pos": "n.",
+    "meaningZh": "副本（数据或服务实例在另一节点上的完整或部分拷贝）",
+    "meaningEn": "A redundant copy of a dataset or running service instance.",
+    "example": "Keep three synchronous replicas for critical metadata stores."
+  },
+  "replication": {
+    "phonetic": "/ˌrɛplɪˈkeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "数据复制（跨节点持续同步变更以保证高可用和低延迟读取）",
+    "meaningEn": "Continuously copying state changes across nodes for availability and durability.",
+    "example": "Asynchronous replication trades zero write wait for potential lag."
+  },
+  "reproduce": {
+    "phonetic": "/ˌriːprəˈdjuːs/",
+    "pos": "v.",
+    "meaningZh": "复现（在可控环境中稳定重现报告的错误或构建结果）",
+    "meaningEn": "To reliably trigger a reported bug or rebuild identical artifacts.",
+    "example": "Write a minimal failing test to reproduce the issue before fixing it."
+  },
+  "reproducible": {
+    "phonetic": "/ˌriːprəˈdjuːsəbəl/",
+    "pos": "adj.",
+    "meaningZh": "可复现的（在相同条件下能够精确重复得到的构建或缺陷）",
+    "meaningEn": "Capable of being recreated identically across different runs or hosts.",
+    "example": "Lock dependencies so CI test failures remain reproducible locally."
+  },
+  "resilience": {
+    "phonetic": "/rɪˈzɪliəns/",
+    "pos": "n.",
+    "meaningZh": "弹性，韧性（面对故障、高负载或抖动时迅速吸收并恢复的能力）",
+    "meaningEn": "The capacity of a system to absorb faults and recover gracefully.",
+    "example": "Offline caches and 4-second timeouts improve lookup resilience."
+  },
+  "resilient": {
+    "phonetic": "/rɪˈzɪliənt/",
+    "pos": "adj.",
+    "meaningZh": "有韧性的，抗故障的（在异常条件下仍能优雅降级保持运行的）",
+    "meaningEn": "Able to withstand and recover from unexpected failures or malformed input.",
+    "example": "Make config loading resilient against truncated or corrupt JSON files."
+  },
+  "responsive": {
+    "phonetic": "/rɪˈspɒnsɪv/",
+    "pos": "adj.",
+    "meaningZh": "响应式的（快速响应交互或自动适配桌面/移动多端屏幕尺寸）",
+    "meaningEn": "Reacting promptly to input and adapting layout across desktop and mobile viewports.",
+    "example": "Use responsive breakpoints so mobile draws full-width below the header."
+  },
+  "retention": {
+    "phonetic": "/rɪˈtɛnʃən/",
+    "pos": "n.",
+    "meaningZh": "保留策略（控制日志、历史剪贴或草稿最多留存多久或多少条）",
+    "meaningEn": "Policy governing how long or how many historical entries remain stored.",
+    "example": "Retain the 30 most recent unpinned clips while preserving pinned items."
+  },
+  "retrieval": {
+    "phonetic": "/rɪˈtriːvəl/",
+    "pos": "n.",
+    "meaningZh": "检索（从词库、数据库或索引中查找并召回相关条目）",
+    "meaningEn": "Locating and fetching relevant entries or documents from a store.",
+    "example": "Tiered retrieval tries fast local sources before calling remote APIs."
+  },
+  "retry": {
+    "phonetic": "/ˌriːˈtraɪ/",
+    "pos": "v./n.",
+    "meaningZh": "重试（遇到临时故障后重新发起幂等请求）",
+    "meaningEn": "Re-attempting a failed operation after a transient error.",
+    "example": "Retry transient Windows file rename locks up to a bounded deadline."
+  },
+  "reverse-proxy": {
+    "phonetic": "/rɪˈvɜːrs ˈprɒksi/",
+    "pos": "n.",
+    "meaningZh": "反向代理（位于服务端前方代表后端接收外部请求并路由的代理）",
+    "meaningEn": "A server-side intermediary routing client requests to upstream backend services.",
+    "example": "Caddy or Nginx commonly sits as a TLS-terminating reverse proxy."
+  },
+  "revision": {
+    "phonetic": "/rɪˈvɪʒən/",
+    "pos": "n.",
+    "meaningZh": "修订版本号（每次状态实际变更单调递增以便多端协同增量同步）",
+    "meaningEn": "A monotonically increasing state version counter supporting multi-tab sync.",
+    "example": "Skip UI re-sync when incoming revision matches the local state revision."
+  },
+  "revocation": {
+    "phonetic": "/ˌrɛvəˈkeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "吊销，撤销（在令牌或证书自然过期前提前使其失效）",
+    "meaningEn": "Invalidating a token, key, or certificate prior to its scheduled expiration.",
+    "example": "Support clearApiKey for instant credential revocation from disk."
+  },
+  "ring-buffer": {
+    "phonetic": "/rɪŋ ˈbʌfər/",
+    "pos": "n.",
+    "meaningZh": "环形缓冲区（定长循环覆写最旧非固定条目的队列结构）",
+    "meaningEn": "A bounded circular buffer overwriting oldest entries once capacity fills.",
+    "example": "Manage the cross-host clip ring as a bounded ring-buffer with pin support."
+  },
+  "rlhf": {
+    "phonetic": "/ˌɑːrɛleɪtʃˈɛf/",
+    "pos": "abbr.",
+    "meaningZh": "基于人类反馈的强化学习（用偏好排序微调对齐大模型输出）",
+    "meaningEn": "Reinforcement Learning from Human Feedback aligning models with human preferences.",
+    "example": "RLHF steers assistant outputs toward helpfulness and instruction following."
+  },
+  "rollback": {
+    "phonetic": "/ˈroʊlbæk/",
+    "pos": "n./v.",
+    "meaningZh": "回滚（将数据库事务或部署版本撤回到之前的安全状态）",
+    "meaningEn": "Reverting a transaction, migration, or deployment back to a known good state.",
+    "example": "Switch the release symlink back for instant deployment rollback."
+  },
+  "rollout": {
+    "phonetic": "/ˈroʊlaʊt/",
+    "pos": "n.",
+    "meaningZh": "灰度上线，逐步放量（分阶段将新版本推送给用户或节点）",
+    "meaningEn": "Gradual deployment of a feature or version across servers or users.",
+    "example": "Gate node capabilities behind plugin detection during staggered rollouts."
+  },
+  "round-trip": {
+    "phonetic": "/raʊnd trɪp/",
+    "pos": "n./adj.",
+    "meaningZh": "往返测试/编解码往返（编码后再解码能无损还原原始数据）",
+    "meaningEn": "Encoding and decoding back to confirm lossless preservation, or request-reply cycle.",
+    "example": "Verify saveConfig and loadConfig disk round-trips preserve all fields."
+  },
+  "roundtrip": {
+    "phonetic": "/ˈraʊndtrɪp/",
+    "pos": "n./adj.",
+    "meaningZh": "往返通信（请求从发起端到达对端并收到回应的完整单程来回）",
+    "meaningEn": "A complete request-and-response cycle across a network or subsystem.",
+    "example": "In-memory caching eliminates network roundtrips on repeated lookups."
+  },
+  "router": {
+    "phonetic": "/ˈruːtər/",
+    "pos": "n.",
+    "meaningZh": "路由器（匹配 HTTP 方法与路径分发处理函数，或三层网络转发设备）",
+    "meaningEn": "A request dispatcher matching URLs to handlers, or a network packet forwarder.",
+    "example": "Split hub and node handlers into distinct Express router factories."
+  },
+  "routing": {
+    "phonetic": "/ˈruːtɪŋ/",
+    "pos": "n.",
+    "meaningZh": "路由（决定请求或数据包沿哪条路径抵达目的地的过程）",
+    "meaningEn": "Selecting paths across a network or matching HTTP requests to handlers.",
+    "example": "Prefix-based routing decides whether requests stay on hub or proxy to node."
+  },
+  "runtime": {
+    "phonetic": "/ˈrʌntaɪm/",
+    "pos": "n./adj.",
+    "meaningZh": "运行时（承载代码执行的环境如 Node.js/V8，或程序运行阶段）",
+    "meaningEn": "The execution environment (such as Node.js) or the period when code executes.",
+    "example": "Detect platform at runtime or via injected platform override in tests."
+  },
+  "saga": {
+    "phonetic": "/ˈsɑːɡə/",
+    "pos": "n.",
+    "meaningZh": "Saga 长事务模式（将跨服务分布式事务拆为带补偿动作的局部步骤）",
+    "meaningEn": "A workflow managing multi-service transactions via compensating actions on failure.",
+    "example": "Use a saga pattern with compensating rollbacks when provisioning clusters."
+  },
+  "salt": {
+    "phonetic": "/sɔːlt/",
+    "pos": "n.",
+    "meaningZh": "盐值（加入哈希输入中的随机串，防彩虹表或防签名重放）",
+    "meaningEn": "Random data added to hashes or API signatures to prevent precomputation and replay.",
+    "example": "Baidu Translate requires a fresh salt in the MD5 signature string."
+  },
+  "sandbox": {
+    "phonetic": "/ˈsændbɒks/",
+    "pos": "n./v.",
+    "meaningZh": "沙箱（限制文件系统、网络或系统调用权限的隔离执行环境）",
+    "meaningEn": "An isolated execution environment restricting filesystem, network, or syscall rights.",
+    "example": "Run untrusted evaluation inside strict sandboxes with no shell access."
+  },
+  "sanitization": {
+    "phonetic": "/ˌsænɪtaɪˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "输入净化（剥离或转义危险控制字符、HTML 或路径穿越片段）",
+    "meaningEn": "Cleaning or escaping unsafe inputs to neutralize injection and control characters.",
+    "example": "Apply strict input sanitization before forwarding terms to external tools."
+  },
+  "sanitize": {
+    "phonetic": "/ˈsænɪtaɪz/",
+    "pos": "v.",
+    "meaningZh": "净化清洗（剔除或编码不安全字符使输入适合下游消费）",
+    "meaningEn": "To strip or escape hazardous characters from untrusted input data.",
+    "example": "Sanitize terminal captures by stripping ANSI escapes before pasting."
+  },
+  "scaffold": {
+    "phonetic": "/ˈskæfoʊld/",
+    "pos": "n./v.",
+    "meaningZh": "脚手架（快速生成标准项目或模块骨架目录的工具或模板）",
+    "meaningEn": "To generate initial boilerplate files and directory structure for a component.",
+    "example": "Scaffold a new Cordis plugin with aligned panel and node profiles."
+  },
+  "scalability": {
+    "phonetic": "/ˌskeɪləˈbɪləti/",
+    "pos": "n.",
+    "meaningZh": "可扩展性（随负载增长通过增配硬件保持性能线性提升的能力）",
+    "meaningEn": "A system's capacity to handle growing workload smoothly by adding resources.",
+    "example": "Bounded caches and queues prevent unbounded memory growth under scale."
+  },
+  "scalable": {
+    "phonetic": "/ˈskeɪləbəl/",
+    "pos": "adj.",
+    "meaningZh": "可扩展的（能够平滑承载更大规模节点或并发请求的）",
+    "meaningEn": "Capable of growing throughput or capacity cleanly without redesign.",
+    "example": "Node-scoped endpoints keep hub load low and horizontally scalable."
+  },
+  "scheduler": {
+    "phonetic": "/ˈskɛdʒuːlər/",
+    "pos": "n.",
+    "meaningZh": "调度器（决定就绪任务何时在何处执行的核心模块）",
+    "meaningEn": "A component deciding when and where queued tasks or threads run.",
+    "example": "The task scheduler jitters periodic polls to avoid thundering herds."
+  },
+  "scheduling": {
+    "phonetic": "/ˈskɛdʒuːlɪŋ/",
+    "pos": "n.",
+    "meaningZh": "任务调度（依据优先级、公平性或资源约束分配执行时机）",
+    "meaningEn": "Assigning execution time slots and resources across competing jobs.",
+    "example": "Fair scheduling prevents large batch jobs from starving interactive lookups."
+  },
+  "schema": {
+    "phonetic": "/ˈskiːmə/",
+    "pos": "n.",
+    "meaningZh": "模式，数据结构定义（约束数据库表、JSON 或 API 载荷的格式契约）",
+    "meaningEn": "A formal definition of data types, fields, and constraints in a store or payload.",
+    "example": "Version the JSON state schema so future migrations remain explicit."
+  },
+  "scope": {
+    "phonetic": "/skoʊp/",
+    "pos": "n.",
+    "meaningZh": "作用域（变量可见范围、多端笔记所属层级或权限令牌覆盖范围）",
+    "meaningEn": "The visibility boundary of identifiers, permissions, or persisted notes.",
+    "example": "Switch scratchpad scopes cleanly between window, global, and prompt queue."
+  },
+  "scrollback": {
+    "phonetic": "/ˈskroʊlbæk/",
+    "pos": "n.",
+    "meaningZh": "终端回滚缓冲区（保存已滚出可视窗口的历史输出行）",
+    "meaningEn": "Buffered terminal output lines retained above the active viewport.",
+    "example": "Capture the last 20 lines of tmux scrollback into the scratchpad."
+  },
+  "sdk": {
+    "phonetic": "/ˌɛsdiːˈkeɪ/",
+    "pos": "abbr.",
+    "meaningZh": "软件开发工具包（针对特定平台或服务封装的库与文档集合）",
+    "meaningEn": "Software Development Kit providing libraries, tools, and headers for a platform.",
+    "example": "Use plain fetch instead of pulling heavy vendor SDKs for single endpoints."
+  },
+  "secret": {
+    "phonetic": "/ˈsiːkrət/",
+    "pos": "n.",
+    "meaningZh": "密钥机密（API Key、私钥或签名盐等严禁外泄的敏感字符串）",
+    "meaningEn": "Sensitive credentials like API keys or signing secrets requiring strict protection.",
+    "example": "Scrub stored secrets from any caught fetch or HTTP error message."
+  },
+  "selection": {
+    "phonetic": "/sɪˈlɛkʃən/",
+    "pos": "n.",
+    "meaningZh": "选区（用户在终端或文本域中拖选高亮的文字范围）",
+    "meaningEn": "The highlighted range of text currently chosen by the user.",
+    "example": "Prefill only the highlighted textarea selection when non-empty."
+  },
+  "selector": {
+    "phonetic": "/sɪˈlɛktər/",
+    "pos": "n.",
+    "meaningZh": "选择器（CSS 定位元素规则，或原生窗口遮挡查询规则）",
+    "meaningEn": "A CSS pattern matching DOM elements or selecting derived state slices.",
+    "example": "Add .sd-drawer.is-open selector to native-bridge obstruction queries."
+  },
+  "semantic": {
+    "phonetic": "/sɪˈmæntɪk/",
+    "pos": "adj.",
+    "meaningZh": "语义的（关注含义或契约而非仅表面词法格式的，如语义化版本）",
+    "meaningEn": "Relating to meaning and contract rather than surface syntax.",
+    "example": "Use semantic HTML buttons instead of clickable div elements."
+  },
+  "semaphore": {
+    "phonetic": "/ˈsɛməfɔːr/",
+    "pos": "n.",
+    "meaningZh": "信号量（维护可用许可计数以限制同时访问资源的并发数）",
+    "meaningEn": "A counter-based synchronization primitive limiting concurrent access slots.",
+    "example": "Cap parallel remote requests with a counting semaphore."
+  },
+  "sentinel": {
+    "phonetic": "/ˈsɛntɪnəl/",
+    "pos": "n.",
+    "meaningZh": "哨兵（监控主从并执行自动故障转移的进程，或边界特殊标记值）",
+    "meaningEn": "A special marker value terminating data, or a supervisor monitoring failover.",
+    "example": "Return null as a clean sentinel when macOS Dictionary finds no match."
+  },
+  "serialization": {
+    "phonetic": "/ˌsɪəriələˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "序列化（将内存对象转换为可持久化或跨网络传输的字节流）",
+    "meaningEn": "Converting in-memory objects into a byte or string format for storage or transport.",
+    "example": "JSON serialization strips undefined optional fields cleanly."
+  },
+  "serialize": {
+    "phonetic": "/ˈsɪəriəlaɪz/",
+    "pos": "v.",
+    "meaningZh": "序列化；串行化（编码对象，或让并发异步任务依次排队执行）",
+    "meaningEn": "To encode objects for transport, or to order concurrent tasks sequentially.",
+    "example": "Serialize config file saves through an internal queue."
+  },
+  "session": {
+    "phonetic": "/ˈsɛʃən/",
+    "pos": "n.",
+    "meaningZh": "会话（用户登录状态、tmux 顶级工作区容器或持久通信对话）",
+    "meaningEn": "A stateful interaction context, authenticated login, or top-level tmux session.",
+    "example": "Group temporary utility panes inside the hidden _anymux-internal session."
+  },
+  "shadow-dom": {
+    "phonetic": "/ˈʃædoʊ dɒm/",
+    "pos": "n.",
+    "meaningZh": "影子 DOM（浏览器提供的封装独立样式与子树作用域机制）",
+    "meaningEn": "A browser standard encapsulating isolated DOM subtrees and scoped styles.",
+    "example": "Inspect shadow-dom boundaries when computing global active element focus."
+  },
+  "shard": {
+    "phonetic": "/ʃɑːrd/",
+    "pos": "n./v.",
+    "meaningZh": "分片（水平切分数据库后落在单个实例上的数据子集）",
+    "meaningEn": "An individual horizontal partition holding a subset of distributed data.",
+    "example": "Route tenant queries to their assigned shard via consistent hashing."
+  },
+  "sharding": {
+    "phonetic": "/ˈʃɑːrdɪŋ/",
+    "pos": "n.",
+    "meaningZh": "分片技术（按分片键将数据水平打散到多节点突破单机瓶颈）",
+    "meaningEn": "Horizontally partitioning data across independent servers to scale storage and throughput.",
+    "example": "Sharding cuts per-node index size when datasets exceed single-host RAM."
+  },
+  "shim": {
+    "phonetic": "/ʃɪm/",
+    "pos": "n.",
+    "meaningZh": "垫片/薄适配层（拦截旧调用并转发至新实现的小型兼容包装）",
+    "meaningEn": "A thin compatibility wrapper intercepting calls and adapting arguments or APIs.",
+    "example": "Provide an injected execFile shim in tests to avoid spawning real processes."
+  },
+  "short-circuit": {
+    "phonetic": "/ʃɔːrt ˈsɜːrkɪt/",
+    "pos": "v./n.",
+    "meaningZh": "短路求值/提前返回（前一条件命中后直接返回，跳过后续昂贵层）",
+    "meaningEn": "Returning immediately upon an early match without evaluating remaining tiers.",
+    "example": "Tier 1 glossary hits short-circuit lookup before touching macOS or remote APIs."
+  },
+  "sidecar": {
+    "phonetic": "/ˈsaɪdkɑːr/",
+    "pos": "n.",
+    "meaningZh": "边车进程/容器（与主进程伴生部署提供代理、日志或辅助能力）",
+    "meaningEn": "An auxiliary companion process deployed alongside a main service instance.",
+    "example": "Avoid spawning unnecessary sidecar daemons when a library call suffices."
+  },
+  "signal": {
+    "phonetic": "/ˈsɪɡnəl/",
+    "pos": "n./v.",
+    "meaningZh": "系统信号；取消信号；响应式信号原语",
+    "meaningEn": "An OS software interrupt (SIGINT/SIGTERM), AbortSignal, or reactive state cell.",
+    "example": "Attach AbortController.signal to every outbound dictionary fetch."
+  },
+  "signature": {
+    "phonetic": "/ˈsɪɡnətʃər/",
+    "pos": "n.",
+    "meaningZh": "签名（函数参数返回类型，或校验数据来源真伪的密码学签章）",
+    "meaningEn": "A function's type contract, or a cryptographic MAC/asymmetric proof of origin.",
+    "example": "Compute Baidu's MD5 signature over appid + q + salt + apiKey."
+  },
+  "single-flight": {
+    "phonetic": "/ˈsɪŋɡəl flaɪt/",
+    "pos": "n./adj.",
+    "meaningZh": "单飞合并（并发到达的相同初始化或请求共享同一进行中的 Promise）",
+    "meaningEn": "Deduplicating concurrent identical async requests onto a single shared flight.",
+    "example": "Use single-flight deduplication when creating the _scratch tmux pane."
+  },
+  "singleton": {
+    "phonetic": "/ˈsɪŋɡəltən/",
+    "pos": "n.",
+    "meaningZh": "单例（在指定作用域内仅维护唯一实例的设计模式）",
+    "meaningEn": "A design pattern restricting instantiation of a class to one shared instance.",
+    "example": "Let Cordis manage service lifecycle rather than hardcoding global singletons."
+  },
+  "skeleton": {
+    "phonetic": "/ˈskɛlɪtən/",
+    "pos": "n.",
+    "meaningZh": "骨架屏（异步内容加载期间模拟版面结构的占位动画）",
+    "meaningEn": "A lightweight placeholder outline rendered while asynchronous data loads.",
+    "example": "Show a subtle loading skeleton while waiting for remote lookup results."
+  },
+  "snapshot": {
+    "phonetic": "/ˈsnæpʃɒt/",
+    "pos": "n.",
+    "meaningZh": "快照（某一时间点系统状态、磁盘卷或测试输出的完整定格）",
+    "meaningEn": "A frozen point-in-time capture of state, storage, or rendered output.",
+    "example": "Clone the state snapshot on read so callers cannot mutate store internals."
+  },
+  "snapshot-isolation": {
+    "phonetic": "/ˈsnæpʃɒt ˌaɪsəˈleɪʃən/",
+    "pos": "n.",
+    "meaningZh": "快照隔离（事务始终读取启动时刻一致快照、写写冲突才中止）",
+    "meaningEn": "Concurrency control where transactions read from a consistent start-time snapshot.",
+    "example": "Snapshot isolation prevents non-repeatable reads without blocking readers."
+  },
+  "snippet": {
+    "phonetic": "/ˈsnɪpɪt/",
+    "pos": "n.",
+    "meaningZh": "代码/命令片段（可带占位符参数复用的高频命令或 Prompt 模板）",
+    "meaningEn": "A reusable saved command or prompt template, optionally with variable placeholders.",
+    "example": "Seed four starter snippets only when initializing brand-new state."
+  },
+  "socket": {
+    "phonetic": "/ˈsɒkɪt/",
+    "pos": "n.",
+    "meaningZh": "套接字（操作系统提供的网络或本机进程间双向通信端点）",
+    "meaningEn": "An OS communication endpoint for network TCP/UDP or Unix domain IPC.",
+    "example": "Close idle upstream sockets cleanly when the client disconnects."
+  },
+  "softmax": {
+    "phonetic": "/ˈsɒftmæks/",
+    "pos": "n.",
+    "meaningZh": "归一化指数函数（将实数向量映射为总和为 1 的概率分布）",
+    "meaningEn": "A function normalizing a vector of logits into a probability distribution summing to 1.",
+    "example": "Apply log-sum-exp stabilization before computing softmax."
+  },
+  "span": {
+    "phonetic": "/spæn/",
+    "pos": "n.",
+    "meaningZh": "追踪跨度（分布式链路追踪中代表单个操作时间区间的节点）",
+    "meaningEn": "A timed unit of work within a distributed trace hierarchy.",
+    "example": "Tag the lookup span with tier source without recording the query text."
+  },
+  "spec": {
+    "phonetic": "/spɛk/",
+    "pos": "n.",
+    "meaningZh": "规格说明书（定义需求、接口契约与行为边界的设计文档）",
+    "meaningEn": "A specification detailing architecture, API contracts, and acceptance criteria.",
+    "example": "Check the design spec to verify hub and node endpoint prefix boundaries."
+  },
+  "spinlock": {
+    "phonetic": "/ˈspɪnlɒk/",
+    "pos": "n.",
+    "meaningZh": "自旋锁（获取失败时不放弃 CPU 而是循环空等探测的锁）",
+    "meaningEn": "A lock where waiting threads poll repeatedly in a tight loop instead of sleeping.",
+    "example": "Spinlocks hurt performance if held across I/O or OS preemption."
+  },
+  "split-brain": {
+    "phonetic": "/splɪt breɪn/",
+    "pos": "n.",
+    "meaningZh": "脑裂（网络分裂导致集群出现两个自认为主节点的危险状态）",
+    "meaningEn": "A fault where partitioned nodes independently act as leader and diverge state.",
+    "example": "Quorum writes prevent split-brain corruption when clusters partition."
+  },
+  "spool": {
+    "phonetic": "/spuːl/",
+    "pos": "n./v.",
+    "meaningZh": "假脱机队列/暂存目录（先落盘缓冲事件再交由后台逐批消费）",
+    "meaningEn": "A staging buffer queuing events on disk until a consumer drains them.",
+    "example": "Use file locks when draining concurrent entries from the hook spool."
+  },
+  "sse": {
+    "phonetic": "/ˌɛsɛsˈiː/",
+    "pos": "abbr.",
+    "meaningZh": "服务端推送事件（基于普通 HTTP 长连接单向流式推送事件）",
+    "meaningEn": "Server-Sent Events streaming text events from server to client over HTTP.",
+    "example": "Use SSE when only server-to-browser streaming is required."
+  },
+  "sso": {
+    "phonetic": "/ˌɛsɛsˈoʊ/",
+    "pos": "abbr.",
+    "meaningZh": "单点登录（一次身份认证即可免密访问多套关联系统的机制）",
+    "meaningEn": "Single Sign-On letting users authenticate once across multiple linked apps.",
+    "example": "Enterprise SSO integrates via OIDC or SAML assertions."
+  },
+  "ssrf": {
+    "phonetic": "/ˌɛsɛsɑːrˈɛf/",
+    "pos": "abbr.",
+    "meaningZh": "服务端请求伪造（诱使服务端向内网地址或 file:// 发起非预期请求）",
+    "meaningEn": "Server-Side Request Forgery abusing server fetch capabilities to probe internal targets.",
+    "example": "Validate URL schemes strictly to mitigate SSRF risks in custom endpoints."
+  },
+  "stack": {
+    "phonetic": "/stæk/",
+    "pos": "n.",
+    "meaningZh": "栈（后进先出结构、线程调用栈或技术栈集合）",
+    "meaningEn": "A LIFO structure, thread call frame stack, or layered technology set.",
+    "example": "Inspect the stack trace to pinpoint where validation threw."
+  },
+  "stale": {
+    "phonetic": "/steɪl/",
+    "pos": "adj.",
+    "meaningZh": "陈旧过时的（数据已在源头变更而缓存或视图仍停留在旧版本）",
+    "meaningEn": "Outdated relative to newer mutations on disk or upstream.",
+    "example": "Evict stale remote cache entries whenever saveConfig changes the provider."
+  },
+  "starvation": {
+    "phonetic": "/stɑːrˈveɪʃən/",
+    "pos": "n.",
+    "meaningZh": "饥饿（低优先级任务长期得不到锁或调度资源而无法推进）",
+    "meaningEn": "A scheduling failure where a runnable task is perpetually denied needed resources.",
+    "example": "Fair queuing prevents background syncs from causing UI starvation."
+  },
+  "stateful": {
+    "phonetic": "/ˈsteɪtfəl/",
+    "pos": "adj.",
+    "meaningZh": "有状态的（在内存或存储中跨多次请求记忆历史上下文的）",
+    "meaningEn": "Retaining session or domain context across sequential interactions.",
+    "example": "The scratch drawer stays stateful across open and close toggles."
+  },
+  "stateless": {
+    "phonetic": "/ˈsteɪtləs/",
+    "pos": "adj.",
+    "meaningZh": "无状态的（每次请求彼此独立、不依赖服务端会话内存的）",
+    "meaningEn": "Treating each request independently without retaining session state in memory.",
+    "example": "Command palette queries remain stateless jump launchers."
+  },
+  "stored-procedure": {
+    "phonetic": "/stɔːrd prəˈsiːdʒər/",
+    "pos": "n.",
+    "meaningZh": "存储过程（预编译并保存在数据库引擎内部执行的多语句程序）",
+    "meaningEn": "Precompiled SQL and procedural logic stored and executed inside the database.",
+    "example": "Prefer application-level migrations over opaque stored procedures."
+  },
+  "straggler": {
+    "phonetic": "/ˈstræɡlər/",
+    "pos": "n.",
+    "meaningZh": "掉队节点/慢任务（分布式并行计算中显著拖慢整体的个别长尾节点）",
+    "meaningEn": "A slow worker node whose tail latency delays completion of a fan-out stage.",
+    "example": "Bound fan-out probes with timeouts so stragglers never stall the UI."
+  },
+  "stream": {
+    "phonetic": "/striːm/",
+    "pos": "n./v.",
+    "meaningZh": "数据流（按顺序逐块到达并支持背压控制的连续字节或对象序列）",
+    "meaningEn": "An ordered sequence of data chunks processed incrementally over time.",
+    "example": "Cancel the ReadableStream reader immediately if total bytes exceed 64 KiB."
+  },
+  "streaming": {
+    "phonetic": "/ˈstriːmɪŋ/",
+    "pos": "n./adj.",
+    "meaningZh": "流式传输（数据边产生边分块传送消费，无需等全部生成完毕）",
+    "meaningEn": "Delivering or processing data incrementally in chunks as it becomes available.",
+    "example": "Monitor byte count while reading streaming fetch responses."
+  },
+  "stub": {
+    "phonetic": "/stʌb/",
+    "pos": "n./v.",
+    "meaningZh": "桩函数/测试替身（返回预设固定响应的简化占位实现）",
+    "meaningEn": "A minimal stand-in returning canned responses during testing or early wiring.",
+    "example": "Stub macosLookup to isolate glossary and remote tier logic in tests."
+  },
+  "subnet": {
+    "phonetic": "/ˈsʌbnɛt/",
+    "pos": "n.",
+    "meaningZh": "子网（从大型 IP 地址空间划分出的局部可路由网段）",
+    "meaningEn": "A logical subdivision of an IP network sharing a common routing prefix.",
+    "example": "Detect whether the peer address sits on the local WireGuard subnet."
+  },
+  "subprocess": {
+    "phonetic": "/ˈsʌbˌprɒsɛs/",
+    "pos": "n.",
+    "meaningZh": "子进程（从主服务派生执行外部脚本或系统命令的独立进程）",
+    "meaningEn": "An external process launched by the main runtime via execFile or spawn.",
+    "example": "Kill timed-out osascript subprocesses after 2000ms."
+  },
+  "swap": {
+    "phonetic": "/swɒp/",
+    "pos": "n./v.",
+    "meaningZh": "交换空间；交换（物理内存不足时换出到磁盘，或两变量互换）",
+    "meaningEn": "Disk space backing evicted RAM pages, or atomically exchanging two references.",
+    "example": "Atomic file replace swaps the finished temp file over the target path."
+  },
+  "symmetric": {
+    "phonetic": "/sɪˈmɛtrɪk/",
+    "pos": "adj.",
+    "meaningZh": "对称的（加解密使用同一把共享密钥的，或双向规则完全一致的）",
+    "meaningEn": "Using the same shared key for encryption and decryption, or identical in both directions.",
+    "example": "Symmetric AES-GCM runs fast once keys are exchanged."
+  },
+  "sync": {
+    "phonetic": "/sɪŋk/",
+    "pos": "v./n.",
+    "meaningZh": "同步（多端保持状态一致，或将当前目录同步到临时终端）",
+    "meaningEn": "Synchronizing state across tabs, hosts, or working directories.",
+    "example": "Sync _scratch cwd only when the shell prompt is idle."
+  },
+  "synchronous": {
+    "phonetic": "/ˈsɪŋkrənəs/",
+    "pos": "adj.",
+    "meaningZh": "同步的（调用方阻塞等待操作完成并立即拿到返回值的）",
+    "meaningEn": "Executing sequentially so the caller waits until the operation returns.",
+    "example": "Pure timestamp and JWT decoding stays synchronous with zero network I/O."
+  },
+  "syscall": {
+    "phonetic": "/ˈsɪskɔːl/",
+    "pos": "n.",
+    "meaningZh": "系统调用（用户态程序请求内核执行特权 I/O 或进程管理的入口）",
+    "meaningEn": "A programmatic entry point requesting privileged services from the OS kernel.",
+    "example": "Minimize open/stat syscalls inside tight directory polling loops."
+  },
+  "telemetry": {
+    "phonetic": "/təˈlɛmətri/",
+    "pos": "n.",
+    "meaningZh": "遥测（自动采集运行时性能、错误率与状态数据回传分析）",
+    "meaningEn": "Automated collection of runtime performance, health, and event measurements.",
+    "example": "Strip user prompts and secrets before emitting any telemetry events."
+  },
+  "temperature": {
+    "phonetic": "/ˈtɛmpərətʃər/",
+    "pos": "n.",
+    "meaningZh": "采样温度（控制大模型输出随机度与发散程度的超参数）",
+    "meaningEn": "A softmax scaling hyperparameter governing randomness in LLM token sampling.",
+    "example": "Set temperature to 0.1 for deterministic JSON dictionary definitions."
+  },
+  "tenant": {
+    "phonetic": "/ˈtɛnənt/",
+    "pos": "n.",
+    "meaningZh": "租户（共享同一套部署实例但逻辑隔离数据与配额的组织/用户）",
+    "meaningEn": "An isolated customer or workspace sharing underlying multi-tenant infrastructure.",
+    "example": "Isolate per-tenant API keys and rate limits at the gateway."
+  },
+  "thrashing": {
+    "phonetic": "/ˈθræʃɪŋ/",
+    "pos": "n.",
+    "meaningZh": "抖动颠簸（系统把绝大部分时间花在换页或缓存频繁淘汰上）",
+    "meaningEn": "Severe degradation where a system spends most time swapping pages or evicting cache.",
+    "example": "Increase cache capacity beyond the working set to prevent LRU thrashing."
+  },
+  "thread": {
+    "phonetic": "/θrɛd/",
+    "pos": "n.",
+    "meaningZh": "线程（进程内部共享地址空间的最小调度执行单元）",
+    "meaningEn": "The smallest schedulable execution stream sharing a process's address space.",
+    "example": "Dispatch Metal UI updates strictly on the macOS main thread."
+  },
+  "throttle": {
+    "phonetic": "/ˈθrɒtəl/",
+    "pos": "v./n.",
+    "meaningZh": "节流，限流（以固定最大频率限制触发速率，超出则丢弃或排队）",
+    "meaningEn": "Enforcing a maximum execution or request rate over a time window.",
+    "example": "Throttle drag resize events so terminal redraws stay smooth."
+  },
+  "throttling": {
+    "phonetic": "/ˈθrɒtlɪŋ/",
+    "pos": "n.",
+    "meaningZh": "限流降速（主动限制请求频率或动画帧回调频次防止过载）",
+    "meaningEn": "Regulating execution or request frequency to stay within sustainable capacity.",
+    "example": "CPU throttling or API throttling requires bounded retries and timeouts."
+  },
+  "throughput": {
+    "phonetic": "/ˈθruːpʊt/",
+    "pos": "n.",
+    "meaningZh": "吞吐量（单位时间内系统成功处理的请求数或数据字节数）",
+    "meaningEn": "The rate at which requests, transactions, or bytes are processed successfully.",
+    "example": "Batching frame updates boosts PTY streaming throughput."
+  },
+  "timeout": {
+    "phonetic": "/ˈtaɪmaʊt/",
+    "pos": "n.",
+    "meaningZh": "超时（等待响应超过规定上限后主动中止以释放资源的机制）",
+    "meaningEn": "A bounded wait duration after which an operation aborts to reclaim resources.",
+    "example": "Enforce a 4-second AbortController timeout on remote dictionary calls."
+  },
+  "timer": {
+    "phonetic": "/ˈtaɪmər/",
+    "pos": "n.",
+    "meaningZh": "定时器（在指定延迟后触发回调或超时的调度对象）",
+    "meaningEn": "A mechanism triggering an event or callback after a specified interval.",
+    "example": "Clear the abort timer in a finally block so it never leaks handles."
+  },
+  "timestamp": {
+    "phonetic": "/ˈtaɪmstæmp/",
+    "pos": "n.",
+    "meaningZh": "时间戳（标识事件发生时刻的 Unix 秒/毫秒整数或 ISO 8601 字符串）",
+    "meaningEn": "A numeric epoch or ISO date value recording when an event occurred.",
+    "example": "Compare updatedAt timestamps when evicting oldest window notes."
+  },
+  "tls": {
+    "phonetic": "/ˌtiːɛlˈɛs/",
+    "pos": "abbr.",
+    "meaningZh": "传输层安全协议（保障网络通信机密性与完整性的加密协议）",
+    "meaningEn": "Transport Layer Security protocol encrypting and authenticating network connections.",
+    "example": "Reject plain unencrypted schemes outside http and https endpoints."
+  },
+  "token": {
+    "phonetic": "/ˈtoʊkən/",
+    "pos": "n.",
+    "meaningZh": "令牌；词元（鉴权凭证、词法记号或语言模型文本切分单元）",
+    "meaningEn": "An auth credential, lexical unit, or subword chunk processed by an LLM.",
+    "example": "Mask bearer tokens down to their last four characters in config views."
+  },
+  "tokenization": {
+    "phonetic": "/ˌtoʊkənaɪˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "分词（把原始文本切分成词法单元或模型子词 Token）",
+    "meaningEn": "Splitting raw text into lexical tokens or model subword units.",
+    "example": "Tokenization turns arithmetic strings into numbers and operator tokens."
+  },
+  "tokenizer": {
+    "phonetic": "/ˈtoʊkənaɪzər/",
+    "pos": "n.",
+    "meaningZh": "分词器（将输入文本切分为子词 Token ID 序列的编码组件）",
+    "meaningEn": "A component splitting raw text into discrete subword tokens or lexical items.",
+    "example": "Different LLM providers use distinct BPE tokenizers."
+  },
+  "tombstone": {
+    "phonetic": "/ˈtuːmstoʊn/",
+    "pos": "n.",
+    "meaningZh": "墓碑标记（追加写存储中用来逻辑标识某条记录已删除的记录）",
+    "meaningEn": "A deletion marker appended in immutable logs until compaction reclaims space.",
+    "example": "Keep tombstones until replicas acknowledge the delete event."
+  },
+  "tool-call": {
+    "phonetic": "/tuːl kɔːl/",
+    "pos": "n.",
+    "meaningZh": "工具调用（语言模型按结构化参数请求外部函数执行动作）",
+    "meaningEn": "Structured invocation of an external function or API requested by an AI model.",
+    "example": "Validate tool-call arguments strictly before executing shell actions."
+  },
+  "tooltip": {
+    "phonetic": "/ˈtuːltɪp/",
+    "pos": "n.",
+    "meaningZh": "悬停提示（鼠标移到图标或按钮上展示的简短说明浮标）",
+    "meaningEn": "A small floating label revealed on hover or focus to describe an icon control.",
+    "example": "Show the Cmd+\\ shortcut inside the topbar button tooltip."
+  },
+  "topological-sort": {
+    "phonetic": "/ˌtɒpəˈlɒdʒɪkəl sɔːrt/",
+    "pos": "n.",
+    "meaningZh": "拓扑排序（使有向无环图所有依赖边均由前指向后的线性排序）",
+    "meaningEn": "Linear ordering of DAG vertices so every dependency precedes its dependents.",
+    "example": "Cordis runs topological sorting to determine plugin boot order."
+  },
+  "topology": {
+    "phonetic": "/təˈpɒlədʒi/",
+    "pos": "n.",
+    "meaningZh": "拓扑结构（网络节点、主机路径与服务间的连接布局关系）",
+    "meaningEn": "The physical or logical layout of interconnected nodes, links, and services.",
+    "example": "Hub-and-spoke topology routes node requests cleanly through the hub."
+  },
+  "trace": {
+    "phonetic": "/treɪs/",
+    "pos": "n./v.",
+    "meaningZh": "调用追踪（记录请求流经各模块或堆栈的完整路径记录）",
+    "meaningEn": "A chronological path of spans or stack frames showing how a request executed.",
+    "example": "Never expose raw server stack traces in external API error JSON."
+  },
+  "tracing": {
+    "phonetic": "/ˈtreɪsɪŋ/",
+    "pos": "n.",
+    "meaningZh": "链路追踪（跨进程传递 Trace ID 以诊断端到端耗时分布）",
+    "meaningEn": "Propagating correlation IDs across services to visualize end-to-end latency.",
+    "example": "Attach a requestId meta field to correlate hub and node logs."
+  },
+  "transaction": {
+    "phonetic": "/trænˈzækʃən/",
+    "pos": "n.",
+    "meaningZh": "事务（作为单一原子工作单元执行的一组读写操作）",
+    "meaningEn": "A logical unit of work either committed atomically or rolled back completely.",
+    "example": "Group related SQLite inserts inside a single transaction for speed."
+  },
+  "transformer": {
+    "phonetic": "/trænsˈfɔːrmər/",
+    "pos": "n.",
+    "meaningZh": "Transformer 架构（基于自注意力机制并行编码序列的主流模型结构）",
+    "meaningEn": "A sequence neural architecture built around self-attention and feed-forward blocks.",
+    "example": "Modern coding LLMs rely on decoder-only Transformer variants."
+  },
+  "transient": {
+    "phonetic": "/ˈtrænziənt/",
+    "pos": "adj.",
+    "meaningZh": "瞬态的，短暂的（很快会自行恢复的临时故障或中间状态）",
+    "meaningEn": "Temporary and non-permanent, often resolving on retry.",
+    "example": "Do not cache transient remote lookup errors in the LRU cache."
+  },
+  "transport": {
+    "phonetic": "/ˈtrænspɔːrt/",
+    "pos": "n./v.",
+    "meaningZh": "传输层（负责底层字节传递的 SSH、WebSocket 或 HTTP 通道）",
+    "meaningEn": "The underlying communication channel carrying serialized messages or bytes.",
+    "example": "Keep lookup logic transport-agnostic from Express request objects."
+  },
+  "traversal": {
+    "phonetic": "/trəˈvɜːrsəl/",
+    "pos": "n.",
+    "meaningZh": "遍历（按一定顺序访问树、图或目录结构中全部节点的操作）",
+    "meaningEn": "Systematically visiting each node in a tree, graph, or directory hierarchy.",
+    "example": "Prevent path traversal attacks when resolving user-supplied filenames."
+  },
+  "triage": {
+    "phonetic": "/ˈtriːɑːʒ/",
+    "pos": "n./v.",
+    "meaningZh": "缺陷分诊（评估问题严重度、影响面并分派优先处理顺序）",
+    "meaningEn": "Evaluating and prioritizing bugs or incidents by severity and impact.",
+    "example": "Triage security and data-loss bugs ahead of cosmetic polish."
+  },
+  "trie": {
+    "phonetic": "/traɪ/",
+    "pos": "n.",
+    "meaningZh": "字典树/前缀树（利用共享字符前缀实现高效前缀检索的树结构）",
+    "meaningEn": "A prefix tree storing strings by shared character prefixes for fast matching.",
+    "example": "A trie accelerates prefix autocompletion for large developer glossaries."
+  },
+  "trigger": {
+    "phonetic": "/ˈtrɪɡər/",
+    "pos": "n./v.",
+    "meaningZh": "触发器（引起后续动作的事件源、开关或数据库联动规则）",
+    "meaningEn": "An event, control, or hook that initiates an action or workflow.",
+    "example": "Hovering the 3px edge trigger reveals the drawer handle smoothly."
+  },
+  "trim": {
+    "phonetic": "/trɪm/",
+    "pos": "v.",
+    "meaningZh": "裁剪空白（移除字符串首尾多余空格、换行等空白字符）",
+    "meaningEn": "Removing leading and trailing whitespace characters from a string.",
+    "example": "Trim incoming lookup queries before validating length and emptiness."
+  },
+  "truncate": {
+    "phonetic": "/trʌŋˈkeɪt/",
+    "pos": "v.",
+    "meaningZh": "截断（按上限长度裁切超长输出或日志，防界面或存储膨胀）",
+    "meaningEn": "Cutting off trailing text or data exceeding a maximum length limit.",
+    "example": "Truncate verbose provider error excerpts cleanly after redacting keys."
+  },
+  "ttl": {
+    "phonetic": "/ˌtiːtiːˈɛl/",
+    "pos": "abbr.",
+    "meaningZh": "存活时间（缓存条目或网络数据包失效前的最大保留时长）",
+    "meaningEn": "Time To Live specifying how long cached entries or packets remain valid.",
+    "example": "Invalidate stale cache entries on config changes regardless of TTL."
+  },
+  "tunnel": {
+    "phonetic": "/ˈtʌnəl/",
+    "pos": "n./v.",
+    "meaningZh": "隧道（将一种协议流量封装进加密 SSH 或 HTTP 链路中传输）",
+    "meaningEn": "Encapsulating traffic of one protocol inside another encrypted connection.",
+    "example": "Forward remote node ports securely over an SSH tunnel."
+  },
+  "tuple": {
+    "phonetic": "/ˈtʌpəl/",
+    "pos": "n.",
+    "meaningZh": "元组（固定长度且各位置元素类型语义明确的有序集合）",
+    "meaningEn": "A fixed-length ordered sequence of elements.",
+    "example": "Identify each window note uniquely by the (serverId, instanceId, windowId) tuple."
+  },
+  "two-phase-commit": {
+    "phonetic": "/tuː feɪz kəˈmɪt/",
+    "pos": "n.",
+    "meaningZh": "两阶段提交（分准备投票与提交两阶段协调跨节点原子提交）",
+    "meaningEn": "An atomic commit protocol splitting execution into prepare and commit phases.",
+    "example": "Two-phase commit blocks if the coordinator crashes after voting prepare."
+  },
+  "umask": {
+    "phonetic": "/ˈjuːmæsk/",
+    "pos": "n.",
+    "meaningZh": "权限掩码（Unix 进程新建文件时默认屏蔽掉的权限位集合）",
+    "meaningEn": "Process bitmask clearing default permission bits when creating files.",
+    "example": "Explicitly call chmod(0o600) or write with 0o600 regardless of umask."
+  },
+  "unit-test": {
+    "phonetic": "/ˈjuːnɪt tɛst/",
+    "pos": "n.",
+    "meaningZh": "单元测试（隔离外部依赖、快速验证单个模块行为的测试）",
+    "meaningEn": "An isolated automated test verifying behavior of a single module or function.",
+    "example": "Write unit tests first so failure proves the assertion is real."
+  },
+  "unmount": {
+    "phonetic": "/ʌnˈmaʊnt/",
+    "pos": "v.",
+    "meaningZh": "卸载（从 DOM 移除组件清理监听器，或卸载已挂文件系统）",
+    "meaningEn": "Detaching a component and cleaning up its resources, or unmounting a volume.",
+    "example": "Dispose ResizeObservers and event listeners on unmount."
+  },
+  "untrusted": {
+    "phonetic": "/ʌnˈtrʌstɪd/",
+    "pos": "adj.",
+    "meaningZh": "不可信的（来自用户输入、远端接口或网页的未验证数据）",
+    "meaningEn": "Data originating from external users or APIs requiring validation and escaping.",
+    "example": "Treat every remote dictionary response body as untrusted input."
+  },
+  "upsert": {
+    "phonetic": "/ˈʌpsɜːrt/",
+    "pos": "v./n.",
+    "meaningZh": "存在即更新、不存在则插入（幂等的写入合并操作）",
+    "meaningEn": "An atomic operation that updates an existing record or inserts a new one.",
+    "example": "Use clipOps upsert actions so concurrent tabs never overwrite each other."
+  },
+  "upstream": {
+    "phonetic": "/ˈʌpstriːm/",
+    "pos": "adj./adv.",
+    "meaningZh": "上游的（发起调用的数据源头、被代理的后端或开源主仓库）",
+    "meaningEn": "Source services, origin repositories, or upstream providers feeding data forward.",
+    "example": "Redact credentials from upstream dictionary error responses."
+  },
+  "uri": {
+    "phonetic": "/ˌjuːɑːrˈaɪ/",
+    "pos": "abbr.",
+    "meaningZh": "统一资源标识符（唯一标识抽象或物理资源的字符串标准）",
+    "meaningEn": "Uniform Resource Identifier uniquely naming a resource.",
+    "example": "Parse custom endpoint URIs with the standard URL constructor."
+  },
+  "url": {
+    "phonetic": "/ˌjuːɑːrˈɛl/",
+    "pos": "abbr.",
+    "meaningZh": "统一资源定位符（指明网络资源访问协议与位置路径的地址）",
+    "meaningEn": "Uniform Resource Locator specifying protocol and network location.",
+    "example": "Strictly allow only http: and https: URL protocols in config."
+  },
+  "utf8": {
+    "phonetic": "/ˌjuːtiːɛfˈeɪt/",
+    "pos": "n.",
+    "meaningZh": "UTF-8 编码（兼容 ASCII 的变长 Unicode 万国码标准字节编码）",
+    "meaningEn": "Variable-width 1-to-4 byte Unicode character encoding compatible with ASCII.",
+    "example": "Measure byte limits in UTF-8 so multi-byte CJK characters count accurately."
+  },
+  "vacuum": {
+    "phonetic": "/ˈvækjuəm/",
+    "pos": "v./n.",
+    "meaningZh": "空间清理重组（回收 SQLite/PostgreSQL 中已删除记录占用的空页）",
+    "meaningEn": "Reclaiming dead tuples and compacting database storage pages.",
+    "example": "Run incremental vacuum after pruning old session vault rows."
+  },
+  "validation": {
+    "phonetic": "/ˌvælɪˈdeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "校验（验证输入字段类型、格式、长度和协议是否合法）",
+    "meaningEn": "Checking that inputs conform to required types, bounds, and formats.",
+    "example": "Return HTTP 400 VALIDATION_ERROR when query length exceeds 80."
+  },
+  "variance": {
+    "phonetic": "/ˈvɛəriəns/",
+    "pos": "n.",
+    "meaningZh": "变型；方差（泛型子类型协变/逆变规则，或指标离散程度）",
+    "meaningEn": "Subtyping rules for type constructors, or statistical spread around a mean.",
+    "example": "High tail-latency variance points to periodic GC or lock contention."
+  },
+  "vector-clock": {
+    "phonetic": "/ˈvɛktər klɒk/",
+    "pos": "n.",
+    "meaningZh": "向量时钟（用逻辑计数器数组在分布式系统判定因果先后关系）",
+    "meaningEn": "An array of logical clocks capturing partial causal ordering across replicas.",
+    "example": "Vector clocks distinguish causal updates from true concurrent writes."
+  },
+  "viewport": {
+    "phonetic": "/ˈvjuːpɔːrt/",
+    "pos": "n.",
+    "meaningZh": "视口（当前浏览器窗口内实际可见内容的矩形区域）",
+    "meaningEn": "The visible rectangular screen area displaying a web page or canvas.",
+    "example": "Clamp drawer max height to 68% of dynamic viewport height."
+  },
+  "virtualization": {
+    "phonetic": "/ˌvɜːrtʃuəlaɪˈzeɪʃən/",
+    "pos": "n.",
+    "meaningZh": "虚拟化；列表虚拟滚动（仅渲染可视区域列表项以承载百万行）",
+    "meaningEn": "Resource abstraction, or rendering only visible rows in large lists.",
+    "example": "Viewport virtualization keeps clip ring scrolling smooth with many entries."
+  },
+  "vulnerability": {
+    "phonetic": "/ˌvʌlnərəˈbɪləti/",
+    "pos": "n.",
+    "meaningZh": "安全漏洞（可被攻击者利用破坏机密性、完整性或可用性的缺陷）",
+    "meaningEn": "A flaw or weakness exposing a system to unauthorized actions or leaks.",
+    "example": "Reject file:// URLs to prevent SSRF local file read vulnerabilities."
+  },
+  "wal": {
+    "phonetic": "/wɔːl/",
+    "pos": "abbr.",
+    "meaningZh": "预写式日志（修改主数据页前先将变更顺序写入日志保障恢复）",
+    "meaningEn": "Write-Ahead Logging recording changes durably before mutating main data pages.",
+    "example": "Enable SQLite WAL mode so background indexers never block UI reads."
+  },
+  "watchdog": {
+    "phonetic": "/ˈwɒtʃdɒɡ/",
+    "pos": "n.",
+    "meaningZh": "看门狗（监控进程心跳并在卡死超时时触发重启或告警的机制）",
+    "meaningEn": "A timer or monitor that restarts or alerts when a task fails to check in.",
+    "example": "A watchdog timer aborts hung native dictionary subprocesses at 2 seconds."
+  },
+  "watermark": {
+    "phonetic": "/ˈwɔːtərmɑːrk/",
+    "pos": "n.",
+    "meaningZh": "水位线（流式背压高低阈值，或流计算窗口进度时间标记）",
+    "meaningEn": "A threshold triggering backpressure or tracking event-time completeness.",
+    "example": "Pause incoming PTY flow above the high watermark and resume below low."
+  },
+  "webgl": {
+    "phonetic": "/ˈwɛbdʒiːɛl/",
+    "pos": "abbr.",
+    "meaningZh": "Web 图形库（浏览器中基于 GPU 硬件加速绘制 2D/3D 的接口）",
+    "meaningEn": "Web Graphics Library providing GPU-accelerated rendering inside browsers.",
+    "example": "xterm.js uses the WebGL renderer to keep fast scroll output crisp."
+  },
+  "webhook": {
+    "phonetic": "/ˈwɛbhʊk/",
+    "pos": "n.",
+    "meaningZh": "网络回调钩子（事件发生时向预登记 HTTP URL 推送通知的机制）",
+    "meaningEn": "An HTTP callback pushing real-time event notifications to a configured URL.",
+    "example": "Verify webhook payloads with HMAC signatures and replay timestamps."
+  },
+  "websocket": {
+    "phonetic": "/ˈwɛbsɒkɪt/",
+    "pos": "n.",
+    "meaningZh": "WebSocket 协议（经 HTTP 升级建立的持久全双工双向通信协议）",
+    "meaningEn": "A persistent full-duplex messaging protocol upgraded from an HTTP handshake.",
+    "example": "Stream terminal bytes and hub state revision notices over WebSocket."
+  },
+  "whitelist": {
+    "phonetic": "/ˈwaɪtlɪst/",
+    "pos": "n./v.",
+    "meaningZh": "白名单，允许列表（只放行显式列举的安全协议、Shell 或命令）",
+    "meaningEn": "An explicit allowlist permitting only known-safe values or protocols.",
+    "example": "Check pane_current_command against the idle shell whitelist before running."
+  },
+  "wildcard": {
+    "phonetic": "/ˈwaɪldkɑːrd/",
+    "pos": "n.",
+    "meaningZh": "通配符（路径匹配或 CORS 策略中代表任意字符的 * 或 ? 符号）",
+    "meaningEn": "A pattern symbol such as * matching arbitrary characters or fields.",
+    "example": "Never use wildcard origins on authenticated config mutation endpoints."
+  },
+  "wire-protocol": {
+    "phonetic": "/ˈwaɪər ˈproʊtəkɒl/",
+    "pos": "n.",
+    "meaningZh": "线协议（数据在网络字节流上实际传输的二进制编码与交互格式）",
+    "meaningEn": "The exact byte-level format and framing rules used over a network link.",
+    "example": "Document control-mode wire-protocol frames for terminal reconnection."
+  },
+  "workaround": {
+    "phonetic": "/ˈwɜːrkəraʊnd/",
+    "pos": "n.",
+    "meaningZh": "临时变通方案（在根因彻底修复前绕开缺陷影响的权宜做法）",
+    "meaningEn": "A temporary bypass mitigating a bug until the root cause is fixed.",
+    "example": "Document any platform workaround clearly with a link to the root issue."
+  },
+  "wrapper": {
+    "phonetic": "/ˈræpər/",
+    "pos": "n.",
+    "meaningZh": "包装器（对外封装统一错误处理、超时或格式转换的薄层）",
+    "meaningEn": "A thin layer encapsulating another module to add defaults, checks, or safety.",
+    "example": "Wrap fetch in a timeout-and-size-capped helper before calling providers."
+  },
+  "write-ahead": {
+    "phonetic": "/raɪt əˈhɛd/",
+    "pos": "adj.",
+    "meaningZh": "预写的（先记日志再改主体以兼顾顺序写性能与原子恢复）",
+    "meaningEn": "Logging intended modifications sequentially before updating on-disk structures.",
+    "example": "Write-ahead logs guarantee zero data loss on unexpected power failure."
+  },
+  "xss": {
+    "phonetic": "/ˌɛksɛsˈɛs/",
+    "pos": "abbr.",
+    "meaningZh": "跨站脚本攻击（向页面注入恶意脚本窃取会话或越权操作）",
+    "meaningEn": "Cross-Site Scripting injecting executable scripts into trusted web pages.",
+    "example": "Render dictionary meanings with textContent instead of raw innerHTML to block XSS."
+  },
+  "z-index": {
+    "phonetic": "/ˈziː ˌɪndɛks/",
+    "pos": "n.",
+    "meaningZh": "层叠顺序（CSS 中控制重叠定位元素前后遮挡优先级）",
+    "meaningEn": "The CSS property specifying stack order of positioned elements along the Z axis.",
+    "example": "Keep drawer z-index below CommandPalette and fullscreen modals."
+  },
+  "zero-copy": {
+    "phonetic": "/ˈzɪəroʊ ˈkɒpi/",
+    "pos": "adj.",
+    "meaningZh": "零拷贝（直接在内核或视图缓冲区间传递数据避免多余内存复制）",
+    "meaningEn": "Transferring bytes without redundant user-space memory copies.",
+    "example": "Zero-copy slice views keep binary frame forwarding lightweight."
+  },
+  "zero-downtime": {
+    "phonetic": "/ˈzɪəroʊ ˈdaʊntaɪm/",
+    "pos": "adj.",
+    "meaningZh": "零停机的（升级切换期间持续对外可用、不中断服务）",
+    "meaningEn": "Deploying updates or migrations without interrupting active service availability.",
+    "example": "Expand-and-contract schema changes allow zero-downtime rollouts."
+  },
+  "zero-shot": {
+    "phonetic": "/ˈzɪəroʊ ʃɒt/",
+    "pos": "adj.",
+    "meaningZh": "零样本的（不提供任何输入示例直接让模型按指令完成任务）",
+    "meaningEn": "Performing a task from instructions alone without prior in-prompt examples.",
+    "example": "Zero-shot JSON extraction works reliably with explicit key schemas."
+  },
+  "zombie": {
+    "phonetic": "/ˈzɒmbi/",
+    "pos": "n./adj.",
+    "meaningZh": "僵尸进程（已退出但父进程尚未 wait 回收其退出码的进程表项）",
+    "meaningEn": "A terminated process awaiting exit-status collection by its parent.",
+    "example": "Always wait on spawned children so short commands never leave zombies."
+  }
+}

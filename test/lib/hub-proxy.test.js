@@ -24,12 +24,15 @@ describe('parseNodePath', () => {
 
 describe('isRelayable', () => {
   it('relays machine API paths and refuses the hub-only ones', () => {
-    for (const path of ['/api/workspace', '/api/files/list', '/api/upload', '/api/node/info', '/api/agent-hub']) {
+    for (const path of ['/api/workspace', '/api/files/list', '/api/upload', '/api/node/info', '/api/agent-hub',
+      '/api/scratch-drawer/shell', '/api/scratch-drawer/pane-capture']) {
       expect(isRelayable(path)).toBe(true);
     }
     for (const path of ['/api/auth/login', '/api/servers', '/api/servers/x/probe', '/api/plugins/a/mcp',
       '/api/managed-resources', '/api/appearance', '/api/appearance/wallpapers/wp-1234567890abcdef.png',
       '/api/preview-sites', '/api/share', '/api/share/lan-host',
+      '/api/scratch-hub', '/api/scratch-hub/state', '/api/scratch-hub/dict',
+      '/api/SCRATCH-HUB/state', '/api/%73cratch-hub/state',
       '/api/%73ervers', '/api/SERVERS', '/api//auth/login', '/api/%73hare',
       '/api/workspace/../servers', '/api/workspace/..', '/api/%zz',
       '/login.html', '/s/abc', '/p/grant/index.html']) {

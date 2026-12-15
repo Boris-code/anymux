@@ -294,7 +294,7 @@
    * machine: login, the server registry, plugins, installation management and
    * share links. They are never relayed.
    */
-  var HUB_ONLY = /^\/api\/(auth|servers|plugins|managed-resources|share|appearance|preview-sites)(\/|$|\?)/;
+  var HUB_ONLY = /^\/api\/(auth|servers|plugins|managed-resources|share|appearance|preview-sites|scratch-hub)(\/|$|\?)/;
 
   function isHubPath(path) {
     return HUB_ONLY.test(String(path || ''));
