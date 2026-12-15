@@ -585,6 +585,14 @@ describe('native window transparency', () => {
     expect(rule).toContain('transition: none !important');
     expect(rule).not.toMatch(/backdrop-filter\s*:\s*none/i);
   });
+
+  it('balances cockpit wing optical margins for 3D foreshortening and aligns glass add-slot corners', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    expect(workbenchCss).toMatch(/\.seam-cockpit-layout\s*\{[^}]*gap:\s*4px/);
+    expect(workbenchCss).toMatch(/\.seam-cockpit-wing\s*\{[^}]*gap:\s*8px[^}]*padding:\s*2px 4px 10px 0/);
+    expect(workbenchCss).toMatch(/\.seam-cockpit-layout\.wing-left\s+\.seam-cockpit-wing,\s*\.seam-cockpit-wing\.wing-side-left\s*\{\s*padding:\s*2px 0 10px 4px;\s*\}/);
+    expect(workbenchCss).toMatch(/html:is\(\[data-native-transparency\],\s*\[data-wallpaper-active\]\)\s*:is\(\.seam-wing-add-slot,\s*\.seam-wing-add-rail\)\s*\{\s*border-radius:\s*14px;\s*\}/);
+  });
 });
 
 describe('wallpapers, glass engine, auto scheme, custom themes & typography', () => {

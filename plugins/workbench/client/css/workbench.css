@@ -1368,7 +1368,7 @@ html[data-wallpaper-active] .wb-history-content { background: color-mix(in srgb,
 .seam-stage-dot.done { background: var(--accent-green, #9ece6a); opacity: 1; }
 .seam-stage-dot.failed { background: var(--accent-red, #f7768e); box-shadow: 0 0 8px var(--accent-red, #f7768e); opacity: 1; }
 
-.seam-cockpit-layout { display: flex; gap: 12px; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 8px; overflow: hidden; }
+.seam-cockpit-layout { display: flex; gap: 4px; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 8px; overflow: hidden; }
 .seam-cockpit-layout.wing-left { flex-direction: row-reverse; }
 .seam-cockpit-stage { position: relative; z-index: 0; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; transform: none; contain: layout style; }
 .seam-stage-ghost {
@@ -1430,8 +1430,10 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 .seam-stage-drop-overlay[data-zone="right"] { --seam-drop-inset: 0 0 0 80%; }
 .seam-stage-drop-overlay[data-zone="top"] { --seam-drop-inset: 0 0 80%; }
 .seam-stage-drop-overlay[data-zone="bottom"] { --seam-drop-inset: 80% 0 0; }
-.seam-cockpit-wing { width: clamp(192px, 24%, 256px); flex: none; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding: 6px 8px 12px 6px; perspective: 1100px; scrollbar-width: none; contain: layout style; }
+.seam-cockpit-wing { width: clamp(192px, 24%, 256px); flex: none; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding: 2px 4px 10px 0; perspective: 1100px; scrollbar-width: none; contain: layout style; }
 .seam-cockpit-wing.is-compact { width: clamp(160px, 21%, 224px); }
+.seam-cockpit-layout.wing-left .seam-cockpit-wing,
+.seam-cockpit-wing.wing-side-left { padding: 2px 0 10px 4px; }
 
 .seam-wing-group { display: flex; flex-direction: column; gap: 8px; transform-style: preserve-3d; }
 .seam-wing-gap-rule {
@@ -1814,7 +1816,8 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 .seam-cockpit-layout.wing-left .seam-wing-add-slot,
 .seam-cockpit-wing.wing-side-left .seam-wing-add-slot { transform-origin: left center; transform: rotateY(8deg); }
 .seam-edge-drawer :is(.seam-wing-card, .seam-wing-group-wrap, .seam-wing-add-slot) { transform: none !important; }
-.seam-wing-add-rail { flex: 0 0 28px; width: 28px; align-self: stretch; border-radius: 10px; }
+.seam-wing-add-rail { flex: 0 0 28px; width: 28px; align-self: stretch; margin-left: 4px; border-radius: 10px; }
+.seam-cockpit-layout.wing-left .seam-wing-add-rail { margin-left: 0; margin-right: 4px; }
 .seam-edge-add {
   flex: 0 0 14px; width: 14px; height: 14px; margin-top: auto; align-self: center;
   border: 1px solid var(--workspace-line-strong, var(--border)); border-radius: 50%;
@@ -1910,6 +1913,9 @@ html:is([data-native-transparency], [data-wallpaper-active]) :is(.seam-wing-add-
   backdrop-filter: blur(var(--glass-card-blur, 22px)) saturate(var(--glass-card-sat, 175%)) brightness(var(--glass-card-bright, 1.07));
   -webkit-backdrop-filter: blur(var(--glass-card-blur, 22px)) saturate(var(--glass-card-sat, 175%)) brightness(var(--glass-card-bright, 1.07));
   box-shadow: var(--glass-card-shadow);
+}
+html:is([data-native-transparency], [data-wallpaper-active]) :is(.seam-wing-add-slot, .seam-wing-add-rail) {
+  border-radius: 14px;
 }
 html[data-backdrop-active] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet)::after {
   content: "";
