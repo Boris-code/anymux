@@ -3626,7 +3626,9 @@ export class SeamWindowSession {
     }
     this._syncChromelessState();
     this._renderMobilePaneBar();
-    this._refreshSpatialCards({ deferDuringFlip: true });
+    if (!this._wingHoverFrozen) {
+      this._refreshSpatialCards({ deferDuringFlip: true });
+    }
   }
 
   _syncPaneStageButtons(entry) {
@@ -3884,7 +3886,9 @@ export class SeamWindowSession {
         });
       }
     }
-    this._refreshSpatialCards({ deferDuringFlip: true });
+    if (!this._wingHoverFrozen) {
+      this._refreshSpatialCards({ deferDuringFlip: true });
+    }
   }
 
   _resolveStageTeam(stageIds) {
@@ -8016,6 +8020,11 @@ export class SeamWindowSession {
       this._cancelStageLayoutTimer();
       this._cancelViewportDemandTimer();
       this._cancelWingSettleTimer();
+      if (this._wingHoverFrozen) {
+        this._wingHoverFrozen = false;
+        this._wingOrderCtrl.unfreeze();
+        this._dirtySpatialCardsWhileParked = true;
+      }
       this._cancelStableFit();
       this._lastViewportDemandSig = null;
       const box = readContainerClientSize(this.treeHost);

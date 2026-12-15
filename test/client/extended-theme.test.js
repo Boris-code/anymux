@@ -560,6 +560,27 @@ describe('native window transparency', () => {
     expect(root.style.getPropertyValue('--anymux-sidebar-blur')).toBe('0px');
     expect(parseInt(root.style.getPropertyValue('--anymux-float-blur'), 10)).toBeGreaterThanOrEqual(22);
   });
+
+  it('uses per-card perspective(720px) tilts without shared wing perspective or hover translateX to prevent boundary jitter', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+
+    expect(workbenchCss).not.toMatch(/\.seam-cockpit-wing\s*\{[^}]*perspective\s*:/);
+    expect(workbenchCss).not.toMatch(/\.seam-wing-group\s*\{[^}]*transform-style\s*:\s*preserve-3d/);
+
+    expect(workbenchCss).toContain('transform: perspective(720px) rotateY(-8deg);');
+    expect(workbenchCss).toContain('transform: perspective(720px) rotateY(8deg);');
+    expect(workbenchCss).toMatch(/\.seam-wing-card:is\(:hover, :focus-within\)\s*\{[^}]*transform:\s*perspective\(720px\) rotateY\(-1deg\)/);
+    expect(workbenchCss).toMatch(/\.seam-wing-group-wrap:is\(:hover, :focus-within\)\s*\{[^}]*transform:\s*perspective\(720px\) rotateY\(-1deg\)/);
+    expect(workbenchCss).toMatch(/\.seam-wing-add-slot:is\(:hover, :focus-visible\)\s*\{[^}]*transform:\s*perspective\(720px\) rotateY\(-1deg\)/);
+
+    for (const cls of ['.seam-wing-card', '.seam-wing-group-wrap', '.seam-wing-add-slot']) {
+      const hoverRules = workbenchCss.match(new RegExp(`\\${cls}[^\\{]*:is\\(:hover[^\\)]*\\)\\s*\\{[^\\}]*\\}`, 'g')) || [];
+      expect(hoverRules.length).toBeGreaterThanOrEqual(2);
+      for (const rule of hoverRules) {
+        expect(rule).not.toMatch(/translateX\s*\(/);
+      }
+    }
+  });
 });
 
 describe('wallpapers, glass engine, auto scheme, custom themes & typography', () => {
