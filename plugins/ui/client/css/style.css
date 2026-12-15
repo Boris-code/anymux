@@ -2242,7 +2242,7 @@ textarea:focus-visible {
 
 .sidebar-resizer:hover::after,
 .ms-app.resizing-sidebar .sidebar-resizer::after {
-  background: var(--accent-blue);
+  background: var(--workspace-accent, var(--accent-blue));
 }
 
 /* The resizer writes --ms-sidebar-width, which only terminal mode reads, and

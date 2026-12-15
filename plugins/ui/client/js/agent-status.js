@@ -258,6 +258,11 @@
     return Boolean(kind && AGENT_ALIASES[kind]);
   }
 
+  function isShellCommand(cmd) {
+    var base = commandBasename(cmd);
+    return Boolean(base && SHELL_COMMANDS.has(base));
+  }
+
   function resolveKind(command, agentType) {
     var normAgent = normalizeAgentType(agentType);
     if (normAgent) return normAgent;
@@ -868,6 +873,7 @@
     isDoneFresh: isDoneFresh,
     resolveKind: resolveKind,
     isAgentKind: isAgentKind,
+    isShellCommand: isShellCommand,
     appIcon: appIcon,
     statusIcon: statusIcon,
     syncSpinnerPhases: syncSpinnerPhases,
