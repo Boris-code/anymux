@@ -393,7 +393,9 @@
 .cmd-palette-is-mobile .cmd-palette-heading { display:flex; flex-direction:column; gap:6px; padding:24px 20px 16px; }
 .cmd-palette-is-mobile .cmd-palette-heading strong { font-size:24px; line-height:1.25; font-weight:600; letter-spacing:-.04em; }
 .cmd-palette-is-mobile .cmd-palette-heading span { color:var(--workspace-muted); font-size:12px; }
-.cmd-palette-is-mobile .cmd-palette-input-wrap { flex:none; padding:0 12px 16px 16px; gap:4px; border:0; min-height:0; }
+.cmd-palette-is-mobile .cmd-palette-input-wrap { flex:none; padding:0 12px 10px 16px; gap:4px; border:0; min-height:0; }
+.cmd-palette-is-mobile .cmd-palette-tabs { padding:0 16px 12px; gap:6px; border-bottom-color:var(--workspace-line); }
+.cmd-palette-is-mobile .cmd-palette-tab { min-height:32px; padding:5px 13px; font-size:13px; }
 .cmd-palette-is-mobile .cmd-palette-search-field { min-height:48px; padding:0 12px; gap:8px; border:1px solid var(--workspace-line-strong); border-radius:14px; background:var(--workspace-panel); }
 .cmd-palette-is-mobile .cmd-palette-search-field:focus-within { border-color:var(--workspace-accent); box-shadow:0 0 0 1px var(--workspace-accent); }
 .cmd-palette-is-mobile .cmd-palette-input { width:100%; padding:12px 0; font-size:16px; }

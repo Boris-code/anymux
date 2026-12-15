@@ -309,4 +309,131 @@ describe('command palette destinations and focus', () => {
     expect(opts[0].getAttribute('aria-selected')).toBe('true');
     palette.close();
   });
+
+  it('supports Tern-style category tabs (all/commands/files/sessions/windows/panes/hosts), query preservation, prefix sync, and arrow-key category switching', async () => {
+    const { win, doc, palette } = setup();
+    win.eval(router);
+    win.eval(store);
+    const goSpy = vi.spyOn(win.Router, 'go');
+    const runCmd = vi.fn();
+    win.PanelSlots = {
+      commands: {
+        list: () => [
+          { id: 'git', title: '打开 Git', icon: 'git', keys: 'Alt+Shift+G', keywords: 'git diff', run: runCmd },
+          { id: 'theme', title: '切换主题', icon: 'theme', keys: 'Alt+Shift+Y', keywords: 'theme color', run: vi.fn() },
+        ],
+      },
+    };
+    win.Store.setServers([
+      { id: 'local', name: '本机' },
+      { id: 'gpu-1', name: '算力节点' },
+    ]);
+    win.Store.setWorkspace('local', {
+      sessions: [{
+        id: '$0',
+        name: 'DataAnt',
+        windows: [{
+          id: '@1',
+          name: '主工作台',
+          active: true,
+          panes: [
+            { id: '%1', command: 'codex', title: '了解 codex-acp 用途', active: true },
+            { id: '%2', command: 'fish', label: '日志观察', active: false },
+          ],
+        }],
+      }],
+    });
+    win.Store.setWorkspace('gpu-1', {
+      sessions: [{
+        id: '$2',
+        name: 'Train',
+        windows: [{
+          id: '@5',
+          name: 'GPU监控',
+          panes: [{ id: '%9', command: 'nvtop', active: true }],
+        }],
+      }],
+    });
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1', paneId: '%1' } });
+    let resolveFiles;
+    win.Blocks = {
+      fileIndex: () => new Promise((resolve) => { resolveFiles = resolve; }),
+    };
+
+    palette.open(doc.getElementById('opener'));
+    const tablist = doc.querySelector('.cmd-palette-tabs[role="tablist"]');
+    expect(tablist).not.toBeNull();
+    const tabs = [...tablist.querySelectorAll('.cmd-palette-tab[role="tab"]')];
+    expect(tabs.map((t) => t.dataset.category)).toEqual(['all', 'commands', 'files', 'sessions', 'windows', 'panes', 'hosts']);
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+
+    // Click 'sessions' tab: only sessions shown, current session marked
+    const sessionsTab = tablist.querySelector('[data-category="sessions"]');
+    sessionsTab.click();
+    expect(sessionsTab.getAttribute('aria-selected')).toBe('true');
+    expect(doc.querySelector('.cmd-palette-mode').hidden).toBe(true);
+    const sessionRows = [...doc.querySelectorAll('[role="option"]')];
+    expect(sessionRows).toHaveLength(2);
+    expect(sessionRows[0].textContent).toContain('DataAnt');
+    expect(sessionRows[0].textContent).toContain('当前');
+
+    // Click 'panes' tab: surfaces ALL panes including non-active split panes even with empty query
+    const panesTab = tablist.querySelector('[data-category="panes"]');
+    panesTab.click();
+    const paneRows = [...doc.querySelectorAll('[role="option"]')];
+    expect(paneRows).toHaveLength(3);
+    expect(paneRows.some((r) => r.textContent.includes('了解 codex-acp 用途'))).toBe(true);
+    expect(paneRows.some((r) => r.textContent.includes('日志观察'))).toBe(true);
+    expect(paneRows.some((r) => r.textContent.includes('nvtop'))).toBe(true);
+
+    // Click 'hosts' tab: falls back cleanly to Store servers when Blocks.hosts is absent
+    const hostsTab = tablist.querySelector('[data-category="hosts"]');
+    hostsTab.click();
+    const hostRows = [...doc.querySelectorAll('[role="option"]')];
+    expect(hostRows).toHaveLength(2);
+    expect(hostRows[0].textContent).toContain('本机');
+    expect(hostRows[1].textContent).toContain('算力节点');
+
+    // Query preserved when switching category via Alt+ArrowLeft / clicking tab
+    const input = search(win, doc, 'Git');
+    tablist.querySelector('[data-category="commands"]').click();
+    expect(input.value).toBe('Git');
+    const cmdRows = [...doc.querySelectorAll('[role="option"]')];
+    expect(cmdRows).toHaveLength(1);
+    expect(cmdRows[0].textContent).toContain('打开 Git');
+
+    // Switching away from pending 'files' cancels stale fileIndex resolution
+    search(win, doc, '');
+    tablist.querySelector('[data-category="files"]').click();
+    expect(doc.querySelector('.cmd-palette-loading')).not.toBeNull();
+    tablist.querySelector('[data-category="windows"]').click();
+    resolveFiles({ root: '/repo', files: ['late.js'], truncated: false, open: vi.fn() });
+    await new Promise((r) => setTimeout(r, 0));
+    const winRows = [...doc.querySelectorAll('[role="option"]')];
+    expect(winRows.some((r) => r.textContent.includes('主工作台'))).toBe(true);
+    expect(winRows.some((r) => r.textContent.includes('late.js'))).toBe(false);
+
+    // ArrowRight on empty input moves from 'windows' -> 'panes'
+    key(win, input, 'ArrowRight');
+    expect(panesTab.getAttribute('aria-selected')).toBe('true');
+
+    // Backspace on empty input returns to 'all'
+    key(win, input, 'Backspace');
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+
+    // Leading '>' prefix syncs active tab to 'commands' AND displays mode chip
+    search(win, doc, '>');
+    expect(tablist.querySelector('[data-category="commands"]').getAttribute('aria-selected')).toBe('true');
+    expect(doc.querySelector('.cmd-palette-mode').hidden).toBe(false);
+
+    // Selecting a pane from 'panes' tab routes directly to its paneId
+    tablist.querySelector('[data-category="panes"]').click();
+    const logPane = [...doc.querySelectorAll('[role="option"]')].find((r) => r.textContent.includes('日志观察'));
+    logPane.click();
+    expect(goSpy).toHaveBeenCalledWith({
+      name: 'terminal',
+      params: { serverId: 'local', sessionId: '$0', windowId: '@1', paneId: '%2' },
+    });
+    expect(win.fetch).not.toHaveBeenCalled();
+  });
 });
