@@ -21,8 +21,14 @@
       }
       expandedHeight = Math.max(expandedHeight, global.innerHeight);
       var notPinchZoomed = !viewport || (viewport.scale ?? 1) === 1;
+      var wasKeyboardOpen = root.classList.contains('mobile-keyboard-open');
+      var keyboardOpen = !!(mobile && viewport && notPinchZoomed && editing && expandedHeight - viewport.height > 120);
       root.classList.toggle('mobile-layout', mobile);
-      root.classList.toggle('mobile-keyboard-open', !!(mobile && viewport && notPinchZoomed && editing && expandedHeight - viewport.height > 120));
+      root.classList.toggle('mobile-keyboard-open', keyboardOpen);
+      if (wasKeyboardOpen && !keyboardOpen && notPinchZoomed && focused && focused.matches && focused.matches('.xterm-helper-textarea')) {
+        focused.setAttribute('inputmode', 'none');
+        focused.blur();
+      }
       root.style.setProperty('--mobile-viewport-height', (viewport ? viewport.height : global.innerHeight) + 'px');
       root.style.setProperty('--mobile-viewport-top', (viewport ? viewport.offsetTop : 0) + 'px');
     },

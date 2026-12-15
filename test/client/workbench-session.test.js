@@ -1399,11 +1399,12 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     hydrateWindow(socket, { sizeLease: 'observer', foreignClient: false });
     socket.onmessage({ data: JSON.stringify({ type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1', windowCols: 48, windowRows: 33, zoomed: false, sizeLease: 'observer', inputAllowed: false, foreignClient: false }) });
 
-    // Non-blocking centered floating overlay card
+    // Compact bottom-floating pill overlay (Option D)
     expect(session.leaseBar.hidden).toBe(false);
     expect(session.leaseBar.classList.contains('is-overlay')).toBe(true);
     expect(session.leaseBar.classList.contains('is-driving')).toBe(true);
-    expect(session.leaseBar.textContent).toContain('其他端正在控制此窗口');
+    expect(session.leaseBar.textContent).toContain('其他端控制中');
+    expect(session.leaseBar.querySelector('.seam-takeover-desc')).toBeNull();
     expect(f.terminals[0].options.disableStdin).toBe(true);
     expect(session.send('ls\r')).toBe(false);
 
@@ -2168,7 +2169,8 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     const pane2El = f.host.querySelector('.seam-pane[data-pane-id="%2"]');
     expect(pane1El.querySelector('.seam-pane-takeover').hidden).toBe(true);
     expect(pane2El.querySelector('.seam-pane-takeover').hidden).toBe(false);
-    expect(pane2El.querySelector('.seam-pane-takeover').textContent).toContain('手机端正在控制此窗格');
+    expect(pane2El.querySelector('.seam-pane-takeover').textContent).toContain('手机端控制中');
+    expect(pane2El.querySelector('.seam-pane-takeover .seam-takeover-desc')).toBeNull();
     expect(session.send('ok', true, '%1')).toBe(true);
     expect(session.send('blocked', true, '%2')).toBe(false);
 
@@ -2325,18 +2327,18 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     rail1.dispatchEvent(new f.win.MouseEvent('click', { bubbles: true }));
     expect(focusCalls).toBe(0);
 
-    // 6. Clean stationary tap after suppression expires allows mousedown through
+    // 6. On mobile, synthetic mousedown on pane-body is always blocked so xterm never steals IME focus
     vi.useFakeTimers();
     try {
       vi.advanceTimersByTime(800);
       dispatchTouch('touchstart', [{ clientX: 150, clientY: 250 }]);
       dispatchTouch('touchend', []);
-      expect(dispatchMouseDown().defaultPrevented).toBe(false);
+      expect(dispatchMouseDown().defaultPrevented).toBe(true);
     } finally {
       vi.useRealTimers();
     }
 
-    // 7. session.focus() on mobile blurs & re-focuses textarea when activeElement stuck without open keyboard
+    // 7. session.focus() on mobile blurs stale focus, clears inputmode=none, and re-focuses textarea
     let blurCalls = 0;
     const origBlur = term1.textarea.blur.bind(term1.textarea);
     term1.textarea.focus();
@@ -2346,6 +2348,7 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     session.focus('%1');
     expect(blurCalls).toBe(1);
     expect(focusCalls).toBe(1);
+    expect(term1.textarea.getAttribute('inputmode')).toBeNull();
 
     session.dispose();
     f.close();
@@ -3605,5 +3608,383 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       vi.useRealTimers();
       f.close();
     }
+  });
+
+  it('uses non-blocking per-pane takeover overlays on multi-pane windows and lets desktop follow-peer claim free panes via select-pane', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => false };
+      const session = new SeamWindowSession(f.win, { container: f.host, target });
+      session.applyStageViewPrefs({ mode: 'cockpit' });
+      Object.defineProperties(session.treeHost, {
+        clientWidth: { configurable: true, get: () => 1400 },
+        clientHeight: { configurable: true, get: () => 900 },
+      });
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+
+      // Chrome lands on %1 which is owned by Swift, while %2 is free (unclaimed)
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: true, inputAllowed: true, claimed: false },
+        },
+      }) });
+      sendLayout(socket, {
+        windowCols: 160, windowRows: 48, zoomed: false, activePaneId: '%1',
+        panes: [
+          { id: '%1', index: 0, active: true, width: 80, height: 48, command: 'zsh' },
+          { id: '%2', index: 1, active: false, width: 79, height: 48, command: 'claude' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 160, height: 48,
+          children: [
+            { type: 'pane', paneId: '%1', width: 80, height: 48 },
+            { type: 'pane', paneId: '%2', width: 79, height: 48 },
+          ],
+        },
+      });
+      for (const t of f.terminals) {
+        t._core._renderService.dimensions.css.cell = { width: 8, height: 16 };
+      }
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 0, cols: 80, rows: 48, text: 'p1' }) });
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 0, cols: 79, rows: 48, text: 'p2' }) });
+
+      // 1. Full-window leaseBar stays hidden (no redundant chip over per-pane card) while %1 shows per-pane card
+      expect(session.leaseBar.hidden).toBe(true);
+      const pane1 = session.panes.get('%1');
+      const pane2 = session.panes.get('%2');
+      expect(pane1.takeoverEl.hidden).toBe(false);
+      expect(pane1.takeoverEl.textContent).toContain('接管此窗格');
+      expect(pane2.takeoverEl.hidden).toBe(true);
+
+      // 2. Even if all panes are temporarily owned by peers (sizeLease: 'observer') while active, multi-pane never blocks wing switching
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'observer', inputAllowed: false,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'mobile' },
+        },
+      }) });
+      expect(session.leaseBar.hidden).toBe(true);
+      expect(pane1.takeoverEl.hidden).toBe(false);
+      expect(pane2.takeoverEl.hidden).toBe(false);
+
+      // 3. Clicking '接管此窗格' on %1 sends single-pane takeover({ paneId: '%1' })
+      socket.sent.length = 0;
+      const takeBtn = pane1.takeoverEl.querySelector('.seam-lease-btn.is-primary');
+      takeBtn.click();
+      expect(socket.sent.some((m) => m.type === 'takeover' && m.paneId === '%1' && !m.claimSize)).toBe(true);
+
+      // 4. Switching to free pane %2 sends select-pane + viewport-demand even as desktop follow-peer
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: true, inputAllowed: true, claimed: false },
+        },
+      }) });
+      socket.sent.length = 0;
+      session.selectPane('%2');
+      await vi.advanceTimersByTimeAsync(150);
+      expect(socket.sent.some((m) => m.type === 'select-pane' && m.paneId === '%2')).toBe(true);
+      expect(socket.sent.some((m) => m.type === 'viewport-demand' && m.mode === 'spatial' && m.panes?.[0]?.paneId === '%2')).toBe(true);
+
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
+
+  it('supports mobile two-finger pinch-out and pinch-in font reflow, blocks native browser zoom, and handles multi-client modes', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => true };
+      const session = new SeamWindowSession(f.win, { container: f.host, target, fontSize: 14 });
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      sendLayout(socket, {
+        windowCols: 46, windowRows: 36, zoomed: false, activePaneId: '%1',
+        panes: [{ id: '%1', index: 0, active: true, width: 46, height: 36, command: 'zsh' }],
+        tree: { type: 'pane', paneId: '%1', width: 46, height: 36 },
+      });
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 1, cols: 46, rows: 36, text: 'mobile ready' }) });
+      const entry1 = session.panes.get('%1');
+      const body1 = entry1.body;
+      const term1 = entry1.term;
+      term1._core._renderService.dimensions.css.cell = { width: 8, height: 16 };
+      Object.defineProperty(session.treeHost, 'clientWidth', { configurable: true, value: 390 });
+      Object.defineProperty(session.treeHost, 'clientHeight', { configurable: true, value: 700 });
+      Object.defineProperty(body1, 'clientWidth', { configurable: true, value: 390 });
+      Object.defineProperty(body1, 'clientHeight', { configurable: true, value: 640 });
+
+      const dispatchTouch = (type, touches) => {
+        const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'touches', { value: touches });
+        body1.dispatchEvent(ev);
+        return ev;
+      };
+
+      // 1. Two-finger touchstart & Safari gesture events call preventDefault so browser native zoom cannot hijack pinch
+      const gs = new f.win.Event('gesturestart', { bubbles: true, cancelable: true });
+      body1.dispatchEvent(gs);
+      expect(gs.defaultPrevented).toBe(true);
+      const gc = new f.win.Event('gesturechange', { bubbles: true, cancelable: true });
+      body1.dispatchEvent(gc);
+      expect(gc.defaultPrevented).toBe(true);
+
+      // 2. Pinch OUT grows font size (14 -> 21) and resets preview transform after lift
+      const startOut = dispatchTouch('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      expect(startOut.defaultPrevented).toBe(true);
+      const moveOut = dispatchTouch('touchmove', [{ clientX: 75, clientY: 200 }, { clientX: 225, clientY: 200 }]);
+      expect(moveOut.defaultPrevented).toBe(true);
+      expect(entry1.userScale).toBeCloseTo(1.5, 3);
+      expect(term1.element.style.transform).toContain('scale(');
+      dispatchTouch('touchend', [{ clientX: 75, clientY: 200 }]);
+      dispatchTouch('touchend', []);
+      expect(session.fontSize).toBe(21);
+      expect(term1.options.fontSize).toBe(21);
+      expect(entry1.userScale).toBe(1);
+      expect(entry1._pinchReflowActive).toBe(false);
+
+      // 3. Pinch IN shrinks font size (21 -> 13) with live <1x scale preview before release
+      dispatchTouch('touchstart', [{ clientX: 50, clientY: 200 }, { clientX: 250, clientY: 200 }]);
+      dispatchTouch('touchmove', [{ clientX: 90, clientY: 200 }, { clientX: 210, clientY: 200 }]);
+      expect(entry1.userScale).toBeCloseTo(0.6, 3);
+      expect(term1.element.style.transform).toContain('scale(0.6000)');
+      dispatchTouch('touchend', [{ clientX: 90, clientY: 200 }]);
+      dispatchTouch('touchend', []);
+      expect(session.fontSize).toBe(13);
+      expect(term1.options.fontSize).toBe(13);
+      expect(entry1.userScale).toBe(1);
+
+      // 4. Tiny pinch below threshold snaps preview back to 1 without changing font size
+      dispatchTouch('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch('touchmove', [{ clientX: 99, clientY: 200 }, { clientX: 201, clientY: 200 }]);
+      expect(entry1.userScale).toBeCloseTo(1.02, 3);
+      dispatchTouch('touchend', [{ clientX: 99, clientY: 200 }]);
+      dispatchTouch('touchend', []);
+      expect(session.fontSize).toBe(13);
+      expect(entry1.userScale).toBe(1);
+
+      // 5. touchcancel mid-pinch resets reflow preview cleanly
+      dispatchTouch('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch('touchmove', [{ clientX: 105, clientY: 200 }, { clientX: 195, clientY: 200 }]);
+      expect(entry1.userScale).toBeLessThan(1);
+      dispatchTouch('touchcancel', []);
+      expect(session.fontSize).toBe(13);
+      expect(entry1.userScale).toBe(1);
+      expect(entry1._pinchReflowActive).toBe(false);
+
+      // 6. Multi-client follow-peer on independently sized mobile pane reflows font size & sends viewport-demand
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: true, inputAllowed: true, claimed: true, driverDevice: 'mobile' },
+        },
+      }) });
+      sendLayout(socket, {
+        windowCols: 160, windowRows: 48, zoomed: false, activePaneId: '%2',
+        panes: [
+          { id: '%1', index: 0, active: false, width: 112, height: 48, command: 'zsh' },
+          { id: '%2', index: 1, active: true, width: 47, height: 42, command: 'claude' },
+        ],
+      });
+      const entry2 = session.panes.get('%2');
+      const body2 = entry2.body;
+      entry2.term._core._renderService.dimensions.css.cell = { width: 8, height: 16 };
+      Object.defineProperty(body2, 'clientWidth', { configurable: true, value: 390 });
+      Object.defineProperty(body2, 'clientHeight', { configurable: true, value: 640 });
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 0, cols: 47, rows: 42, text: 'mobile pane' }) });
+      session.selectPane('%2');
+      await vi.advanceTimersByTimeAsync(100);
+      socket.sent.length = 0;
+
+      const dispatchTouch2 = (type, touches) => {
+        const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'touches', { value: touches });
+        body2.dispatchEvent(ev);
+        return ev;
+      };
+      dispatchTouch2('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch2('touchmove', [{ clientX: 70, clientY: 200 }, { clientX: 230, clientY: 200 }]);
+      dispatchTouch2('touchend', [{ clientX: 70, clientY: 200 }]);
+      dispatchTouch2('touchend', []);
+      expect(session.fontSize).toBe(21);
+      entry2.term._core._renderService.dimensions.css.cell = { width: 12, height: 24 };
+      session.fit();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(socket.sent.some((m) => m.type === 'viewport-demand' && m.mode === 'mobile' && m.panes?.[0]?.paneId === '%2')).toBe(true);
+
+      // 7. Follow-foreign / wide desktop-sized pane (fitScale < 1) uses visual zoom [1, 3] instead of reflowing fontSize
+      const fontBeforeVisual = session.fontSize;
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-foreign', inputAllowed: true,
+        foreignClient: true, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+      }) });
+      entry2.fitScale = 0.5;
+      dispatchTouch2('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch2('touchmove', [{ clientX: 50, clientY: 200 }, { clientX: 250, clientY: 200 }]);
+      dispatchTouch2('touchend', [{ clientX: 50, clientY: 200 }]);
+      dispatchTouch2('touchend', []);
+      expect(session.fontSize).toBe(fontBeforeVisual);
+      expect(entry2.userScale).toBeCloseTo(2, 3);
+      // Pinching back in collapses visual zoom cleanly to 1
+      dispatchTouch2('touchstart', [{ clientX: 50, clientY: 200 }, { clientX: 250, clientY: 200 }]);
+      dispatchTouch2('touchmove', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch2('touchend', [{ clientX: 100, clientY: 200 }]);
+      dispatchTouch2('touchend', []);
+      expect(entry2.userScale).toBe(1);
+
+      // 8. CSS disables browser pan/pinch-zoom on mobile non-rich terminal pane bodies
+      const css = readFileSync(new URL('../../plugins/workbench/client/css/workbench.css', import.meta.url), 'utf8');
+      expect(css).toMatch(/\.wb-mobile \.seam-pane:not\(\.is-rich\) \.pane-body[\s\S]*?touch-action:\s*none;/);
+
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
+
+  it('opens mobile keyboard only on agent/shell input-zone taps and never reopens it on swipe after dismissal', async () => {
+    const f = fixture();
+    f.win.MobileUI = { isMobile: () => true };
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    await session.ready;
+    const socket = f.sockets[0];
+    hydrateWindow(socket);
+    sendLayout(socket, {
+      windowCols: 48, windowRows: 24, zoomed: false, activePaneId: '%1',
+      panes: [{ id: '%1', index: 0, active: true, width: 48, height: 24, command: 'agy' }],
+      tree: { type: 'pane', paneId: '%1', width: 48, height: 24 },
+    });
+    const entry1 = session.panes.get('%1');
+    const body1 = entry1.body;
+    const term1 = entry1.term;
+
+    // Populate a realistic Antigravity (agy) screen with output at rows 0..19 and input box at rows 20..22
+    const rows = Array.from({ length: 24 }, (_, i) => `Agent output line ${i}`);
+    rows[20] = '─'.repeat(48);
+    rows[21] = '> fix mobile ime';
+    rows[22] = '─'.repeat(48);
+    rows[23] = '? for shortcuts   auto · Orchestrator · Gemini 4 Neon';
+    term1.cols = 48;
+    term1.rows = 24;
+    term1._core.coreService = { isCursorHidden: true };
+    term1.buffer.active = {
+      type: 'normal',
+      baseY: 0,
+      viewportY: 0,
+      cursorY: 23,
+      getLine: (absRow) => {
+        const text = rows[absRow] || '';
+        return {
+          translateToString: () => text,
+          getCell: (c) => ({
+            getChars: () => text[c] || ' ',
+            getWidth: () => 1,
+            isBgDefault: () => true,
+            getBgColorMode: () => 0,
+            getBgColor: () => 0,
+            isInverse: () => false,
+          }),
+        };
+      },
+    };
+    const screenEl = term1.element.querySelector('.xterm-screen') || term1.element;
+    screenEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 384, height: 480 }); // 20px per row
+
+    let focusCount = 0;
+    let blurCount = 0;
+    const origFocus = term1.focus.bind(term1);
+    const origBlur = term1.textarea.blur.bind(term1.textarea);
+    term1.focus = () => { focusCount += 1; origFocus(); };
+    term1.textarea.blur = () => { blurCount += 1; origBlur(); };
+
+    const dispatchTouch = (type, touches) => {
+      const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'touches', { value: touches });
+      body1.dispatchEvent(ev);
+      return ev;
+    };
+
+    // Initially locked with inputmode="none" on mobile
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+
+    // 1. Tap on agent output (row 4, y=85) -> does NOT open keyboard
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 85 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+
+    // 2. Tap inside agy input box (row 21, y=425) -> clears inputmode & focuses textarea
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 425 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(1);
+    expect(term1.textarea.getAttribute('inputmode')).toBeNull();
+    expect(f.win.document.activeElement).toBe(term1.textarea);
+
+    // 3. Simulate Android keyboard dismissal where activeElement stays on textarea while mobile-keyboard-open is false
+    f.win.document.documentElement.classList.remove('mobile-keyboard-open');
+    focusCount = 0;
+    blurCount = 0;
+
+    // Swiping vertically (even starting inside the input box!) blurs stale focus, restores inputmode="none", and never refocuses
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 425 }]);
+    dispatchTouch('touchmove', [{ clientX: 120, clientY: 360 }]);
+    dispatchTouch('touchmove', [{ clientX: 120, clientY: 280 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(blurCount).toBeGreaterThanOrEqual(1);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+    expect(f.win.document.activeElement).not.toBe(term1.textarea);
+
+    // 4. Subsequent swipe also never triggers keyboard
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 300 }]);
+    dispatchTouch('touchmove', [{ clientX: 120, clientY: 220 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+
+    // 5. Tapping outside input box while keyboard is open cleanly dismisses keyboard
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 425 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(1);
+    f.win.document.documentElement.classList.add('mobile-keyboard-open');
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 85 }]);
+    dispatchTouch('touchend', []);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+    expect(f.win.document.activeElement).not.toBe(term1.textarea);
+
+    // 6. Tapping a mouse-tracking TUI outside input box forwards SGR click without opening keyboard
+    f.win.document.documentElement.classList.remove('mobile-keyboard-open');
+    focusCount = 0;
+    term1.modes = { mouseTrackingMode: 'vt200' };
+    socket.sent.length = 0;
+    dispatchTouch('touchstart', [{ clientX: 44, clientY: 85 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(socket.sent.some((m) => m.type === 'input' && m.data === '\x1b[<0;6;5M\x1b[<0;6;5m')).toBe(true);
+
+    session.dispose();
+    f.close();
   });
 });

@@ -4405,6 +4405,88 @@ describe('collapsed pane close actions across spatial views', () => {
       f.close();
     }
   });
+
+  it('defers passive agent/summary wing DOM rebuilds while hovered and resets hover freeze on setParked(true)', async () => {
+    const f = createSessionFixture();
+    const threePanes = [
+      { id: '%1', index: 0, active: true, command: 'agy', width: 40, height: 36 },
+      { id: '%2', index: 1, active: false, command: 'agy', width: 40, height: 36 },
+      { id: '%3', index: 2, active: false, command: 'agy', width: 40, height: 36 },
+    ];
+    const session = new SeamWindowSession(f.win, {
+      container: f.host,
+      target,
+      stageMode: 'cockpit',
+    });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      ws.readyState = 1;
+      ws.onopen?.();
+      ws.onmessage({ data: JSON.stringify({
+        type: 'layout',
+        windowCols: 120,
+        windowRows: 36,
+        zoomed: true,
+        activePaneId: '%1',
+        layoutString: 'mock-hover-freeze',
+        tree: { type: 'split', dir: 'row', width: 120, height: 36, children: threePanes.map((p) => ({ type: 'pane', paneId: p.id, width: p.width, height: p.height })) },
+        panes: threePanes,
+      }) });
+      for (const pid of ['%1', '%2', '%3']) {
+        ws.onmessage({ data: encodeSnapshotBinary({ paneId: pid, seq: 1, cols: 120, rows: 36, text: 'ready ' + pid }) });
+      }
+
+      const wing = f.host.querySelector('.seam-cockpit-wing');
+      expect(wing).not.toBeNull();
+      const card2Before = wing.querySelector('.seam-wing-card[data-pane-id="%2"]');
+      let rebuilds = 0;
+      const origReplaceChildren = wing.replaceChildren.bind(wing);
+      wing.replaceChildren = (...nodes) => {
+        rebuilds += 1;
+        return origReplaceChildren(...nodes);
+      };
+
+      // Hover wing -> passive agent-status-changed and pane-summary must NOT rebuild DOM under the pointer
+      wing.dispatchEvent(new f.win.Event('pointerenter'));
+      expect(session._wingHoverFrozen).toBe(true);
+
+      f.win.dispatchEvent(new f.win.CustomEvent('agent-status-changed'));
+      ws.onmessage({ data: JSON.stringify({
+        type: 'pane-summary',
+        summaries: { '%2': { text: 'deferred-while-hovered', kindHint: 'output', updatedAt: Date.now() } },
+      }) });
+      expect(rebuilds).toBe(0);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%2"]')).toBe(card2Before);
+
+      // Leaving wing flushes the deferred summary
+      wing.dispatchEvent(new f.win.Event('pointerleave'));
+      expect(session._wingHoverFrozen).toBe(false);
+      expect(rebuilds).toBe(1);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%2"]')?.textContent || '').toContain('deferred-while-hovered');
+
+      // Parking while hovered clears _wingHoverFrozen and queues refresh for foreground return
+      rebuilds = 0;
+      wing.dispatchEvent(new f.win.Event('pointerenter'));
+      expect(session._wingHoverFrozen).toBe(true);
+      session.setParked(true);
+      expect(session._wingHoverFrozen).toBe(false);
+      expect(session._dirtySpatialCardsWhileParked).toBe(true);
+
+      ws.onmessage({ data: JSON.stringify({
+        type: 'pane-summary',
+        summaries: { '%3': { text: 'updated-after-park', kindHint: 'output', updatedAt: Date.now() } },
+      }) });
+      expect(rebuilds).toBe(0);
+
+      session.setParked(false);
+      expect(rebuilds).toBe(1);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%3"]')?.textContent || '').toContain('updated-after-park');
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
 });
 
 describe('stage-view runtime performance & focus/listener hygiene', () => {

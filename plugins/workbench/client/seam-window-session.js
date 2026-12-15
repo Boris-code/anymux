@@ -103,11 +103,15 @@ import { createMobileSelectionOverlay } from './mobile/selection-handles.js';
 import {
   createMobileModeTracker,
   encodeMobileTouchScrollInput,
+  encodeMobileTouchTapInput,
   readOsc8UriAtCell,
   scanMobileTerminalModes,
 } from './mobile/mouse-and-osc8.js';
+import { isTapInMobileInputZone } from './mobile/input-zone.js';
 import {
   computeActiveTerminalKeyboardLift,
+  MOBILE_PINCH_COMMIT_THRESHOLD,
+  resolvePinchScaleBounds,
   resolvePinchTargetFontSize,
   smoothTouchVelocity,
   startMomentumScroll,
@@ -861,6 +865,7 @@ export class SeamWindowSession {
     this.sizeOverridden = false;
     this._passive = false;
     this._multiClientLayoutSupported = false;
+    this._paneLevelLeaseSupported = false;
     this._viewportDemandTimer = null;
     this._lastViewportDemandSig = null;
     this.stickyModifiers = createStickyModifiersState();
@@ -1105,6 +1110,17 @@ export class SeamWindowSession {
       if (this.nativeTransitions) this._clearNativeFlipRestBoxes({ cancelAnimations: true });
       if (mobileNow !== this._lastMobileMode) {
         this._lastMobileMode = mobileNow;
+        for (const pane of this.panes.values()) {
+          const ta = pane?.term?.textarea;
+          if (!ta) continue;
+          if (mobileNow) {
+            if (doc.activeElement !== ta || !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
+              ta.setAttribute('inputmode', 'none');
+            }
+          } else {
+            ta.removeAttribute('inputmode');
+          }
+        }
         this._switchNativeRenderer(!mobileNow && nativeTerminalAvailable(global));
         this._renderTree();
         this._renderMobilePaneBar();
@@ -1296,6 +1312,7 @@ export class SeamWindowSession {
     this._pendingZoomTarget = null;
     this._resizeSplitsSupported = false;
     this._multiClientLayoutSupported = false;
+    this._paneLevelLeaseSupported = false;
     this._lastViewportDemandSig = null;
     this._cancelViewportDemandTimer();
     this._pendingPanesChanged = false;
@@ -1858,6 +1875,7 @@ export class SeamWindowSession {
       if (message.resizeSplits !== undefined) this._resizeSplitsSupported = Boolean(message.resizeSplits);
       if (message.stageLayout !== undefined) this._stageLayoutSupported = Boolean(message.stageLayout);
       if (message.multiClientLayout !== undefined) this._multiClientLayoutSupported = Boolean(message.multiClientLayout);
+      if (message.paneLevelLease !== undefined) this._paneLevelLeaseSupported = Boolean(message.paneLevelLease);
     }
     this._syncInputGates();
     this._renderLeaseBar();
@@ -2675,7 +2693,7 @@ export class SeamWindowSession {
         this.zoomed = true;
         this._pendingZoomTarget = { value: true, paneId: pendingPane, preserveFocus: true, until: Date.now() + 2000 };
         this.zoomPane(pendingPane, true);
-      } else if (this.soloClient || this._isMobile() || this.sizeLease === 'owner') {
+      } else if (!this._passive && (this.soloClient || this._isMobile() || this.sizeLease === 'owner' || this._paneLevelLeaseSupported || this._multiClientLayoutSupported)) {
         this._send({ type: 'select-pane', paneId: pendingPane });
       }
     }
@@ -3017,6 +3035,7 @@ export class SeamWindowSession {
       takeoverCollapsed: false,
       fitScale: 1,
       userScale: 1,
+      _pinchReflowActive: false,
       panX: 0,
       panY: 0,
       num,
@@ -3789,7 +3808,9 @@ export class SeamWindowSession {
     }
     this._syncChromelessState();
     this._renderMobilePaneBar();
-    this._refreshSpatialCards({ deferDuringFlip: true });
+    if (!this._wingHoverFrozen) {
+      this._refreshSpatialCards({ deferDuringFlip: true });
+    }
   }
 
   _syncPaneStageButtons(entry) {
@@ -4047,7 +4068,9 @@ export class SeamWindowSession {
         });
       }
     }
-    this._refreshSpatialCards({ deferDuringFlip: true });
+    if (!this._wingHoverFrozen) {
+      this._refreshSpatialCards({ deferDuringFlip: true });
+    }
   }
 
   _resolveStageTeam(stageIds) {
@@ -5128,57 +5151,58 @@ export class SeamWindowSession {
     try {
       const doc = this.global.document;
       this.leaseBar.replaceChildren();
+      const usePerPaneTakeovers = Boolean(this.panes.size > 1 && this.paneLeases && !this._passive);
       if (this.sizeLease === 'observer') {
+        if (usePerPaneTakeovers) {
+          this.leaseBar.hidden = true;
+          this.leaseBar.className = 'seam-lease-bar';
+          this.leaseBar.removeAttribute('role');
+          this.leaseBar.removeAttribute('aria-live');
+          return;
+        }
         if (!this._leaseCollapsed) {
           this.leaseBar.hidden = false;
           this.leaseBar.className = 'seam-lease-bar is-overlay is-driving';
-          this.leaseBar.setAttribute('role', 'dialog');
-          this.leaseBar.setAttribute('aria-live', 'assertive');
+          this.leaseBar.setAttribute('role', 'status');
+          this.leaseBar.setAttribute('aria-live', 'polite');
 
           const card = doc.createElement('div');
           card.className = 'seam-takeover-card';
 
           const iconWrap = doc.createElement('div');
-          iconWrap.className = 'seam-takeover-icon';
+          iconWrap.className = 'seam-takeover-icon is-compact';
           iconWrap.innerHTML = PANE_ICONS.device;
           const dot = doc.createElement('span');
           dot.className = 'seam-takeover-dot';
           dot.setAttribute('aria-hidden', 'true');
           iconWrap.append(dot);
 
-          const body = doc.createElement('div');
-          body.className = 'seam-takeover-body';
-          const title = doc.createElement('div');
+          const title = doc.createElement('span');
           title.className = 'seam-takeover-title';
-          title.textContent = '其他端正在控制此窗口';
-          const desc = doc.createElement('div');
-          desc.className = 'seam-takeover-desc';
-          desc.textContent = '当前端输入已暂停，输出仍在实时同步（' + this.windowCols + '×' + this.windowRows + '）。';
+          title.textContent = '其他端控制中';
 
           const actions = doc.createElement('div');
           actions.className = 'seam-takeover-actions';
           const btn = doc.createElement('button');
           btn.type = 'button';
-          btn.className = 'seam-lease-btn is-primary';
+          btn.className = 'seam-lease-btn is-primary is-compact';
           btn.disabled = this._leasePending;
           btn.textContent = this._leasePending ? '正在接管…' : '接管控制';
           btn.addEventListener('click', () => this.takeover());
           actions.append(btn);
 
-          body.append(title, desc, actions);
-
           const minBtn = doc.createElement('button');
           minBtn.type = 'button';
           minBtn.className = 'seam-takeover-min';
-          minBtn.title = '最小化为角标';
-          minBtn.setAttribute('aria-label', '最小化');
-          minBtn.innerHTML = PANE_ICONS.minimize;
+          minBtn.title = '收起到右侧';
+          minBtn.setAttribute('aria-label', '收起');
+          minBtn.innerHTML = PANE_ICONS.close;
           minBtn.addEventListener('click', () => {
             this._leaseCollapsed = true;
             this._renderLeaseBar();
           });
 
-          card.append(iconWrap, body, minBtn);
+          card.append(iconWrap, title, actions, minBtn);
           this.leaseBar.append(card);
           return;
         }
@@ -5222,6 +5246,13 @@ export class SeamWindowSession {
       }
 
       if (this.sizeLease === 'follow-foreign' || this.sizeLease === 'follow-peer') {
+        if (this.sizeLease === 'follow-peer' && this.activePaneId && this.paneLeases && this.paneLeases[this.activePaneId]?.inputAllowed === false) {
+          this.leaseBar.hidden = true;
+          this.leaseBar.className = 'seam-lease-bar';
+          this.leaseBar.removeAttribute('role');
+          this.leaseBar.removeAttribute('aria-live');
+          return;
+        }
         this.leaseBar.hidden = false;
         this.leaseBar.className = 'seam-lease-bar is-chip is-held';
         this.leaseBar.setAttribute('role', 'status');
@@ -5242,7 +5273,7 @@ export class SeamWindowSession {
         label.title = this.sizeLease === 'follow-peer'
           ? (isMobileTooNarrow
             ? '当前窗格在其他端平铺布局下过窄，点击可为手机端单独适配尺寸'
-            : '桌面端控制窗口布局，当前窗格可直接操作并自动缩放适配')
+            : '其他端控制窗口布局，当前窗格可直接操作并自动缩放适配')
           : '其他客户端正在控制窗口尺寸，当前可继续输入';
         label.textContent = (this.sizeLease === 'follow-peer'
           ? (isMobileTooNarrow ? '窗格过窄 ' : '跟随尺寸 ')
@@ -5294,10 +5325,11 @@ export class SeamWindowSession {
 
   _renderPaneTakeovers() {
     const doc = this.global.document;
+    const allowPerPaneOnObserver = Boolean(this.panes.size > 1 && this.paneLeases && !this._passive);
     for (const entry of this.panes.values()) {
       if (!entry.takeoverEl) continue;
       const lease = this.paneLeases?.[entry.paneId];
-      const drivenRemotely = Boolean(this.sizeLease !== 'observer' && lease && lease.inputAllowed === false);
+      const drivenRemotely = Boolean((this.sizeLease !== 'observer' || allowPerPaneOnObserver) && lease && lease.inputAllowed === false);
       entry.el.classList.toggle('is-driven-remote', drivenRemotely);
       if (!drivenRemotely) {
         entry.takeoverEl.hidden = true;
@@ -5307,7 +5339,9 @@ export class SeamWindowSession {
         continue;
       }
 
-      const driverLabel = lease.driverDevice === 'mobile' ? '手机端' : '其他端';
+      const driverLabel = lease.driverDevice === 'mobile'
+        ? '手机端'
+        : (this._isMobile() && lease.driverDevice === 'desktop' ? '电脑端' : '其他端');
       entry.takeoverEl.hidden = false;
       if (!entry.takeoverCollapsed) {
         entry.takeoverEl.className = 'seam-pane-takeover is-overlay';
@@ -5315,27 +5349,22 @@ export class SeamWindowSession {
         card.className = 'seam-takeover-card is-pane';
 
         const iconWrap = doc.createElement('div');
-        iconWrap.className = 'seam-takeover-icon';
+        iconWrap.className = 'seam-takeover-icon is-compact';
         iconWrap.innerHTML = PANE_ICONS.device;
         const dot = doc.createElement('span');
         dot.className = 'seam-takeover-dot';
         dot.setAttribute('aria-hidden', 'true');
         iconWrap.append(dot);
 
-        const body = doc.createElement('div');
-        body.className = 'seam-takeover-body';
-        const title = doc.createElement('div');
+        const title = doc.createElement('span');
         title.className = 'seam-takeover-title';
-        title.textContent = driverLabel + '正在控制此窗格';
-        const desc = doc.createElement('div');
-        desc.className = 'seam-takeover-desc';
-        desc.textContent = '当前窗格已锁定只读同步，其余窗格可继续独立操作。';
+        title.textContent = driverLabel + '控制中';
 
         const actions = doc.createElement('div');
         actions.className = 'seam-takeover-actions';
         const paneBtn = doc.createElement('button');
         paneBtn.type = 'button';
-        paneBtn.className = 'seam-lease-btn is-primary';
+        paneBtn.className = 'seam-lease-btn is-primary is-compact';
         paneBtn.disabled = this._leasePending;
         paneBtn.textContent = this._leasePending ? '正在接管…' : '接管此窗格';
         paneBtn.addEventListener('click', (event) => {
@@ -5347,7 +5376,7 @@ export class SeamWindowSession {
         if (this.panes.size > 1) {
           const allBtn = doc.createElement('button');
           allBtn.type = 'button';
-          allBtn.className = 'seam-lease-btn';
+          allBtn.className = 'seam-lease-btn is-compact is-secondary-action';
           allBtn.disabled = this._leasePending;
           allBtn.textContent = '接管全部';
           allBtn.addEventListener('click', (event) => {
@@ -5356,21 +5385,20 @@ export class SeamWindowSession {
           });
           actions.append(allBtn);
         }
-        body.append(title, desc, actions);
 
         const minBtn = doc.createElement('button');
         minBtn.type = 'button';
         minBtn.className = 'seam-takeover-min';
-        minBtn.title = '最小化为角标';
-        minBtn.setAttribute('aria-label', '最小化');
-        minBtn.innerHTML = PANE_ICONS.minimize;
+        minBtn.title = '收起到右侧';
+        minBtn.setAttribute('aria-label', '收起');
+        minBtn.innerHTML = PANE_ICONS.close;
         minBtn.addEventListener('click', (event) => {
           event.stopPropagation();
           entry.takeoverCollapsed = true;
           this._renderPaneTakeovers();
         });
 
-        card.append(iconWrap, body, minBtn);
+        card.append(iconWrap, title, actions, minBtn);
         entry.takeoverEl.replaceChildren(card);
       } else {
         entry.takeoverEl.className = 'seam-pane-takeover is-chip';
@@ -5388,7 +5416,8 @@ export class SeamWindowSession {
         const expandBtn = doc.createElement('button');
         expandBtn.type = 'button';
         expandBtn.className = 'seam-chip-expand';
-        expandBtn.textContent = driverLabel + '控制中';
+        expandBtn.textContent = driverLabel;
+        expandBtn.title = '展开操作';
         expandBtn.addEventListener('click', (event) => {
           event.stopPropagation();
           entry.takeoverCollapsed = false;
@@ -5399,7 +5428,7 @@ export class SeamWindowSession {
         btn.type = 'button';
         btn.className = 'seam-lease-btn is-primary is-compact';
         btn.disabled = this._leasePending;
-        btn.textContent = this._leasePending ? '正在接管…' : '接管此窗格';
+        btn.textContent = this._leasePending ? '正在接管…' : '接管';
         btn.addEventListener('click', (event) => {
           event.stopPropagation();
           this.takeover({ paneId: entry.paneId });
@@ -5886,7 +5915,11 @@ export class SeamWindowSession {
       preRenderScroll.set(entry.paneId, { connected, anchor });
     }
     try {
-      const hadFocus = Boolean(doc.activeElement && host.contains(doc.activeElement));
+      const hadFocus = Boolean(
+        doc.activeElement
+        && host.contains(doc.activeElement)
+        && (!this._isMobile() || doc.documentElement?.classList?.contains('mobile-keyboard-open')),
+      );
       const flipGen = (this._spatialFlipGen = (this._spatialFlipGen || 0) + 1);
       flushActiveFlipAnimations(host);
       flushStageGhosts(host);
@@ -7259,7 +7292,7 @@ export class SeamWindowSession {
     }
     // Dispatch tmux switch/zoom immediately before rebuilding sidebar/mobile rails and focusing xterm.
     if (prev !== paneId) {
-      const canSendSelectPane = this.soloClient || this._isMobile() || this.sizeLease === 'owner';
+      const canSendSelectPane = Boolean(!this._passive && (this.soloClient || this._isMobile() || this.sizeLease === 'owner' || this._paneLevelLeaseSupported || this._multiClientLayoutSupported));
       if (this.status === 'live') {
         this._pendingSelectPane = null;
         if (keepSpatialZoom || keepMobileZoom) {
@@ -7283,6 +7316,8 @@ export class SeamWindowSession {
     } else {
       this._reportPaneFocus();
     }
+    this._renderLeaseBar();
+    this._renderPaneTakeovers();
     this._renderMobilePaneBar();
     this._syncInputGates();
     this._publishContext();
@@ -7705,14 +7740,37 @@ export class SeamWindowSession {
     if (active) this._syncMobileViewportTransform(active);
   }
 
+  _canMobilePinchReflow(entry) {
+    if (this.sizeLease === 'owner') return true;
+    if (
+      this.sizeLease === 'follow-peer'
+      && this._multiClientLayoutSupported
+      && this.panes.size > 1
+      && entry
+      && this._isPaneInputAllowed(entry.paneId)
+      && (entry.fitScale || 1) >= 0.99
+    ) {
+      const target = this._measureMobileTargetGrid(entry);
+      const paneCols = entry.meta?.width || entry.term?.cols || 0;
+      return Boolean(target && paneCols > 0 && Math.abs(paneCols - target.cols) <= 2);
+    }
+    return false;
+  }
+
   _syncMobileViewportTransform(entry) {
     const el = entry?.term?.element;
     if (!el) return;
-    if (!this._isMobile() || entry.isRich || !entry.body?.clientWidth) {
+    if (!this._isMobile() || entry.isRich) {
       entry.fitScale = 1;
       entry.userScale = 1;
+      entry._pinchReflowActive = false;
       entry.panX = 0;
       entry.panY = 0;
+      el.style.transform = '';
+      el.style.transformOrigin = '';
+      return;
+    }
+    if (!entry.body?.clientWidth) {
       el.style.transform = '';
       el.style.transformOrigin = '';
       return;
@@ -7723,7 +7781,8 @@ export class SeamWindowSession {
     const contentW = Math.max(1, (entry.term.cols || 80) * cell.width);
     const contentH = Math.max(1, (entry.term.rows || 24) * cell.height);
     entry.fitScale = contentW > availW + 1 ? Math.max(0.45, Math.min(1, availW / contentW)) : 1;
-    const userScale = Math.max(1, Math.min(3, entry.userScale || 1));
+    const minUserScale = entry._pinchReflowActive ? 0.5 : 1;
+    const userScale = Math.max(minUserScale, Math.min(3, entry.userScale || 1));
     entry.userScale = userScale;
     const totalScale = entry.fitScale * userScale;
     let keyboardOffsetY = 0;
@@ -8208,6 +8267,11 @@ export class SeamWindowSession {
       this._cancelStageLayoutTimer();
       this._cancelViewportDemandTimer();
       this._cancelWingSettleTimer();
+      if (this._wingHoverFrozen) {
+        this._wingHoverFrozen = false;
+        this._wingOrderCtrl.unfreeze();
+        this._dirtySpatialCardsWhileParked = true;
+      }
       this._cancelStableFit();
       this._lastViewportDemandSig = null;
       const box = readContainerClientSize(this.treeHost);
@@ -8341,6 +8405,34 @@ export class SeamWindowSession {
     }
   }
 
+  _openMobileKeyboard(entry) {
+    const target = entry || (this.activePaneId && this.panes.get(this.activePaneId)) || this.panes.values().next().value;
+    if (!target?.term) return false;
+    const doc = this.global.document;
+    const ta = target.term.textarea;
+    if (ta) {
+      if (doc?.activeElement === ta && !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
+        ta.blur();
+      }
+      ta.removeAttribute('inputmode');
+    }
+    target.term.focus();
+    return true;
+  }
+
+  _dismissMobileKeyboard(entry = null) {
+    const doc = this.global.document;
+    const panes = entry ? [entry] : [...this.panes.values()];
+    for (const pane of panes) {
+      const ta = pane?.term?.textarea;
+      if (!ta) continue;
+      ta.setAttribute('inputmode', 'none');
+      if (doc?.activeElement === ta) {
+        ta.blur();
+      }
+    }
+  }
+
   focus(paneId = this.activePaneId) {
     if (this.disposed) return;
     const target = (paneId && this.panes.get(paneId)) || this.panes.values().next().value;
@@ -8352,11 +8444,8 @@ export class SeamWindowSession {
     }
     if (!target?.term) return;
     if (this._isMobile()) {
-      const doc = this.global.document;
-      const ta = target.term.textarea;
-      if (ta && doc?.activeElement === ta && !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
-        ta.blur();
-      }
+      this._openMobileKeyboard(target);
+      return;
     }
     target.term.focus();
   }
@@ -8390,12 +8479,18 @@ export class SeamWindowSession {
     for (const [key, value] of Object.entries({ autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'send' })) {
       area.setAttribute(key, value);
     }
+    if (this._isMobile() && this.global.document?.activeElement !== area) {
+      area.setAttribute('inputmode', 'none');
+    }
     const deferredNewline = createImeDeferredNewlineTracker({
       globalObj: this.global,
       getKittyFlags: () => entry.kittyTracker?.flags || 0,
       getModifyOtherKeys: () => entry.kittyTracker?.modifyOtherKeys || 0,
       sendInput: (seq) => this.send(seq, true, entry.paneId),
     });
+    const onBlur = () => {
+      if (this._isMobile()) area.setAttribute('inputmode', 'none');
+    };
     const onStart = () => { entry.composing = true; entry.imeSent = false; entry.imeText = ''; };
     const onEnd = (event) => {
       entry.composing = false;
@@ -8414,12 +8509,14 @@ export class SeamWindowSession {
         event.preventDefault();
       } else if (event.key === 'Backspace' || event.keyCode === 8) event.stopPropagation();
     };
+    area.addEventListener('blur', onBlur);
     area.addEventListener('compositionstart', onStart);
     area.addEventListener('compositionend', onEnd);
     area.addEventListener('keydown', onKeyDown, true);
     entry.cleanups.push(() => {
       deferredNewline.dispose();
       this.global.clearTimeout(entry.imeTimer);
+      area.removeEventListener('blur', onBlur);
       area.removeEventListener('compositionstart', onStart);
       area.removeEventListener('compositionend', onEnd);
       area.removeEventListener('keydown', onKeyDown, true);
@@ -8561,25 +8658,43 @@ export class SeamWindowSession {
       term.scrollLines?.(lines);
       syncScrollBottom();
     };
+    const dismissStaleKeyboard = () => {
+      if (!this.global.document?.documentElement?.classList?.contains('mobile-keyboard-open')) {
+        this._dismissMobileKeyboard(entry);
+      }
+    };
     const onStart = (event) => {
       if (!this._isMobile() || event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
       if (event.touches.length >= 2) {
         hadMultiTouch = true;
         gestureBlocked = true;
-        clearHold(); stopMomentum(); origin = null; scrolling = false; panning = false;
+        lastTap = null;
+        clearHold(); stopMomentum(); origin = null; lastTouch = null; scrolling = false; panning = false; selecting = false;
+        dismissStaleKeyboard();
+        if (selectionOverlay.isActive()) selectionOverlay.clear();
+        event.preventDefault?.();
+        event.stopPropagation?.();
         if (event.touches.length === 2) {
           const [t1, t2] = event.touches;
+          const reflow = this._canMobilePinchReflow(entry);
+          const bounds = resolvePinchScaleBounds(this.fontSize, { reflow });
+          entry._pinchReflowActive = reflow;
           pinch = {
             startDist: Math.max(1, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
-            startScale: entry.userScale || 1,
+            startScale: Math.max(bounds.min, Math.min(bounds.max, entry.userScale || 1)),
+            mode: reflow ? 'reflow' : 'visual',
+            minScale: bounds.min,
+            maxScale: bounds.max,
           };
         }
         return;
       }
       if (event.touches.length !== 1) return;
-      clearHold(); stopMomentum();
+      clearHold();
+      const wasMomentum = Boolean(stopMomentum());
       moved = false; selecting = false; scrolling = false; panning = false; accumPx = 0; velocity = 0;
-      gestureBlocked = hadMultiTouch;
+      gestureBlocked = wasMomentum || hadMultiTouch;
+      if (wasMomentum) dismissStaleKeyboard();
       if (selectionOverlay.isActive()) selectionOverlay.clear();
       const touch = event.touches[0];
       const now = Date.now();
@@ -8604,6 +8719,7 @@ export class SeamWindowSession {
       entry.holdTimer = this.global.setTimeout(() => {
         if (this.disposed || !anchor || scrolling || panning || pinch || moved || gestureBlocked) return;
         selecting = true; suppressClick = true; gestureBlocked = true;
+        dismissStaleKeyboard();
         this.global.navigator?.vibrate?.(20);
         const line = term.buffer.active.getLine(anchor.row);
         const { left, right } = expandWordAt(line, anchor.col, term.cols);
@@ -8619,7 +8735,7 @@ export class SeamWindowSession {
         event.stopPropagation();
         const [t1, t2] = event.touches;
         const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-        entry.userScale = Math.max(1, Math.min(3, pinch.startScale * (dist / pinch.startDist)));
+        entry.userScale = Math.max(pinch.minScale, Math.min(pinch.maxScale, pinch.startScale * (dist / pinch.startDist)));
         this._syncMobileViewportTransform(entry);
         return;
       }
@@ -8628,6 +8744,8 @@ export class SeamWindowSession {
         if (event.touches.length > 1) {
           hadMultiTouch = true;
           gestureBlocked = true;
+          event.preventDefault?.();
+          event.stopPropagation?.();
         }
         return;
       }
@@ -8652,6 +8770,7 @@ export class SeamWindowSession {
         moved = true;
         gestureBlocked = true;
         clearHold();
+        dismissStaleKeyboard();
         if (((entry.userScale || 1) > 1.02 || (entry.fitScale || 1) < 0.99) && Math.abs(totalDx) > Math.abs(totalDy)) {
           panning = true;
           entry.panX = (entry.panX || 0) + (touch.clientX - lastTouch.x);
@@ -8694,15 +8813,30 @@ export class SeamWindowSession {
         suppressClick = true;
       }
       if (pinch && remainingTouches < 2) {
+        const activePinch = pinch;
         pinch = null;
         event.preventDefault?.(); event.stopPropagation?.();
-        if (this.sizeLease === 'owner' && Math.abs((entry.userScale || 1) - 1) > 0.06) {
-          const nextSize = resolvePinchTargetFontSize(this.fontSize, entry.userScale);
+        if (activePinch.mode === 'reflow') {
+          const finalScale = entry.userScale || 1;
+          entry._pinchReflowActive = false;
           entry.userScale = 1;
           entry.panX = 0;
           entry.panY = 0;
           this._syncMobileViewportTransform(entry);
-          this.setFontSize(nextSize);
+          if (Math.abs(finalScale - 1) >= MOBILE_PINCH_COMMIT_THRESHOLD) {
+            const nextSize = resolvePinchTargetFontSize(this.fontSize, finalScale);
+            if (nextSize !== this.fontSize) {
+              this.setFontSize(nextSize);
+            }
+          }
+        } else {
+          entry._pinchReflowActive = false;
+          if ((entry.userScale || 1) <= 1.02) {
+            entry.userScale = 1;
+            entry.panX = 0;
+            entry.panY = 0;
+            this._syncMobileViewportTransform(entry);
+          }
         }
       } else if (panning) {
         panning = false;
@@ -8751,11 +8885,27 @@ export class SeamWindowSession {
           }
           return;
         }
-        const doc = this.global.document;
-        const ta = term.textarea;
-        if (ta && doc?.activeElement === ta && !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
-          ta.blur();
-          ta.focus({ preventScroll: true });
+        suppressClick = true;
+        suppressMouseUntil = Date.now() + 700;
+        const { resolvedKind } = this._resolvePaneAgentVisual(entry);
+        const inInputZone = Boolean(tapCell && isTapInMobileInputZone(term, tapCell, { agentKind: resolvedKind }));
+        if (inInputZone) {
+          this._openMobileKeyboard(entry);
+        } else {
+          this._dismissMobileKeyboard(entry);
+        }
+        event.preventDefault?.(); event.stopPropagation?.();
+        if (tapCell) {
+          const screen = term.element?.querySelector?.('.xterm-screen') || term.element;
+          const screenRect = screen?.getBoundingClientRect?.();
+          const tapSeq = encodeMobileTouchTapInput({
+            term,
+            trackedModes: entry.mobileModes,
+            cell: { col: tapCell.col, row: Math.max(0, tapCell.row - (term.buffer?.active?.viewportY || 0)) },
+            pixelX: screenRect ? Math.max(0, lastPoint.x - screenRect.left) : 0,
+            pixelY: screenRect ? Math.max(0, lastPoint.y - screenRect.top) : 0,
+          });
+          if (tapSeq) this._sendInput(entry.paneId, tapSeq, false);
         }
       }
       if (remainingTouches === 0) {
@@ -8767,6 +8917,7 @@ export class SeamWindowSession {
     const onCancel = () => {
       clearHold();
       stopMomentum();
+      const wasReflow = pinch?.mode === 'reflow' || entry._pinchReflowActive;
       origin = null;
       lastTouch = null;
       pinch = null;
@@ -8778,13 +8929,24 @@ export class SeamWindowSession {
       gestureBlocked = false;
       suppressMouseUntil = Date.now() + 700;
       suppressClick = true;
+      if (wasReflow) {
+        entry._pinchReflowActive = false;
+        entry.userScale = 1;
+        entry.panX = 0;
+        entry.panY = 0;
+        this._syncMobileViewportTransform(entry);
+      }
+    };
+    const onGesture = (event) => {
+      if (!this._isMobile() || event.target?.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
+      event.preventDefault?.();
     };
     const onMouseDown = (event) => {
       if (!this._isMobile() || event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
-      if (Date.now() < suppressMouseUntil || gestureBlocked || !this._isPaneInputAllowed(entry.paneId)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
+      // Mobile focus is explicitly controlled by input-zone taps in touchend and the bottom "输入" button;
+      // never let synthetic mousedown trigger xterm.js's unconditional term.focus().
+      event.preventDefault();
+      event.stopImmediatePropagation();
     };
     const onClick = (event) => {
       if (event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
@@ -8794,10 +8956,12 @@ export class SeamWindowSession {
         suppressClick = false;
       }
     };
-    body.addEventListener('touchstart', onStart, { capture: true, passive: true });
+    body.addEventListener('touchstart', onStart, { capture: true, passive: false });
     body.addEventListener('touchmove', onMove, { capture: true, passive: false });
     body.addEventListener('touchend', onEnd, { capture: true, passive: false });
     body.addEventListener('touchcancel', onCancel, { capture: true, passive: true });
+    body.addEventListener('gesturestart', onGesture, { capture: true, passive: false });
+    body.addEventListener('gesturechange', onGesture, { capture: true, passive: false });
     body.addEventListener('mousedown', onMouseDown, true);
     body.addEventListener('click', onClick, true);
     entry.cleanups.push(() => {
@@ -8807,6 +8971,8 @@ export class SeamWindowSession {
       body.removeEventListener('touchmove', onMove, { capture: true });
       body.removeEventListener('touchend', onEnd, { capture: true });
       body.removeEventListener('touchcancel', onCancel, { capture: true });
+      body.removeEventListener('gesturestart', onGesture, { capture: true });
+      body.removeEventListener('gesturechange', onGesture, { capture: true });
       body.removeEventListener('mousedown', onMouseDown, true);
       body.removeEventListener('click', onClick, true);
     });

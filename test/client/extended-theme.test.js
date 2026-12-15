@@ -676,6 +676,39 @@ describe('native window transparency', () => {
     expect(workbenchCss).toContain(':where(.seam-wing-actions, .seam-group-member-row) .am-btn');
     expect(managedCss).not.toMatch(/(^|\n)\.ms-btn\.danger\b/);
   });
+
+  it('preserves shared 3D cockpit perspective while keeping hover geometry stationary to prevent boundary jitter', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+
+    expect(workbenchCss).toMatch(/\.seam-cockpit-wing\s*\{[^}]*perspective:\s*1100px/);
+    expect(workbenchCss).toMatch(/\.seam-wing-group\s*\{[^}]*transform-style:\s*preserve-3d/);
+    expect(workbenchCss).toContain('transform: rotateY(-8deg);');
+    expect(workbenchCss).toContain('transform: rotateY(8deg);');
+    expect(workbenchCss).toMatch(/\.seam-wing-card:is\(:hover, :focus-within\)\s*\{[^}]*z-index:\s*6/);
+    expect(workbenchCss).toMatch(/\.seam-wing-group-wrap:is\(:hover, :focus-within\)\s*\{[^}]*z-index:\s*6/);
+
+    for (const cls of ['.seam-wing-card', '.seam-wing-group-wrap', '.seam-wing-add-slot']) {
+      const hoverRules = workbenchCss.match(new RegExp(`\\${cls}(?:::?[a-z-]+|\\([^)]*\\))*:[a-z-]*hover[^\\{]*\\{[^\\}]*\\}|\\${cls}:is\\([^)]*:hover[^)]*\\)[^\\{]*\\{[^\\}]*\\}`, 'g')) || [];
+      for (const rule of hoverRules) {
+        expect(rule).not.toMatch(/transform\s*:/);
+      }
+    }
+  });
+
+  it('keeps card backdrop-filter active during .is-stage-transitioning to prevent color flashes across cards on pane switches', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    const rule = workbenchCss.match(/\.is-stage-transitioning\s*:is\([\s\S]*?\)\s*\{[^}]*\}/)?.[0] || '';
+    expect(rule).toContain('transition: none !important');
+    expect(rule).not.toMatch(/backdrop-filter\s*:\s*none/i);
+  });
+
+  it('balances cockpit wing optical margins for 3D foreshortening and aligns glass add-slot corners', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    expect(workbenchCss).toMatch(/\.seam-cockpit-layout\s*\{[^}]*gap:\s*4px/);
+    expect(workbenchCss).toMatch(/\.seam-cockpit-wing\s*\{[^}]*gap:\s*8px[^}]*padding:\s*2px 4px 10px 0/);
+    expect(workbenchCss).toMatch(/\.seam-cockpit-layout\.wing-left\s+\.seam-cockpit-wing,\s*\.seam-cockpit-wing\.wing-side-left\s*\{\s*padding:\s*2px 0 10px 4px;\s*\}/);
+    expect(workbenchCss).toMatch(/html:is\(\[data-native-transparency\],\s*\[data-wallpaper-active\]\)\s*:is\(\.seam-wing-add-slot,\s*\.seam-wing-add-rail\)\s*\{\s*border-radius:\s*14px;\s*\}/);
+  });
 });
 
 describe('wallpapers, glass engine, auto scheme, custom themes & typography', () => {

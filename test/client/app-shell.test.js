@@ -1701,10 +1701,14 @@ describe('native titlebar drag regions', () => {
     dom.window.close();
   });
 
-  it('evenly distributes expanded sidebar footer icons across the sidebar width', () => {
+  it('keeps compact icon-only sidebar footer consistent across terminal, status, and settings views', () => {
     const css = readFileSync(new URL('../../plugins/ui/client/css/workspace.css', import.meta.url), 'utf8');
-    expect(css).toMatch(/\.ms-sidebar\s+\.sidebar-footer\s*\{[\s\S]*justify-content:\s*space-evenly/);
-    expect(css).toMatch(/\.sidebar-footer\s+\.nav-item\s*\{[\s\S]*flex:\s*1\s+1\s+0/);
+    expect(css).toMatch(/\.ms-app\s+\.ms-sidebar\s+\.sidebar-footer\s*,\s*\.ms-app\.sidebar-collapsed\s+\.ms-sidebar\s+\.sidebar-footer\s*\{[^}]*justify-content:\s*center;\s*height:\s*42px/);
+    expect(css).toMatch(/\.ms-app\s+\.sidebar-footer\s+\.nav-item\s*\{[^}]*flex:\s*0\s+0\s+40px/);
+    expect(css).toMatch(/\.ms-app\s+\.sidebar-footer\s+\.nav-item\s+span\s*\{\s*display:\s*none;\s*\}/);
+    expect(css).toMatch(/\.ms-app\.mode-terminal\.sidebar-collapsed\s+\.ms-sidebar\s+\.sidebar-footer\s*\{[^}]*height:\s*auto/);
+    expect(css).toMatch(/\.tree-view-toggle\s*,/);
+    expect(css).toMatch(/\.ms-app\s+\.tree-row-actions\s*\{[^}]*position:\s*absolute/);
   });
 
   it('scopes sidebar .server-switcher layout rules under .ms-sidebar and keeps topbar .crumb-host compact', () => {
@@ -1965,7 +1969,7 @@ describe('native titlebar drag regions', () => {
     dom.window.close();
   });
 
-  it('renders 2-level Scheme A sidebar with SVG chevron, .sb-active-bar, and worktree grouping parity', () => {
+  it('renders 2-level T1 sectioned sidebar with SVG actions, .sb-active-dot, pure .sb-icon-slot, and worktree grouping parity', () => {
     const ctx = loadShell();
     seedLocalTmux(ctx.Store, {
       sessions: [
@@ -1976,6 +1980,14 @@ describe('native titlebar drag regions', () => {
           windows: [
             { id: '@0', index: 0, name: 'Windows', active: true, panes: [{ id: '%1', command: 'codex', cwd: '/repo/app' }, { id: '%2', command: 'zsh', cwd: '/repo/app' }] },
             { id: '@1', index: 1, name: 'docs', active: false, panes: [{ id: '%3', command: 'fish', cwd: '/repo/docs' }] },
+          ],
+        },
+        {
+          id: '$1',
+          name: 'bg-session',
+          active: false,
+          windows: [
+            { id: '@2', index: 0, name: 'shell', active: false, panes: [{ id: '%4', command: 'fish', cwd: '/repo/bg' }] },
           ],
         },
       ],
@@ -1991,18 +2003,34 @@ describe('native titlebar drag regions', () => {
 
     const sidebar = ctx.document.getElementById('ms-server-context');
     expect(sidebar.querySelector('.tree-agent-list')).toBeNull();
-    expect(sidebar.querySelector('.tree-session-row .tree-chev svg')).not.toBeNull();
+    expect(sidebar.querySelector('.tree-session-row .tree-chev')).toBeNull();
+    expect(sidebar.querySelector('.tree-view-toggle svg.tree-act-svg')).not.toBeNull();
+    expect(sidebar.querySelector('[data-action="new-session"] svg.tree-act-svg')).not.toBeNull();
+
+    // Collapsed non-active session shows .sb-collapse-pill with window count
+    const bgSession = sidebar.querySelector('.tree-session-row[data-session="$1"]');
+    expect(bgSession.querySelector('.sb-collapse-pill')?.textContent).toBe('1');
+
+    // Idle shell ('fish') is suppressed from .cmd
+    const docsRow = sidebar.querySelector('.tree-window-row[data-window="@1"]');
+    expect(docsRow.querySelector('.cmd')).toBeNull();
+
     const activeBtn = sidebar.querySelector('.tree-window-row > .tree-item.active');
     expect(activeBtn).not.toBeNull();
-    expect(activeBtn.querySelector('.sb-active-bar')).not.toBeNull();
+    expect(activeBtn.querySelector('.sb-active-bar.sb-active-dot')).not.toBeNull();
 
-    // Worktree grouping parity keeps full .tree-window-row structure, action, and mobile filter compatibility
+    // Worktree grouping parity keeps full .tree-window-row structure, action, collapsible group headers, and mobile filter compatibility
     ctx.Shell.setWorktreeGrouping(true);
     const wtRows = sidebar.querySelectorAll('.tree-window-row[data-sidebar-entity="window"]');
-    expect(wtRows).toHaveLength(2);
+    expect(wtRows).toHaveLength(3);
     expect(wtRows[0].dataset.window).toBe('@0');
     expect(wtRows[0].querySelector('.tree-item')?.dataset.action).toBe('open-workbench');
-    expect(wtRows[0].querySelector('.tree-menu-button')).not.toBeNull();
+    expect(wtRows[0].querySelector('.tree-row-actions .tree-menu-button svg.tree-dots-svg')).not.toBeNull();
+    const firstWtToggle = sidebar.querySelector('[data-worktree-toggle]');
+    expect(firstWtToggle).not.toBeNull();
+    firstWtToggle.click();
+    expect(sidebar.querySelectorAll('.tree-window-row[data-sidebar-entity="window"]')).toHaveLength(2);
+    sidebar.querySelector('[data-worktree-toggle]').click();
 
     // Mobile filter works identically on worktree-grouped markup
     const mobileTree = ctx.document.createElement('div');
@@ -2013,6 +2041,7 @@ describe('native titlebar drag regions', () => {
     const groups = mobileTree.querySelectorAll('.tree-session-group');
     expect(groups[0].hidden).toBe(true);
     expect(groups[1].hidden).toBe(false);
+    expect(groups[2].hidden).toBe(true);
     ctx.win.close();
   });
 
@@ -2330,12 +2359,12 @@ describe('native titlebar drag regions', () => {
     expect(titleBtn.getAttribute('aria-label')).toBe('切换窗口，当前 zsh');
     expect(titleBtn.hasAttribute('data-pane')).toBe(false);
 
-    // .tree-view-toggle uses type="button", aria-label="按目录分组", SVG icon
+    // .tree-view-toggle uses type="button", accessible worktree-grouping label, and SVG icon
     const wtBtn = win.document.querySelector('.tree-view-toggle');
     expect(wtBtn.getAttribute('type')).toBe('button');
-    expect(wtBtn.getAttribute('aria-label')).toBe('按目录分组');
-    expect(wtBtn.title).toBe('按目录分组');
-    expect(wtBtn.querySelector('svg.ms-icon')).not.toBeNull();
+    expect(wtBtn.getAttribute('aria-label')).toBe('按工作区/Worktree 分组');
+    expect(wtBtn.title).toBe('按工作区/Worktree 分组');
+    expect(wtBtn.querySelector('svg.tree-act-svg')).not.toBeNull();
     expect(wtBtn.textContent).not.toContain('⎇');
 
     // Unified showServerPicker uses .is-crumb-menu / .crumb-option / .crumb-popover-footer and focuses current option

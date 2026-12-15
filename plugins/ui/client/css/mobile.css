@@ -205,15 +205,19 @@
   .ms-mobile-workspace-tree .tree-session-row { display:flex; min-width:0; gap:0; align-items:center; }
   .ms-mobile-workspace-tree .tree-item { flex:1; min-width:0; min-height:48px; padding:10px 8px; border-radius:10px; color:var(--workspace-text); font-size:14px; }
   .ms-mobile-workspace-tree .tree-session-row>.tree-item { display:flex; align-items:center; gap:6px; text-align:left; }
-  .ms-mobile-workspace-tree .tree-session-row>.tree-item>span:first-child { flex:0 0 12px; }
-  .ms-mobile-workspace-tree .tree-session-row>.tree-item>span:nth-child(2) { flex:1 1 auto; min-width:0; }
+  .ms-mobile-workspace-tree .tree-session-row>.tree-item .tree-session-name { flex:1 1 auto; min-width:0; }
+  .ms-mobile-workspace-tree .tree-session-row>.tree-item .tree-session-right,
   .ms-mobile-workspace-tree .tree-session-row>.tree-item .tree-session-status,
   .ms-mobile-workspace-tree .tree-session-row>.tree-item .cmd { flex:0 0 auto; }
   .ms-mobile-workspace-tree .tree-item>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ms-mobile-workspace-tree .cmd { color:var(--workspace-muted); font-size:11px; }
-  .ms-mobile-workspace-tree .tree-window-list { display:grid; gap:4px; margin-left:12px; padding-left:8px; border-left:1px solid var(--workspace-line); }
+  .ms-mobile-workspace-tree .tree-window-list { display:grid; gap:4px; margin-left:0; padding-left:0; border-left:0; }
   .ms-mobile-workspace-tree .tree-window-row { display:flex; align-items:center; min-width:0; }
-  .ms-mobile-workspace-tree .tree-window-row .tree-item { display:flex; justify-content:space-between; gap:8px; }
+  .ms-mobile-workspace-tree .tree-window-row .tree-item { display:flex; justify-content:flex-start; gap:8px; }
+  .ms-mobile-workspace-tree .tree-row-actions { position:static; transform:none; opacity:1; pointer-events:auto; display:inline-flex; align-items:center; flex:0 0 auto; }
+  .ms-mobile-workspace-tree .tree-session-row:hover .tree-session-right,
+  .ms-mobile-workspace-tree .tree-window-row:hover .sb-win-right,
+  .ms-mobile-workspace-tree .tree-window-row:hover .sb-active-dot { opacity:1; }
   .ms-mobile-workspace-tree .sb-live-item { min-height:44px; }
   .ms-mobile-workspace-tree .tree-window-row .tree-item.active {
     color:var(--workspace-text); background:color-mix(in srgb,var(--workspace-accent) 16%,var(--workspace-panel));

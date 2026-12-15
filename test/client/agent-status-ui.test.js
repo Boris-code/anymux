@@ -63,12 +63,13 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(rows[0].querySelector('.tree-item').textContent.startsWith('dev')).toBe(true);
     expect(rows[1].querySelector('.tree-item').textContent.startsWith('docs')).toBe(true);
 
-    // Scheme A: 2-level tree with zero inline .tree-agent-list; window row keeps status, app icon, and .sb-win-pill
+    // T1 + 2A: pure left .sb-icon-slot (no status icon shifting text) and 2A right-rail .sb-win-pill with spinner + count
     expect(tree.querySelector('.tree-agent-list')).toBeNull();
-    expect(rows[0].querySelector('.agent-state-ico.is-working .agent-spinner')).not.toBeNull();
-    expect(rows[0].querySelector('.agent-app-icon.is-kind-claude svg')).not.toBeNull();
-    expect(rows[0].querySelector('.sb-win-pill.is-working')?.textContent).toBe('●1');
-    expect(rows[2].querySelector('.agent-app-icon.is-kind-antigravity img.agent-app-img')).not.toBeNull();
+    expect(rows[0].querySelector('.sb-icon-slot .agent-app-icon.is-kind-claude svg')).not.toBeNull();
+    expect(rows[0].querySelector('.sb-icon-slot .agent-state-ico')).toBeNull();
+    expect(rows[0].querySelector('.sb-win-pill.is-working .agent-state-ico.is-working .agent-spinner')).not.toBeNull();
+    expect(rows[0].querySelector('.sb-win-pill.is-working')?.textContent).toBe('1');
+    expect(rows[2].querySelector('.sb-icon-slot .agent-app-icon.is-kind-antigravity img.agent-app-img')).not.toBeNull();
     // Letter fallback uses data-letter CSS pseudo-element so textContent stays empty
     const letterIcon = rows[1].querySelector('.agent-app-icon.is-letter');
     expect(letterIcon).not.toBeNull();
@@ -103,6 +104,20 @@ describe('AgentIcons & AgentStatus UI integration', () => {
               name: 'billing',
               panes: [
                 { id: '%3', index: 0, command: 'codex', label: '自更新', active: true },
+              ],
+            },
+          ],
+        },
+        {
+          id: '$2',
+          name: 'collapsed-team',
+          windows: [
+            {
+              id: '@3',
+              index: 0,
+              name: 'audit',
+              panes: [
+                { id: '%4', index: 0, command: 'claude', label: '权限检查', active: true },
               ],
             },
           ],
@@ -147,13 +162,24 @@ describe('AgentIcons & AgentStatus UI integration', () => {
           unread: true,
           updatedAt: now,
         },
+        '%4': {
+          paneId: '%4',
+          agentType: 'claude',
+          appKind: 'claude',
+          status: 'permission',
+          prompt: 'Approve write',
+          unread: true,
+          updatedAt: now,
+        },
       },
       windows: {
         '@1': { windowId: '@1', status: 'working', appKind: 'claude', agentCount: 2, unread: true, updatedAt: now },
         '@2': { windowId: '@2', status: 'permission', appKind: 'codex', agentCount: 1, unread: true, updatedAt: now },
+        '@3': { windowId: '@3', status: 'permission', appKind: 'claude', agentCount: 1, unread: true, updatedAt: now },
       },
       sessions: {
         '$1': { sessionId: '$1', sessionName: 'orca-port', status: 'permission', appKind: 'codex', agentCount: 3, unread: true, updatedAt: now },
+        '$2': { sessionId: '$2', sessionName: 'collapsed-team', status: 'permission', appKind: 'claude', agentCount: 1, unread: true, updatedAt: now },
       },
     });
 
@@ -165,21 +191,29 @@ describe('AgentIcons & AgentStatus UI integration', () => {
 
     expect(tree.querySelector('.tree-agent-list')).toBeNull();
     expect(tree.querySelector('.tree-agent-row')).toBeNull();
-    expect(tree.querySelector('.tree-session-status .agent-state-ico.is-permission')).not.toBeNull();
+    // T1: expanded active session $1 hides duplicate .tree-session-status; collapsed session $2 rolls up status + count
+    expect(tree.querySelector('.tree-session-row[data-session="$1"] .tree-session-status')).toBeNull();
+    const collapsedRow = tree.querySelector('.tree-session-row[data-session="$2"]');
+    expect(collapsedRow.querySelector('.tree-session-status .sb-win-pill.is-permission, .tree-session-status .sb-win-pill.is-attention')?.textContent).toBe('1');
+    expect(collapsedRow.querySelector('.sb-collapse-pill')?.textContent).toBe('1');
 
-    // Window-level pills aggregate active/unread panes without inline pane list
+    // Window-level 2A pills aggregate active/unread panes without inline pane list or left-shifted icons
     const win1Row = tree.querySelector('.tree-window-row[data-window="@1"]');
-    expect(win1Row.querySelector('.sb-win-pill.is-working')?.textContent).toBe('●1');
-    expect(win1Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('✓1');
+    expect(win1Row.querySelector('.sb-icon-slot .agent-state-ico')).toBeNull();
+    expect(win1Row.querySelector('.sb-win-pill.is-working .agent-spinner')).not.toBeNull();
+    expect(win1Row.querySelector('.sb-win-pill.is-working')?.textContent).toBe('1');
+    expect(win1Row.querySelector('.sb-win-pill.is-done-unread .agent-state-ico.is-done')).not.toBeNull();
+    expect(win1Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('1');
 
-    // Cross-window activity strip shows only non-current windows (@2), never current window (@1)
+    // 1A cross-window triage strip shows task-first titles, summary head, and real relative times
     const collapse = tree.querySelector('.sb-live-collapse');
     expect(collapse.classList.contains('is-open')).toBe(true);
+    expect(tree.querySelector('.sb-live-summary')?.textContent).toContain('待确认 2');
     const liveItems = tree.querySelectorAll('.sb-live-strip .sb-live-item');
-    expect(liveItems).toHaveLength(1);
+    expect(liveItems).toHaveLength(2);
     expect(liveItems[0].dataset.locate).toBe('1');
     expect(liveItems[0].classList.contains('is-attention')).toBe(true);
-    expect(liveItems[0].querySelector('.sb-live-title')?.textContent).toBe('billing · 自更新');
+    expect(liveItems[0].querySelector('.sb-live-title')?.textContent).toBe('自更新 · billing');
     expect(liveItems[0].querySelector('.sb-live-cue')?.textContent).toBe('需确认');
     expect(liveItems[0].querySelector('.sb-live-time')?.textContent).toBe('2m');
 
@@ -195,7 +229,7 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(w.Api.post).toHaveBeenCalledWith('/api/agent-status/ack', { paneId: '%2', windowId: '@1', sessionId: '$1' });
     renderTree();
     expect(tree.querySelector('.tree-window-row[data-window="@1"] .sb-win-pill.is-done-unread')).toBeNull();
-    expect(tree.querySelector('.tree-window-row[data-window="@1"] .sb-win-pill.is-working')?.textContent).toBe('●1');
+    expect(tree.querySelector('.tree-window-row[data-window="@1"] .sb-win-pill.is-working')?.textContent).toBe('1');
   });
 
   it('merges zero-config attention panes into NotificationPanel.needsYou() and auto-clears stale items when working', async () => {
@@ -474,42 +508,39 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     };
     renderTree();
 
-    // Session & windows show compact emerald dot (not full checkmark) while unread
-    expect(tree.querySelector('.tree-session-status .agent-state-ico.is-done-dot.is-unread')).not.toBeNull();
-    expect(tree.querySelector('.tree-session-status .agent-state-ico.is-done')).toBeNull();
+    // Expanded active session $1 suppresses duplicate session status; windows put unread done in 2A right-rail .sb-win-pill while keeping .sb-icon-slot pure
+    expect(tree.querySelector('.tree-session-row[data-session="$1"] .tree-session-status')).toBeNull();
     const win1Row = tree.querySelector('.tree-window-row[data-window="@1"]');
     const win2Row = tree.querySelector('.tree-window-row[data-window="@2"]');
-    expect(win1Row.querySelector('.agent-state-ico.is-done-dot.is-unread')).not.toBeNull();
-    expect(win1Row.querySelector('.agent-state-ico.is-done')).toBeNull();
-    expect(win2Row.querySelector('.agent-state-ico.is-done-dot.is-unread')).not.toBeNull();
+    expect(win1Row.querySelector('.sb-icon-slot .agent-state-ico')).toBeNull();
+    expect(win2Row.querySelector('.sb-icon-slot .agent-state-ico')).toBeNull();
 
-    // Scheme A: zero .tree-agent-list; unread done shows window .sb-win-pill and non-current @2 appears in .sb-live-strip
+    // T1 + 1A + 2A: unread done shows right-rail .sb-win-pill.is-done-unread and non-current @2 appears in .sb-live-strip with task-first title
     expect(tree.querySelector('.tree-agent-list')).toBeNull();
-    expect(win1Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('✓1');
-    expect(win2Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('✓1');
+    expect(win1Row.querySelector('.sb-win-pill.is-done-unread .agent-state-ico.is-done.is-unread')).not.toBeNull();
+    expect(win1Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('1');
+    expect(win2Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('1');
     expect(tree.querySelector('.sb-live-collapse')?.classList.contains('is-open')).toBe(true);
     const liveItems = tree.querySelectorAll('.sb-live-strip .sb-live-item');
     expect(liveItems).toHaveLength(1);
     expect(liveItems[0].classList.contains('is-done-unread')).toBe(true);
     expect(liveItems[0].querySelector('.sb-live-cue')?.textContent).toBe('已完成');
 
-    // Acknowledge @1 (%2): session remains unread due to @2, @1 clears green dot & unread pill (no idle dot noise)
+    // Acknowledge @1 (%2): @1 clears unread pill cleanly
     w.AgentStatus.acknowledge('local', { windowId: '@1', paneId: '%2' });
     renderTree();
-    expect(tree.querySelector('.tree-session-status .agent-state-ico.is-done-dot.is-unread')).not.toBeNull();
     const win1AfterAck = tree.querySelector('.tree-window-row[data-window="@1"]');
-    expect(win1AfterAck.querySelector('.agent-state-ico.is-done-dot')).toBeNull();
     expect(win1AfterAck.querySelector('.agent-state-ico')).toBeNull();
     expect(win1AfterAck.querySelector('.sb-win-pill.is-done-unread')).toBeNull();
 
-    // Acknowledge @2 (%3): session clears green dot completely, @2 clears pill & dot, and .sb-live-collapse closes
+    // Acknowledge @2 (%3): @2 clears pill & dot, and .sb-live-collapse closes
     w.AgentStatus.acknowledge('local', { windowId: '@2', paneId: '%3' });
     renderTree();
     expect(tree.querySelector('.tree-session-status')).toBeNull();
     const win2AfterAck = tree.querySelector('.tree-window-row[data-window="@2"]');
     expect(win2AfterAck.querySelector('.agent-state-ico')).toBeNull();
     expect(win2AfterAck.querySelector('.sb-win-pill')).toBeNull();
-    expect(win2AfterAck.querySelector('.agent-app-icon.is-kind-claude')).not.toBeNull();
+    expect(win2AfterAck.querySelector('.sb-icon-slot .agent-app-icon.is-kind-claude')).not.toBeNull();
     expect(tree.querySelector('.sb-live-collapse')?.classList.contains('is-open')).toBe(false);
 
     // Pane-header surface suppresses read done; pane surface emits fresh read done with expiry timestamp
@@ -532,5 +563,60 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(w.AppShell.render).toHaveBeenCalledTimes(1);
     w.AppShell.render = prevRender;
+  });
+
+  it('caps 1A cross-window triage strip at 3 items with expand/collapse controls', () => {
+    const w = bootSidebarDom();
+    const now = Date.now() - 60_000;
+    w.Store.setWorkspace('local', {
+      provider: 'tmux',
+      instanceId: '1:1',
+      actions: {},
+      sessions: [{
+        id: '$1',
+        name: 'work',
+        windows: [
+          { id: '@0', index: 0, name: 'cur', panes: [{ id: '%0', command: 'fish', active: true }] },
+          { id: '@1', index: 1, name: 'w1', panes: [{ id: '%1', command: 'agy', active: true }] },
+          { id: '@2', index: 2, name: 'w2', panes: [{ id: '%2', command: 'agy', active: true }] },
+          { id: '@3', index: 3, name: 'w3', panes: [{ id: '%3', command: 'agy', active: true }] },
+          { id: '@4', index: 4, name: 'w4', panes: [{ id: '%4', command: 'agy', active: true }] },
+        ],
+      }],
+    });
+    w.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      updatedAt: now,
+      panes: {
+        '%1': { paneId: '%1', agentType: 'antigravity', appKind: 'antigravity', status: 'working', prompt: 'Task 1', updatedAt: now },
+        '%2': { paneId: '%2', agentType: 'antigravity', appKind: 'antigravity', status: 'working', prompt: 'Task 2', updatedAt: now - 1000 },
+        '%3': { paneId: '%3', agentType: 'antigravity', appKind: 'antigravity', status: 'working', prompt: 'Task 3', updatedAt: now - 2000 },
+        '%4': { paneId: '%4', agentType: 'antigravity', appKind: 'antigravity', status: 'working', prompt: 'Task 4', updatedAt: now - 3000 },
+      },
+      windows: {},
+      sessions: {},
+    });
+
+    const tree = w.document.getElementById('tree');
+    const renderStrip = () => {
+      tree.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@0' } });
+    };
+    renderStrip();
+
+    expect(tree.querySelector('.sb-live-summary')?.textContent).toBe('进行中 4');
+    expect(tree.querySelectorAll('.sb-live-strip .sb-live-item')).toHaveLength(3);
+    expect(tree.querySelector('.sb-live-more')?.textContent).toBe('展开其余 1 项');
+
+    // Expanding shows all 4 items
+    w.AppShell._liveStripShowAll = true;
+    renderStrip();
+    expect(tree.querySelectorAll('.sb-live-strip .sb-live-item')).toHaveLength(4);
+    expect(tree.querySelector('.sb-live-more')?.textContent).toBe('收起多余项');
+
+    // Collapsing hides the strip body while retaining the summary header
+    w.AppShell._liveStripCollapsed = true;
+    renderStrip();
+    expect(tree.querySelector('.sb-live-toggle')?.getAttribute('aria-expanded')).toBe('false');
+    expect(tree.querySelector('.sb-live-strip')?.hasAttribute('hidden')).toBe(true);
   });
 });

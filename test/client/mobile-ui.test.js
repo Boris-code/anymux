@@ -64,6 +64,23 @@ describe('mobile workspace viewport', () => {
     expect(root.classList.contains('mobile-keyboard-open')).toBe(false);
   });
 
+  it('blurs xterm helper textarea and locks inputmode=none when soft keyboard closes', () => {
+    const { root, viewport } = setup();
+    const ta = win.document.querySelector('textarea');
+    ta.classList.add('xterm-helper-textarea');
+    ta.focus();
+    Object.defineProperty(win, 'innerHeight', { value: 420, configurable: true });
+    viewport.height = 420;
+    win.dispatchEvent(new win.Event('resize'));
+    expect(root.classList.contains('mobile-keyboard-open')).toBe(true);
+    Object.defineProperty(win, 'innerHeight', { value: 844, configurable: true });
+    viewport.height = 844;
+    viewport.dispatchEvent(new win.Event('resize'));
+    expect(root.classList.contains('mobile-keyboard-open')).toBe(false);
+    expect(win.document.activeElement).not.toBe(ta);
+    expect(ta.getAttribute('inputmode')).toBe('none');
+  });
+
   it('uses a fresh height after rotation rather than the previous portrait baseline', () => {
     const { root, viewport, ui, media } = setup();
     win.document.querySelector('textarea').focus();
