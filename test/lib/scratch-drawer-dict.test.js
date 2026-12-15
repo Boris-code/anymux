@@ -346,13 +346,22 @@ describe('ScratchDictService', () => {
     expect(args[1]).toBe('JavaScript');
     expect(args[2]).toBe('-e');
     expect(args[3]).not.toContain(word);
-    expect(args[4]).toBe(word);
+    expect(args[4]).toBe('--');
+    expect(args[5]).toBe(word);
     expect(opts.timeout).toBe(2000);
     expect(parsed).toMatchObject({
       phonetic: 'BrE ɪˈfɛm(ə)r(ə)l, AmE əˈfɛm(ə)rəl',
       pos: 'adjective',
     });
     expect(parsed.meaningZh).toContain('短暂的');
+
+    // Regression: leading-dash / -e option injection must stay separated by '--'
+    const dashQuery = "-efunction run(){return 'OVERRIDDEN'}";
+    await defaultMacosLookup(dashQuery, { execFileImpl: execMock, platform: 'darwin' });
+    const [, dashArgs] = execMock.mock.calls[1];
+    expect(dashArgs[4]).toBe('--');
+    expect(dashArgs[5]).toBe(dashQuery);
+    expect(dashArgs[3]).not.toContain(dashQuery);
 
     // Non-darwin and error cases return null gracefully
     expect(await defaultMacosLookup('test', { platform: 'linux' })).toBeNull();
@@ -361,6 +370,11 @@ describe('ScratchDictService', () => {
       execFileImpl: (_b, _a, _o, cb) => cb(new Error('timeout')),
     })).toBeNull();
     expect(parseMacosDefinition('')).toBeNull();
+  });
+
+  it.runIf(process.platform === 'darwin')('real macOS osascript treats -e... queries strictly as argv and never executes JXA options', async () => {
+    const res = await defaultMacosLookup("-efunction run(){return 'OVERRIDDEN'}");
+    expect(res).toBeNull();
   });
 
   it('persists config round-trip across instances and handles fenced OpenAI JSON, POST custom-http, and disabled/missing testProvider checks', async () => {
