@@ -578,6 +578,13 @@ describe('native window transparency', () => {
       }
     }
   });
+
+  it('keeps card backdrop-filter active during .is-stage-transitioning to prevent color flashes across cards on pane switches', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    const rule = workbenchCss.match(/\.is-stage-transitioning\s*:is\([\s\S]*?\)\s*\{[^}]*\}/)?.[0] || '';
+    expect(rule).toContain('transition: none !important');
+    expect(rule).not.toMatch(/backdrop-filter\s*:\s*none/i);
+  });
 });
 
 describe('wallpapers, glass engine, auto scheme, custom themes & typography', () => {
