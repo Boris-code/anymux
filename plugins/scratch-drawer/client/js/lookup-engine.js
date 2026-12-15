@@ -575,6 +575,7 @@ var ScratchLookupEngine = (function () {
     var i = 0;
     var len = str.length;
     var hasOp = false;
+    var hasNum = false;
 
     while (i < len) {
       if (tokens.length > 1024) return null;
@@ -608,6 +609,7 @@ var ScratchLookupEngine = (function () {
         else if (next === 'o') radixMatch = /^0o[0-7]+/i.exec(str.slice(i));
         if (radixMatch) {
           tokens.push({ type: 'num', value: Number(radixMatch[0]) });
+          hasNum = true;
           i += radixMatch[0].length;
           continue;
         }
@@ -618,13 +620,14 @@ var ScratchLookupEngine = (function () {
         var val = Number(numMatch[0]);
         if (Number.isNaN(val)) return null;
         tokens.push({ type: 'num', value: val });
+        hasNum = true;
         i += numMatch[0].length;
         continue;
       }
       return null;
     }
 
-    if (!hasOp || tokens.length === 0 || tokens.length > 1024) return null;
+    if (!hasOp || !hasNum || tokens.length === 0 || tokens.length > 1024) return null;
     return tokens;
   }
 
@@ -726,8 +729,22 @@ var ScratchLookupEngine = (function () {
   }
 
   function tryMath(trimmed) {
+    if (/^%[0-9a-fA-F]{2}/.test(trimmed)) return null;
     var tokens = tokenizeMath(trimmed);
     if (!tokens) return null;
+    if (tokens[0].type === 'op' && tokens[0].value === '%') return null;
+
+    var hasPercentEscape = /%[0-9a-fA-F]{2}/.test(trimmed);
+    if (hasPercentEscape) {
+      for (var i = 0; i < tokens.length; i++) {
+        if (tokens[i].type === 'op' && tokens[i].value === '%') {
+          var prev = i > 0 ? tokens[i - 1] : null;
+          if (!prev || (prev.type !== 'num' && !(prev.type === 'paren' && prev.value === ')'))) {
+            return null;
+          }
+        }
+      }
+    }
 
     try {
       var val = evaluateTokens(tokens);
@@ -750,6 +767,7 @@ var ScratchLookupEngine = (function () {
         shouldQueryDict: false,
       };
     } catch (err) {
+      if (hasPercentEscape) return null;
       var msg = err && err.message ? err.message : '表达式无效';
       return {
         kind: 'math',

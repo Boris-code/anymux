@@ -294,6 +294,10 @@
   var lastLookupResult = null;
   var dirty = { windowKeys: new Set(), globalNote: false, promptIds: new Set() };
   var currentRenderedWindowKey = '';
+  var renderedWindowKey = '';
+  var renderedWindowCtx = null;
+  var lastContextSig = '';
+  var lastContextServerId = '';
   var snippetSearchQuery = '';
   var snippetFormOpen = false;
   var editingSnippetId = null;
@@ -356,8 +360,12 @@
       ? global.Blocks.ui.selectedContext()
       : null;
     var storeState = global.Store && typeof global.Store.getState === 'function' ? global.Store.getState() : null;
-    var params = (storeState && storeState.route && storeState.route.params) || {};
+    var route = storeState && storeState.route;
+    var routeName = route && route.name;
+    var params = (route && route.params) || {};
     var target = global.TerminalTarget;
+    var nonTerminalRoute = Boolean(routeName && routeName !== 'terminal' && routeName !== 'workbench')
+      || (Boolean(selected) && selected.onTerminal === false && routeName !== 'workbench');
     var serverId = (selected && selected.serverId)
       || (target && target.serverId)
       || params.serverId
@@ -369,9 +377,27 @@
     var server = global.AppShell && typeof global.AppShell.server === 'function'
       ? global.AppShell.server(serverId)
       : null;
-    var sessionId = (selected && selected.sessionId) || (target && target.sessionId) || params.sessionId || '';
-    var windowId = (selected && selected.windowId) || (target && target.windowId) || params.windowId || '';
-    var paneId = (selected && selected.paneId) || params.paneId || (global.state && global.state.currentPane) || '';
+    var sessionId = nonTerminalRoute
+      ? ''
+      : ((selected && selected.sessionId)
+        || (routeName === 'terminal' ? params.sessionId : '')
+        || (target && target.sessionId)
+        || params.sessionId
+        || '');
+    var windowId = nonTerminalRoute
+      ? ''
+      : ((selected && selected.windowId)
+        || (routeName === 'terminal' ? params.windowId : '')
+        || (target && target.windowId)
+        || params.windowId
+        || '');
+    var paneId = nonTerminalRoute
+      ? ''
+      : ((selected && selected.paneId)
+        || (routeName === 'terminal' ? params.paneId : '')
+        || (global.state && global.state.currentPane)
+        || params.paneId
+        || '');
     var instanceId = (selected && selected.instanceId) || (workspace && workspace.instanceId) || '';
 
     var sessionName = '';
@@ -641,7 +667,7 @@
     var hasTypedBeforeLoad = Boolean(noteTextareaEl && noteTextareaEl.value !== '');
     var protectFocusedNote = noteFocused && (!isInitialHydration || hasTypedBeforeLoad);
 
-    var focusedCtx = resolveSyncContext();
+    var focusedCtx = (renderedWindowCtx && renderedWindowCtx.windowId) ? renderedWindowCtx : resolveSyncContext();
     var activeWinKey = focusedCtx.windowId
       ? windowNoteKey(focusedCtx.serverId, focusedCtx.instanceId, focusedCtx.windowId)
       : '';
@@ -885,6 +911,70 @@
     }
   }
 
+  function contextSignature(ctx) {
+    if (!ctx) return '';
+    return [ctx.serverId || 'local', ctx.windowId || '', ctx.sessionId || '', ctx.instanceId || ''].join('\u0000');
+  }
+
+  function flushPendingWindowNotes(exceptWinKey) {
+    var pending = [];
+    noteSaveTimers.forEach(function (entry, timerKey) {
+      if (timerKey.indexOf('window::') !== 0) return;
+      if (exceptWinKey && entry && entry.winKey === exceptWinKey) return;
+      pending.push({ timerKey: timerKey, entry: entry });
+    });
+    pending.forEach(function (item) {
+      if (item.entry && item.entry.timer) global.clearTimeout(item.entry.timer);
+      noteSaveTimers.delete(item.timerKey);
+      if (item.entry && typeof item.entry.flush === 'function') {
+        item.entry.flush();
+      }
+    });
+  }
+
+  function handleRuntimeContextChange(forceShellServerCheck) {
+    var nextCtx = resolveSyncContext();
+    var nextSig = contextSignature(nextCtx);
+    var sigChanged = nextSig !== lastContextSig;
+    var prevServerId = lastContextServerId;
+    if (!sigChanged && !forceShellServerCheck) return;
+
+    lastContextSig = nextSig;
+    lastContextServerId = nextCtx.serverId;
+
+    var nextWinKey = nextCtx.windowId
+      ? windowNoteKey(nextCtx.serverId, nextCtx.instanceId, nextCtx.windowId)
+      : '';
+    if (sigChanged) {
+      flushPendingWindowNotes(nextWinKey);
+    }
+
+    if (!isOpenFlag) return;
+
+    if (sigChanged) {
+      renderScratchpadPanel();
+    }
+    if (state.prefs.activeTab === 'shell'
+      && (forceShellServerCheck || nextCtx.serverId !== prevServerId || (shellServerId && nextCtx.serverId !== shellServerId))) {
+      ensureShellConnected();
+    }
+  }
+
+  function syncContextBaseline() {
+    var ctx = resolveSyncContext();
+    lastContextSig = contextSignature(ctx);
+    lastContextServerId = ctx.serverId;
+  }
+
+  function ensureNoteScopeForAppend(ctx) {
+    var targetScope = (ctx && ctx.windowId) ? 'window' : 'global';
+    if (state.prefs.scope === 'prompts' || (state.prefs.scope === 'window' && targetScope === 'global')) {
+      explicitScope = true;
+      commitPatch({ prefs: { scope: targetScope } });
+    }
+    return state.prefs.scope;
+  }
+
   function appendTextToScratchpad(addition) {
     var scope = state.prefs.scope;
     if (scope === 'prompts') {
@@ -893,41 +983,62 @@
       }
       return;
     }
-    var current = getActiveNoteText();
+    var ctx = resolveSyncContext();
+    if (scope === 'window' && !ctx.windowId) {
+      scope = ensureNoteScopeForAppend(ctx);
+    } else if (scope === 'window') {
+      var targetWinKey = windowNoteKey(ctx.serverId, ctx.instanceId, ctx.windowId);
+      if (renderedWindowKey !== targetWinKey) {
+        flushPendingWindowNotes(targetWinKey);
+        renderScratchpadPanel();
+      }
+    }
+    var current = getActiveNoteText(ctx);
     var next = current ? (current + '\n\n' + addition) : addition;
-    if (noteTextareaEl) noteTextareaEl.value = next;
-    scheduleSaveActiveNote(next, true);
+    if (noteTextareaEl) {
+      noteTextareaEl.disabled = false;
+      noteTextareaEl.value = next;
+      currentRenderedWindowKey = scope + '::' + windowNoteKey(ctx.serverId, ctx.instanceId, ctx.windowId);
+    }
+    scheduleSaveActiveNote(next, true, ctx);
   }
 
   // --- Scratchpad Tab --------------------------------------------------------
 
-  function getActiveNoteText() {
+  function getActiveNoteText(optCtx) {
     if (state.prefs.scope === 'global') {
       return (state.globalNote && state.globalNote.text) || '';
     }
-    var ctx = resolveSyncContext();
+    var ctx = optCtx || ((renderedWindowCtx && renderedWindowCtx.windowId) ? renderedWindowCtx : resolveSyncContext());
     var entry = resolveWindowNoteEntry(ctx);
     return (entry && entry.text) || '';
   }
 
-  function scheduleSaveActiveNote(text, immediate) {
+  function scheduleSaveActiveNote(text, immediate, explicitCtx) {
     var scope = state.prefs.scope;
     if (scope === 'global') {
       state.globalNote = { text: text, updatedAt: Date.now() };
       dirty.globalNote = true;
       var prevGlobalTimer = noteSaveTimers.get('global');
-      if (prevGlobalTimer) global.clearTimeout(prevGlobalTimer);
+      if (prevGlobalTimer && prevGlobalTimer.timer) global.clearTimeout(prevGlobalTimer.timer);
       var runGlobal = function () {
         noteSaveTimers.delete('global');
         dirty.globalNote = false;
         commitPatch({ globalNote: { text: text } });
       };
       if (immediate) runGlobal();
-      else noteSaveTimers.set('global', global.setTimeout(runGlobal, NOTE_DEBOUNCE_MS));
+      else {
+        noteSaveTimers.set('global', {
+          timer: global.setTimeout(runGlobal, NOTE_DEBOUNCE_MS),
+          flush: runGlobal,
+        });
+      }
       return;
     }
 
-    var ctx = resolveSyncContext();
+    var ctx = (explicitCtx && explicitCtx.windowId)
+      ? explicitCtx
+      : ((renderedWindowCtx && renderedWindowCtx.windowId) ? renderedWindowCtx : resolveSyncContext());
     if (!ctx.windowId) return;
     var winKey = windowNoteKey(ctx.serverId, ctx.instanceId, ctx.windowId);
     var timerKey = 'window::' + winKey;
@@ -943,14 +1054,20 @@
     state.windowNotes[winKey] = Object.assign({}, state.windowNotes[winKey] || {}, payload, { updatedAt: Date.now() });
     dirty.windowKeys.add(winKey);
     var prevWinTimer = noteSaveTimers.get(timerKey);
-    if (prevWinTimer) global.clearTimeout(prevWinTimer);
+    if (prevWinTimer && prevWinTimer.timer) global.clearTimeout(prevWinTimer.timer);
     var runWindow = function () {
       noteSaveTimers.delete(timerKey);
       dirty.windowKeys.delete(winKey);
       commitPatch({ windowNote: payload });
     };
     if (immediate) runWindow();
-    else noteSaveTimers.set(timerKey, global.setTimeout(runWindow, NOTE_DEBOUNCE_MS));
+    else {
+      noteSaveTimers.set(timerKey, {
+        timer: global.setTimeout(runWindow, NOTE_DEBOUNCE_MS),
+        flush: runWindow,
+        winKey: winKey,
+      });
+    }
   }
 
   function setScope(scope) {
@@ -996,10 +1113,28 @@
       var isFocused = global.document && global.document.activeElement === noteTextareaEl;
       var isDirty = scope === 'window' ? dirty.windowKeys.has(noteScopeKey) : dirty.globalNote;
       noteTextareaEl.disabled = scope === 'window' && !ctx.windowId;
-      if (currentRenderedWindowKey !== winKey || (!isFocused && !isDirty) || (opts && opts.forceSyncNoteInput && !isDirty)) {
-        noteTextareaEl.value = getActiveNoteText();
-        currentRenderedWindowKey = winKey;
+      if (scope !== 'window' || !ctx.windowId) {
+        renderedWindowKey = '';
+        renderedWindowCtx = null;
       }
+      if (currentRenderedWindowKey !== winKey || (!isFocused && !isDirty) || (opts && opts.forceSyncNoteInput && !isDirty)) {
+        noteTextareaEl.value = getActiveNoteText(ctx);
+        currentRenderedWindowKey = winKey;
+        if (scope === 'window' && ctx.windowId) {
+          renderedWindowKey = noteScopeKey;
+          renderedWindowCtx = {
+            serverId: ctx.serverId,
+            instanceId: ctx.instanceId,
+            windowId: ctx.windowId,
+            sessionName: ctx.sessionName,
+            windowIndex: ctx.windowIndex,
+            windowName: ctx.windowName,
+          };
+        }
+      }
+    } else {
+      renderedWindowKey = '';
+      renderedWindowCtx = null;
     }
 
     if (isPrompts) renderPromptQueue();
@@ -1129,12 +1264,31 @@
 
   // --- Lookup Tab ------------------------------------------------------------
 
-  function recordRecentWord(word) {
-    var clean = String(word || '').trim();
-    if (!clean) return;
-    var next = [clean].concat((state.recentWords || []).filter(function (w) {
+  function computeNextRecentWords(clean) {
+    return [clean].concat((state.recentWords || []).filter(function (w) {
       return String(w).toLowerCase() !== clean.toLowerCase();
     })).slice(0, 12);
+  }
+
+  async function recordRecentWord(word) {
+    var clean = String(word || '').trim();
+    if (!clean) return;
+    if (!hasServerState || loadPromise) {
+      try {
+        await ensureLoaded();
+      } catch (_err) {
+        return;
+      }
+      if (!hasServerState) {
+        var offlineNext = computeNextRecentWords(clean);
+        if (JSON.stringify(offlineNext) !== JSON.stringify(state.recentWords || [])) {
+          state.recentWords = offlineNext;
+          renderRecentWords();
+        }
+        return;
+      }
+    }
+    var next = computeNextRecentWords(clean);
     if (JSON.stringify(next) !== JSON.stringify(state.recentWords || [])) {
       commitPatch({ recentWords: next });
     }
@@ -1638,9 +1792,7 @@
         notify('临时终端输出为空');
         return;
       }
-      if (state.prefs.scope === 'prompts') {
-        commitPatch({ prefs: { scope: 'window' } });
-      }
+      ensureNoteScopeForAppend(resolveSyncContext());
       appendTextToScratchpad('```sh\n' + txt + '\n```');
       notify('已转存近 40 行输出到随手记');
     } catch (err) {
@@ -1825,7 +1977,7 @@
       var toNoteBtn = el(doc, 'button', 'sd-btn is-sm', '转入随手记');
       toNoteBtn.type = 'button';
       toNoteBtn.addEventListener('click', function () {
-        if (state.prefs.scope === 'prompts') commitPatch({ prefs: { scope: 'window' } });
+        ensureNoteScopeForAppend(resolveSyncContext());
         appendTextToScratchpad(clip.text || '');
         notify('已转入随手记');
       });
@@ -1967,6 +2119,7 @@
   function open(tab, options) {
     ensureMounted();
     var opts = options || {};
+    syncContextBaseline();
     if (!isOpenFlag && global.document && global.document.activeElement && !drawerEl.contains(global.document.activeElement)) {
       previousFocus = global.document.activeElement;
     }
@@ -2553,11 +2706,38 @@
     }
   }
 
+  var BLOCKING_OVERLAY_SELECTOR = [
+    '.cmd-palette-overlay',
+    'dialog[open]',
+    '[aria-modal="true"]:not(.sd-drawer)',
+    '.modal-overlay',
+    '.ms-modal-backdrop:not([hidden])',
+    '.fp-overlay:not(.fp-dock):not(.fp-side):not(.fp-restoring)',
+    '.fp-side-maximized',
+    '.fp-mermaid-dialog',
+    '.fp-svg-dialog',
+    '.fp-menu',
+    '.fp-colfilter-pop',
+    '.fp-share-overlay',
+    '.blk-dialog-overlay:not([hidden])',
+    '.blk-picker-overlay:not([hidden])',
+    '.seam-context-menu:not([hidden])',
+    '.context-menu:not([hidden])',
+    '.pane-git-popover',
+    '.notification-panel',
+    '#ms-server-popover:not([hidden])',
+    '#ms-rail-radar-popover:not([hidden])',
+    '#ms-sidebar-context-menu:not([hidden])',
+    '.lp-view-popover:not([hidden])',
+    '#lp-view-popover:not([hidden])',
+    '.am-roster-popover:not([hidden])',
+  ].join(', ');
+
   function hasBlockingOverlayOpen(doc) {
     if (typeof global.CommandPalette !== 'undefined' && typeof global.CommandPalette.isOpen === 'function' && global.CommandPalette.isOpen()) {
       return true;
     }
-    return Boolean(doc.querySelector('.cmd-palette-overlay, .modal-overlay, .blk-dialog-overlay, .blk-picker-overlay, .fp-mermaid-dialog, .fp-svg-dialog, .ms-modal-backdrop:not([hidden])'));
+    return Boolean(doc && doc.querySelector(BLOCKING_OVERLAY_SELECTOR));
   }
 
   function bindGlobalListeners(doc) {
@@ -2597,11 +2777,16 @@
 
     if (typeof global.addEventListener === 'function') {
       global.addEventListener('terminal-target-server', function () {
-        if (isOpenFlag && state.prefs.activeTab === 'shell') {
-          ensureShellConnected();
-        } else if (isOpenFlag && state.prefs.activeTab === 'scratchpad') {
-          renderScratchpadPanel();
-        }
+        handleRuntimeContextChange(true);
+      });
+      global.addEventListener('terminal-views-changed', function () {
+        handleRuntimeContextChange(false);
+      });
+      global.addEventListener('terminal-context-changed', function () {
+        handleRuntimeContextChange(false);
+      });
+      global.addEventListener('hashchange', function () {
+        handleRuntimeContextChange(false);
       });
       global.addEventListener('resize', function () {
         if (!drawerEl || !isOpenFlag) return;
@@ -2613,6 +2798,11 @@
         if (state.prefs.activeTab === 'shell') {
           fitShellTerminal();
         }
+      });
+    }
+    if (global.Store && typeof global.Store.subscribe === 'function') {
+      global.Store.subscribe(function () {
+        handleRuntimeContextChange(false);
       });
     }
   }
@@ -2671,6 +2861,7 @@
   function ensureMounted() {
     if (mounted || !global.document || !global.document.body) return;
     mounted = true;
+    syncContextBaseline();
     buildDrawerDom(global.document);
     ensureChromeTriggers(global.document);
     bindGlobalListeners(global.document);

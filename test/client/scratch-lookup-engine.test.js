@@ -244,6 +244,19 @@ describe('ScratchLookupEngine (no-eval pure smart lookup parser)', () => {
     }).not.toThrow();
     expect(deep.kind).toBe('math');
     expect(deep.error).toBeTruthy();
+
+    // Valid modulo still evaluates cleanly
+    expect(engine.analyze('10 % 3')).toMatchObject({ kind: 'math', copyText: '1' });
+    expect(engine.analyze('100 % 20')).toMatchObject({ kind: 'math', copyText: '0' });
+    expect(engine.analyze('10 % 0')).toMatchObject({ kind: 'math' });
+    expect(engine.analyze('10 % 0').error).toBeTruthy();
+
+    // Operator-only punctuation must not be grabbed as 算术错误
+    for (const punct of ['---', '+++', '***']) {
+      const pRes = engine.analyze(punct);
+      expect(pRes.kind).toBe('text');
+      expect(pRes.error).toBeUndefined();
+    }
   });
 
   it('converts byte units accurately', () => {
@@ -269,6 +282,25 @@ describe('ScratchLookupEngine (no-eval pure smart lookup parser)', () => {
     expect(urlRes.kind).toBe('codec');
     expect(urlRes.copyText).toBe('中文');
     expect(rowByLabel(urlRes, '解码')?.value).toBe('中文');
+
+    // Numeric percent-encoded strings must fall through from tryMath() to tryCodec() URL decoder
+    const pctSpace = engine.analyze('%20');
+    expect(pctSpace.kind).toBe('codec');
+    expect(pctSpace.copyText).toBe(' ');
+    expect(pctSpace.error).toBeUndefined();
+
+    const pctPair = engine.analyze('%20%21');
+    expect(pctPair.kind).toBe('codec');
+    expect(pctPair.copyText).toBe(' !');
+    expect(pctPair.error).toBeUndefined();
+
+    const pctParen = engine.analyze('(%20)');
+    expect(pctParen.kind).toBe('codec');
+    expect(pctParen.copyText).toBe('( )');
+
+    const pctPlus = engine.analyze('1+%20');
+    expect(pctPlus.kind).toBe('codec');
+    expect(pctPlus.copyText).toBe('1+ ');
 
     // Malformed URL escape does not throw
     let badUrl;

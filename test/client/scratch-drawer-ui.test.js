@@ -1177,4 +1177,413 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
     expect(ctx.sockets).toHaveLength(1);
     expect(ctx.doc.querySelector('.sd-shell-term .xterm')).not.toBeNull();
   });
+
+  it('preserves persisted recentWords on cold-start openLookup() when /dict resolves before /state and guards offline state load failures', async () => {
+    const ctx = setupDrawer({
+      initialState: makeInitialState({
+        recentWords: ['idempotent', 'reconcile'],
+      }),
+    });
+
+    let resolveStateGet;
+    const origGet = ctx.win.Api.get;
+    ctx.win.Api.get = vi.fn((path) => {
+      if (path === '/api/scratch-hub/state') {
+        return new Promise((resolve) => {
+          resolveStateGet = () => resolve(JSON.parse(JSON.stringify(ctx.getServerState())));
+        });
+      }
+      return origGet(path);
+    });
+
+    const lookupPromise = ctx.drawer.openLookup('ephemeral');
+    await new Promise((r) => setTimeout(r, 0));
+
+    // /dict resolved before /state — must NOT wipe server recentWords with PUT { recentWords: ['ephemeral'] }
+    expect(ctx.apiCalls.put.some((c) => Array.isArray(c.body.recentWords))).toBe(false);
+    expect(ctx.getServerState().recentWords).toEqual(['idempotent', 'reconcile']);
+
+    resolveStateGet();
+    await lookupPromise;
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(ctx.getServerState().recentWords).toEqual(['ephemeral', 'idempotent', 'reconcile']);
+    expect([...ctx.doc.querySelectorAll('.sd-word-chip')].map((c) => c.textContent)).toEqual([
+      'ephemeral',
+      'idempotent',
+      'reconcile',
+    ]);
+
+    // Cold-start openLookup() with 12 words deduplicates case-insensitively and caps at 12
+    activeDom.window.close();
+    const fullWords = ['w1', 'w2', 'Ephemeral', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10', 'w11', 'w12'];
+    const capCtx = setupDrawer({
+      initialState: makeInitialState({ recentWords: fullWords }),
+    });
+    let resolveCapState;
+    const origCapGet = capCtx.win.Api.get;
+    capCtx.win.Api.get = vi.fn((path) => {
+      if (path === '/api/scratch-hub/state') {
+        return new Promise((resolve) => {
+          resolveCapState = () => resolve(JSON.parse(JSON.stringify(capCtx.getServerState())));
+        });
+      }
+      return origCapGet(path);
+    });
+    const capPromise = capCtx.drawer.openLookup('ephemeral');
+    await new Promise((r) => setTimeout(r, 0));
+    resolveCapState();
+    await capPromise;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(capCtx.getServerState().recentWords).toEqual([
+      'ephemeral', 'w1', 'w2', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10', 'w11', 'w12',
+    ]);
+    await capCtx.drawer.openLookup('extra');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(capCtx.getServerState().recentWords).toHaveLength(12);
+    expect(capCtx.getServerState().recentWords[0]).toBe('extra');
+    expect(capCtx.getServerState().recentWords).not.toContain('w12');
+
+    // Offline /state failure must not enqueue a truncated recentWords patch that would clobber server data
+    activeDom.window.close();
+    const offlineCtx = setupDrawer({
+      failPut: true,
+      initialState: makeInitialState({
+        recentWords: ['persisted-offline'],
+      }),
+    });
+    const origOfflineGet = offlineCtx.win.Api.get;
+    offlineCtx.win.Api.get = vi.fn((path) => {
+      if (path === '/api/scratch-hub/state') {
+        return Promise.reject(new Error('Network offline'));
+      }
+      return origOfflineGet(path);
+    });
+
+    await offlineCtx.drawer.openLookup('ephemeral');
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(offlineCtx.apiCalls.put.some((c) => Array.isArray(c.body.recentWords))).toBe(false);
+    const outboxRaw = offlineCtx.win.localStorage.getItem('anymux_scratch_outbox_v1');
+    const outboxParsed = outboxRaw ? JSON.parse(outboxRaw) : {};
+    expect(outboxParsed.recentWords).toBeFalsy();
+    expect([...offlineCtx.doc.querySelectorAll('.sd-word-chip')].map((c) => c.textContent)).toContain('ephemeral');
+  });
+
+  it('refreshes pinned Scratchpad on same-server window switches and route changes, flushes old edits safely, and avoids cross-window overwrites', async () => {
+    vi.useFakeTimers();
+    const ctx = setupDrawer({
+      workspace: {
+        serverId: 'local',
+        instanceId: 'inst-1',
+        provider: 'tmux',
+        sessions: [{
+          id: '$1',
+          name: 'work',
+          windows: [
+            { id: '@1', index: 0, name: 'win1', panes: [{ id: '%1', command: 'zsh', active: true }] },
+            { id: '@2', index: 1, name: 'win2', panes: [{ id: '%2', command: 'zsh', active: true }] },
+          ],
+        }],
+      },
+      initialState: makeInitialState({
+        prefs: { activeTab: 'scratchpad', scope: 'window', height: 340, translucent: false, pinned: true, followCwd: true },
+        windowNotes: {
+          'local::inst-1::@1': {
+            serverId: 'local',
+            instanceId: 'inst-1',
+            windowId: '@1',
+            sessionName: 'work',
+            windowIndex: 0,
+            windowName: 'win1',
+            text: 'note one',
+            updatedAt: 100,
+          },
+          'local::inst-1::@2': {
+            serverId: 'local',
+            instanceId: 'inst-1',
+            windowId: '@2',
+            sessionName: 'work',
+            windowIndex: 1,
+            windowName: 'win2',
+            text: 'note two',
+            updatedAt: 100,
+          },
+        },
+      }),
+    });
+
+    // Simulate real blocks-kit selectedContext() (which omits windowId/sessionId on terminal route)
+    ctx.win.Blocks.ui.selectedContext = () => {
+      const st = ctx.win.Store.getState();
+      const route = st && st.route;
+      return {
+        serverId: ctx.win.TerminalTarget.serverId,
+        paneId: route && route.params && route.params.paneId ? route.params.paneId : '%1',
+        onTerminal: !route || route.name === 'terminal',
+      };
+    };
+
+    await ctx.drawer.open('scratchpad');
+    const textarea = ctx.doc.querySelector('.sd-note-textarea');
+    expect(textarea.value).toBe('note one');
+    expect(ctx.doc.querySelector('.sd-meta-chip').textContent).toContain('win1');
+
+    // Type into @1 (pending 400ms debounce) then switch on SAME server to @2 via Store.setRoute
+    textarea.focus();
+    textarea.value = 'edited win1 before switch';
+    textarea.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+
+    ctx.win.Store.setRoute({
+      name: 'terminal',
+      params: { serverId: 'local', sessionId: '$1', windowId: '@2', paneId: '%2' },
+    });
+    ctx.win.TerminalTarget.sessionId = '$1';
+    ctx.win.TerminalTarget.windowId = '@2';
+    await vi.advanceTimersByTimeAsync(10);
+
+    // @1 pending edit flushed cleanly to @1, @2 note untouched, UI refreshed to @2
+    expect(ctx.getServerState().windowNotes['local::inst-1::@1'].text).toBe('edited win1 before switch');
+    expect(ctx.getServerState().windowNotes['local::inst-1::@2'].text).toBe('note two');
+    expect(textarea.value).toBe('note two');
+    expect(ctx.doc.querySelector('.sd-meta-chip').textContent).toContain('win2');
+
+    // Unrelated Store updates (e.g. metrics polling) must NOT overwrite focused typing or re-render noisily
+    textarea.focus();
+    textarea.value = 'typing on win2';
+    ctx.win.Store.setMetrics('local', { cpu: 25 });
+    expect(textarea.value).toBe('typing on win2');
+
+    // Even if active context shifts before re-render, typing still saves against the bound rendered window (@2)
+    ctx.win.Blocks.ui.selectedContext = () => ({
+      serverId: 'local',
+      sessionId: '$1',
+      windowId: '@1',
+      paneId: '%1',
+      instanceId: 'inst-1',
+      onTerminal: true,
+    });
+    ctx.win.TerminalTarget.windowId = '@1';
+    textarea.value = 'bound to win2 only';
+    textarea.dispatchEvent(new ctx.win.Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(450);
+
+    expect(ctx.getServerState().windowNotes['local::inst-1::@2'].text).toBe('bound to win2 only');
+    expect(ctx.getServerState().windowNotes['local::inst-1::@1'].text).toBe('edited win1 before switch');
+
+    // terminal-views-changed refreshes to the newly active window (@1)
+    ctx.win.dispatchEvent(new ctx.win.CustomEvent('terminal-views-changed'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(textarea.value).toBe('edited win1 before switch');
+    expect(ctx.doc.querySelector('.sd-meta-chip').textContent).toContain('win1');
+
+    // hashchange refreshes to @2
+    ctx.win.Blocks.ui.selectedContext = () => ({
+      serverId: 'local',
+      sessionId: '$1',
+      windowId: '@2',
+      paneId: '%2',
+      instanceId: 'inst-1',
+      onTerminal: true,
+    });
+    ctx.win.TerminalTarget.windowId = '@2';
+    ctx.win.dispatchEvent(new ctx.win.Event('hashchange'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(textarea.value).toBe('bound to win2 only');
+    expect(ctx.doc.querySelector('.sd-meta-chip').textContent).toContain('win2');
+
+    // Switching server via Store.setRoute while Quick Shell tab is active reconnects shell for the new server
+    ctx.win.Store.setWorkspace('remote-1', {
+      serverId: 'remote-1',
+      instanceId: 'inst-r1',
+      provider: 'tmux',
+      sessions: [{ id: '$9', name: 'prod', windows: [{ id: '@9', index: 0, name: 'logs', panes: [{ id: '%9', command: 'bash', active: true }] }] }],
+    });
+    await ctx.drawer.open('shell');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ctx.apiCalls.post.some((c) => c.path === '/api/scratch-drawer/shell')).toBe(true);
+
+    ctx.win.TerminalTarget.serverId = 'remote-1';
+    ctx.win.TerminalTarget.sessionId = '$9';
+    ctx.win.TerminalTarget.windowId = '@9';
+    ctx.win.Blocks.ui.selectedContext = () => ({
+      serverId: 'remote-1',
+      sessionId: '$9',
+      windowId: '@9',
+      paneId: '%9',
+      instanceId: 'inst-r1',
+      onTerminal: true,
+    });
+    ctx.win.Store.setRoute({
+      name: 'terminal',
+      params: { serverId: 'remote-1', sessionId: '$9', windowId: '@9', paneId: '%9' },
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ctx.apiCalls.post.some((c) => c.path === '/n/remote-1/api/scratch-drawer/shell')).toBe(true);
+  });
+
+  it('falls back from window scope to global scope when appending without an active windowId (#/servers or #/settings)', async () => {
+    const ctx = setupDrawer({
+      initialState: makeInitialState({
+        prefs: { activeTab: 'clips', scope: 'prompts', height: 340, translucent: false, pinned: false, followCwd: true },
+        globalNote: { text: 'global base', updatedAt: 100 },
+      }),
+    });
+
+    // Navigate to #/settings (no terminal window active even if TerminalTarget kept stale windowId)
+    ctx.win.Store.setRoute({ name: 'settings', params: {} });
+    await ctx.drawer.open('clips');
+
+    // From prompts scope on #/settings, Clip Ring "转入随手记" must fall back to global and persist
+    const toNoteBtn = [...ctx.doc.querySelectorAll('[data-sd-clip-id="cl_1"] button')]
+      .find((b) => b.textContent === '转入随手记');
+    toNoteBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(ctx.getServerState().prefs.scope).toBe('global');
+    expect(ctx.getServerState().globalNote.text).toBe('global base\n\ncopied snippet 1');
+    expect(ctx.doc.querySelector('[data-sd-scope="global"]').classList.contains('is-active')).toBe(true);
+    expect(ctx.doc.querySelector('.sd-note-textarea').disabled).toBe(false);
+    expect(ctx.doc.querySelector('.sd-note-textarea').value).toBe('global base\n\ncopied snippet 1');
+
+    // Switch back to window scope while on #/servers, then capture shell output -> must fall back to global and persist
+    ctx.win.Store.setRoute({ name: 'servers', params: {} });
+    ctx.doc.querySelector('[data-sd-scope="window"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.doc.querySelector('.sd-note-textarea').disabled).toBe(true);
+
+    await ctx.drawer.open('shell');
+    await new Promise((r) => setTimeout(r, 10));
+    ctx.doc.querySelector('[data-sd-action="shell-to-note"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(ctx.getServerState().prefs.scope).toBe('global');
+    expect(ctx.getServerState().globalNote.text).toContain('line-1\nline-2');
+    expect(ctx.doc.querySelector('.sd-note-textarea').disabled).toBe(false);
+  });
+
+  it('does not let capture-phase Escape close the drawer when any blocking modal, dialog, menu, or popover is open', async () => {
+    const ctx = setupDrawer();
+    await ctx.drawer.open('scratchpad');
+
+    const blockingSpecs = [
+      () => {
+        const el = ctx.doc.createElement('dialog');
+        el.setAttribute('open', '');
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.setAttribute('aria-modal', 'true');
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'fp-overlay';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'fp-dock fp-side-maximized';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'fp-menu';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'fp-colfilter-pop';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'fp-share-overlay';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'seam-context-menu';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'context-menu';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'pane-git-popover';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'notification-panel';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.id = 'ms-server-popover';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.id = 'ms-rail-radar-popover';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.id = 'ms-sidebar-context-menu';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'lp-view-popover';
+        return el;
+      },
+      () => {
+        const el = ctx.doc.createElement('div');
+        el.className = 'am-roster-popover';
+        return el;
+      },
+    ];
+
+    for (const createEl of blockingSpecs) {
+      const node = createEl();
+      ctx.doc.body.appendChild(node);
+      let bubbleReceived = false;
+      const onBubble = (e) => {
+        if (e.key === 'Escape') bubbleReceived = true;
+      };
+      ctx.doc.addEventListener('keydown', onBubble);
+      ctx.doc.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      ctx.doc.removeEventListener('keydown', onBubble);
+      node.remove();
+      expect(ctx.drawer.isOpen()).toBe(true);
+      expect(bubbleReceived).toBe(true);
+    }
+
+    // Hidden popovers and docked non-maximized .fp-dock must NOT block drawer Esc
+    const docked = ctx.doc.createElement('div');
+    docked.className = 'fp-overlay fp-dock';
+    const hiddenPopover = ctx.doc.createElement('div');
+    hiddenPopover.className = 'lp-view-popover';
+    hiddenPopover.hidden = true;
+    ctx.doc.body.append(docked, hiddenPopover);
+
+    ctx.doc.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(ctx.drawer.isOpen()).toBe(false);
+    docked.remove();
+    hiddenPopover.remove();
+
+    // CommandPalette.isOpen() returning true also blocks drawer Esc
+    await ctx.drawer.open('scratchpad');
+    ctx.win.CommandPalette = { isOpen: () => true };
+    ctx.doc.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(ctx.drawer.isOpen()).toBe(true);
+    ctx.win.CommandPalette = { isOpen: () => false };
+    ctx.doc.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(ctx.drawer.isOpen()).toBe(false);
+  });
 });
