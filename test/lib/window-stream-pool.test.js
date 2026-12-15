@@ -276,33 +276,50 @@ describe('ControlPool multi-pane window-stream', () => {
     pool.dispose();
   });
 
-  it('demotes earlier window subscribers to observer, lets observer reclaim ownership via takeover(), and restores remaining subscriber on close', async () => {
+  it('protects active pane claims under Option A, supports explicit full-window takeover() and releaseTakeover(), and hands over automatically on close', async () => {
     const { pool, target } = makeFixture();
-    const desktopFrames = [];
-    const mobileFrames = [];
+    const firstFrames = [];
+    const secondFrames = [];
 
-    const desktop = await pool.subscribeWindow(target, f => desktopFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
-    expect(desktopFrames.find(f => f.type === 'ready')).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
+    const first = await pool.subscribeWindow(target, f => firstFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
+    expect(firstFrames.find(f => f.type === 'ready')).toMatchObject({ sizeLease: 'owner', inputAllowed: true, paneLevelLease: true });
 
-    const mobile = await pool.subscribeWindow(target, f => mobileFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
-    expect(mobileFrames.find(f => f.type === 'ready')).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
-    expect(desktopFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'observer', inputAllowed: false });
-    expect(await desktop.input('%3', 'ls')).toBe(false);
+    // Second desktop joins on same pane %3 -> Option A keeps %3 with first; second sees %3 locked and %4 unclaimed (follow-peer).
+    const second = await pool.subscribeWindow(target, f => secondFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
+    expect(firstFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true, soloClient: true });
+    expect(secondFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'follow-peer',
+      inputAllowed: true,
+      paneLeases: {
+        '%3': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+        '%4': { owner: true, inputAllowed: true, claimed: false },
+      },
+    });
+    expect(await first.input('%3', 'ls')).toBe(true);
+    expect(await second.input('%3', 'ls')).toBe(false);
 
-    // Demoted observer reclaims ownership via takeover(), demoting mobile to observer.
-    expect(await desktop.takeover()).toBe(true);
-    expect(desktopFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
-    expect(mobileFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'observer', inputAllowed: false });
-    expect(await desktop.input('%3', 'ls')).toBe(true);
-    expect(await mobile.input('%3', 'ls')).toBe(false);
-    expect(await desktop.resizeWindow(140, 40)).toBe(true);
+    // Explicit full-window takeover() claims all panes and demotes peer to observer.
+    expect(await second.takeover()).toBe(true);
+    expect(secondFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
+    expect(firstFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'observer', inputAllowed: false });
+    expect(await second.input('%3', 'ls')).toBe(true);
+    expect(await first.input('%3', 'ls')).toBe(false);
 
-    // When desktop closes, mobile automatically regains owner lease.
-    desktop.close();
+    // First reclaims full window via takeover(), demoting second to observer.
+    expect(await first.takeover()).toBe(true);
+    expect(firstFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
+    expect(secondFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'observer', inputAllowed: false });
+    expect(await first.input('%3', 'ls')).toBe(true);
+    expect(await second.input('%3', 'ls')).toBe(false);
+    expect(await first.resizeWindow(140, 40)).toBe(true);
+
+    // When first closes, second automatically claims %3 and becomes owner.
+    first.close();
     await new Promise(r => setTimeout(r, 10));
-    expect(mobileFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true });
+    expect(secondFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', inputAllowed: true, soloClient: true });
+    expect(await second.input('%3', 'ls')).toBe(true);
 
-    mobile.close();
+    second.close();
     pool.dispose();
   });
 
@@ -515,10 +532,14 @@ describe('ControlPool multi-pane window-stream', () => {
     expect(secondFrames.filter(f => f.kind === 'output').at(-1)?.data.toString()).toBe('warm-msg');
     expect(await first.input('%3', 'no')).toBe(false);
 
-    // Restoring first to foreground (visible=true, background=false) reclaims owner WITHOUT any capture-pane re-snapshot!
+    // Restoring first to foreground (visible=true, background=false) avoids capture-pane re-snapshot,
+    // respects Option A (does not auto-steal active %3 from second), and can explicitly reclaim %3 via takeover({ paneId }).
     const snapsBeforeForeground = controls[0].commands.filter(c => c.startsWith('capture-pane')).length;
     await first.visibility(true, { background: false });
     expect(controls[0].commands.filter(c => c.startsWith('capture-pane')).length).toBe(snapsBeforeForeground);
+    expect(await second.input('%3', 'ok')).toBe(true);
+    expect(await first.input('%3', 'no')).toBe(false);
+    await first.takeover({ paneId: '%3' });
     expect(await first.input('%3', 'ok')).toBe(true);
     expect(await second.input('%3', 'no')).toBe(false);
 
@@ -716,13 +737,19 @@ describe('ControlPool multi-pane window-stream', () => {
     expect(await desktop.resizeWindow(150, 44)).toBe(true);
     expect(await mobile.resizeWindow(50, 20)).toBe(false);
 
-    // Switching active pane on Mobile releases %4 back to Desktop and claims %3 WITHOUT yanking tmux select-pane on Desktop!
+    // Switching active pane on Mobile to Desktop's active %3 releases %4 WITHOUT yanking tmux select-pane
+    // and under Option A does NOT auto-steal %3 until Mobile explicitly calls takeover({ paneId: '%3' })!
     const selectCmdsBefore = controls[0].commands.filter(c => c.startsWith('select-pane')).length;
     await mobile.selectPane('%3');
     expect(controls[0].commands.filter(c => c.startsWith('select-pane')).length).toBe(selectCmdsBefore);
-    expect(await mobile.input('%3', 'ok')).toBe(true);
-    expect(await mobile.input('%4', 'no')).toBe(false);
+    expect(await desktop.input('%3', 'ok')).toBe(true);
+    expect(await mobile.input('%3', 'no')).toBe(false);
     expect(await desktop.input('%4', 'ok')).toBe(true);
+
+    // Explicit single-pane takeover transfers %3 to Mobile cleanly
+    await mobile.takeover({ paneId: '%3' });
+    expect(await mobile.input('%3', 'ok')).toBe(true);
+    expect(await desktop.input('%3', 'no')).toBe(false);
 
     // Desktop reclaims %3 via single-pane takeover while letting everything converge cleanly
     await desktop.takeover({ paneId: '%3' });
@@ -1130,13 +1157,23 @@ describe('ControlPool multi-pane window-stream', () => {
     };
     framesA.length = 0;
 
-    // Second desktop client takes desktop ownership while first becomes read-only observer:
-    // a read-only observer must NOT force unzoom or break soloClient for the active desktop owner.
+    // Second desktop client peeking on same pane %3 does NOT steal %3, emit redundant lease churn, or force unzoom under Option A;
+    // when clientA closes, clientObs automatically claims %3 and becomes owner + soloClient:true.
     const clientObs = await pool.subscribeWindow(target, f => framesObs.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
-    expect(framesObs.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', soloClient: true, zoomed: true });
-    expect(framesA.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'observer', inputAllowed: false, zoomed: true });
+    expect(framesA.filter(f => f.type === 'ready')).toHaveLength(0);
+    expect(await clientA.input('%3', 'still-owner')).toBe(true);
+    expect(framesObs.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'follow-peer',
+      soloClient: false,
+      zoomed: true,
+      paneLeases: {
+        '%3': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+        '%4': { owner: true, inputAllowed: true, claimed: false },
+      },
+    });
     clientA.close();
     await new Promise(r => setTimeout(r, 20));
+    expect(framesObs.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', soloClient: true, zoomed: true });
     await clientObs.setPaneFocus({ paneId: '%3', visiblePaneIds: ['%3'] });
     framesObs.length = 0;
 
@@ -1698,6 +1735,132 @@ describe('ControlPool multi-pane window-stream', () => {
 
     mobile.close();
     desktop.close();
+    pool.dispose();
+  });
+
+  it('supports pure pane-level concurrency across Swift + Web + Mobile with independent typing, unclaimed pane auto-claim, and 3-way layout synthesis', async () => {
+    const ninePanes = Array.from({ length: 9 }, (_, i) => ({
+      id: `%${100 + i}`,
+      index: i,
+      x: i === 0 ? 0 : 75 + (i - 1) * 6,
+      y: 0,
+      width: i === 0 ? 74 : 5,
+      height: 18,
+      command: 'agy',
+      label: `p${i}`,
+      cwd: '/repo',
+    }));
+    const { pool, controls, target, setWindowSpec } = makeFixture();
+    let currentSpec = { cols: 122, rows: 18, zoomed: false, activePaneId: '%100', panes: ninePanes };
+    setWindowSpec(currentSpec);
+
+    const swiftFrames = [];
+    const webFrames = [];
+    const mobileFrames = [];
+
+    const swift = await pool.subscribeWindow(
+      { ...target, device: 'desktop', paneId: '%100', visiblePanesMode: 'active' },
+      f => swiftFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    const web = await pool.subscribeWindow(
+      { ...target, device: 'desktop', paneId: '%101', visiblePanesMode: 'active' },
+      f => webFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    const mobile = await pool.subscribeWindow(
+      { ...target, device: 'mobile', paneId: '%102', visiblePanesMode: 'active' },
+      f => mobileFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+
+    // All three clients own their respective panes simultaneously and are blocked only on peers' panes.
+    expect(await swift.input('%100', 'swift\n')).toBe(true);
+    expect(await web.input('%101', 'web\n')).toBe(true);
+    expect(await mobile.input('%102', 'mobile\n')).toBe(true);
+    expect(await swift.input('%101', 'no')).toBe(false);
+    expect(await web.input('%100', 'no')).toBe(false);
+    expect(await mobile.input('%100', 'no')).toBe(false);
+
+    // Unclaimed pane %103 is open to any active client; typing into %103 auto-claims %103 for Web and frees %101.
+    expect(webFrames.filter(f => f.type === 'ready').at(-1).paneLeases['%103']).toMatchObject({
+      owner: true,
+      inputAllowed: true,
+      claimed: false,
+    });
+    expect(await web.input('%103', 'claim\n')).toBe(true);
+    await new Promise(r => setTimeout(r, 15));
+    expect(await swift.input('%103', 'no')).toBe(false);
+    expect(await swift.input('%101', 'now-free\n')).toBe(true);
+
+    // Switch Swift back to %100 cleanly so Swift=%100, Web=%103, Mobile=%102
+    const selectBefore = controls[0].commands.filter(c => c.startsWith('select-pane')).length;
+    await swift.selectPane('%100');
+    expect(controls[0].commands.filter(c => c.startsWith('select-pane')).length).toBe(selectBefore);
+
+    // 3-way viewport demands synthesize exact dimensions for all three owned panes simultaneously!
+    controls[0].commands.length = 0;
+    await swift.setViewportDemand({ mode: 'spatial', panes: [{ paneId: '%100', cols: 180, rows: 70 }] });
+    await web.setViewportDemand({ mode: 'spatial', panes: [{ paneId: '%103', cols: 140, rows: 50 }] });
+    await mobile.setViewportDemand({ mode: 'mobile', panes: [{ paneId: '%102', cols: 46, rows: 32 }] });
+    const synthCmd = controls[0].commands.filter(c => c.includes('resize-window -t @2') && c.includes("select-layout -t @2 '")).at(-1);
+    expect(synthCmd).toBeTruthy();
+    expect(synthCmd).toContain('180x');
+    expect(synthCmd).toContain('140x');
+    expect(synthCmd).toContain('46x');
+
+    mobile.close();
+    web.close();
+    swift.close();
+    pool.dispose();
+  });
+
+  it('auto-unlocks a conflicted pane when its holder goes passive and supports multi-pane stage split claims alongside another client', async () => {
+    const fourPanes = [
+      { id: '%3', index: 0, x: 0, y: 0, width: 40, height: 48, command: 'zsh', label: 'p1', cwd: '/a' },
+      { id: '%4', index: 1, x: 41, y: 0, width: 40, height: 48, command: 'claude', label: 'p2', cwd: '/b' },
+      { id: '%5', index: 2, x: 82, y: 0, width: 40, height: 48, command: 'codex', label: 'p3', cwd: '/c' },
+      { id: '%6', index: 3, x: 123, y: 0, width: 37, height: 48, command: 'agy', label: 'p4', cwd: '/d' },
+    ];
+    const { pool, target, setWindowSpec } = makeFixture();
+    setWindowSpec({ cols: 160, rows: 48, zoomed: false, activePaneId: '%3', panes: fourPanes });
+
+    const swiftFrames = [];
+    const chromeFrames = [];
+    const swift = await pool.subscribeWindow(
+      { ...target, device: 'desktop', paneId: '%3', visiblePanesMode: 'active' },
+      f => swiftFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    // Swift opens 2-pane Cockpit stage split [%3, %4]
+    await swift.setPaneFocus({ paneId: '%3', visiblePaneIds: ['%3', '%4'] });
+
+    // Chrome lands on %3 -> blocked on %3 and %4, free on %5 and %6
+    const chrome = await pool.subscribeWindow(
+      { ...target, device: 'desktop', paneId: '%3', visiblePanesMode: 'active' },
+      f => chromeFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    expect(await chrome.input('%3', 'no')).toBe(false);
+    expect(await chrome.input('%4', 'no')).toBe(false);
+    expect(await swift.input('%3', 'ok')).toBe(true);
+    expect(await swift.input('%4', 'ok')).toBe(true);
+
+    // Chrome switches to free %5 -> claims %5 with zero takeover while Swift keeps BOTH %3 and %4
+    await chrome.selectPane('%5');
+    expect(await chrome.input('%5', 'ok')).toBe(true);
+    expect(await swift.input('%3', 'ok')).toBe(true);
+    expect(await swift.input('%4', 'ok')).toBe(true);
+    expect(await swift.input('%5', 'no')).toBe(false);
+
+    // Chrome peeks back at %3 (read-only), then Swift goes passive -> Chrome automatically unlocks and claims %3!
+    await chrome.selectPane('%3');
+    expect(await chrome.input('%3', 'no')).toBe(false);
+    await swift.setActivity('passive');
+    expect(await chrome.input('%3', 'unlocked\n')).toBe(true);
+    expect(chromeFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'owner',
+      soloClient: true,
+      inputAllowed: true,
+    });
+
+    chrome.close();
+    swift.close();
     pool.dispose();
   });
 });

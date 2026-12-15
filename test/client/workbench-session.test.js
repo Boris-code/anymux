@@ -3289,4 +3289,101 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       f.close();
     }
   });
+
+  it('uses non-blocking per-pane takeover overlays on multi-pane windows and lets desktop follow-peer claim free panes via select-pane', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => false };
+      const session = new SeamWindowSession(f.win, { container: f.host, target });
+      session.applyStageViewPrefs({ mode: 'cockpit' });
+      Object.defineProperties(session.treeHost, {
+        clientWidth: { configurable: true, get: () => 1400 },
+        clientHeight: { configurable: true, get: () => 900 },
+      });
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+
+      // Chrome lands on %1 which is owned by Swift, while %2 is free (unclaimed)
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: true, inputAllowed: true, claimed: false },
+        },
+      }) });
+      sendLayout(socket, {
+        windowCols: 160, windowRows: 48, zoomed: false, activePaneId: '%1',
+        panes: [
+          { id: '%1', index: 0, active: true, width: 80, height: 48, command: 'zsh' },
+          { id: '%2', index: 1, active: false, width: 79, height: 48, command: 'claude' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 160, height: 48,
+          children: [
+            { type: 'pane', paneId: '%1', width: 80, height: 48 },
+            { type: 'pane', paneId: '%2', width: 79, height: 48 },
+          ],
+        },
+      });
+      for (const t of f.terminals) {
+        t._core._renderService.dimensions.css.cell = { width: 8, height: 16 };
+      }
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 0, cols: 80, rows: 48, text: 'p1' }) });
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 0, cols: 79, rows: 48, text: 'p2' }) });
+
+      // 1. Full-window leaseBar stays hidden (no redundant chip over per-pane card) while %1 shows per-pane card
+      expect(session.leaseBar.hidden).toBe(true);
+      const pane1 = session.panes.get('%1');
+      const pane2 = session.panes.get('%2');
+      expect(pane1.takeoverEl.hidden).toBe(false);
+      expect(pane1.takeoverEl.textContent).toContain('接管此窗格');
+      expect(pane2.takeoverEl.hidden).toBe(true);
+
+      // 2. Even if all panes are temporarily owned by peers (sizeLease: 'observer') while active, multi-pane never blocks wing switching
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'observer', inputAllowed: false,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'mobile' },
+        },
+      }) });
+      expect(session.leaseBar.hidden).toBe(true);
+      expect(pane1.takeoverEl.hidden).toBe(false);
+      expect(pane2.takeoverEl.hidden).toBe(false);
+
+      // 3. Clicking '接管此窗格' on %1 sends single-pane takeover({ paneId: '%1' })
+      socket.sent.length = 0;
+      const takeBtn = pane1.takeoverEl.querySelector('.seam-lease-btn.is-primary');
+      takeBtn.click();
+      expect(socket.sent.some((m) => m.type === 'takeover' && m.paneId === '%1' && !m.claimSize)).toBe(true);
+
+      // 4. Switching to free pane %2 sends select-pane + viewport-demand even as desktop follow-peer
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: true, inputAllowed: true, claimed: false },
+        },
+      }) });
+      socket.sent.length = 0;
+      session.selectPane('%2');
+      await vi.advanceTimersByTimeAsync(150);
+      expect(socket.sent.some((m) => m.type === 'select-pane' && m.paneId === '%2')).toBe(true);
+      expect(socket.sent.some((m) => m.type === 'viewport-demand' && m.mode === 'spatial' && m.panes?.[0]?.paneId === '%2')).toBe(true);
+
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
 });

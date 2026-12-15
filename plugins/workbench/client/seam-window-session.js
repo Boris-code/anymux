@@ -828,6 +828,7 @@ export class SeamWindowSession {
     this.sizeOverridden = false;
     this._passive = false;
     this._multiClientLayoutSupported = false;
+    this._paneLevelLeaseSupported = false;
     this._viewportDemandTimer = null;
     this._lastViewportDemandSig = null;
     this.stickyModifiers = createStickyModifiersState();
@@ -1257,6 +1258,7 @@ export class SeamWindowSession {
     this._pendingZoomTarget = null;
     this._resizeSplitsSupported = false;
     this._multiClientLayoutSupported = false;
+    this._paneLevelLeaseSupported = false;
     this._lastViewportDemandSig = null;
     this._cancelViewportDemandTimer();
     this._pendingPanesChanged = false;
@@ -1739,6 +1741,7 @@ export class SeamWindowSession {
       if (message.resizeSplits !== undefined) this._resizeSplitsSupported = Boolean(message.resizeSplits);
       if (message.stageLayout !== undefined) this._stageLayoutSupported = Boolean(message.stageLayout);
       if (message.multiClientLayout !== undefined) this._multiClientLayoutSupported = Boolean(message.multiClientLayout);
+      if (message.paneLevelLease !== undefined) this._paneLevelLeaseSupported = Boolean(message.paneLevelLease);
     }
     this._syncInputGates();
     this._renderLeaseBar();
@@ -2548,7 +2551,7 @@ export class SeamWindowSession {
         this.zoomed = true;
         this._pendingZoomTarget = { value: true, paneId: pendingPane, preserveFocus: true, until: Date.now() + 2000 };
         this.zoomPane(pendingPane, true);
-      } else if (this.soloClient || this._isMobile() || this.sizeLease === 'owner') {
+      } else if (!this._passive && (this.soloClient || this._isMobile() || this.sizeLease === 'owner' || this._paneLevelLeaseSupported || this._multiClientLayoutSupported)) {
         this._send({ type: 'select-pane', paneId: pendingPane });
       }
     }
@@ -4964,7 +4967,15 @@ export class SeamWindowSession {
   _renderLeaseBar() {
     const doc = this.global.document;
     this.leaseBar.replaceChildren();
+    const usePerPaneTakeovers = Boolean(this.panes.size > 1 && this.paneLeases && !this._passive);
     if (this.sizeLease === 'observer') {
+      if (usePerPaneTakeovers) {
+        this.leaseBar.hidden = true;
+        this.leaseBar.className = 'seam-lease-bar';
+        this.leaseBar.removeAttribute('role');
+        this.leaseBar.removeAttribute('aria-live');
+        return;
+      }
       if (!this._leaseCollapsed) {
         this.leaseBar.hidden = false;
         this.leaseBar.className = 'seam-lease-bar is-overlay is-driving';
@@ -5058,6 +5069,13 @@ export class SeamWindowSession {
     }
 
     if (this.sizeLease === 'follow-foreign' || this.sizeLease === 'follow-peer') {
+      if (this.sizeLease === 'follow-peer' && this.activePaneId && this.paneLeases && this.paneLeases[this.activePaneId]?.inputAllowed === false) {
+        this.leaseBar.hidden = true;
+        this.leaseBar.className = 'seam-lease-bar';
+        this.leaseBar.removeAttribute('role');
+        this.leaseBar.removeAttribute('aria-live');
+        return;
+      }
       this.leaseBar.hidden = false;
       this.leaseBar.className = 'seam-lease-bar is-chip is-held';
       this.leaseBar.setAttribute('role', 'status');
@@ -5078,7 +5096,7 @@ export class SeamWindowSession {
       label.title = this.sizeLease === 'follow-peer'
         ? (isMobileTooNarrow
           ? '当前窗格在其他端平铺布局下过窄，点击可为手机端单独适配尺寸'
-          : '桌面端控制窗口布局，当前窗格可直接操作并自动缩放适配')
+          : '其他端控制窗口布局，当前窗格可直接操作并自动缩放适配')
         : '其他客户端正在控制窗口尺寸，当前可继续输入';
       label.textContent = (this.sizeLease === 'follow-peer'
         ? (isMobileTooNarrow ? '窗格过窄 ' : '跟随尺寸 ')
@@ -5127,10 +5145,11 @@ export class SeamWindowSession {
 
   _renderPaneTakeovers() {
     const doc = this.global.document;
+    const allowPerPaneOnObserver = Boolean(this.panes.size > 1 && this.paneLeases && !this._passive);
     for (const entry of this.panes.values()) {
       if (!entry.takeoverEl) continue;
       const lease = this.paneLeases?.[entry.paneId];
-      const drivenRemotely = Boolean(this.sizeLease !== 'observer' && lease && lease.inputAllowed === false);
+      const drivenRemotely = Boolean((this.sizeLease !== 'observer' || allowPerPaneOnObserver) && lease && lease.inputAllowed === false);
       entry.el.classList.toggle('is-driven-remote', drivenRemotely);
       if (!drivenRemotely) {
         entry.takeoverEl.hidden = true;
@@ -5140,7 +5159,9 @@ export class SeamWindowSession {
         continue;
       }
 
-      const driverLabel = lease.driverDevice === 'mobile' ? '手机端' : '其他端';
+      const driverLabel = lease.driverDevice === 'mobile'
+        ? '手机端'
+        : (this._isMobile() && lease.driverDevice === 'desktop' ? '电脑端' : '其他端');
       entry.takeoverEl.hidden = false;
       if (!entry.takeoverCollapsed) {
         entry.takeoverEl.className = 'seam-pane-takeover is-overlay';
@@ -7088,7 +7109,7 @@ export class SeamWindowSession {
     }
     // Dispatch tmux switch/zoom immediately before rebuilding sidebar/mobile rails and focusing xterm.
     if (prev !== paneId) {
-      const canSendSelectPane = this.soloClient || this._isMobile() || this.sizeLease === 'owner';
+      const canSendSelectPane = Boolean(!this._passive && (this.soloClient || this._isMobile() || this.sizeLease === 'owner' || this._paneLevelLeaseSupported || this._multiClientLayoutSupported));
       if (this.status === 'live') {
         this._pendingSelectPane = null;
         if (keepSpatialZoom || keepMobileZoom) {
@@ -7112,6 +7133,8 @@ export class SeamWindowSession {
     } else {
       this._reportPaneFocus();
     }
+    this._renderLeaseBar();
+    this._renderPaneTakeovers();
     this._renderMobilePaneBar();
     this._syncInputGates();
     this._publishContext();
