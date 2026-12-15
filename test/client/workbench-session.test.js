@@ -2325,18 +2325,18 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     rail1.dispatchEvent(new f.win.MouseEvent('click', { bubbles: true }));
     expect(focusCalls).toBe(0);
 
-    // 6. Clean stationary tap after suppression expires allows mousedown through
+    // 6. On mobile, synthetic mousedown on pane-body is always blocked so xterm never steals IME focus
     vi.useFakeTimers();
     try {
       vi.advanceTimersByTime(800);
       dispatchTouch('touchstart', [{ clientX: 150, clientY: 250 }]);
       dispatchTouch('touchend', []);
-      expect(dispatchMouseDown().defaultPrevented).toBe(false);
+      expect(dispatchMouseDown().defaultPrevented).toBe(true);
     } finally {
       vi.useRealTimers();
     }
 
-    // 7. session.focus() on mobile blurs & re-focuses textarea when activeElement stuck without open keyboard
+    // 7. session.focus() on mobile blurs stale focus, clears inputmode=none, and re-focuses textarea
     let blurCalls = 0;
     const origBlur = term1.textarea.blur.bind(term1.textarea);
     term1.textarea.focus();
@@ -2346,6 +2346,7 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     session.focus('%1');
     expect(blurCalls).toBe(1);
     expect(focusCalls).toBe(1);
+    expect(term1.textarea.getAttribute('inputmode')).toBeNull();
 
     session.dispose();
     f.close();
@@ -3544,5 +3545,129 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       vi.useRealTimers();
       f.close();
     }
+  });
+
+  it('opens mobile keyboard only on agent/shell input-zone taps and never reopens it on swipe after dismissal', async () => {
+    const f = fixture();
+    f.win.MobileUI = { isMobile: () => true };
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    await session.ready;
+    const socket = f.sockets[0];
+    hydrateWindow(socket);
+    sendLayout(socket, {
+      windowCols: 48, windowRows: 24, zoomed: false, activePaneId: '%1',
+      panes: [{ id: '%1', index: 0, active: true, width: 48, height: 24, command: 'agy' }],
+      tree: { type: 'pane', paneId: '%1', width: 48, height: 24 },
+    });
+    const entry1 = session.panes.get('%1');
+    const body1 = entry1.body;
+    const term1 = entry1.term;
+
+    // Populate a realistic Antigravity (agy) screen with output at rows 0..19 and input box at rows 20..22
+    const rows = Array.from({ length: 24 }, (_, i) => `Agent output line ${i}`);
+    rows[20] = '─'.repeat(48);
+    rows[21] = '> fix mobile ime';
+    rows[22] = '─'.repeat(48);
+    rows[23] = '? for shortcuts   auto · Orchestrator · Gemini 4 Neon';
+    term1.cols = 48;
+    term1.rows = 24;
+    term1._core.coreService = { isCursorHidden: true };
+    term1.buffer.active = {
+      type: 'normal',
+      baseY: 0,
+      viewportY: 0,
+      cursorY: 23,
+      getLine: (absRow) => {
+        const text = rows[absRow] || '';
+        return {
+          translateToString: () => text,
+          getCell: (c) => ({
+            getChars: () => text[c] || ' ',
+            getWidth: () => 1,
+            isBgDefault: () => true,
+            getBgColorMode: () => 0,
+            getBgColor: () => 0,
+            isInverse: () => false,
+          }),
+        };
+      },
+    };
+    const screenEl = term1.element.querySelector('.xterm-screen') || term1.element;
+    screenEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 384, height: 480 }); // 20px per row
+
+    let focusCount = 0;
+    let blurCount = 0;
+    const origFocus = term1.focus.bind(term1);
+    const origBlur = term1.textarea.blur.bind(term1.textarea);
+    term1.focus = () => { focusCount += 1; origFocus(); };
+    term1.textarea.blur = () => { blurCount += 1; origBlur(); };
+
+    const dispatchTouch = (type, touches) => {
+      const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'touches', { value: touches });
+      body1.dispatchEvent(ev);
+      return ev;
+    };
+
+    // Initially locked with inputmode="none" on mobile
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+
+    // 1. Tap on agent output (row 4, y=85) -> does NOT open keyboard
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 85 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+
+    // 2. Tap inside agy input box (row 21, y=425) -> clears inputmode & focuses textarea
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 425 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(1);
+    expect(term1.textarea.getAttribute('inputmode')).toBeNull();
+    expect(f.win.document.activeElement).toBe(term1.textarea);
+
+    // 3. Simulate Android keyboard dismissal where activeElement stays on textarea while mobile-keyboard-open is false
+    f.win.document.documentElement.classList.remove('mobile-keyboard-open');
+    focusCount = 0;
+    blurCount = 0;
+
+    // Swiping vertically (even starting inside the input box!) blurs stale focus, restores inputmode="none", and never refocuses
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 425 }]);
+    dispatchTouch('touchmove', [{ clientX: 120, clientY: 360 }]);
+    dispatchTouch('touchmove', [{ clientX: 120, clientY: 280 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(blurCount).toBeGreaterThanOrEqual(1);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+    expect(f.win.document.activeElement).not.toBe(term1.textarea);
+
+    // 4. Subsequent swipe also never triggers keyboard
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 300 }]);
+    dispatchTouch('touchmove', [{ clientX: 120, clientY: 220 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+
+    // 5. Tapping outside input box while keyboard is open cleanly dismisses keyboard
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 425 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(1);
+    f.win.document.documentElement.classList.add('mobile-keyboard-open');
+    dispatchTouch('touchstart', [{ clientX: 120, clientY: 85 }]);
+    dispatchTouch('touchend', []);
+    expect(term1.textarea.getAttribute('inputmode')).toBe('none');
+    expect(f.win.document.activeElement).not.toBe(term1.textarea);
+
+    // 6. Tapping a mouse-tracking TUI outside input box forwards SGR click without opening keyboard
+    f.win.document.documentElement.classList.remove('mobile-keyboard-open');
+    focusCount = 0;
+    term1.modes = { mouseTrackingMode: 'vt200' };
+    socket.sent.length = 0;
+    dispatchTouch('touchstart', [{ clientX: 44, clientY: 85 }]);
+    dispatchTouch('touchend', []);
+    expect(focusCount).toBe(0);
+    expect(socket.sent.some((m) => m.type === 'input' && m.data === '\x1b[<0;6;5M\x1b[<0;6;5m')).toBe(true);
+
+    session.dispose();
+    f.close();
   });
 });

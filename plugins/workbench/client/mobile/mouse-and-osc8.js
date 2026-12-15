@@ -126,6 +126,46 @@ export function encodeMobileTouchScrollInput({ term, trackedModes, lines, cell, 
 }
 
 /**
+ * Encode a mobile single-tap left click for TUIs with mouse tracking enabled,
+ * so interactive buttons/tabs stay clickable without triggering xterm's native mousedown focus.
+ * Returns null when mouse tracking is inactive.
+ */
+export function encodeMobileTouchTapInput({ term, trackedModes, cell, pixelX = 0, pixelY = 0 }) {
+  const mouseMode = effectiveMouseMode(term, trackedModes);
+  if (!mouseMode || mouseMode === 'none') return null;
+
+  if (trackedModes?.sgrMousePixelsMode) {
+    const px = Math.max(0, Math.round(pixelX));
+    const py = Math.max(0, Math.round(pixelY));
+    if (px <= 9999 && py <= 9999) {
+      return mouseMode === 'x10'
+        ? `${ESC}[<0;${px};${py}M`
+        : `${ESC}[<0;${px};${py}M${ESC}[<0;${px};${py}m`;
+    }
+  }
+
+  const mx = Math.max(1, (cell?.col ?? 0) + 1);
+  const my = Math.max(1, (cell?.row ?? 0) + 1);
+  if (trackedModes?.sgrMouseMode || (!trackedModes?.mouseEncodingKnown && term?.modes?.mouseTrackingMode === mouseMode)) {
+    if (mx <= 9999 && my <= 9999) {
+      return mouseMode === 'x10'
+        ? `${ESC}[<0;${mx};${my}M`
+        : `${ESC}[<0;${mx};${my}M${ESC}[<0;${mx};${my}m`;
+    }
+  }
+
+  const cx = mx + 32;
+  const cy = my + 32;
+  if (cx <= 126 && cy <= 126) {
+    const press = `${ESC}[M ${String.fromCharCode(cx)}${String.fromCharCode(cy)}`;
+    return mouseMode === 'x10'
+      ? press
+      : `${press}${ESC}[M#${String.fromCharCode(cx)}${String.fromCharCode(cy)}`;
+  }
+  return null;
+}
+
+/**
  * Look up an OSC 8 URI on a buffer cell tapped on mobile.
  * Returns raw URI string or null if cell carries no OSC 8 link.
  */

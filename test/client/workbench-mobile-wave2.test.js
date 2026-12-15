@@ -9,9 +9,14 @@ import {
 import {
   createMobileModeTracker,
   encodeMobileTouchScrollInput,
+  encodeMobileTouchTapInput,
   readOsc8UriAtCell,
   scanMobileTerminalModes,
 } from '../../plugins/workbench/client/mobile/mouse-and-osc8.js';
+import {
+  detectMobileInputZone,
+  isTapInMobileInputZone,
+} from '../../plugins/workbench/client/mobile/input-zone.js';
 import {
   MOMENTUM_FRICTION_PER_16MS,
   RELEASE_VELOCITY_MAX_AGE_MS,
@@ -316,5 +321,135 @@ describe('wave 2 3-state sticky modifiers and Agent Smart Keys', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('mobile agent/shell input-zone detection and touch tap click encoding', () => {
+  function makeTerm(lines, {
+    cols = 48,
+    rows = lines.length,
+    baseY = 0,
+    viewportY = baseY,
+    cursorY = rows - 1,
+    cursorHidden = false,
+    type = 'normal',
+    shadedRows = new Set(),
+    inverseRows = new Set(),
+  } = {}) {
+    const padded = Array.from({ length: baseY }, (_, i) => `scrollback-${i}`).concat(lines);
+    return {
+      cols,
+      rows,
+      _core: { coreService: { isCursorHidden: cursorHidden } },
+      buffer: {
+        active: {
+          type,
+          baseY,
+          viewportY,
+          cursorY,
+          getLine: (absRow) => {
+            if (absRow < 0 || absRow >= padded.length) return null;
+            const text = padded[absRow] || '';
+            const relRow = absRow - baseY;
+            const isShaded = shadedRows.has(relRow);
+            const isInverse = inverseRows.has(relRow);
+            return {
+              translateToString: () => text,
+              getCell: (c) => ({
+                getChars: () => text[c] || ' ',
+                isBgDefault: () => !isShaded,
+                getBgColorMode: () => (isShaded ? 0x02000000 : 0),
+                getBgColor: () => (isShaded ? 0x262626 : 0),
+                isInverse: () => isInverse && c === 2,
+              }),
+            };
+          },
+        },
+      },
+    };
+  }
+
+  it('detects Antigravity (agy) dual-rule and bare prompt input boxes while rejecting output and approval menus', () => {
+    const agyBox = Array.from({ length: 24 }, (_, i) => `Agent response line ${i}`);
+    agyBox[20] = '─'.repeat(48);
+    agyBox[21] = '> fix mobile keyboard';
+    agyBox[22] = '─'.repeat(48);
+    agyBox[23] = '? for shortcuts   auto · Orchestrator · Gemini 4 Neon';
+    const termBox = makeTerm(agyBox, { cursorY: 23, cursorHidden: true });
+    const zoneBox = detectMobileInputZone(termBox, { agentKind: 'antigravity' });
+    expect(zoneBox).toEqual({ topAbsRow: 20, bottomAbsRow: 22, kind: 'box' });
+    expect(isTapInMobileInputZone(termBox, { col: 10, row: 5 }, { agentKind: 'antigravity' })).toBe(false);
+    expect(isTapInMobileInputZone(termBox, { col: 10, row: 21 }, { agentKind: 'antigravity' })).toBe(true);
+
+    const agyBare = Array.from({ length: 24 }, (_, i) => `Output ${i}`);
+    agyBare[21] = '>';
+    agyBare[22] = '● [14:01:50] 5m timer running';
+    agyBare[23] = '? for shortcuts   auto · Orchestrator · Gemini 4 Neon';
+    const termBare = makeTerm(agyBare, { cursorY: 23, cursorHidden: true });
+    expect(isTapInMobileInputZone(termBare, { col: 4, row: 8 }, { agentKind: 'antigravity' })).toBe(false);
+    expect(isTapInMobileInputZone(termBare, { col: 4, row: 21 }, { agentKind: 'antigravity' })).toBe(true);
+
+    const agyApproval = Array.from({ length: 20 }, (_, i) => `Log ${i}`);
+    agyApproval[16] = 'Run shell command?';
+    agyApproval[17] = '❯ 1. Allow once';
+    agyApproval[18] = '  2. Deny';
+    agyApproval[19] = 'esc to cancel   auto · Orchestrator · Gemini 4 Neon';
+    const termApproval = makeTerm(agyApproval, { cursorY: 17, cursorHidden: false });
+    expect(detectMobileInputZone(termApproval, { agentKind: 'antigravity' })).toBeNull();
+  });
+
+  it('detects Codex shaded and bare prompt boxes, Claude dual-rule boxes, and dsh prompts', () => {
+    const codexShaded = Array.from({ length: 24 }, (_, i) => `Codex output ${i}`);
+    codexShaded[21] = '› Ask Codex to do anything';
+    codexShaded[22] = '  multiline input';
+    codexShaded[23] = 'GPT-5-codex · 100% context left';
+    const termCodex = makeTerm(codexShaded, {
+      cursorY: 21,
+      cursorHidden: true,
+      shadedRows: new Set([21, 22]),
+    });
+    expect(detectMobileInputZone(termCodex, { agentKind: 'codex' })).toMatchObject({ kind: 'shaded-box' });
+    expect(isTapInMobileInputZone(termCodex, { col: 10, row: 4 }, { agentKind: 'codex' })).toBe(false);
+    expect(isTapInMobileInputZone(termCodex, { col: 10, row: 21 }, { agentKind: 'codex' })).toBe(true);
+
+    const claudeLines = Array.from({ length: 24 }, (_, i) => `Claude output ${i}`);
+    claudeLines[20] = '─'.repeat(48);
+    claudeLines[21] = '❯ ';
+    claudeLines[22] = '─'.repeat(48);
+    claudeLines[23] = '? for shortcuts   context: 18%';
+    const termClaude = makeTerm(claudeLines, { cursorY: 21, cursorHidden: true });
+    expect(detectMobileInputZone(termClaude, { agentKind: 'claude' })).toEqual({ topAbsRow: 20, bottomAbsRow: 22, kind: 'box' });
+    expect(isTapInMobileInputZone(termClaude, { col: 3, row: 10 }, { agentKind: 'claude' })).toBe(false);
+    expect(isTapInMobileInputZone(termClaude, { col: 3, row: 21 }, { agentKind: 'claude' })).toBe(true);
+
+    const dshLines = Array.from({ length: 20 }, (_, i) => `dsh log ${i}`);
+    dshLines[18] = '⌸ ❯ 自动';
+    dshLines[19] = 'glm-5.3 · ● 1 · max';
+    const termDsh = makeTerm(dshLines, { cursorY: 18, cursorHidden: true });
+    expect(isTapInMobileInputZone(termDsh, { col: 2, row: 3 }, { agentKind: 'dsh' })).toBe(false);
+    expect(isTapInMobileInputZone(termDsh, { col: 2, row: 18 }, { agentKind: 'dsh' })).toBe(true);
+  });
+
+  it('matches active shell cursor row at bottom, rejects scrolled-up scrollback, and ignores hidden-cursor viewers', () => {
+    const shellLines = Array.from({ length: 20 }, (_, i) => (i === 19 ? 'user@host ~/repo $ ' : `stdout line ${i}`));
+    const scrolledUp = makeTerm(shellLines, { baseY: 50, viewportY: 20, cursorY: 19, cursorHidden: false });
+    expect(isTapInMobileInputZone(scrolledUp, { col: 5, row: 25 })).toBe(false);
+    expect(isTapInMobileInputZone(scrolledUp, { col: 5, row: 69 })).toBe(true);
+
+    const viewer = makeTerm(Array.from({ length: 20 }, (_, i) => `CPU ${i}%`), {
+      type: 'alternate',
+      cursorY: 0,
+      cursorHidden: true,
+    });
+    expect(detectMobileInputZone(viewer)).toBeNull();
+  });
+
+  it('encodes single-tap clicks only when terminal mouse tracking is active', () => {
+    const state = createMobileModeTracker();
+    expect(encodeMobileTouchTapInput({ term: {}, trackedModes: state, cell: { col: 4, row: 2 } })).toBeNull();
+    scanMobileTerminalModes(state, '\x1b[?1000;1006h');
+    expect(encodeMobileTouchTapInput({ term: {}, trackedModes: state, cell: { col: 4, row: 2 } })).toBe('\x1b[<0;5;3M\x1b[<0;5;3m');
+    scanMobileTerminalModes(state, '\x1b[?1016h');
+    expect(encodeMobileTouchTapInput({ term: {}, trackedModes: state, cell: { col: 4, row: 2 }, pixelX: 35, pixelY: 52 })).toBe('\x1b[<0;35;52M\x1b[<0;35;52m');
   });
 });

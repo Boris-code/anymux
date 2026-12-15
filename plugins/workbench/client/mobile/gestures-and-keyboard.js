@@ -30,14 +30,14 @@ export function startMomentumScroll({
   nowEpoch = Date.now,
 }) {
   if (nowEpoch() - lastMoveTime > RELEASE_VELOCITY_MAX_AGE_MS) {
-    return () => {};
+    return () => false;
   }
   let vel = initialVelocity;
   if (!Number.isFinite(vel) || Math.abs(vel) <= MOMENTUM_MIN_VEL) {
-    return () => {};
+    return () => false;
   }
   if (typeof globalObj.requestAnimationFrame !== 'function') {
-    return () => {};
+    return () => false;
   }
   let rafId = null;
   let carry = 0;
@@ -69,11 +69,13 @@ export function startMomentumScroll({
 
   rafId = globalObj.requestAnimationFrame(step);
   return () => {
+    const wasRunning = !stopped && rafId != null;
     stopped = true;
     if (rafId != null) {
       globalObj.cancelAnimationFrame?.(rafId);
       rafId = null;
     }
+    return wasRunning;
   };
 }
 

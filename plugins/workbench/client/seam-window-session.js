@@ -103,9 +103,11 @@ import { createMobileSelectionOverlay } from './mobile/selection-handles.js';
 import {
   createMobileModeTracker,
   encodeMobileTouchScrollInput,
+  encodeMobileTouchTapInput,
   readOsc8UriAtCell,
   scanMobileTerminalModes,
 } from './mobile/mouse-and-osc8.js';
+import { isTapInMobileInputZone } from './mobile/input-zone.js';
 import {
   computeActiveTerminalKeyboardLift,
   MOBILE_PINCH_COMMIT_THRESHOLD,
@@ -1076,6 +1078,17 @@ export class SeamWindowSession {
       if (this.nativeTransitions) this._clearNativeFlipRestBoxes({ cancelAnimations: true });
       if (mobileNow !== this._lastMobileMode) {
         this._lastMobileMode = mobileNow;
+        for (const pane of this.panes.values()) {
+          const ta = pane?.term?.textarea;
+          if (!ta) continue;
+          if (mobileNow) {
+            if (doc.activeElement !== ta || !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
+              ta.setAttribute('inputmode', 'none');
+            }
+          } else {
+            ta.removeAttribute('inputmode');
+          }
+        }
         this._switchNativeRenderer(!mobileNow && nativeTerminalAvailable(global));
         this._renderTree();
         this._renderMobilePaneBar();
@@ -5730,7 +5743,11 @@ export class SeamWindowSession {
       preRenderScroll.set(entry.paneId, { connected, anchor });
     }
     try {
-      const hadFocus = Boolean(doc.activeElement && host.contains(doc.activeElement));
+      const hadFocus = Boolean(
+        doc.activeElement
+        && host.contains(doc.activeElement)
+        && (!this._isMobile() || doc.documentElement?.classList?.contains('mobile-keyboard-open')),
+      );
       const flipGen = (this._spatialFlipGen = (this._spatialFlipGen || 0) + 1);
       flushActiveFlipAnimations(host);
       flushStageGhosts(host);
@@ -8194,6 +8211,34 @@ export class SeamWindowSession {
     }
   }
 
+  _openMobileKeyboard(entry) {
+    const target = entry || (this.activePaneId && this.panes.get(this.activePaneId)) || this.panes.values().next().value;
+    if (!target?.term) return false;
+    const doc = this.global.document;
+    const ta = target.term.textarea;
+    if (ta) {
+      if (doc?.activeElement === ta && !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
+        ta.blur();
+      }
+      ta.removeAttribute('inputmode');
+    }
+    target.term.focus();
+    return true;
+  }
+
+  _dismissMobileKeyboard(entry = null) {
+    const doc = this.global.document;
+    const panes = entry ? [entry] : [...this.panes.values()];
+    for (const pane of panes) {
+      const ta = pane?.term?.textarea;
+      if (!ta) continue;
+      ta.setAttribute('inputmode', 'none');
+      if (doc?.activeElement === ta) {
+        ta.blur();
+      }
+    }
+  }
+
   focus(paneId = this.activePaneId) {
     if (this.disposed) return;
     const target = (paneId && this.panes.get(paneId)) || this.panes.values().next().value;
@@ -8205,11 +8250,8 @@ export class SeamWindowSession {
     }
     if (!target?.term) return;
     if (this._isMobile()) {
-      const doc = this.global.document;
-      const ta = target.term.textarea;
-      if (ta && doc?.activeElement === ta && !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
-        ta.blur();
-      }
+      this._openMobileKeyboard(target);
+      return;
     }
     target.term.focus();
   }
@@ -8243,12 +8285,18 @@ export class SeamWindowSession {
     for (const [key, value] of Object.entries({ autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'send' })) {
       area.setAttribute(key, value);
     }
+    if (this._isMobile() && this.global.document?.activeElement !== area) {
+      area.setAttribute('inputmode', 'none');
+    }
     const deferredNewline = createImeDeferredNewlineTracker({
       globalObj: this.global,
       getKittyFlags: () => entry.kittyTracker?.flags || 0,
       getModifyOtherKeys: () => entry.kittyTracker?.modifyOtherKeys || 0,
       sendInput: (seq) => this.send(seq, true, entry.paneId),
     });
+    const onBlur = () => {
+      if (this._isMobile()) area.setAttribute('inputmode', 'none');
+    };
     const onStart = () => { entry.composing = true; entry.imeSent = false; entry.imeText = ''; };
     const onEnd = (event) => {
       entry.composing = false;
@@ -8267,12 +8315,14 @@ export class SeamWindowSession {
         event.preventDefault();
       } else if (event.key === 'Backspace' || event.keyCode === 8) event.stopPropagation();
     };
+    area.addEventListener('blur', onBlur);
     area.addEventListener('compositionstart', onStart);
     area.addEventListener('compositionend', onEnd);
     area.addEventListener('keydown', onKeyDown, true);
     entry.cleanups.push(() => {
       deferredNewline.dispose();
       this.global.clearTimeout(entry.imeTimer);
+      area.removeEventListener('blur', onBlur);
       area.removeEventListener('compositionstart', onStart);
       area.removeEventListener('compositionend', onEnd);
       area.removeEventListener('keydown', onKeyDown, true);
@@ -8414,6 +8464,11 @@ export class SeamWindowSession {
       term.scrollLines?.(lines);
       syncScrollBottom();
     };
+    const dismissStaleKeyboard = () => {
+      if (!this.global.document?.documentElement?.classList?.contains('mobile-keyboard-open')) {
+        this._dismissMobileKeyboard(entry);
+      }
+    };
     const onStart = (event) => {
       if (!this._isMobile() || event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
       if (event.touches.length >= 2) {
@@ -8421,6 +8476,7 @@ export class SeamWindowSession {
         gestureBlocked = true;
         lastTap = null;
         clearHold(); stopMomentum(); origin = null; lastTouch = null; scrolling = false; panning = false; selecting = false;
+        dismissStaleKeyboard();
         if (selectionOverlay.isActive()) selectionOverlay.clear();
         event.preventDefault?.();
         event.stopPropagation?.();
@@ -8440,9 +8496,11 @@ export class SeamWindowSession {
         return;
       }
       if (event.touches.length !== 1) return;
-      clearHold(); stopMomentum();
+      clearHold();
+      const wasMomentum = Boolean(stopMomentum());
       moved = false; selecting = false; scrolling = false; panning = false; accumPx = 0; velocity = 0;
-      gestureBlocked = hadMultiTouch;
+      gestureBlocked = wasMomentum || hadMultiTouch;
+      if (wasMomentum) dismissStaleKeyboard();
       if (selectionOverlay.isActive()) selectionOverlay.clear();
       const touch = event.touches[0];
       const now = Date.now();
@@ -8467,6 +8525,7 @@ export class SeamWindowSession {
       entry.holdTimer = this.global.setTimeout(() => {
         if (this.disposed || !anchor || scrolling || panning || pinch || moved || gestureBlocked) return;
         selecting = true; suppressClick = true; gestureBlocked = true;
+        dismissStaleKeyboard();
         this.global.navigator?.vibrate?.(20);
         const line = term.buffer.active.getLine(anchor.row);
         const { left, right } = expandWordAt(line, anchor.col, term.cols);
@@ -8517,6 +8576,7 @@ export class SeamWindowSession {
         moved = true;
         gestureBlocked = true;
         clearHold();
+        dismissStaleKeyboard();
         if (((entry.userScale || 1) > 1.02 || (entry.fitScale || 1) < 0.99) && Math.abs(totalDx) > Math.abs(totalDy)) {
           panning = true;
           entry.panX = (entry.panX || 0) + (touch.clientX - lastTouch.x);
@@ -8631,11 +8691,27 @@ export class SeamWindowSession {
           }
           return;
         }
-        const doc = this.global.document;
-        const ta = term.textarea;
-        if (ta && doc?.activeElement === ta && !doc.documentElement?.classList?.contains('mobile-keyboard-open')) {
-          ta.blur();
-          ta.focus({ preventScroll: true });
+        suppressClick = true;
+        suppressMouseUntil = Date.now() + 700;
+        const { resolvedKind } = this._resolvePaneAgentVisual(entry);
+        const inInputZone = Boolean(tapCell && isTapInMobileInputZone(term, tapCell, { agentKind: resolvedKind }));
+        if (inInputZone) {
+          this._openMobileKeyboard(entry);
+        } else {
+          this._dismissMobileKeyboard(entry);
+        }
+        event.preventDefault?.(); event.stopPropagation?.();
+        if (tapCell) {
+          const screen = term.element?.querySelector?.('.xterm-screen') || term.element;
+          const screenRect = screen?.getBoundingClientRect?.();
+          const tapSeq = encodeMobileTouchTapInput({
+            term,
+            trackedModes: entry.mobileModes,
+            cell: { col: tapCell.col, row: Math.max(0, tapCell.row - (term.buffer?.active?.viewportY || 0)) },
+            pixelX: screenRect ? Math.max(0, lastPoint.x - screenRect.left) : 0,
+            pixelY: screenRect ? Math.max(0, lastPoint.y - screenRect.top) : 0,
+          });
+          if (tapSeq) this._sendInput(entry.paneId, tapSeq, false);
         }
       }
       if (remainingTouches === 0) {
@@ -8673,10 +8749,10 @@ export class SeamWindowSession {
     };
     const onMouseDown = (event) => {
       if (!this._isMobile() || event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
-      if (Date.now() < suppressMouseUntil || gestureBlocked || !this._isPaneInputAllowed(entry.paneId)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
+      // Mobile focus is explicitly controlled by input-zone taps in touchend and the bottom "输入" button;
+      // never let synthetic mousedown trigger xterm.js's unconditional term.focus().
+      event.preventDefault();
+      event.stopImmediatePropagation();
     };
     const onClick = (event) => {
       if (event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
