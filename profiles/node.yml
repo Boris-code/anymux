@@ -39,6 +39,8 @@ plugins:
     use: pins
   - id: dock
     use: dock
+  - id: scratch-drawer
+    use: scratch-drawer
   - id: notifications
     use: notifications
   - id: agent-events
