@@ -4154,7 +4154,7 @@ export class SeamWindowSession {
     return true;
   }
 
-  _buildSpatialRenderOpts({ targetEntry, getStatus }) {
+  _buildSpatialRenderOpts({ targetEntry, getStatus, immediateOrder = false }) {
     const stageGroup = this.stageGroup && [...collectStagePaneIds(this.stageGroup)].some((id) => this.panes.has(id))
       ? this.stageGroup
       : createStageGroup(targetEntry.paneId);
@@ -4281,6 +4281,7 @@ export class SeamWindowSession {
       rawItems,
       (item) => (item.kind === 'group' ? item.groupModel.status : (item.cardModel?.status || getStatus(item.entry))),
       now,
+      { immediate: Boolean(immediateOrder) },
     );
     const wingSettleWait = this._wingOrderCtrl.nextSettleIn?.(now) || 0;
     if (wingSettleWait > 0 && !this.parked && this.visible && !this._wingHoverFrozen) {
@@ -4418,7 +4419,7 @@ export class SeamWindowSession {
     }
   }
 
-  _refreshSpatialCards({ deferDuringFlip = false } = {}) {
+  _refreshSpatialCards({ deferDuringFlip = false, immediateOrder = false } = {}) {
     if (this.disposed || this._isMobileSinglePane() || this.panes.size <= 1) return false;
     if (!this._isSpatialFocusMode() && !(this.soloClient && this.zoomed)) return false;
     if (this.parked || !this.visible) {
@@ -4434,7 +4435,7 @@ export class SeamWindowSession {
         const waitMs = Math.max(16, this._spatialFlipUntil - Date.now() + 16);
         this._deferredCardRefreshTimer = this.global.setTimeout(() => {
           this._deferredCardRefreshTimer = null;
-          if (!this.disposed) this._refreshSpatialCards({ deferDuringFlip: false });
+          if (!this.disposed) this._refreshSpatialCards({ deferDuringFlip: false, immediateOrder });
         }, waitMs);
       }
       return false;
@@ -4452,7 +4453,7 @@ export class SeamWindowSession {
     const activeEntry = (this.activePaneId && this.panes.get(this.activePaneId)) || this.panes.values().next().value;
     if (!activeEntry) return false;
     const getStatus = (entry) => resolvePaneStatus(this.global, this.target.serverId, entry.paneId);
-    const opts = this._buildSpatialRenderOpts({ targetEntry: activeEntry, getStatus });
+    const opts = this._buildSpatialRenderOpts({ targetEntry: activeEntry, getStatus, immediateOrder });
     const useDeck = this.stageMode === 'deck' || this._autoSqueezedToDeck;
     if (useDeck) return refreshDeckBackCards(this.treeHost, opts);
     return refreshWingContainer(this.treeHost, opts);
@@ -4697,9 +4698,10 @@ export class SeamWindowSession {
     const dir = ['left', 'right', 'top', 'bottom'].includes(placement) ? placement : 'right';
     this.stageGroup = insertPaneIntoStageGroup(this.stageGroup, anchor, paneId, dir);
     this.activePaneId = paneId;
+    this._recordPaneFocusTime(paneId);
     if (this._isMobile() || !this.soloClient) this._localActivePaneId = paneId;
     this._syncActiveStageGroupEntry({ activePaneId: paneId });
-    this._renderTree({ animate: true });
+    this._renderTree({ animate: true, immediateOrder: true });
     this._syncActivePaneState();
     this._reportPaneFocus();
     this._syncStageZoom();
@@ -4749,8 +4751,11 @@ export class SeamWindowSession {
       this.activePaneId = (firstRemovedNextActive && remaining.includes(firstRemovedNextActive)) ? firstRemovedNextActive : remaining[0];
       if (this._isMobile() || !this.soloClient) this._localActivePaneId = this.activePaneId;
     }
+    for (const id of toRemove) {
+      if (this.panes.has(id)) this._recordPaneFocusTime(id);
+    }
     this._syncActiveStageGroupEntry({ activePaneId: this.activePaneId });
-    this._renderTree({ animate: true });
+    this._renderTree({ animate: true, immediateOrder: true });
     this._syncActivePaneState();
     this._publishContext();
     this._reportPaneFocus();
@@ -4814,7 +4819,10 @@ export class SeamWindowSession {
         if (this._isMobile() || !this.soloClient) this._localActivePaneId = keepPane;
         this.stageGroup = createStageGroup(keepPane);
       }
-      this._renderTree({ animate: true });
+      for (const id of leafIds) {
+        if (id !== keepPane && this.panes.has(id)) this._recordPaneFocusTime(id);
+      }
+      this._renderTree({ animate: true, immediateOrder: true });
       this._syncActivePaneState();
       this._publishContext();
       this._reportPaneFocus();
@@ -4824,7 +4832,7 @@ export class SeamWindowSession {
       return true;
     }
 
-    this._refreshSpatialCards();
+    this._refreshSpatialCards({ immediateOrder: true });
     this._notifyStageView({ persist: true });
     return true;
   }
@@ -4847,7 +4855,7 @@ export class SeamWindowSession {
     this.stageGroup = createStageGroup(paneId);
     this.activePaneId = paneId;
     if (this._isMobile() || !this.soloClient) this._localActivePaneId = paneId;
-    this._renderTree({ animate: true });
+    this._renderTree({ animate: true, immediateOrder: true });
     this._syncActivePaneState();
     this._reportPaneFocus();
     this._syncStageZoom();
@@ -5905,7 +5913,7 @@ export class SeamWindowSession {
             this.global.clearTimeout(this._deferredCardRefreshTimer);
             this._deferredCardRefreshTimer = null;
           }
-          const renderOpts = this._buildSpatialRenderOpts({ targetEntry, getStatus });
+          const renderOpts = this._buildSpatialRenderOpts({ targetEntry, getStatus, immediateOrder: Boolean(opts?.immediateOrder) });
           const useDeck = this.stageMode === 'deck' || this._autoSqueezedToDeck;
           if (useDeck) {
             renderDeckView(renderOpts);
@@ -7232,7 +7240,7 @@ export class SeamWindowSession {
           zoomSentBySync = true;
         }
       }
-      this._renderTree({ animate: true });
+      this._renderTree({ animate: true, immediateOrder: shouldSwapStage });
       if (isCockpitOrDeckSwap) {
         if (!keepSpatialZoom && prev !== paneId && this.status === 'live') {
           this._pendingStageNewSelect = { paneId, until: Date.now() + 1500 };

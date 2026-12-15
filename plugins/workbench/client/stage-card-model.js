@@ -581,11 +581,17 @@ export function createStableOrderController({ settleMs = 3000 } = {}) {
       if (frozen || !pending.length) return 0;
       return Math.max(0, settleMs - (now - pendingSince));
     },
-    sort(entries, getStatus, now = Date.now()) {
+    sort(entries, getStatus, now = Date.now(), { immediate = false } = {}) {
       const current = new Map(entries.map((entry) => [paneIdOf(entry) ?? entry, entry]));
       const remaining = visible.filter((id) => current.has(id));
       const known = new Set(remaining);
-      if (frozen) {
+      if (immediate) {
+        const ranked = [...current].map(([id, entry]) => rankWingEntry(id, entry, getStatus, now))
+          .sort(compareRankedEntries);
+        pending = [];
+        pendingSince = 0;
+        visible = ranked.map(({ id }) => id);
+      } else if (frozen) {
         visible = remaining.concat([...current.keys()].filter((id) => !known.has(id)));
       } else {
         const ranked = [...current].map(([id, entry]) => rankWingEntry(id, entry, getStatus, now))
