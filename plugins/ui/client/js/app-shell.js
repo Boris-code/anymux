@@ -503,6 +503,7 @@
               sessionStatusHtml = global.AgentIcons.statusIcon(sessionAgent.status, sessionAgent.unread, {
                 surface: 'session',
                 updatedAt: sessionAgent.updatedAt,
+                interactiveKind: sessionAgent.interactiveKind,
               });
             }
           }
@@ -553,9 +554,30 @@
       return Boolean(base && FALLBACK_SHELLS.has(base));
     },
 
+    _isQuestionStatus: function (info) {
+      if (!info) return false;
+      if (info.interactiveKind === 'question' || info.interactiveKind === 'plan') return true;
+      return Boolean(
+        global.AgentIcons
+        && typeof global.AgentIcons.inferInteractiveKind === 'function'
+        && ['question', 'plan'].includes(global.AgentIcons.inferInteractiveKind(info))
+      );
+    },
+
+    _decodedInteractiveCue: function (info) {
+      if (!info) return '';
+      if (global.AgentIcons && typeof global.AgentIcons.formatInteractivePrompt === 'function') {
+        return global.AgentIcons.formatInteractivePrompt(info.interactivePrompt, info.reason, info.toolName) || '';
+      }
+      var raw = info.interactivePrompt;
+      if (typeof raw === 'string' && raw.trim() && raw.trim().charAt(0) !== '{') return raw.trim();
+      return typeof info.reason === 'string' ? info.reason.trim() : '';
+    },
+
     _collectPaneStatusCounts: function (serverId, windows) {
-      var counts = { attention: 0, failed: 0, working: 0, doneUnread: 0 };
+      var counts = { question: 0, attention: 0, failed: 0, working: 0, doneUnread: 0 };
       if (!global.AgentStatus) return counts;
+      var self = this;
       var hasPaneLookup = typeof global.AgentStatus.getWindowAgentPanes === 'function';
       var hasWinLookup = typeof global.AgentStatus.getWindow === 'function';
       (windows || []).forEach(function (win) {
@@ -563,7 +585,10 @@
         if (panes.length > 0) {
           panes.forEach(function (entry) {
             var status = entry.info && entry.info.status;
-            if (status === 'permission' || status === 'needs_you') counts.attention += 1;
+            if (status === 'permission' || status === 'needs_you') {
+              if (self._isQuestionStatus(entry.info)) counts.question += 1;
+              else counts.attention += 1;
+            }
             else if (status === 'failed') counts.failed += 1;
             else if (status === 'working') counts.working += 1;
             else if (status === 'done' && entry.info.unread) counts.doneUnread += 1;
@@ -573,7 +598,10 @@
         if (hasWinLookup) {
           var winAgent = global.AgentStatus.getWindow(serverId, win);
           var st = winAgent && winAgent.status;
-          if (st === 'permission' || st === 'needs_you') counts.attention += 1;
+          if (st === 'permission' || st === 'needs_you') {
+            if (self._isQuestionStatus(winAgent)) counts.question += 1;
+            else counts.attention += 1;
+          }
           else if (st === 'failed') counts.failed += 1;
           else if (st === 'working') counts.working += 1;
           else if (st === 'done' && winAgent.unread) counts.doneUnread += 1;
@@ -586,6 +614,11 @@
       if (!counts) return '';
       var hasIcons = Boolean(global.AgentIcons && typeof global.AgentIcons.statusIcon === 'function');
       var pills = '';
+      if (counts.question) {
+        pills += '<span class="sb-win-pill is-question" title="等待回答 ' + counts.question + '">'
+          + (hasIcons ? global.AgentIcons.statusIcon('permission', true, { surface: 'pane', interactiveKind: 'question' }) : '?')
+          + '<span>' + counts.question + '</span></span>';
+      }
       if (counts.attention) {
         pills += '<span class="sb-win-pill is-attention" title="需要处理 ' + counts.attention + '">'
           + (hasIcons ? global.AgentIcons.statusIcon('permission', true, { surface: 'pane' }) : '!')
@@ -685,11 +718,15 @@
       var windowAction = terminalViews().map(function (entry) {
         return entry.windowAction && entry.windowAction(serverId);
       }).find(Boolean);
-      var liveCounts = { attention: 0, failed: 0, working: 0, doneUnread: 0 };
+      var liveCounts = { question: 0, attention: 0, failed: 0, working: 0, doneUnread: 0 };
+      var selfLive = this;
       displayOrder.forEach(function (key) {
         var item = byKey[key];
         if (!item) return;
-        if (item.status === 'permission') liveCounts.attention += 1;
+        if (item.status === 'permission') {
+          if (selfLive._isQuestionStatus(item.info)) liveCounts.question += 1;
+          else liveCounts.attention += 1;
+        }
         else if (item.status === 'failed') liveCounts.failed += 1;
         else if (item.status === 'working') liveCounts.working += 1;
         else if (item.status === 'done') liveCounts.doneUnread += 1;
@@ -701,11 +738,17 @@
         if (!item) return '';
         var pane = item.pane;
         var info = item.info;
-        var cue = item.status === 'permission' ? '需确认'
-          : item.status === 'failed' ? '失败'
-            : item.status === 'done' ? '已完成' : '';
-        var paneTitle = (pane.label && String(pane.label).trim()) || info.prompt || info.reason
-          || info.lastMessage || info.label || info.toolName || pane.command || '';
+        var isQuestion = item.status === 'permission' && selfLive._isQuestionStatus(info);
+        var kind = isQuestion ? (info.interactiveKind || 'question') : (info.interactiveKind || '');
+        var cue = isQuestion ? (kind === 'plan' ? '待审方案' : '待回答')
+          : item.status === 'permission' ? '需确认'
+            : item.status === 'failed' ? '失败'
+              : item.status === 'done' ? '已完成' : '';
+        var promptCue = item.status === 'permission' ? selfLive._decodedInteractiveCue(info) : '';
+        var customLabel = pane.label && String(pane.label).trim();
+        var paneTitle = customLabel
+          || (item.status === 'permission' ? (promptCue || info.prompt || info.reason || info.lastMessage || info.label || info.toolName || pane.command || '')
+            : (info.prompt || info.reason || info.lastMessage || info.label || info.toolName || pane.command || ''));
         paneTitle = String(paneTitle).replace(/\s+/g, ' ').trim();
         var target = { name: 'terminal', params: {
           serverId: serverId, sessionId: item.session.id, windowId: item.win.id, paneId: pane.id,
@@ -716,7 +759,9 @@
           : ' data-route="' + esc(global.Router.serialize(target)) + '"';
         var appKind = info.appKind || info.agentType || global.AgentIcons.resolveKind(pane.command || pane.name, pane.agentType);
         var iconHtml = global.AgentIcons.appIcon(appKind || 'shell', 'live-' + pane.id);
-        var statusHtml = global.AgentIcons.statusIcon(item.status, info.unread, { surface: 'pane', updatedAt: info.updatedAt });
+        var statusHtml = global.AgentIcons.statusIcon(item.status, info.unread, {
+          surface: 'pane', updatedAt: info.updatedAt, interactiveKind: kind,
+        });
         var tsBucket = info.updatedAt ? Math.floor(Number(info.updatedAt) / 15000) * 15000 : 0;
         var relTime = tsBucket ? global.AgentIcons.formatRelativeTime(tsBucket) : '';
         var titleHtml = paneTitle && paneTitle !== item.win.name
@@ -728,8 +773,13 @@
             + (relTime && relTime !== 'now'
               ? '<span class="sb-live-time" data-ts="' + esc(String(tsBucket)) + '">' + esc(relTime) + '</span>'
               : ''));
-        return '<button type="button" class="sb-live-item is-' + esc(item.status === 'permission' ? 'attention' : item.status === 'done' ? 'done-unread' : item.status) + '"'
-          + navAttrs + ' data-locate="1" title="' + esc((paneTitle ? paneTitle + ' · ' : '') + item.win.name) + '">'
+        var tooltip = promptCue && customLabel && promptCue !== customLabel
+          ? (customLabel + '：' + promptCue + ' · ' + item.win.name)
+          : ((paneTitle ? paneTitle + ' · ' : '') + item.win.name);
+        var itemCls = isQuestion ? 'question'
+          : (item.status === 'permission' ? 'attention' : item.status === 'done' ? 'done-unread' : item.status);
+        return '<button type="button" class="sb-live-item is-' + esc(itemCls) + '"'
+          + navAttrs + ' data-locate="1" title="' + esc(tooltip) + '">'
           + iconHtml + '<span class="sb-live-title">' + titleHtml + '</span>'
           + (rightHtml ? '<span class="sb-live-right">' + rightHtml + '</span>' : '')
           + '</button>';
@@ -739,6 +789,7 @@
           + (hiddenCount > 0 ? ('展开其余 ' + hiddenCount + ' 项') : '收起多余项') + '</button>'
         : '';
       var summaryParts = [];
+      if (liveCounts.question) summaryParts.push('待回答 ' + liveCounts.question);
       if (liveCounts.attention) summaryParts.push('待确认 ' + liveCounts.attention);
       if (liveCounts.failed) summaryParts.push('失败 ' + liveCounts.failed);
       if (liveCounts.working) summaryParts.push('进行中 ' + liveCounts.working);
@@ -829,14 +880,17 @@
         var winNameStr = String(entry.win.name || entry.win.id || '?').trim();
         var isAsciiWin = /^[A-Za-z0-9]/.test(winNameStr);
         var badge = isAsciiWin ? winNameStr.slice(0, 2) : winNameStr.slice(0, 1);
+        var radarDotStatus = entry.status === 'permission' && this._isQuestionStatus(entry.info)
+          ? 'question'
+          : (entry.status || 'current');
         return '<button type="button" class="radar-dot-btn' + (entry.current ? ' is-current' : '') + '"'
           + navAttrs + ' data-locate="1"'
-          + ' data-status="' + esc(entry.status) + '"'
+          + ' data-status="' + esc(radarDotStatus) + '"'
           + ' aria-label="' + esc(entry.win.name + ' · ' + entry.session.name) + '"'
           + ' title="' + esc(entry.win.name + ' · ' + entry.session.name) + '">'
           + '<span class="radar-window-badge">' + esc(badge) + '</span>'
-          + '<span class="radar-status-dot is-' + esc(entry.status || 'current') + '" aria-hidden="true"></span></button>';
-      }).join('');
+          + '<span class="radar-status-dot is-' + esc(radarDotStatus) + '" aria-hidden="true"></span></button>';
+      }, this).join('');
       if (radar._lastHtml !== html) {
         radar._lastHtml = html;
         radar.innerHTML = html;
@@ -853,12 +907,16 @@
       var paneEntries = (global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function')
         ? global.AgentStatus.getWindowAgentPanes(serverId, win).slice(0, 4)
         : (win.panes || []).slice(0, 4).map(function (pane) { return { pane: pane, info: {} }; });
+      var selfRadar = this;
       var rows = paneEntries.map(function (entry) {
         var info = entry.info || {};
         var status = info.status === 'needs_you' ? 'permission' : info.status;
-        var title = entry.pane.label || info.prompt || info.reason || info.lastMessage || info.label || entry.pane.command || '';
+        var promptCue = status === 'permission' ? selfRadar._decodedInteractiveCue(info) : '';
+        var title = entry.pane.label || promptCue || info.prompt || info.reason || info.lastMessage || info.label || entry.pane.command || '';
         return '<div class="rail-radar-row">'
-          + (global.AgentIcons ? global.AgentIcons.statusIcon(status, info.unread, { surface: 'pane', updatedAt: info.updatedAt }) : '')
+          + (global.AgentIcons ? global.AgentIcons.statusIcon(status, info.unread, {
+            surface: 'pane', updatedAt: info.updatedAt, interactiveKind: info.interactiveKind,
+          }) : '')
           + '<span>' + esc(String(title).replace(/\s+/g, ' ').trim()) + '</span></div>';
       }).join('');
       popover.innerHTML = '<strong>' + esc(win.name || win.id) + '</strong><small>' + esc(session.name) + '</small>'
@@ -962,15 +1020,20 @@
       var activePaneId = (focused && focused.onTerminal && focused.serverId === serverId && focused.windowId === win.id && focused.paneId)
         || (params.windowId === win.id ? params.paneId : null);
 
+      var selfAgentRows = this;
       var rows = agentPanes.map(function (entry) {
         var pane = entry.pane;
         var info = entry.info;
         var isPaneActive = Boolean(activePaneId && pane.id === activePaneId);
-        var stateClass = info.status === 'permission'
-          ? ' is-attention'
-          : (info.status === 'failed' ? ' is-failed' : (info.status === 'done' && info.unread ? ' is-done-unread' : ''));
+        var isQuestion = info.status === 'permission' && selfAgentRows._isQuestionStatus(info);
+        var stateClass = isQuestion
+          ? ' is-question'
+          : (info.status === 'permission'
+              ? ' is-attention'
+              : (info.status === 'failed' ? ' is-failed' : (info.status === 'done' && info.unread ? ' is-done-unread' : '')));
         var customPaneName = pane && pane.label && String(pane.label).trim();
-        var detailText = info.prompt || info.label || (pane && pane.title && global.AgentIcons.stripTitle ? global.AgentIcons.stripTitle(pane.title) : '');
+        var promptCue = info.status === 'permission' ? selfAgentRows._decodedInteractiveCue(info) : '';
+        var detailText = promptCue || info.prompt || info.label || (pane && pane.title && global.AgentIcons.stripTitle ? global.AgentIcons.stripTitle(pane.title) : '');
         var titleText = customPaneName || detailText || global.AgentIcons.labelOf(info.agentType || info.appKind);
         var tooltipText = customPaneName && detailText && detailText !== customPaneName
           ? (customPaneName + ' · ' + detailText)
@@ -1007,6 +1070,7 @@
           + global.AgentIcons.statusIcon(info.status, info.unread, {
               surface: 'pane',
               updatedAt: info.updatedAt,
+              interactiveKind: info.interactiveKind,
             })
           + global.AgentIcons.appIcon(info.appKind || info.agentType || 'shell', 'pane-' + pane.id)
           + '<span class="agent-row-title">' + esc(titleText) + '</span>'
@@ -1053,7 +1117,7 @@
         command = '';
       }
       var stateCls = winAgent && winAgent.status === 'permission'
-        ? ' is-attention'
+        ? (this._isQuestionStatus(winAgent) ? ' is-question' : ' is-attention')
         : (winAgent && winAgent.status === 'failed'
             ? ' is-failed'
             : (winAgent && winAgent.status === 'done' && winAgent.unread ? ' is-done-unread' : ''));
@@ -1981,6 +2045,7 @@
           + global.AgentIcons.statusIcon(statusInfo.status, statusInfo.unread, {
             surface: 'window',
             updatedAt: statusInfo.updatedAt,
+            interactiveKind: statusInfo.interactiveKind,
           })
           + '</span>';
       }
@@ -2139,7 +2204,8 @@
             : null;
           var isCurrent = Boolean(activePaneId ? pane.id === activePaneId : pane.active);
           var paneTitle = self._paneDisplayTitle(sid, pane) || pane.id || ('窗格 ' + (idx + 1));
-          var rawCue = (paneInfo && (paneInfo.interactivePrompt || paneInfo.reason || paneInfo.toolName
+          var decodedPrompt = paneInfo ? self._decodedInteractiveCue(paneInfo) : '';
+          var rawCue = (paneInfo && (decodedPrompt || paneInfo.reason || paneInfo.toolName
             || paneInfo.lastMessage || paneInfo.prompt)) || pane.command || '';
           var cue = String(rawCue).replace(/\s+/g, ' ').trim();
           if (cue === paneTitle) cue = '';

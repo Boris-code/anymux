@@ -591,4 +591,107 @@ describe('agent events API', () => {
       asyncAttention: false,
     });
   });
+
+  it('captures Antigravity ask_question / ask_permission toolCall.args, fullyIdle=false, lowercase error, and subagent sidechains', () => {
+    const store = makeStore();
+    const service = new AgentEventService({ notificationStore: store, now: () => 20_000 });
+
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreInvocation',
+      paneId: '%66',
+      conversationId: 'conv-main',
+      lastUserInput: 'Fix agent question capture',
+    });
+
+    const ask = service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%66',
+      conversationId: 'conv-main',
+      toolCall: {
+        name: 'ask_question',
+        args: { questions: [{ question: 'Prefer option A or B?' }] },
+      },
+    });
+    expect(ask.event.state).toBe('waiting_attention');
+    expect(ask.event.interactiveKind).toBe('question');
+    expect(ask.event.reason).toBe('Prefer option A or B?');
+    expect(service.getPaneState('%66')).toMatchObject({
+      status: 'permission',
+      interactiveKind: 'question',
+      toolName: 'ask_question',
+      interactivePrompt: JSON.stringify({ questions: [{ question: 'Prefer option A or B?' }] }),
+    });
+
+    // PostToolUse clears interactivePrompt and interactiveKind immediately even when toolName is present
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PostToolUse',
+      paneId: '%66',
+      conversationId: 'conv-main',
+      toolCall: { name: 'ask_question', args: {} },
+    });
+    expect(service.getPaneState('%66')).toMatchObject({
+      status: 'working',
+      interactivePrompt: '',
+      interactiveKind: '',
+    });
+
+    // ask_permission promotes to interactiveKind=approval
+    const perm = service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%66',
+      conversationId: 'conv-main',
+      toolCall: { name: 'ask_permission', args: { command: 'rm -rf dist' } },
+    });
+    expect(perm.event.interactiveKind).toBe('approval');
+    expect(service.getPaneState('%66')).toMatchObject({
+      status: 'permission',
+      interactiveKind: 'approval',
+      reason: 'rm -rf dist',
+    });
+
+    // Subagent sidechain (different conversationId, no user input) updates subagentCount without retiring parent
+    const subStart = service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%66',
+      conversationId: 'conv-sub-1',
+      toolCall: { name: 'read_file', args: { Path: '/tmp/a' } },
+    });
+    expect(subStart.ignored).toBe(true);
+    expect(service.getPaneState('%66').subagentCount).toBe(1);
+
+    const subStop = service.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%66',
+      conversationId: 'conv-sub-1',
+    });
+    expect(subStop.ignored).toBe(true);
+    expect(service.getPaneState('%66').status).toBe('permission');
+    expect(service.getPaneState('%66').subagentCount).toBe(0);
+
+    // Stop with fullyIdle=false keeps parent working instead of reporting premature done
+    service.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%66',
+      conversationId: 'conv-main',
+      fullyIdle: false,
+    });
+    expect(service.getPaneState('%66').status).toBe('working');
+
+    // Lowercase terminationReason='error' maps Stop to failed
+    service.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%66',
+      conversationId: 'conv-main',
+      terminationReason: 'error',
+    });
+    expect(service.getPaneState('%66').status).toBe('failed');
+  });
 });

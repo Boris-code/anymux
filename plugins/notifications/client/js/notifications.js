@@ -247,10 +247,14 @@ var NotificationPanel = (function () {
       livePanes.forEach(function (entry) {
         if (!entry || !entry.paneId || seenPanes[entry.paneId]) return;
         seenPanes[entry.paneId] = true;
+        var promptReason = (window.AgentIcons && typeof window.AgentIcons.formatInteractivePrompt === 'function')
+          ? window.AgentIcons.formatInteractivePrompt(entry.interactivePrompt, entry.reason, entry.toolName)
+          : (entry.reason || '');
         items.push({
           id: 'agent-status:' + (entry.serverId || activeServer) + ':' + entry.paneId,
           type: 'agent-event',
           state: entry.status === 'failed' ? 'failed' : 'waiting_attention',
+          interactiveKind: entry.interactiveKind || '',
           source: entry.agentType || entry.appKind || 'agent',
           session: entry.session || '',
           sessionId: entry.sessionId || '',
@@ -259,7 +263,7 @@ var NotificationPanel = (function () {
           windowName: entry.windowName || '',
           paneId: entry.paneId,
           serverId: entry.serverId || activeServer,
-          reason: entry.lastMessage || entry.prompt || entry.label || '',
+          reason: promptReason || entry.lastMessage || entry.prompt || entry.label || '',
           timestamp: entry.updatedAt || Date.now(),
           read: false,
           _ephemeral: true,

@@ -401,6 +401,14 @@
         + '</span>'
         + '</span>';
     }
+    if (status === 'question' || ((status === 'permission' || status === 'waiting') && (opts.interactiveKind === 'question' || opts.interactiveKind === 'plan'))) {
+      var qTitle = opts.interactiveKind === 'plan' ? '等待审批方案' : '等待回答';
+      return '<span class="agent-state-ico is-question" aria-hidden="true" title="' + escAttr(qTitle) + '">'
+        + '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="6" fill="currentColor" fill-opacity="0.22"/>'
+        + '<path d="M6.45 6.25a1.65 1.65 0 1 1 2.42 1.45c-.62.35-.87.68-.87 1.3v.25M8 11.45h.01" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>'
+        + '</span>';
+    }
     if (status === 'permission' || status === 'waiting') {
       return '<span class="agent-state-ico is-permission" aria-hidden="true" title="等待确认">'
         + '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
@@ -415,10 +423,16 @@
         + '<path d="M5.7 5.7 10.3 10.3M10.3 5.7 5.7 10.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
         + '</span>';
     }
-    if (status === 'monitoring' || status === 'unconfirmed') {
+    if (status === 'monitoring') {
       return '<span class="agent-state-ico is-monitoring" aria-hidden="true" title="后台监控">'
         + '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
         + '<circle cx="8" cy="8" r="3.4" fill="currentColor"/></svg>'
+        + '</span>';
+    }
+    if (status === 'unconfirmed') {
+      return '<span class="agent-state-ico is-unconfirmed" aria-hidden="true" title="待确认状态">'
+        + '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.8 2.2"/></svg>'
         + '</span>';
     }
     if (status === 'interrupted') {
@@ -492,6 +506,65 @@
     if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm';
     if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'h';
     return Math.floor(diffSec / 86400) + 'd';
+  }
+
+  function inferInteractiveKind(info) {
+    if (!info || typeof info !== 'object') return '';
+    if (info.interactiveKind) return String(info.interactiveKind);
+    var tool = String(info.toolName || '').replace(/[^a-z0-9]+/gi, '').toLowerCase();
+    if (tool === 'askuserquestion' || tool === 'askquestion' || tool === 'askuser' || tool.indexOf('requestuserinput') >= 0) {
+      return 'question';
+    }
+    if (tool === 'exitplanmode' || tool === 'enterplanmode' || tool === 'planmode') return 'plan';
+    var raw = typeof info.interactivePrompt === 'string' ? info.interactivePrompt.trim() : '';
+    if (raw && (raw.charAt(0) === '{' || raw.charAt(0) === '[')) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          if (Array.isArray(parsed.questions) || typeof parsed.question === 'string') return 'question';
+          if (parsed.interactive && /planmode/i.test(String(parsed.interactive.tool || ''))) return 'plan';
+          if (parsed.approval) return 'approval';
+        }
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function formatInteractivePrompt(rawPrompt, fallbackReason, toolName) {
+    var reason = typeof fallbackReason === 'string' ? fallbackReason.trim() : '';
+    var text = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
+    if (!text) return reason;
+    if (text.charAt(0) === '{' || text.charAt(0) === '[') {
+      try {
+        var parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object') {
+          if (Array.isArray(parsed.questions) && parsed.questions[0]) {
+            var q = parsed.questions[0];
+            var qt = q.question || q.title || q.header || q.prompt || q.label;
+            if (typeof qt === 'string' && qt.trim()) return qt.trim();
+          }
+          for (var k = 0; k < 4; k += 1) {
+            var key = ['question', 'title', 'prompt', 'message'][k];
+            if (typeof parsed[key] === 'string' && parsed[key].trim()) return parsed[key].trim();
+          }
+          if (parsed.approval && typeof parsed.approval === 'object') {
+            var apTool = String(parsed.approval.tool || toolName || '').trim();
+            var apSummary = typeof parsed.approval.summary === 'string' ? parsed.approval.summary.trim() : '';
+            if (apSummary && apSummary.charAt(0) !== '{') return apTool ? (apTool + ': ' + apSummary) : apSummary;
+            if (apTool) return '允许 ' + apTool;
+          }
+          if (parsed.interactive && typeof parsed.interactive === 'object') {
+            var intTool = String(parsed.interactive.tool || toolName || '').trim();
+            var intSummary = typeof parsed.interactive.summary === 'string' ? parsed.interactive.summary.trim() : '';
+            if (intSummary && intSummary.charAt(0) !== '{') return intSummary;
+            if (/plan/i.test(intTool)) return '等待审批方案';
+            if (intTool) return intTool;
+          }
+        }
+      } catch (_) {}
+      return reason;
+    }
+    return text;
   }
 
   function stripTitle(title) {
@@ -879,6 +952,8 @@
     syncSpinnerPhases: syncSpinnerPhases,
     labelOf: labelOf,
     stripTitle: stripTitle,
+    inferInteractiveKind: inferInteractiveKind,
+    formatInteractivePrompt: formatInteractivePrompt,
     formatShortModel: formatShortModel,
     formatRelativeTime: formatRelativeTime,
     detectFromPane: detectFromPane,

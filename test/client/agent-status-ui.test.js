@@ -619,4 +619,66 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(tree.querySelector('.sb-live-toggle')?.getAttribute('aria-expanded')).toBe('false');
     expect(tree.querySelector('.sb-live-strip')?.hasAttribute('hidden')).toBe(true);
   });
+
+  it('distinguishes AskQuestion, approval, monitoring, and unconfirmed icons and decodes raw interactivePrompt JSON', () => {
+    const w = bootSidebarDom();
+    const icons = w.AgentIcons;
+    const rawAsk = JSON.stringify({ questions: [{ question: '是否开启自动迁移？' }] });
+    const rawApproval = JSON.stringify({ approval: { tool: 'Bash', summary: 'npm run build' } });
+
+    expect(icons.formatInteractivePrompt(rawAsk, '', 'ask_question')).toBe('是否开启自动迁移？');
+    expect(icons.formatInteractivePrompt(rawApproval, '', 'Bash')).toBe('Bash: npm run build');
+    expect(icons.formatInteractivePrompt('{broken-json', '回退提示', 'ask_question')).toBe('回退提示');
+
+    expect(icons.statusIcon('permission', true, { surface: 'pane', interactiveKind: 'question' })).toContain('is-question');
+    expect(icons.statusIcon('permission', true, { surface: 'pane', interactiveKind: 'question' })).toContain('title="等待回答"');
+    expect(icons.statusIcon('permission', true, { surface: 'pane' })).toContain('is-permission');
+    expect(icons.statusIcon('monitoring', false, { surface: 'pane' })).toContain('is-monitoring');
+    expect(icons.statusIcon('unconfirmed', false, { surface: 'pane' })).toContain('is-unconfirmed');
+    expect(icons.statusIcon('unconfirmed', false, { surface: 'pane' })).toContain('title="待确认状态"');
+
+    const now = Date.now() - 30_000;
+    w.Store.setWorkspace('local', {
+      provider: 'tmux',
+      instanceId: '1:1',
+      actions: {},
+      sessions: [{
+        id: '$1',
+        name: 'work',
+        windows: [
+          { id: '@0', index: 0, name: 'cur', panes: [{ id: '%0', command: 'fish', active: true }] },
+          { id: '@1', index: 1, name: 'agy-ask', panes: [{ id: '%1', command: 'agy', active: true }] },
+        ],
+      }],
+    });
+    w.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      updatedAt: now,
+      panes: {
+        '%1': {
+          paneId: '%1',
+          agentType: 'antigravity',
+          appKind: 'antigravity',
+          status: 'permission',
+          toolName: 'ask_question',
+          interactiveKind: 'question',
+          interactivePrompt: rawAsk,
+          unread: true,
+          updatedAt: now,
+        },
+      },
+      windows: { '@1': { windowId: '@1', status: 'permission', interactiveKind: 'question', appKind: 'antigravity', agentCount: 1, unread: true, updatedAt: now } },
+      sessions: { '$1': { sessionId: '$1', status: 'permission', interactiveKind: 'question', appKind: 'antigravity', agentCount: 1, unread: true, updatedAt: now } },
+    });
+
+    const tree = w.document.getElementById('tree');
+    tree.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@0' } });
+    expect(tree.querySelector('.sb-live-summary')?.textContent).toContain('待回答 1');
+    const liveItem = tree.querySelector('.sb-live-strip .sb-live-item');
+    expect(liveItem.classList.contains('is-question')).toBe(true);
+    expect(liveItem.querySelector('.sb-live-cue')?.textContent).toBe('待回答');
+    expect(liveItem.querySelector('.sb-live-title')?.textContent).toContain('是否开启自动迁移？');
+    expect(liveItem.querySelector('.sb-live-title')?.textContent).not.toContain('{');
+    expect(tree.querySelector('.tree-window-row[data-window="@1"] .sb-win-pill.is-question')?.textContent).toBe('1');
+  });
 });
