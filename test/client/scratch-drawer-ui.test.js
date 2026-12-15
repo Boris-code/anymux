@@ -1133,4 +1133,48 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
     ctx.sockets[1].emitMessage({ type: 'output', encoding: 'base64', data: Buffer.from('ok').toString('base64') });
     expect(ctx.createdTerms[1].write).toHaveBeenCalledWith('ok');
   });
+
+  it('does not self-abort when Quick Shell is triggered concurrently while POST /api/scratch-drawer/shell is pending', async () => {
+    const ctx = setupDrawer();
+    await ctx.drawer.open('scratchpad');
+
+    let resolveShell;
+    const origPost = ctx.win.Api.post;
+    let shellPostCount = 0;
+    ctx.win.Api.post = vi.fn((path, body) => {
+      if (path.endsWith('/api/scratch-drawer/shell')) {
+        shellPostCount += 1;
+        return new Promise((resolve) => {
+          resolveShell = () => resolve({
+            instanceId: 'inst-1',
+            sessionId: '$99',
+            windowId: '@99',
+            paneId: '%99',
+            cwd: '/tmp/proj',
+          });
+        });
+      }
+      return origPost(path, body);
+    });
+
+    const p1 = ctx.drawer.open('shell');
+    await Promise.resolve();
+    // Second trigger (e.g. clicking 临时命令 tab again while provisioning is in flight)
+    ctx.doc.querySelector('[data-sd-tab="shell"]').click();
+    const p2 = ctx.drawer.open('shell');
+    await Promise.resolve();
+
+    expect(shellPostCount).toBe(1);
+    expect(ctx.createdTerms).toHaveLength(0);
+
+    resolveShell();
+    const [info1, info2] = await Promise.all([p1, p2]);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(info1).toMatchObject({ paneId: '%99' });
+    expect(info2).toMatchObject({ paneId: '%99' });
+    expect(ctx.createdTerms).toHaveLength(1);
+    expect(ctx.sockets).toHaveLength(1);
+    expect(ctx.doc.querySelector('.sd-shell-term .xterm')).not.toBeNull();
+  });
 });

@@ -307,6 +307,8 @@
   var shellWs = null;
   var shellConnectSeq = 0;
   var shellConnecting = false;
+  var shellConnectingServerId = null;
+  var shellConnectPromise = null;
   var shellResizeAllowed = true;
   var pendingFocusShell = false;
   var lastBusyCommand = '';
@@ -1323,6 +1325,9 @@
     disposeShellTransport();
     shellInfo = null;
     shellServerId = null;
+    shellConnecting = false;
+    shellConnectingServerId = null;
+    shellConnectPromise = null;
     hideShellDisconnectBanner();
   }
 
@@ -1521,38 +1526,52 @@
       return shellInfo;
     }
 
-    if (shellServerId && shellServerId !== sid) {
+    if (shellConnecting && shellConnectingServerId === sid && shellConnectPromise) {
+      return shellConnectPromise;
+    }
+
+    if ((shellServerId && shellServerId !== sid) || (shellConnecting && shellConnectingServerId !== sid)) {
       disposeShellClient();
     } else {
       disposeShellTransport();
     }
-    if (shellConnecting) return shellInfo;
-    shellConnecting = true;
+
     var reqSeq = shellConnectSeq;
-    try {
-      var body = (state.prefs.followCwd && ctx.paneId) ? { cwdPaneId: ctx.paneId } : {};
-      var info = unwrapData(await global.Api.post(nodeUrl(sid, '/api/scratch-drawer/shell'), body));
-      if (reqSeq !== shellConnectSeq) return null;
-      if (resolveSyncContext().serverId !== sid) return null;
-      if (!info || !info.paneId) {
-        showShellUnsupported('无法获取临时终端窗格标识，请点击「重置终端」重试。');
+    shellConnecting = true;
+    shellConnectingServerId = sid;
+    var activePromise = (async function () {
+      try {
+        var body = (state.prefs.followCwd && ctx.paneId) ? { cwdPaneId: ctx.paneId } : {};
+        var info = unwrapData(await global.Api.post(nodeUrl(sid, '/api/scratch-drawer/shell'), body));
+        if (reqSeq !== shellConnectSeq) return null;
+        if (resolveSyncContext().serverId !== sid) return null;
+        if (!info || !info.paneId) {
+          showShellUnsupported('无法获取临时终端窗格标识，请点击「重置终端」重试。');
+          return null;
+        }
+        shellInfo = info;
+        shellServerId = sid;
+        if (shellCwdEl) shellCwdEl.textContent = info.cwd || '~';
+        connectShellSocket(sid, info);
+        return info;
+      } catch (err) {
+        if (reqSeq !== shellConnectSeq) return null;
+        if (err && (err.status === 404 || err.status === 501 || err.code === 'UNSUPPORTED')) {
+          showShellUnsupported('当前服务器未启用或不支持临时命令终端。');
+        } else {
+          showShellUnsupported('无法打开临时终端：' + ((err && err.message) || '请稍后重试'));
+        }
         return null;
+      } finally {
+        if (shellConnectPromise === activePromise) {
+          shellConnecting = false;
+          shellConnectingServerId = null;
+          shellConnectPromise = null;
+        }
       }
-      shellInfo = info;
-      shellServerId = sid;
-      if (shellCwdEl) shellCwdEl.textContent = info.cwd || '~';
-      connectShellSocket(sid, info);
-      return info;
-    } catch (err) {
-      if (err && (err.status === 404 || err.status === 501 || err.code === 'UNSUPPORTED')) {
-        showShellUnsupported('当前服务器未启用或不支持临时命令终端。');
-      } else {
-        showShellUnsupported('无法打开临时终端：' + ((err && err.message) || '请稍后重试'));
-      }
-      return null;
-    } finally {
-      shellConnecting = false;
-    }
+    })();
+    shellConnectPromise = activePromise;
+    return activePromise;
   }
 
   async function syncShellCwd() {
@@ -1582,16 +1601,23 @@
     }
     hideShellBusyBanner();
     disposeShellClient();
+    var reqSeq = shellConnectSeq;
     try {
       var body = (state.prefs.followCwd && ctx.paneId) ? { cwdPaneId: ctx.paneId } : {};
       var info = unwrapData(await global.Api.post(nodeUrl(ctx.serverId, '/api/scratch-drawer/shell/reset'), body));
+      if (reqSeq !== shellConnectSeq) return null;
+      if (!info || !info.paneId) {
+        showShellUnsupported('无法获取临时终端窗格标识，请点击「重置终端」重试。');
+        return null;
+      }
       shellInfo = info;
       shellServerId = ctx.serverId;
-      if (shellCwdEl) shellCwdEl.textContent = (info && info.cwd) || '~';
+      if (shellCwdEl) shellCwdEl.textContent = info.cwd || '~';
       connectShellSocket(ctx.serverId, info);
       notify('临时终端已重置');
       return info;
     } catch (err) {
+      if (reqSeq !== shellConnectSeq) return null;
       notify('重置终端失败：' + ((err && err.message) || '请稍后重试'), true);
       return null;
     }
