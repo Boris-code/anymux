@@ -4186,4 +4186,162 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       f.close();
     }
   });
+
+  it('activates plain-text file paths and OSC 8 file links on mobile tap (including scrollback and observer mode) without breaking input-zone taps', async () => {
+    const f = fixture();
+    f.win.MobileUI = { isMobile: () => true };
+    const hitCalls = [];
+    const activated = [];
+    const openedUrls = [];
+    f.win.open = (...args) => openedUrls.push(args);
+    f.win.LinkDetect = {
+      parseHyperlink: (uri) => {
+        if (uri === 'file:///srv/app-one/input-zone.js#L11-L355') {
+          return { kind: 'file', text: '/srv/app-one/input-zone.js', href: null, lineRef: 11, fragment: null };
+        }
+        if (/^https?:\/\//i.test(uri)) return { kind: 'web', text: uri, href: uri, lineRef: null };
+        return null;
+      },
+    };
+    f.win.FilePreview = {
+      hitTest: (lineText, col, term, viewportRow) => {
+        hitCalls.push({ lineText, col, viewportRow });
+        if (lineText.includes('plugins/demo.js:42')) {
+          return { kind: 'file', text: 'plugins/demo.js', lineRef: 42 };
+        }
+        if (lineText.includes('~/projects/repo')) {
+          return { kind: 'file', text: '~/projects/repo', lineRef: null };
+        }
+        return null;
+      },
+      activateHit: (hit, paneId, source) => {
+        activated.push({ hit, paneId, source });
+      },
+    };
+
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    await session.ready;
+    const socket = f.sockets[0];
+    hydrateWindow(socket);
+    sendLayout(socket, {
+      windowCols: 48, windowRows: 24, zoomed: false, activePaneId: '%1',
+      panes: [{ id: '%1', index: 0, active: true, width: 48, height: 24, command: 'agy' }],
+      tree: { type: 'pane', paneId: '%1', width: 48, height: 24 },
+    });
+
+    const entry1 = session.panes.get('%1');
+    const body1 = entry1.body;
+    const term1 = entry1.term;
+    const baseY = 50;
+    const rows = Array.from({ length: 24 }, (_, i) => `Agent output line ${i}`);
+    rows[3] = 'See plugins/demo.js:42 for details';
+    rows[5] = 'Open input-zone.js here';
+    rows[20] = '─'.repeat(48);
+    rows[21] = '> edit plugins/demo.js:42';
+    rows[22] = '─'.repeat(48);
+    rows[23] = '● READY [AUTO] ╱ Orchestrator (Neon) ╱ repo';
+    term1.cols = 48;
+    term1.rows = 24;
+    term1._core = {
+      coreService: { isCursorHidden: false },
+      _oscLinkService: {
+        getLinkData: (id) => (id === 7 ? { uri: 'file:///srv/app-one/input-zone.js#L11-L355' } : null),
+      },
+    };
+    term1.buffer.active = {
+      type: 'normal',
+      baseY,
+      viewportY: baseY,
+      cursorY: 21,
+      getLine: (absRow) => {
+        const rel = absRow - baseY;
+        if (rel < 0 || rel >= rows.length) return null;
+        const text = rows[rel];
+        return {
+          translateToString: () => text,
+          getCell: (c) => ({
+            getChars: () => text[c] || ' ',
+            getWidth: () => 1,
+            extended: rel === 5 && c >= 5 && c <= 17 ? { urlId: 7 } : { urlId: 0 },
+            isBgDefault: () => true,
+            getBgColorMode: () => 0,
+            getBgColor: () => 0,
+            isInverse: () => false,
+          }),
+        };
+      },
+    };
+    const screenEl = term1.element.querySelector('.xterm-screen') || term1.element;
+    screenEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 384, height: 480 }); // 8px/col, 20px/row
+
+    let focusCount = 0;
+    const origFocus = term1.focus.bind(term1);
+    term1.focus = () => { focusCount += 1; origFocus(); };
+
+    const tap = (clientX, clientY) => {
+      const send = (type, touches) => {
+        const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'touches', { value: touches });
+        body1.dispatchEvent(ev);
+      };
+      send('touchstart', [{ clientX, clientY }]);
+      send('touchend', []);
+    };
+
+    // 1. Tap plain-text file path in output (row 3 -> y=65, col 10 -> x=82) passes relative viewportRow=3 and activates FilePreview
+    tap(82, 65);
+    expect(hitCalls.at(-1)).toEqual({ lineText: 'See plugins/demo.js:42 for details', col: 10, viewportRow: 3 });
+    expect(activated.at(-1)).toEqual({
+      hit: { kind: 'file', text: 'plugins/demo.js', lineRef: 42 },
+      paneId: '%1',
+      source: { serverId: target.serverId, paneId: '%1' },
+    });
+    expect(focusCount).toBe(0);
+
+    // 2. Tap OSC 8 file:// link (row 5 -> y=105, col 8 -> x=66) parses lineRef & activates FilePreview
+    tap(66, 105);
+    expect(activated.at(-1)).toEqual({
+      hit: { kind: 'file', text: '/srv/app-one/input-zone.js', href: null, lineRef: 11, fragment: null },
+      paneId: '%1',
+      source: { serverId: target.serverId, paneId: '%1' },
+    });
+    expect(focusCount).toBe(0);
+
+    // 3. Tap file path INSIDE the active agy input box (row 21 -> y=425) opens keyboard instead of FilePreview
+    const activatedBeforeInputTap = activated.length;
+    tap(82, 425);
+    expect(activated.length).toBe(activatedBeforeInputTap);
+    expect(focusCount).toBe(1);
+
+    // 4. Observer / read-only mode (inputAllowed: false) still allows tapping paths to preview files
+    socket.onmessage({ data: JSON.stringify({ type: 'size-lease', protocol: 1, sizeLease: 'observer', inputAllowed: false, windowCols: 48, windowRows: 24, zoomed: false }) });
+    focusCount = 0;
+    tap(82, 65);
+    expect(activated.length).toBe(activatedBeforeInputTap + 1);
+    expect(focusCount).toBe(0);
+
+    // 5. Shell mode: path on output row directly above prompt (cursorY - 1) opens FilePreview, while prompt row opens keyboard
+    socket.onmessage({ data: JSON.stringify({ type: 'size-lease', protocol: 1, sizeLease: 'owner', inputAllowed: true, windowCols: 48, windowRows: 24, zoomed: false }) });
+    sendLayout(socket, {
+      windowCols: 48, windowRows: 24, zoomed: false, activePaneId: '%1',
+      panes: [{ id: '%1', index: 0, active: true, width: 48, height: 24, command: 'fish' }],
+      tree: { type: 'pane', paneId: '%1', width: 48, height: 24 },
+    });
+    rows[20] = 'ok';
+    rows[21] = 'ok';
+    rows[22] = 'plugins/demo.js:42';
+    rows[23] = 'user@mac ~/projects/repo $ ';
+    term1.buffer.active.cursorY = 23;
+    const activatedBeforeShell = activated.length;
+    tap(40, 445); // row 22 (cursorY - 1)
+    expect(activated.length).toBe(activatedBeforeShell + 1);
+    expect(focusCount).toBe(0);
+
+    tap(88, 465); // row 23 (exact shell prompt row containing ~/projects/repo)
+    expect(activated.length).toBe(activatedBeforeShell + 1);
+    expect(focusCount).toBe(1);
+
+    session.dispose();
+    f.close();
+  });
 });

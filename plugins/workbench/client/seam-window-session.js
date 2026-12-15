@@ -107,7 +107,7 @@ import {
   readOsc8UriAtCell,
   scanMobileTerminalModes,
 } from './mobile/mouse-and-osc8.js';
-import { isTapInMobileInputZone } from './mobile/input-zone.js';
+import { detectMobileInputZone } from './mobile/input-zone.js';
 import {
   computeActiveTerminalKeyboardLift,
   MOBILE_PINCH_COMMIT_THRESHOLD,
@@ -8745,6 +8745,84 @@ export class SeamWindowSession {
     return false;
   }
 
+  _tryActivateMobileLink(entry, tapCell) {
+    if (!entry?.term || !tapCell) return false;
+    const { term } = entry;
+    const source = { serverId: this.target.serverId, paneId: entry.paneId };
+    const osc8Uri = readOsc8UriAtCell(term, tapCell.col, tapCell.row);
+    if (osc8Uri) {
+      const parsed = this.global.LinkDetect?.parseHyperlink?.(osc8Uri);
+      if (parsed?.kind === 'web' && parsed.href && /^https?:\/\//i.test(parsed.href)) {
+        this.global.open?.(parsed.href, '_blank', 'noopener,noreferrer');
+        return true;
+      }
+      if (parsed?.kind === 'file') {
+        if (this.global.FilePreview?.activateHit) {
+          this.global.FilePreview.activateHit(parsed, entry.paneId, source);
+          return true;
+        }
+        if (this.global.FilePreview?.openFile) {
+          this.global.FilePreview.openFile(parsed.text, entry.paneId, {
+            lineRef: parsed.lineRef,
+            markdownFragment: parsed.fragment || null,
+            source,
+          });
+          return true;
+        }
+      }
+      if (parsed?.kind === 'other') {
+        this.global._showToast?.('面板不打开 ' + parsed.text + ': 链接');
+        return true;
+      }
+      if (/^https?:\/\//i.test(osc8Uri)) {
+        this.global.open?.(osc8Uri, '_blank', 'noopener,noreferrer');
+        return true;
+      }
+      if (/^file:\/\//i.test(osc8Uri)) {
+        let rawPath = osc8Uri.replace(/^file:\/\//i, '');
+        let lineRef = null;
+        let markdownFragment = null;
+        const hashIdx = rawPath.indexOf('#');
+        if (hashIdx >= 0) {
+          const frag = rawPath.slice(hashIdx + 1);
+          rawPath = rawPath.slice(0, hashIdx);
+          const lineMatch = /^L(\d+)(?:-L?\d+)?$/i.exec(frag);
+          if (lineMatch) {
+            const parsedLine = Number(lineMatch[1]);
+            if (parsedLine > 0) lineRef = parsedLine;
+          } else if (frag) {
+            try { markdownFragment = decodeURIComponent(frag); } catch { markdownFragment = frag; }
+          }
+        }
+        let filePath = rawPath;
+        try { filePath = decodeURIComponent(rawPath); } catch { /* keep rawPath if malformed percent sequence */ }
+        if (this.global.FilePreview?.activateHit) {
+          this.global.FilePreview.activateHit(
+            { kind: 'file', text: filePath, lineRef, fragment: markdownFragment },
+            entry.paneId,
+            source,
+          );
+          return true;
+        }
+        if (this.global.FilePreview?.openFile) {
+          this.global.FilePreview.openFile(filePath, entry.paneId, { lineRef, markdownFragment, source });
+          return true;
+        }
+      }
+    }
+    if (this.global.FilePreview?.hitTest && this.global.FilePreview?.activateHit) {
+      const viewportY = term.buffer?.active?.viewportY || 0;
+      const viewportRow = Math.max(0, tapCell.row - viewportY);
+      const tapLine = term.buffer?.active?.getLine?.(tapCell.row)?.translateToString?.(true) || '';
+      const hit = this.global.FilePreview.hitTest(tapLine, tapCell.col, term, viewportRow);
+      if (hit) {
+        this.global.FilePreview.activateHit(hit, entry.paneId, source);
+        return true;
+      }
+    }
+    return false;
+  }
+
   _installTouchSelection(entry) {
     const { body, term } = entry;
     let origin, lastTouch, anchor, selecting = false, scrolling = false, panning = false, swiping = false, swipeStart = null, pinch = null, suppressClick = false;
@@ -9107,45 +9185,37 @@ export class SeamWindowSession {
         });
       } else if (blocked) {
         event.preventDefault?.(); event.stopPropagation?.();
-      } else if (this._isMobile() && event.type === 'touchend' && this._isPaneInputAllowed(entry.paneId)) {
+      } else if (this._isMobile() && event.type === 'touchend') {
         const tapCell = position({ clientX: lastPoint.x, clientY: lastPoint.y });
-        const osc8Uri = tapCell ? readOsc8UriAtCell(term, tapCell.col, tapCell.row) : null;
-        if (osc8Uri && /^https?:\/\//i.test(osc8Uri)) {
-          suppressClick = true;
-          suppressMouseUntil = Date.now() + 700;
-          event.preventDefault?.(); event.stopPropagation?.();
-          this.global.open?.(osc8Uri, '_blank', 'noopener,noreferrer');
-          if (remainingTouches === 0) {
-            hadMultiTouch = false;
-            gestureBlocked = false;
-            moved = false;
-          }
-          return;
-        }
-        if (osc8Uri && /^file:\/\//i.test(osc8Uri) && this.global.FilePreview?.open) {
-          suppressClick = true;
-          suppressMouseUntil = Date.now() + 700;
-          event.preventDefault?.(); event.stopPropagation?.();
-          const filePath = decodeURIComponent(osc8Uri.replace(/^file:\/\//i, ''));
-          this.global.FilePreview.open(this.target.serverId, filePath, { paneId: entry.paneId, instanceId: this.target.instanceId });
-          if (remainingTouches === 0) {
-            hadMultiTouch = false;
-            gestureBlocked = false;
-            moved = false;
-          }
-          return;
-        }
+        const inputAllowed = this._isPaneInputAllowed(entry.paneId);
+        const { resolvedKind } = this._resolvePaneAgentVisual(entry);
+        const zone = (inputAllowed && tapCell)
+          ? detectMobileInputZone(term, { agentKind: resolvedKind })
+          : null;
+        const inInputZone = Boolean(zone && tapCell.row >= zone.topAbsRow && tapCell.row <= zone.bottomAbsRow);
+        const cursorAbsRow = (term.buffer?.active?.baseY || 0) + (term.buffer?.active?.cursorY || 0);
+        const isStrictPromptRow = Boolean(inInputZone && (zone.kind !== 'cursor' || tapCell.row === cursorAbsRow));
+
         suppressClick = true;
         suppressMouseUntil = Date.now() + 700;
-        const { resolvedKind } = this._resolvePaneAgentVisual(entry);
-        const inInputZone = Boolean(tapCell && isTapInMobileInputZone(term, tapCell, { agentKind: resolvedKind }));
+        event.preventDefault?.(); event.stopPropagation?.();
+
+        if (!isStrictPromptRow && this._tryActivateMobileLink(entry, tapCell)) {
+          this._dismissMobileKeyboard(entry);
+          if (remainingTouches === 0) {
+            hadMultiTouch = false;
+            gestureBlocked = false;
+            moved = false;
+          }
+          return;
+        }
+
         if (inInputZone) {
           this._openMobileKeyboard(entry);
         } else {
           this._dismissMobileKeyboard(entry);
         }
-        event.preventDefault?.(); event.stopPropagation?.();
-        if (tapCell) {
+        if (inputAllowed && tapCell) {
           const screen = term.element?.querySelector?.('.xterm-screen') || term.element;
           const screenRect = screen?.getBoundingClientRect?.();
           const tapSeq = encodeMobileTouchTapInput({
