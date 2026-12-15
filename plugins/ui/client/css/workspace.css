@@ -312,12 +312,12 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
   background:color-mix(in srgb,var(--workspace-bg) 80%,var(--workspace-sidebar));
 }
 .ms-app .sidebar-footer .nav-item {
-  position:relative; flex:1 1 0; width:auto; height:30px; min-height:30px; padding:0 6px;
-  display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  position:relative; flex:1 1 0; width:auto; height:30px; min-height:30px; padding:0;
+  display:inline-flex; align-items:center; justify-content:center; gap:0;
   border:0; border-radius:7px; background:none; color:var(--workspace-muted); font-size:12px; white-space:nowrap;
 }
-.ms-app .sidebar-footer .nav-item span { display:inline; }
-.ms-app .sidebar-footer .nav-item .ms-icon { width:15px; height:15px; flex:none; }
+.ms-app .sidebar-footer .nav-item span { display:none; }
+.ms-app .sidebar-footer .nav-item .ms-icon { width:16px; height:16px; flex:none; }
 .ms-app .sidebar-footer .nav-item:hover { background:var(--workspace-hover); color:var(--workspace-text); }
 .ms-app .sidebar-footer .nav-item.active {
   background:color-mix(in srgb,var(--workspace-accent) 14%,transparent);
