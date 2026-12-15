@@ -1262,6 +1262,12 @@ html:is([data-native-transparency], [data-wallpaper-active]) .seam-pane:not(.is-
   -webkit-user-select: none;
   user-select: none;
 }
+.wb-mobile .seam-pane:not(.is-rich) .pane-body,
+html.mobile-layout .seam-pane:not(.is-rich) .pane-body,
+.wb-mobile .seam-pane:not(.is-rich) .pane-body > .xterm,
+html.mobile-layout .seam-pane:not(.is-rich) .pane-body > .xterm {
+  touch-action: none;
+}
 .wb-mobile .pane-body .xterm-helper-textarea {
   pointer-events: none;
 }

@@ -3386,4 +3386,161 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       f.close();
     }
   });
+
+  it('supports mobile two-finger pinch-out and pinch-in font reflow, blocks native browser zoom, and handles multi-client modes', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => true };
+      const session = new SeamWindowSession(f.win, { container: f.host, target, fontSize: 14 });
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      sendLayout(socket, {
+        windowCols: 46, windowRows: 36, zoomed: false, activePaneId: '%1',
+        panes: [{ id: '%1', index: 0, active: true, width: 46, height: 36, command: 'zsh' }],
+        tree: { type: 'pane', paneId: '%1', width: 46, height: 36 },
+      });
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 1, cols: 46, rows: 36, text: 'mobile ready' }) });
+      const entry1 = session.panes.get('%1');
+      const body1 = entry1.body;
+      const term1 = entry1.term;
+      term1._core._renderService.dimensions.css.cell = { width: 8, height: 16 };
+      Object.defineProperty(session.treeHost, 'clientWidth', { configurable: true, value: 390 });
+      Object.defineProperty(session.treeHost, 'clientHeight', { configurable: true, value: 700 });
+      Object.defineProperty(body1, 'clientWidth', { configurable: true, value: 390 });
+      Object.defineProperty(body1, 'clientHeight', { configurable: true, value: 640 });
+
+      const dispatchTouch = (type, touches) => {
+        const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'touches', { value: touches });
+        body1.dispatchEvent(ev);
+        return ev;
+      };
+
+      // 1. Two-finger touchstart & Safari gesture events call preventDefault so browser native zoom cannot hijack pinch
+      const gs = new f.win.Event('gesturestart', { bubbles: true, cancelable: true });
+      body1.dispatchEvent(gs);
+      expect(gs.defaultPrevented).toBe(true);
+      const gc = new f.win.Event('gesturechange', { bubbles: true, cancelable: true });
+      body1.dispatchEvent(gc);
+      expect(gc.defaultPrevented).toBe(true);
+
+      // 2. Pinch OUT grows font size (14 -> 21) and resets preview transform after lift
+      const startOut = dispatchTouch('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      expect(startOut.defaultPrevented).toBe(true);
+      const moveOut = dispatchTouch('touchmove', [{ clientX: 75, clientY: 200 }, { clientX: 225, clientY: 200 }]);
+      expect(moveOut.defaultPrevented).toBe(true);
+      expect(entry1.userScale).toBeCloseTo(1.5, 3);
+      expect(term1.element.style.transform).toContain('scale(');
+      dispatchTouch('touchend', [{ clientX: 75, clientY: 200 }]);
+      dispatchTouch('touchend', []);
+      expect(session.fontSize).toBe(21);
+      expect(term1.options.fontSize).toBe(21);
+      expect(entry1.userScale).toBe(1);
+      expect(entry1._pinchReflowActive).toBe(false);
+
+      // 3. Pinch IN shrinks font size (21 -> 13) with live <1x scale preview before release
+      dispatchTouch('touchstart', [{ clientX: 50, clientY: 200 }, { clientX: 250, clientY: 200 }]);
+      dispatchTouch('touchmove', [{ clientX: 90, clientY: 200 }, { clientX: 210, clientY: 200 }]);
+      expect(entry1.userScale).toBeCloseTo(0.6, 3);
+      expect(term1.element.style.transform).toContain('scale(0.6000)');
+      dispatchTouch('touchend', [{ clientX: 90, clientY: 200 }]);
+      dispatchTouch('touchend', []);
+      expect(session.fontSize).toBe(13);
+      expect(term1.options.fontSize).toBe(13);
+      expect(entry1.userScale).toBe(1);
+
+      // 4. Tiny pinch below threshold snaps preview back to 1 without changing font size
+      dispatchTouch('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch('touchmove', [{ clientX: 99, clientY: 200 }, { clientX: 201, clientY: 200 }]);
+      expect(entry1.userScale).toBeCloseTo(1.02, 3);
+      dispatchTouch('touchend', [{ clientX: 99, clientY: 200 }]);
+      dispatchTouch('touchend', []);
+      expect(session.fontSize).toBe(13);
+      expect(entry1.userScale).toBe(1);
+
+      // 5. touchcancel mid-pinch resets reflow preview cleanly
+      dispatchTouch('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch('touchmove', [{ clientX: 105, clientY: 200 }, { clientX: 195, clientY: 200 }]);
+      expect(entry1.userScale).toBeLessThan(1);
+      dispatchTouch('touchcancel', []);
+      expect(session.fontSize).toBe(13);
+      expect(entry1.userScale).toBe(1);
+      expect(entry1._pinchReflowActive).toBe(false);
+
+      // 6. Multi-client follow-peer on independently sized mobile pane reflows font size & sends viewport-demand
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+        paneLeases: {
+          '%1': { owner: false, inputAllowed: false, claimed: true, driverDevice: 'desktop' },
+          '%2': { owner: true, inputAllowed: true, claimed: true, driverDevice: 'mobile' },
+        },
+      }) });
+      sendLayout(socket, {
+        windowCols: 160, windowRows: 48, zoomed: false, activePaneId: '%2',
+        panes: [
+          { id: '%1', index: 0, active: false, width: 112, height: 48, command: 'zsh' },
+          { id: '%2', index: 1, active: true, width: 47, height: 42, command: 'claude' },
+        ],
+      });
+      const entry2 = session.panes.get('%2');
+      const body2 = entry2.body;
+      entry2.term._core._renderService.dimensions.css.cell = { width: 8, height: 16 };
+      Object.defineProperty(body2, 'clientWidth', { configurable: true, value: 390 });
+      Object.defineProperty(body2, 'clientHeight', { configurable: true, value: 640 });
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 0, cols: 47, rows: 42, text: 'mobile pane' }) });
+      session.selectPane('%2');
+      await vi.advanceTimersByTimeAsync(100);
+      socket.sent.length = 0;
+
+      const dispatchTouch2 = (type, touches) => {
+        const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'touches', { value: touches });
+        body2.dispatchEvent(ev);
+        return ev;
+      };
+      dispatchTouch2('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch2('touchmove', [{ clientX: 70, clientY: 200 }, { clientX: 230, clientY: 200 }]);
+      dispatchTouch2('touchend', [{ clientX: 70, clientY: 200 }]);
+      dispatchTouch2('touchend', []);
+      expect(session.fontSize).toBe(21);
+      entry2.term._core._renderService.dimensions.css.cell = { width: 12, height: 24 };
+      session.fit();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(socket.sent.some((m) => m.type === 'viewport-demand' && m.mode === 'mobile' && m.panes?.[0]?.paneId === '%2')).toBe(true);
+
+      // 7. Follow-foreign / wide desktop-sized pane (fitScale < 1) uses visual zoom [1, 3] instead of reflowing fontSize
+      const fontBeforeVisual = session.fontSize;
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 160, windowRows: 48, zoomed: false, sizeLease: 'follow-foreign', inputAllowed: true,
+        foreignClient: true, soloClient: false, multiClientLayout: true, paneLevelLease: true,
+      }) });
+      entry2.fitScale = 0.5;
+      dispatchTouch2('touchstart', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch2('touchmove', [{ clientX: 50, clientY: 200 }, { clientX: 250, clientY: 200 }]);
+      dispatchTouch2('touchend', [{ clientX: 50, clientY: 200 }]);
+      dispatchTouch2('touchend', []);
+      expect(session.fontSize).toBe(fontBeforeVisual);
+      expect(entry2.userScale).toBeCloseTo(2, 3);
+      // Pinching back in collapses visual zoom cleanly to 1
+      dispatchTouch2('touchstart', [{ clientX: 50, clientY: 200 }, { clientX: 250, clientY: 200 }]);
+      dispatchTouch2('touchmove', [{ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 }]);
+      dispatchTouch2('touchend', [{ clientX: 100, clientY: 200 }]);
+      dispatchTouch2('touchend', []);
+      expect(entry2.userScale).toBe(1);
+
+      // 8. CSS disables browser pan/pinch-zoom on mobile non-rich terminal pane bodies
+      const css = readFileSync(new URL('../../plugins/workbench/client/css/workbench.css', import.meta.url), 'utf8');
+      expect(css).toMatch(/\.wb-mobile \.seam-pane:not\(\.is-rich\) \.pane-body[\s\S]*?touch-action:\s*none;/);
+
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
 });

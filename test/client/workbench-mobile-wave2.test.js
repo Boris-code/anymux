@@ -16,6 +16,7 @@ import {
   MOMENTUM_FRICTION_PER_16MS,
   RELEASE_VELOCITY_MAX_AGE_MS,
   computeActiveTerminalKeyboardLift,
+  resolvePinchScaleBounds,
   resolvePinchTargetFontSize,
   smoothTouchVelocity,
   startMomentumScroll,
@@ -224,10 +225,17 @@ describe('wave 2 120Hz EMA momentum, pinch reflow, and keyboard avoidance lift',
     expect(fakeGlobal.cancelAnimationFrame).toHaveBeenCalled();
   });
 
-  it('computes snapped pinch font size and soft-keyboard cursor/footer lift', () => {
+  it('computes snapped pinch font size, pinch scale bounds, and soft-keyboard cursor/footer lift', () => {
     expect(resolvePinchTargetFontSize(14, 1.35)).toBe(19);
     expect(resolvePinchTargetFontSize(14, 4)).toBe(22);
     expect(resolvePinchTargetFontSize(12, 0.5)).toBe(11);
+
+    const midBounds = resolvePinchScaleBounds(14, { reflow: true });
+    expect(midBounds.min).toBeCloseTo(11 / 14, 4);
+    expect(midBounds.max).toBeCloseTo(22 / 14, 4);
+    expect(resolvePinchScaleBounds(11, { reflow: true })).toEqual({ min: 1, max: 2 });
+    expect(resolvePinchScaleBounds(22, { reflow: true })).toEqual({ min: 0.5, max: 1 });
+    expect(resolvePinchScaleBounds(14, { reflow: false })).toEqual({ min: 1, max: 3 });
 
     // Cursor well above keyboard dock -> 0 lift needed in normal mode
     expect(computeActiveTerminalKeyboardLift({

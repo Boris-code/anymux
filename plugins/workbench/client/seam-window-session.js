@@ -108,6 +108,8 @@ import {
 } from './mobile/mouse-and-osc8.js';
 import {
   computeActiveTerminalKeyboardLift,
+  MOBILE_PINCH_COMMIT_THRESHOLD,
+  resolvePinchScaleBounds,
   resolvePinchTargetFontSize,
   smoothTouchVelocity,
   startMomentumScroll,
@@ -2888,6 +2890,7 @@ export class SeamWindowSession {
       takeoverCollapsed: false,
       fitScale: 1,
       userScale: 1,
+      _pinchReflowActive: false,
       panX: 0,
       panY: 0,
       num,
@@ -7545,14 +7548,37 @@ export class SeamWindowSession {
     if (active) this._syncMobileViewportTransform(active);
   }
 
+  _canMobilePinchReflow(entry) {
+    if (this.sizeLease === 'owner') return true;
+    if (
+      this.sizeLease === 'follow-peer'
+      && this._multiClientLayoutSupported
+      && this.panes.size > 1
+      && entry
+      && this._isPaneInputAllowed(entry.paneId)
+      && (entry.fitScale || 1) >= 0.99
+    ) {
+      const target = this._measureMobileTargetGrid(entry);
+      const paneCols = entry.meta?.width || entry.term?.cols || 0;
+      return Boolean(target && paneCols > 0 && Math.abs(paneCols - target.cols) <= 2);
+    }
+    return false;
+  }
+
   _syncMobileViewportTransform(entry) {
     const el = entry?.term?.element;
     if (!el) return;
-    if (!this._isMobile() || entry.isRich || !entry.body?.clientWidth) {
+    if (!this._isMobile() || entry.isRich) {
       entry.fitScale = 1;
       entry.userScale = 1;
+      entry._pinchReflowActive = false;
       entry.panX = 0;
       entry.panY = 0;
+      el.style.transform = '';
+      el.style.transformOrigin = '';
+      return;
+    }
+    if (!entry.body?.clientWidth) {
       el.style.transform = '';
       el.style.transformOrigin = '';
       return;
@@ -7563,7 +7589,8 @@ export class SeamWindowSession {
     const contentW = Math.max(1, (entry.term.cols || 80) * cell.width);
     const contentH = Math.max(1, (entry.term.rows || 24) * cell.height);
     entry.fitScale = contentW > availW + 1 ? Math.max(0.45, Math.min(1, availW / contentW)) : 1;
-    const userScale = Math.max(1, Math.min(3, entry.userScale || 1));
+    const minUserScale = entry._pinchReflowActive ? 0.5 : 1;
+    const userScale = Math.max(minUserScale, Math.min(3, entry.userScale || 1));
     entry.userScale = userScale;
     const totalScale = entry.fitScale * userScale;
     let keyboardOffsetY = 0;
@@ -8404,12 +8431,22 @@ export class SeamWindowSession {
       if (event.touches.length >= 2) {
         hadMultiTouch = true;
         gestureBlocked = true;
-        clearHold(); stopMomentum(); origin = null; scrolling = false; panning = false;
+        lastTap = null;
+        clearHold(); stopMomentum(); origin = null; lastTouch = null; scrolling = false; panning = false; selecting = false;
+        if (selectionOverlay.isActive()) selectionOverlay.clear();
+        event.preventDefault?.();
+        event.stopPropagation?.();
         if (event.touches.length === 2) {
           const [t1, t2] = event.touches;
+          const reflow = this._canMobilePinchReflow(entry);
+          const bounds = resolvePinchScaleBounds(this.fontSize, { reflow });
+          entry._pinchReflowActive = reflow;
           pinch = {
             startDist: Math.max(1, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
-            startScale: entry.userScale || 1,
+            startScale: Math.max(bounds.min, Math.min(bounds.max, entry.userScale || 1)),
+            mode: reflow ? 'reflow' : 'visual',
+            minScale: bounds.min,
+            maxScale: bounds.max,
           };
         }
         return;
@@ -8457,7 +8494,7 @@ export class SeamWindowSession {
         event.stopPropagation();
         const [t1, t2] = event.touches;
         const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-        entry.userScale = Math.max(1, Math.min(3, pinch.startScale * (dist / pinch.startDist)));
+        entry.userScale = Math.max(pinch.minScale, Math.min(pinch.maxScale, pinch.startScale * (dist / pinch.startDist)));
         this._syncMobileViewportTransform(entry);
         return;
       }
@@ -8466,6 +8503,8 @@ export class SeamWindowSession {
         if (event.touches.length > 1) {
           hadMultiTouch = true;
           gestureBlocked = true;
+          event.preventDefault?.();
+          event.stopPropagation?.();
         }
         return;
       }
@@ -8532,15 +8571,30 @@ export class SeamWindowSession {
         suppressClick = true;
       }
       if (pinch && remainingTouches < 2) {
+        const activePinch = pinch;
         pinch = null;
         event.preventDefault?.(); event.stopPropagation?.();
-        if (this.sizeLease === 'owner' && Math.abs((entry.userScale || 1) - 1) > 0.06) {
-          const nextSize = resolvePinchTargetFontSize(this.fontSize, entry.userScale);
+        if (activePinch.mode === 'reflow') {
+          const finalScale = entry.userScale || 1;
+          entry._pinchReflowActive = false;
           entry.userScale = 1;
           entry.panX = 0;
           entry.panY = 0;
           this._syncMobileViewportTransform(entry);
-          this.setFontSize(nextSize);
+          if (Math.abs(finalScale - 1) >= MOBILE_PINCH_COMMIT_THRESHOLD) {
+            const nextSize = resolvePinchTargetFontSize(this.fontSize, finalScale);
+            if (nextSize !== this.fontSize) {
+              this.setFontSize(nextSize);
+            }
+          }
+        } else {
+          entry._pinchReflowActive = false;
+          if ((entry.userScale || 1) <= 1.02) {
+            entry.userScale = 1;
+            entry.panX = 0;
+            entry.panY = 0;
+            this._syncMobileViewportTransform(entry);
+          }
         }
       } else if (panning) {
         panning = false;
@@ -8605,6 +8659,7 @@ export class SeamWindowSession {
     const onCancel = () => {
       clearHold();
       stopMomentum();
+      const wasReflow = pinch?.mode === 'reflow' || entry._pinchReflowActive;
       origin = null;
       lastTouch = null;
       pinch = null;
@@ -8616,6 +8671,17 @@ export class SeamWindowSession {
       gestureBlocked = false;
       suppressMouseUntil = Date.now() + 700;
       suppressClick = true;
+      if (wasReflow) {
+        entry._pinchReflowActive = false;
+        entry.userScale = 1;
+        entry.panX = 0;
+        entry.panY = 0;
+        this._syncMobileViewportTransform(entry);
+      }
+    };
+    const onGesture = (event) => {
+      if (!this._isMobile() || event.target?.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
+      event.preventDefault?.();
     };
     const onMouseDown = (event) => {
       if (!this._isMobile() || event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
@@ -8632,10 +8698,12 @@ export class SeamWindowSession {
         suppressClick = false;
       }
     };
-    body.addEventListener('touchstart', onStart, { capture: true, passive: true });
+    body.addEventListener('touchstart', onStart, { capture: true, passive: false });
     body.addEventListener('touchmove', onMove, { capture: true, passive: false });
     body.addEventListener('touchend', onEnd, { capture: true, passive: false });
     body.addEventListener('touchcancel', onCancel, { capture: true, passive: true });
+    body.addEventListener('gesturestart', onGesture, { capture: true, passive: false });
+    body.addEventListener('gesturechange', onGesture, { capture: true, passive: false });
     body.addEventListener('mousedown', onMouseDown, true);
     body.addEventListener('click', onClick, true);
     entry.cleanups.push(() => {
@@ -8645,6 +8713,8 @@ export class SeamWindowSession {
       body.removeEventListener('touchmove', onMove, { capture: true });
       body.removeEventListener('touchend', onEnd, { capture: true });
       body.removeEventListener('touchcancel', onCancel, { capture: true });
+      body.removeEventListener('gesturestart', onGesture, { capture: true });
+      body.removeEventListener('gesturechange', onGesture, { capture: true });
       body.removeEventListener('mousedown', onMouseDown, true);
       body.removeEventListener('click', onClick, true);
     });

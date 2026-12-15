@@ -4,6 +4,9 @@
 export const RELEASE_VELOCITY_MAX_AGE_MS = 100;
 export const MOMENTUM_FRICTION_PER_16MS = 0.945;
 export const MOMENTUM_MIN_VEL = 0.025;
+export const MOBILE_PINCH_MIN_FONT_SIZE = 11;
+export const MOBILE_PINCH_MAX_FONT_SIZE = 22;
+export const MOBILE_PINCH_COMMIT_THRESHOLD = 0.04;
 
 /** Smooth EMA velocity estimator avoiding single-frame mobile touch cadence spikes. */
 export function smoothTouchVelocity(prevVel, deltaY, dtMs) {
@@ -75,9 +78,31 @@ export function startMomentumScroll({
 }
 
 /**
+ * Resolve valid CSS preview scale bounds for a mobile pinch gesture.
+ * Reflow mode permits shrinking down to minFont/baseFontSize and growing up to maxFont/baseFontSize.
+ * Visual zoom mode magnifies a peer/foreign-sized pane within [1, maxVisualScale].
+ */
+export function resolvePinchScaleBounds(baseFontSize, {
+  reflow = true,
+  minFont = MOBILE_PINCH_MIN_FONT_SIZE,
+  maxFont = MOBILE_PINCH_MAX_FONT_SIZE,
+  maxVisualScale = 3,
+} = {}) {
+  if (!reflow) return { min: 1, max: maxVisualScale };
+  const base = Math.max(minFont, Math.min(maxFont, Number(baseFontSize) || 13));
+  return {
+    min: Math.min(1, minFont / base),
+    max: Math.max(1, maxFont / base),
+  };
+}
+
+/**
  * Compute snapped integer font size after a mobile pinch-to-zoom gesture.
  */
-export function resolvePinchTargetFontSize(baseFontSize, userScale, { min = 11, max = 22 } = {}) {
+export function resolvePinchTargetFontSize(baseFontSize, userScale, {
+  min = MOBILE_PINCH_MIN_FONT_SIZE,
+  max = MOBILE_PINCH_MAX_FONT_SIZE,
+} = {}) {
   const scaled = Math.round((Number(baseFontSize) || 13) * (Number(userScale) || 1));
   return Math.max(min, Math.min(max, scaled));
 }
