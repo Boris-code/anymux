@@ -270,6 +270,31 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       agentInfo: { agentType: 'codex', interactivePrompt: '确认执行测试' },
     });
     expect(needsYou.actionVerb).toBe('确认执行测试');
+
+    const askJsonCard = buildPaneCardModel(entry({ command: 'agy' }), {
+      status: 'needs_you',
+      agentInfo: {
+        agentType: 'antigravity',
+        toolName: 'ask_question',
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({ questions: [{ question: '要直接重启服务吗？' }] }),
+      },
+    });
+    expect(askJsonCard.actionVerb).toBe('待回答');
+    expect(askJsonCard.interactiveKind).toBe('question');
+    expect(askJsonCard.primaryText).toBe('要直接重启服务吗？');
+
+    const approvalJsonCard = buildPaneCardModel(entry({ command: 'claude' }), {
+      status: 'needs_you',
+      agentInfo: {
+        agentType: 'claude',
+        toolName: 'Bash',
+        interactiveKind: 'approval',
+        interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', summary: 'pnpm test' } }),
+      },
+    });
+    expect(approvalJsonCard.actionVerb).toBe('待确认');
+    expect(approvalJsonCard.primaryText).toBe('Bash: pnpm test');
   });
 
   it('filters 1-column squeezed pane shards and orphaned closing punctuation from card excerpts', () => {

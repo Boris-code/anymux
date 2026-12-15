@@ -1403,13 +1403,21 @@
         for (const more of global.document.querySelectorAll('.workspace-terminal-more[open], .workspace-pane-picker[open]')) {
           if (!more.contains(event.target)) more.open = false;
         }
+        const isMobileViewport = global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768;
+        if (isMobileViewport) {
+          for (const ops of global.document.querySelectorAll('.mobile-server-operations[open]')) {
+            const insideOps = ops.contains(event.target);
+            const clickedAction = insideOps && Boolean(event.target.closest('button, a[href]')) && !event.target.closest('summary');
+            if (!insideOps || clickedAction) ops.open = false;
+          }
+        }
         const actionTarget = event.target.closest('[data-action]');
         if (!actionTarget || actionTarget.dataset.action !== 'workspace-entity-menu') {
           this._hideSidebarContextMenu();
         }
         const routeTarget = event.target.closest('[data-route]');
         if (routeTarget) {
-          if (routeTarget.closest('#ms-mobile-workspace-sheet')) {
+          if (routeTarget.closest('#ms-mobile-workspace-sheet') || global.AppShell.isMobileWorkspaceOpen?.()) {
             global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
           }
           global.AppShell.hideServerPicker();
@@ -1480,6 +1488,14 @@
         if (event.key !== 'Escape') return;
         cancelRadarClose();
         global.AppShell?.hideRailRadarPopover?.();
+        for (const more of global.document.querySelectorAll('.workspace-terminal-more[open], .workspace-pane-picker[open]')) {
+          more.open = false;
+        }
+        if (global.MobileUI ? global.MobileUI.isMobile() : global.innerWidth < 768) {
+          for (const ops of global.document.querySelectorAll('.mobile-server-operations[open]')) {
+            ops.open = false;
+          }
+        }
         const popover = global.document.getElementById('ms-server-popover');
         if (popover && !popover.hidden) {
           event.preventDefault();
@@ -1587,7 +1603,9 @@
     },
 
     async _handleAction(action, node, event) {
-      if (node.closest && node.closest('#ms-server-popover')) {
+      const isPickerTrigger = action === 'server-switcher' || action === 'mobile-server'
+        || action === 'session-switcher' || action === 'window-switcher' || action === 'pane-switcher';
+      if ((node.closest && node.closest('#ms-server-popover')) || !isPickerTrigger) {
         global.AppShell.hideServerPicker();
       }
       const row = node.closest('[data-sidebar-entity]');
@@ -1607,6 +1625,9 @@
         return true;
       });
       if (owner) {
+        if (global.AppShell.isMobileWorkspaceOpen?.()) {
+          global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+        }
         const generation = this._routeGeneration, route = global.Router.current();
         await owner.actions[action]({ serverId, node, row,
           isCurrent: () => generation === this._routeGeneration && global.Router.isSame(global.Router.current(), route) });
@@ -1616,6 +1637,9 @@
       if (action === 'open-legacy-terminal') {
         const sessionId = node.dataset.session || (row && row.dataset.session);
         const windowId = node.dataset.window || (row && row.dataset.window);
+        if (global.AppShell.isMobileWorkspaceOpen?.()) {
+          global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+        }
         this.allowLegacyTerminal(serverId, sessionId, windowId);
         global.Router.go({ name: 'terminal', params: { serverId, sessionId, windowId } });
         return;
@@ -1669,6 +1693,9 @@
         return;
       }
       if (action === 'new-pane') {
+        if (global.AppShell.isMobileWorkspaceOpen?.()) {
+          global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+        }
         const sessionId = node.dataset.session || null;
         const windowId = node.dataset.window || null;
         const workspace = global.AppShell.workspace(serverId);
@@ -1700,6 +1727,9 @@
         return;
       }
       if (action === 'mobile-search') {
+        global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+        global.AppShell.hideServerPicker();
+        if (global.NotificationPanel && global.NotificationPanel.close) global.NotificationPanel.close();
         if (global.CommandPalette) global.CommandPalette.open(node);
         return;
       }
@@ -1708,6 +1738,7 @@
         const server = global.AppShell.server(serverId);
         const paneId = global.AppShell.mobilePaneId(route);
         if ((route.name !== 'terminal' && !global.PanelSlots?.terminalViews?.get(route.name)) || !server || !paneId) return;
+        global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
         if (global.FilePreview) {
           global.FilePreview.openFile('.', paneId, { source: { serverId, paneId } });
         }
@@ -1741,6 +1772,7 @@
         return;
       }
       if (action === 'add-server') {
+        global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
         this.openAddServer();
         return;
       }
@@ -1918,6 +1950,7 @@
         return;
       }
       if (action === 'edit-server') {
+        global.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
         this.openEditServer(serverId);
         return;
       }

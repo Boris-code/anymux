@@ -937,6 +937,83 @@ describe('MsApp mobile workspace action', () => {
     expect(ctx.document.getElementById('ms-mobile-workspace-sheet')).toBeNull();
     expect(ctx.win.location.hash).toContain('#/terminal/local/%240/%402/%252');
   });
+
+  it('auto-closes the mobile workspace sheet when selecting a workbench window, legacy fallback, or search action, and collapses mobile server operations', async () => {
+    const ctx = loadStatusShell();
+    ctx.win.MobileUI = { isMobile: () => true };
+    ctx.win.NotificationPanel = { close: vi.fn() };
+    ctx.win.CommandPalette = { open: vi.fn() };
+    const opened = [];
+    const unregister = ctx.win.PanelSlots.terminalViews.register({
+      id: 'workbench',
+      windowAction: () => 'open-workbench',
+      actions: {
+        'open-workbench': async ({ serverId, node }) => {
+          opened.push({ serverId, session: node.dataset.session, window: node.dataset.window });
+        },
+      },
+    });
+    try {
+      ctx.Store.setWorkspace('local', {
+        provider: 'tmux', complete: true,
+        sessions: [{
+          id: '$0', name: 'work', windows: [
+            { id: '@1', index: 1, name: 'one', panes: [{ id: '%1' }] },
+            { id: '@2', index: 2, name: 'two', panes: [{ id: '%2' }] },
+          ],
+        }],
+      });
+      ctx.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1', paneId: '%1' } });
+      ctx.win.AppShell.render();
+      ctx.MsApp._bindEvents();
+
+      // 1. Opening sheet closes notifications; tapping a workbench window auto-closes sheet
+      ctx.win.AppShell.openMobileWorkspaceSheet();
+      expect(ctx.win.NotificationPanel.close).toHaveBeenCalledOnce();
+      expect(ctx.document.getElementById('ms-mobile-workspace-sheet')).not.toBeNull();
+      const wbWinBtn = ctx.document.querySelector('#ms-mobile-workspace-sheet [data-window="@2"] [data-action="open-workbench"]');
+      expect(wbWinBtn).not.toBeNull();
+      wbWinBtn.click();
+      await Promise.resolve();
+      expect(ctx.document.getElementById('ms-mobile-workspace-sheet')).toBeNull();
+      expect(opened).toEqual([{ serverId: 'local', session: '$0', window: '@2' }]);
+
+      // 2. Opening legacy terminal or mobile search while sheet is open auto-closes sheet
+      ctx.win.AppShell.openMobileWorkspaceSheet();
+      expect(ctx.document.getElementById('ms-mobile-workspace-sheet')).not.toBeNull();
+      const searchBtn = ctx.document.createElement('button');
+      searchBtn.dataset.action = 'mobile-search';
+      ctx.document.body.appendChild(searchBtn);
+      searchBtn.click();
+      expect(ctx.document.getElementById('ms-mobile-workspace-sheet')).toBeNull();
+      expect(ctx.win.CommandPalette.open).toHaveBeenCalledOnce();
+
+      // 3. Mobile server operations <details> auto-collapses on action click, outside click, and Escape
+      ctx.document.body.insertAdjacentHTML(
+        'beforeend',
+        '<details class="mobile-server-operations" open><summary>服务器操作</summary><div><button type="button" class="ops-item">检测</button></div></details><div class="outside-target"></div>',
+      );
+      const ops = ctx.document.querySelector('.mobile-server-operations');
+      ops.querySelector('.ops-item').click();
+      expect(ops.open).toBe(false);
+
+      ops.open = true;
+      ctx.document.querySelector('.outside-target').click();
+      expect(ops.open).toBe(false);
+
+      ops.open = true;
+      ctx.document.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(ops.open).toBe(false);
+
+      // 4. On desktop viewport, .mobile-server-operations stays open across clicks
+      ctx.win.MobileUI = { isMobile: () => false };
+      ops.open = true;
+      ctx.document.querySelector('.outside-target').click();
+      expect(ops.open).toBe(true);
+    } finally {
+      unregister();
+    }
+  });
 });
 
 describe('MsApp terminal routes under load', () => {

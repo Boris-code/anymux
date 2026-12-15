@@ -100,10 +100,68 @@ function contextPercentage(rawLines) {
   return null;
 }
 
+function parseInteractivePromptMeta(info) {
+  const kind = String(info?.interactiveKind || '').trim().toLowerCase();
+  const tool = String(info?.toolName || '').trim();
+  const normTool = tool.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+  const raw = typeof info?.interactivePrompt === 'string' ? info.interactivePrompt.trim() : '';
+  const cleanReason = typeof info?.reason === 'string' ? info.reason.trim() : '';
+
+  if (raw && (raw[0] === '{' || raw[0] === '[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.questions) && parsed.questions[0]) {
+          const q = parsed.questions[0];
+          const text = String(q.question || q.title || q.header || q.prompt || q.label || '').trim();
+          return { kind: 'question', verb: '待回答', summary: text || cleanReason };
+        }
+        for (const key of ['question', 'title', 'prompt', 'message']) {
+          if (typeof parsed[key] === 'string' && parsed[key].trim()) {
+            return { kind: 'question', verb: '待回答', summary: parsed[key].trim() };
+          }
+        }
+        if (parsed.approval && typeof parsed.approval === 'object') {
+          const apTool = String(parsed.approval.tool || tool).trim();
+          const apSummary = typeof parsed.approval.summary === 'string' ? parsed.approval.summary.trim() : '';
+          const summary = apSummary && apSummary[0] !== '{'
+            ? (apTool ? `${apTool}: ${apSummary}` : apSummary)
+            : (apTool ? `允许 ${apTool}` : cleanReason);
+          return { kind: 'approval', verb: '待确认', summary };
+        }
+        if (parsed.interactive && typeof parsed.interactive === 'object') {
+          const intTool = String(parsed.interactive.tool || tool).trim();
+          const isPlan = /planmode/i.test(intTool.replace(/[^a-z0-9]+/gi, ''));
+          const intSummary = typeof parsed.interactive.summary === 'string' ? parsed.interactive.summary.trim() : '';
+          return {
+            kind: isPlan ? 'plan' : 'approval',
+            verb: isPlan ? '待审方案' : '待确认',
+            summary: (intSummary && intSummary[0] !== '{' ? intSummary : '') || cleanReason,
+          };
+        }
+      }
+    } catch { /* fall back cleanly */ }
+    return { kind: kind || 'question', verb: kind === 'question' ? '待回答' : '待确认', summary: cleanReason };
+  }
+
+  if (raw) {
+    return { kind: kind || 'approval', verb: raw, summary: '' };
+  }
+
+  const resolvedKind = kind
+    || ((normTool === 'askuserquestion' || normTool === 'askquestion' || normTool === 'askuser' || normTool.includes('requestuserinput'))
+      ? 'question'
+      : ((normTool === 'exitplanmode' || normTool === 'enterplanmode' || normTool === 'planmode') ? 'plan' : ''));
+  return {
+    kind: resolvedKind,
+    verb: resolvedKind === 'question' ? '待回答' : (resolvedKind === 'plan' ? '待审方案' : '待确认'),
+    summary: cleanReason,
+  };
+}
+
 function actionVerbFor(info, status) {
   if (status === 'needs_you') {
-    return typeof info?.interactivePrompt === 'string' && info.interactivePrompt.trim()
-      ? info.interactivePrompt.trim() : '待确认';
+    return parseInteractivePromptMeta(info).verb;
   }
   if (status !== 'working' || !info?.toolName) return '';
   const tool = String(info.toolName).trim();
@@ -218,7 +276,8 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const prompt = cleanTerminalLines(info?.prompt, SCAN_LINES).join('\n');
   const isAgent = Boolean(info?.agentType || meta.agentType || icons?.isAgentKind?.(kind));
   const agentMeta = [shortModel, subagents, branch || shortCwd];
-  const actionVerb = actionVerbFor(info, status);
+  const interactiveMeta = status === 'needs_you' ? parseInteractivePromptMeta(info) : { kind: '', verb: '', summary: '' };
+  const actionVerb = status === 'needs_you' ? interactiveMeta.verb : actionVerbFor(info, status);
   const rawContextPct = info?.contextPct ?? summary?.contextPct;
   const parsedContextPct = (rawContextPct != null
     ? rawContextPct
@@ -248,7 +307,7 @@ export function buildPaneCardModel(entry, ctx = {}) {
   } else if (status === 'needs_you') {
     scenario = 'agent_needs_you';
     primaryTone = 'attention';
-    primaryText = lastMessage || prompt || summaryText || terminalText;
+    primaryText = interactiveMeta.summary || lastMessage || prompt || summaryText || terminalText;
     metaItems = agentMeta;
   } else if (status === 'failed') {
     scenario = 'agent_failed';
@@ -313,7 +372,7 @@ export function buildPaneCardModel(entry, ctx = {}) {
   ];
   return {
     paneId, index, title, status, scenario, compact, staleDone, unread: Boolean(info?.unread), iconSvg,
-    actionVerb, primaryText, primaryTone, progress, metaItems, metaLeft: [...metaItems], metaRight,
+    actionVerb, interactiveKind: interactiveMeta.kind || info?.interactiveKind || '', primaryText, primaryTone, progress, metaItems, metaLeft: [...metaItems], metaRight,
     contextPct, contextLevel, updatedAt, startedAt, lastFocusedAt, spineSnippet, openUrl,
   };
 }

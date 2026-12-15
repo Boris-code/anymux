@@ -1005,6 +1005,17 @@ export class SeamWindowSession {
     container.append(this.stage);
 
     this._listen(container, 'pointerdown', onFocus, true);
+    this._listen(doc, 'pointerdown', (event) => {
+      if (this._mobilePaneDrawerOpen && this.mobilePaneBar && !this.mobilePaneBar.contains(event.target)) {
+        this._closeMobilePaneDrawer();
+      }
+    }, true);
+    this._listen(doc, 'keydown', (event) => {
+      if (event.key === 'Escape' && this._mobilePaneDrawerOpen) {
+        event.preventDefault();
+        this._closeMobilePaneDrawer();
+      }
+    });
     this._listen(this.treeHost, 'pointerdown', (event) => {
       if (event.button !== 0 && event.pointerType !== 'touch') return;
       if (!event.target?.closest?.('.seam-cockpit-wing, .seam-edge-drawer, .seam-edge-strip, .seam-deck-back')) return;
@@ -5453,6 +5464,16 @@ export class SeamWindowSession {
     return Boolean(this._isMobile() && !this.zoomed && this.panes.size > 1 && this.activePaneId && this.panes.has(this.activePaneId));
   }
 
+  _closeMobilePaneDrawer() {
+    if (!this._mobilePaneDrawerOpen) return;
+    this._mobilePaneDrawerOpen = false;
+    const drawer = this.mobilePaneBar?.querySelector?.('.seam-mobile-pane-drawer');
+    if (drawer) drawer.hidden = true;
+    for (const btn of this.mobilePaneBar?.querySelectorAll?.('.seam-mobile-pane-current, .seam-mobile-pane-count') || []) {
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  }
+
   _renderMobilePaneBar() {
     const doc = this.global.document;
     if (!this._isMobile() || this.panes.size <= 1) {
@@ -5498,6 +5519,7 @@ export class SeamWindowSession {
     prevBtn.setAttribute('aria-label', '上一个窗格');
     prevBtn.innerHTML = '<svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
     prevBtn.addEventListener('click', () => {
+      this._closeMobilePaneDrawer();
       const target = sorted[(activeIdx - 1 + sorted.length) % sorted.length];
       if (target) this.selectPane(target.paneId);
     });
@@ -5523,6 +5545,7 @@ export class SeamWindowSession {
     nextBtn.setAttribute('aria-label', '下一个窗格');
     nextBtn.innerHTML = '<svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
     nextBtn.addEventListener('click', () => {
+      this._closeMobilePaneDrawer();
       const target = sorted[(activeIdx + 1) % sorted.length];
       if (target) this.selectPane(target.paneId);
     });
@@ -5549,6 +5572,7 @@ export class SeamWindowSession {
     addBtn.setAttribute('aria-label', '横向分割新窗格');
     addBtn.innerHTML = '<svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
     addBtn.addEventListener('click', () => {
+      this._closeMobilePaneDrawer();
       this.onAction('split', { direction: 'horizontal', paneId: activeEntry.paneId });
     });
 
@@ -5586,7 +5610,7 @@ export class SeamWindowSession {
         btn.append(dot);
       }
       btn.addEventListener('click', () => {
-        this._mobilePaneDrawerOpen = false;
+        this._closeMobilePaneDrawer();
         this.selectPane(entry.paneId);
       });
 
@@ -5597,10 +5621,7 @@ export class SeamWindowSession {
       rowMenu.innerHTML = PANE_ICONS.more;
       rowMenu.addEventListener('click', (event) => {
         event.stopPropagation();
-        this._mobilePaneDrawerOpen = false;
-        drawer.hidden = true;
-        currentBtn.setAttribute('aria-expanded', 'false');
-        countBtn.setAttribute('aria-expanded', 'false');
+        this._closeMobilePaneDrawer();
         this._openPaneRailMenu(entry.paneId, { anchor: rowMenu });
       });
 
@@ -8259,6 +8280,7 @@ export class SeamWindowSession {
         ? this._buildWindowSlideTransition({ dir: exitTransition.dir || 1, kind: 'exit' })
         : null;
       this.parked = true;
+      this._closeMobilePaneDrawer();
       this._observeNativeGeometry();
       this._syncNativeGeometry(exitSpec ? { transition: exitSpec.transition, forceExitPark: true } : undefined);
       this._captureParkedScroll();
@@ -8339,6 +8361,7 @@ export class SeamWindowSession {
     this.visible = visible;
     if (visible) this._switchNativeRenderer(!this._isMobile() && nativeTerminalAvailable(this.global));
     else {
+      this._closeMobilePaneDrawer();
       if (!this.parked) this._captureParkedScroll();
       this.nativeFocusRequest = null;
       this.nativeKeyboardPane = null;

@@ -299,6 +299,12 @@ var CommandPalette = (function () {
 
   function open(opener, query) {
     if (_overlay) { _input.focus(); return; }
+    if (window.AppShell && window.AppShell.closeMobileWorkspaceSheet) {
+      window.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+    }
+    if (window.AppShell && window.AppShell.hideServerPicker) {
+      window.AppShell.hideServerPicker();
+    }
     _opener = opener && typeof opener.focus === 'function' ? opener : document.activeElement;
     _lastSearchState = { mode: '', query: '', poolRef: null, matches: null };
     _all = destinations().concat(commandItems());
@@ -642,6 +648,12 @@ var CommandPalette = (function () {
   function select(item) {
     recordMru(item.key);
     close(false);
+    if (window.AppShell && window.AppShell.closeMobileWorkspaceSheet) {
+      window.AppShell.closeMobileWorkspaceSheet({ restoreFocus: false });
+    }
+    if (window.AppShell && window.AppShell.hideServerPicker) {
+      window.AppShell.hideServerPicker();
+    }
     if (item.run) { item.run(); return; }
     // A route selection dismisses a transient file modal, including when the
     // selected destination is the current route and Router.go is a no-op.

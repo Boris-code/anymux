@@ -521,6 +521,7 @@ describe('agent-status core detection and fusion', () => {
       model: 'GPT-6.2-Sol xhigh',
       source: 'screen',
       contextPct: null,
+      interactiveKind: 'question',
     });
 
     const queuedEnterScreen = [
@@ -534,6 +535,7 @@ describe('agent-status core detection and fusion', () => {
       model: '',
       source: 'screen',
       contextPct: null,
+      interactiveKind: 'question',
     });
 
     // Multi-line working block without queued questions keeps status=working within 10 lines
@@ -721,10 +723,45 @@ describe('agent-status core detection and fusion', () => {
       status: 'interrupted',
       toolName: '',
       interactivePrompt: '',
+      interactiveKind: '',
       reason: 'Canceled by user',
       progress: null,
       interrupted: true,
       contextPct: 64,
     });
+
+    // Multi-choice selection screen falls back to permission + interactiveKind=question while auth prompt stays null
+    expect(detectAgentFromScreen([
+      'Which database adapter should we use?',
+      '❯ 1. SQLite',
+      '  2. JSON file',
+      '↑↓ to navigate · Enter to select · Esc to cancel',
+    ].join('\n'), 'antigravity')).toMatchObject({
+      status: 'permission',
+      interactiveKind: 'question',
+      source: 'screen',
+    });
+
+    const qPane = fusePaneAgentStatus({
+      pane: { id: '%88', command: 'agy', title: 'agy', path: '/repo/app', windowId: '@8' },
+      processMatch: { agentType: 'antigravity', pid: 800, command: 'agy' },
+      hookState: {
+        status: 'permission',
+        agentType: 'antigravity',
+        toolName: 'ask_question',
+        interactivePrompt: JSON.stringify({ questions: [{ question: 'Proceed with deploy?' }] }),
+        interactiveKind: 'question',
+        updatedAt: now,
+      },
+      now,
+    });
+    expect(qPane.interactiveKind).toBe('question');
+    const qSnap = buildAgentStatusSnapshot({
+      sessions: [{ id: '$8', name: 'rel', windows: [{ id: '@8', panes: [{ id: '%88', command: 'agy' }] }] }],
+      fusedPanes: new Map([['%88', qPane]]),
+      updatedAt: now,
+    });
+    expect(qSnap.windows['@8'].interactiveKind).toBe('question');
+    expect(qSnap.sessions['$8'].interactiveKind).toBe('question');
   });
 });
