@@ -1609,6 +1609,7 @@ var FilePreview = (function () {
       _disposeXlsxPopovers(panels);
       // A file preview leaves the DOM unless it hosts an iframe or an active editor (preserve drafts & ProseMirror state); blocks stay attached and hidden.
       Array.prototype.slice.call(panels.children).forEach(function (child) {
+        if (child === tab.modal) return;
         if (child.hasAttribute('data-dock-block')
           || child.querySelector('.fp-pdf-wrap iframe, .fp-html-wrap iframe[data-fp-preview-url], .fp-md-editor, [data-fp-hold-refresh]')) {
           child.hidden = true;

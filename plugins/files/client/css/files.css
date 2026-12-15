@@ -47,6 +47,8 @@
 
 .fp-dock-panels > .fp-modal { width: 100%; height: 100%; }
 
+.fp-dock-panels > [hidden] { display: none !important; }
+
 .fp-dock-restore {
   align-self: center; flex: 0 0 auto; z-index: 31; margin-left: -1px;
   padding: 12px 8px; border: 1px solid var(--border-subtle); border-right: 0;
@@ -108,6 +110,8 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
   box-shadow: var(--ui-shadow-lg, var(--ui-shadow-md)); overflow: hidden;
   transition: width 0.2s, height 0.2s;
 }
+
+.fp-modal[hidden] { display: none !important; }
 
 .fp-modal.fp-maximized {
   width: 100vw; max-width: none; height: 100vh; border-radius: 0;
