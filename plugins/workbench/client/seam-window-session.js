@@ -1799,11 +1799,12 @@ export class SeamWindowSession {
       } else if (link?.kind === 'other') {
         this.global._showToast?.('面板不打开 ' + link.text + ': 链接');
       }
-    } else if (event.type === 'shortcut' && typeof event.data === 'string' && /^[a-z]$/.test(event.data)) {
-      const upper = event.data.toUpperCase();
+    } else if (event.type === 'shortcut' && typeof event.data === 'string' && (/^[a-z]$/.test(event.data) || event.data === '\\')) {
+      const isBackslash = event.data === '\\';
+      const upper = isBackslash ? '' : event.data.toUpperCase();
       entry.nativePlaceholder.dispatchEvent(new this.global.KeyboardEvent('keydown', {
-        key: event.shift ? upper : event.data,
-        code: 'Key' + upper,
+        key: isBackslash ? '\\' : (event.shift ? upper : event.data),
+        code: isBackslash ? 'Backslash' : 'Key' + upper,
         bubbles: true,
         cancelable: true,
         metaKey: event.meta !== false,

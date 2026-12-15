@@ -320,7 +320,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
                 return true
             }
             if (modifiers.contains(.command) && modifiers.subtracting([.command, .shift, .capsLock]).isEmpty
-                    && (["k", "l"].contains(key) || (key == "o" && shift)))
+                    && (["k", "l"].contains(key) || (key == "\\" && !shift) || (key == "o" && shift)))
                 || (alt && shift && modifiers.subtracting([.option, .shift, .capsLock]).isEmpty && key == "p") {
                 onInteraction?(.shortcut(key, shift: shift, alt: alt))
                 return true
