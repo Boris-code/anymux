@@ -3305,6 +3305,83 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     }
   });
 
+  it('auto-zooms mobile 9-pane windows to exact phone width, keeps zoom on selectPane, and never leaks into desktop Cockpit/Deck', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => true };
+      const session = new SeamWindowSession(f.win, { container: f.host, target });
+      Object.defineProperties(session.treeHost, {
+        clientWidth: { configurable: true, get: () => 390 },
+        clientHeight: { configurable: true, get: () => 621 },
+      });
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+      // Even if server stage-views.json persists 'cockpit' from desktop, mobile stays in mobile single-pane shell
+      session.applyStageViewPrefs({ mode: 'cockpit' });
+
+      // Reproduce exact @0 topology: 9 panes in 1 row where 8 panes are only 4-5 cols wide!
+      const ninePanes = Array.from({ length: 9 }, (_, i) => ({
+        id: `%${100 + i}`,
+        index: i,
+        active: i === 5,
+        width: i === 0 ? 74 : 5,
+        height: 18,
+        command: 'agy',
+      }));
+      const nineTree = {
+        type: 'split',
+        dir: 'row',
+        width: 122,
+        height: 19,
+        children: ninePanes.map((p) => ({ type: 'pane', paneId: p.id, width: p.width, height: 19 })),
+      };
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 122, windowRows: 19, zoomed: false, sizeLease: 'owner', inputAllowed: true,
+        foreignClient: false, soloClient: true, multiClientLayout: true,
+      }) });
+      sendLayout(socket, { windowCols: 122, windowRows: 19, zoomed: false, activePaneId: '%105', panes: ninePanes, tree: nineTree });
+      for (const t of f.terminals) {
+        t._core._renderService.dimensions.css.cell = { width: 7.66, height: 17 };
+      }
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%105', seq: 0, cols: 5, rows: 18, text: 'p105' }) });
+
+      // 1. Mobile solo owner immediately sends zoom-pane(%105, true) instead of leaving %105 at 5 cols!
+      expect(socket.sent.some((m) => m.type === 'zoom-pane' && m.paneId === '%105' && m.zoomed === true)).toBe(true);
+      // 2. Mobile shell stays in mobile single-pane mode and NEVER enters desktop Cockpit/Deck even when zoomed=true
+      expect(session._isMobileSinglePane()).toBe(true);
+      expect(session.treeHost.querySelector('.seam-cockpit, .seam-deck')).toBeNull();
+      expect(session.mobilePaneBar.hidden).toBe(false);
+
+      // 3. Server confirms zoomed layout -> fit() resizes to exact phone width (~48x36), NOT narrow strip!
+      socket.sent.length = 0;
+      sendLayout(socket, {
+        windowCols: 122, windowRows: 19, zoomed: true, activePaneId: '%105',
+        panes: ninePanes.map((p) => (p.id === '%105' ? { ...p, width: 122, height: 18 } : p)),
+        tree: nineTree,
+      });
+      await vi.advanceTimersByTimeAsync(120);
+      const resizes = socket.sent.filter((m) => m.type === 'resize-window');
+      expect(resizes).toHaveLength(1);
+      expect(resizes[0].cols).toBeGreaterThanOrEqual(45);
+      expect(resizes[0].cols).toBeLessThanOrEqual(55);
+
+      // 4. Switching pane on mobile keeps zoom via zoom-pane (never sends select-pane which would unzoom tmux)
+      socket.sent.length = 0;
+      session.selectPane('%106');
+      expect(socket.sent.some((m) => m.type === 'zoom-pane' && m.paneId === '%106' && m.zoomed === true)).toBe(true);
+      expect(socket.sent.some((m) => m.type === 'select-pane')).toBe(false);
+
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
+
   it('skips Theme.getOpaqueTerminalTheme on plain output, isolates per-pane UTF-8 decoders, defers parked syncAttention, and reuses _tileChromeMetrics in fit()', async () => {
     const f = fixture();
     const getOpaqueSpy = vi.fn(() => ({ foreground: '#c0caf5', background: '#1a1b26' }));
@@ -3399,6 +3476,133 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       session.nativeTerminal = null;
     } finally {
       session.dispose();
+      f.close();
+    }
+  });
+
+  it('reports viewport-demand in multi-client mode, surfaces narrow-pane takeover prompt on mobile, and tracks alt-screen cursor vertically', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => true };
+      const session = new SeamWindowSession(f.win, { container: f.host, target });
+      Object.defineProperties(session.treeHost, {
+        clientWidth: { configurable: true, get: () => 390 },
+        clientHeight: { configurable: true, get: () => 621 },
+      });
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 122, windowRows: 19, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true,
+        paneLeases: { '%1': { owner: false, inputAllowed: false, driverDevice: 'desktop' }, '%2': { owner: true, inputAllowed: true } },
+      }) });
+      sendLayout(socket, {
+        windowCols: 122,
+        windowRows: 19,
+        zoomed: false,
+        activePaneId: '%2',
+        panes: [
+          { id: '%1', index: 0, active: false, width: 112, height: 18, command: 'zsh' },
+          { id: '%2', index: 1, active: true, width: 9, height: 18, command: 'agy' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 122, height: 19,
+          children: [
+            { type: 'pane', paneId: '%1', width: 112, height: 19 },
+            { type: 'pane', paneId: '%2', width: 9, height: 19 },
+          ],
+        },
+      });
+      for (const t of f.terminals) {
+        t._core._renderService.dimensions.css.cell = { width: 7.66, height: 17 };
+      }
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 0, cols: 9, rows: 18, text: 'narrow' }) });
+      await vi.advanceTimersByTimeAsync(120);
+
+      // 1. Mobile reports viewport-demand even while follow-peer
+      const demands = socket.sent.filter((m) => m.type === 'viewport-demand');
+      expect(demands.length).toBeGreaterThan(0);
+      expect(demands.at(-1)).toMatchObject({ mode: 'mobile', panes: [{ paneId: '%2' }] });
+      expect(demands.at(-1).panes[0].cols).toBeGreaterThanOrEqual(45);
+
+      // 2. Narrow follow-peer pane displays explicit warning and '适配手机尺寸' takeover button
+      expect(session.leaseBar.hidden).toBe(false);
+      expect(session.leaseBar.textContent).toContain('窗格过窄 9×18');
+      const fitBtn = session.leaseBar.querySelector('button');
+      expect(fitBtn?.textContent).toBe('适配手机尺寸');
+      socket.sent.length = 0;
+      fitBtn.click();
+      expect(socket.sent.some((m) => m.type === 'takeover' && m.paneId === '%2' && m.claimSize === true)).toBe(true);
+
+      // 3. Alt-screen vertical overflow translates Y so cursor row stays visible
+      const pane2 = session.panes.get('%2');
+      Object.defineProperties(pane2.body, {
+        clientWidth: { configurable: true, get: () => 390 },
+        clientHeight: { configurable: true, get: () => 300 },
+      });
+      pane2.meta.width = 48;
+      pane2.meta.height = 60;
+      pane2.term.cols = 48;
+      pane2.term.rows = 60;
+      pane2.term.buffer = { active: { type: 'alternate', cursorY: 55 } };
+      session._syncMobileViewportTransform(pane2);
+      expect(pane2.panY).toBeLessThan(0);
+
+      // 4. Desktop Cockpit (!soloClient) with multiClientLayout reports spatial viewport-demand instead of raw tiled resize-window
+      session.dispose();
+      f.win.MobileUI = { isMobile: () => false };
+      const desktop = new SeamWindowSession(f.win, { container: f.host, target });
+      desktop.applyStageViewPrefs({ mode: 'cockpit' });
+      Object.defineProperties(desktop.treeHost, {
+        clientWidth: { configurable: true, get: () => 1400 },
+        clientHeight: { configurable: true, get: () => 900 },
+      });
+      await desktop.ready;
+      const dSocket = f.sockets.at(-1);
+      dSocket.readyState = 1;
+      dSocket.onopen?.();
+      dSocket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 122, windowRows: 19, zoomed: false, sizeLease: 'owner', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true,
+      }) });
+      sendLayout(dSocket, {
+        windowCols: 122, windowRows: 19, zoomed: false, activePaneId: '%1',
+        panes: [
+          { id: '%1', index: 0, active: true, width: 112, height: 18, command: 'zsh' },
+          { id: '%2', index: 1, active: false, width: 9, height: 18, command: 'agy' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 122, height: 19,
+          children: [
+            { type: 'pane', paneId: '%1', width: 112, height: 19 },
+            { type: 'pane', paneId: '%2', width: 9, height: 19 },
+          ],
+        },
+      });
+      for (const t of f.terminals) {
+        t._core._renderService.dimensions.css.cell = { width: 8, height: 16 };
+      }
+      const p1 = desktop.panes.get('%1');
+      Object.defineProperties(p1.body, {
+        clientWidth: { configurable: true, get: () => 1040 },
+        clientHeight: { configurable: true, get: () => 800 },
+      });
+      dSocket.sent.length = 0;
+      dSocket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 0, cols: 112, rows: 18, text: 'desktop-p1' }) });
+      desktop.fit();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(dSocket.sent.filter((m) => m.type === 'resize-window')).toHaveLength(0);
+      expect(dSocket.sent.some((m) => m.type === 'viewport-demand' && m.mode === 'spatial' && m.panes?.[0]?.paneId === '%1')).toBe(true);
+
+      desktop.dispose();
+    } finally {
+      vi.useRealTimers();
       f.close();
     }
   });

@@ -1112,18 +1112,19 @@ describe('ControlPool multi-pane window-stream', () => {
     pool.dispose();
   });
 
-  it('tracks soloClient, auto-unzooms for multi-client join without yanking peer snapshots on setPaneFocus, and blocks concurrent zoomPane', async () => {
+  it('tracks soloClient for active interactive peers, ignores read-only observers, auto-unzooms for multi-client different-pane join without yanking peer snapshots, and blocks concurrent zoomPane', async () => {
     const { pool, controls, target, setWindowSpec } = makeFixture();
     setWindowSpec({ cols: 160, rows: 48, zoomed: true, activePaneId: '%3' });
     const framesA = [];
-    const framesB = [];
+    const framesObs = [];
+    const framesMobile = [];
 
     const clientA = await pool.subscribeWindow(target, f => framesA.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
-    expect(framesA.find(f => f.type === 'ready')).toMatchObject({ sizeLease: 'owner', soloClient: true, zoomed: true });
+    expect(framesA.find(f => f.type === 'ready')).toMatchObject({ sizeLease: 'owner', soloClient: true, zoomed: true, multiClientLayout: true });
     await clientA.setPaneFocus({ paneId: '%3', visiblePaneIds: ['%3'] });
     expect(controls[0].commands).toContain("refresh-client -A '%4:off'");
 
-    // Intercept resize-pane -Z so tmux state flips to zoomed:false during _unzoomForMultiClient
+    // Intercept resize-pane -Z so tmux state flips to zoomed:false during multi-client unzoom
     const origCmd = controls[0].command.bind(controls[0]);
     controls[0].command = async (text, opts) => {
       if (text.startsWith('resize-pane -Z')) {
@@ -1131,44 +1132,52 @@ describe('ControlPool multi-pane window-stream', () => {
       }
       return origCmd(text, opts);
     };
-    const snapsABeforeJoin = framesA.filter(f => f.kind === 'snapshot').length;
     framesA.length = 0;
 
-    // Second foreground desktop client joins -> announces soloClient:false before auto-unzooming tmux
-    const clientB = await pool.subscribeWindow(target, f => framesB.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
-    const readyAOnJoin = framesA.filter(f => f.type === 'ready');
-    const layoutAOnJoin = framesA.filter(f => f.type === 'layout');
-    expect(readyAOnJoin[0]).toMatchObject({ soloClient: false, zoomed: true });
-    expect(readyAOnJoin.at(-1)).toMatchObject({ soloClient: false, zoomed: false });
-    expect(layoutAOnJoin.at(-1)).toMatchObject({ zoomed: false, activePaneId: '%3' });
-    expect(framesB.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', soloClient: false, zoomed: false });
-    expect(framesB.some(f => f.kind === 'snapshot' && f.paneId === '%3')).toBe(true);
-    expect(framesB.some(f => f.kind === 'snapshot' && f.paneId === '%4')).toBe(true);
-    // Client A's focus changed away from zoomed -> unzoom re-synced %3, snaps count increased cleanly
-    expect(framesA.filter(f => f.kind === 'snapshot').length).toBeGreaterThanOrEqual(0);
-    void snapsABeforeJoin;
+    // Second desktop client takes desktop ownership while first becomes read-only observer:
+    // a read-only observer must NOT force unzoom or break soloClient for the active desktop owner.
+    const clientObs = await pool.subscribeWindow(target, f => framesObs.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
+    expect(framesObs.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', soloClient: true, zoomed: true });
+    expect(framesA.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'observer', inputAllowed: false, zoomed: true });
+    clientA.close();
+    await new Promise(r => setTimeout(r, 20));
+    await clientObs.setPaneFocus({ paneId: '%3', visiblePaneIds: ['%3'] });
+    framesObs.length = 0;
 
-    // Concurrent multi-client zoomPane(..., true) is rejected by server
+    // Active mobile peer joins on a different pane (%4) -> announces soloClient:false and auto-unzooms tmux
+    const clientMobile = await pool.subscribeWindow(
+      { ...target, device: 'mobile', paneId: '%4', visiblePanesMode: 'active' },
+      f => framesMobile.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    const readyObsOnJoin = framesObs.filter(f => f.type === 'ready');
+    const layoutObsOnJoin = framesObs.filter(f => f.type === 'layout');
+    expect(readyObsOnJoin[0]).toMatchObject({ soloClient: false, zoomed: true });
+    expect(readyObsOnJoin.at(-1)).toMatchObject({ soloClient: false, zoomed: false });
+    expect(layoutObsOnJoin.at(-1)).toMatchObject({ zoomed: false, activePaneId: '%3' });
+    expect(framesMobile.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'follow-peer', inputAllowed: true, soloClient: false, zoomed: false });
+    expect(framesMobile.some(f => f.kind === 'snapshot' && f.paneId === '%4')).toBe(true);
+
+    // Concurrent multi-client zoomPane(..., true) across different panes is rejected by server
     const zoomCmdsBefore = controls[0].commands.filter(c => c.startsWith('resize-pane -Z')).length;
-    expect(await clientB.zoomPane('%4', true)).toBe(false);
+    expect(await clientObs.zoomPane('%4', true)).toBe(false);
     expect(controls[0].commands.filter(c => c.startsWith('resize-pane -Z')).length).toBe(zoomCmdsBefore);
 
-    // Client A expands from single-pane [%3] to all panes (visiblePaneIds: null):
-    // Only unsynced %4 is snapshotted for A without disrupting B's synced stream!
-    const snapsBCount = framesB.filter(f => f.kind === 'snapshot').length;
-    framesA.length = 0;
-    await clientA.setPaneFocus({ paneId: '%3', visiblePaneIds: null });
+    // Desktop expands from single-pane [%3] to all panes (visiblePaneIds: null):
+    // Only unsynced %4 is snapshotted for Desktop without disrupting Mobile's synced stream!
+    const snapsMobileCount = framesMobile.filter(f => f.kind === 'snapshot').length;
+    framesObs.length = 0;
+    await clientObs.setPaneFocus({ paneId: '%3', visiblePaneIds: null });
     await new Promise(r => setTimeout(r, 20));
-    expect(framesA.some(f => f.kind === 'snapshot' && f.paneId === '%4')).toBe(true);
-    expect(framesA.some(f => f.kind === 'snapshot' && f.paneId === '%3')).toBe(false);
-    expect(framesB.filter(f => f.kind === 'snapshot')).toHaveLength(snapsBCount);
+    expect(framesObs.some(f => f.kind === 'snapshot' && f.paneId === '%4')).toBe(true);
+    expect(framesObs.some(f => f.kind === 'snapshot' && f.paneId === '%3')).toBe(false);
+    expect(framesMobile.filter(f => f.kind === 'snapshot')).toHaveLength(snapsMobileCount);
 
-    // Client B closes -> Client A regains soloClient:true
-    clientB.close();
+    // Mobile closes -> Desktop regains soloClient:true
+    clientMobile.close();
     await new Promise(r => setTimeout(r, 20));
-    expect(framesA.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', soloClient: true });
+    expect(framesObs.filter(f => f.type === 'ready').at(-1)).toMatchObject({ sizeLease: 'owner', soloClient: true });
 
-    clientA.close();
+    clientObs.close();
     pool.dispose();
   });
 
@@ -1615,5 +1624,199 @@ describe('ControlPool multi-pane window-stream', () => {
       unsubProgram();
       pool.dispose();
     }
+  });
+
+  it('yields soloClient and zoom authority to mobile when desktop goes passive while preserving live output and mobile paneOwners across visibility restore', async () => {
+    const { pool, controls, target, setWindowSpec } = makeFixture();
+    let liveZoomed = false;
+    let liveActive = '%3';
+    setWindowSpec({ cols: 160, rows: 48, zoomed: false, activePaneId: '%3' });
+    const desktopFrames = [];
+    const mobileFrames = [];
+
+    const desktop = await pool.subscribeWindow(target, f => desktopFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
+    const origCmd = controls[0].command.bind(controls[0]);
+    controls[0].command = async (text, opts) => {
+      if (text.startsWith('resize-pane -Z -t ')) {
+        liveActive = text.slice('resize-pane -Z -t '.length);
+        liveZoomed = !liveZoomed;
+        setWindowSpec({ cols: 160, rows: 48, zoomed: liveZoomed, activePaneId: liveActive });
+      }
+      return origCmd(text, opts);
+    };
+
+    const mobile = await pool.subscribeWindow(
+      { ...target, device: 'mobile', paneId: '%4', visiblePanesMode: 'active' },
+      f => mobileFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    expect(mobileFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'follow-peer',
+      inputAllowed: true,
+      soloClient: false,
+    });
+    expect(desktopFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'owner',
+      inputAllowed: true,
+      soloClient: false,
+    });
+
+    // Desktop loses focus -> passive yields owner + soloClient:true to mobile while staying visible
+    await desktop.setActivity('passive');
+    expect(mobileFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'owner',
+      inputAllowed: true,
+      soloClient: true,
+    });
+    expect(desktopFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'observer',
+      inputAllowed: false,
+    });
+
+    // Mobile can now zoom %4 to full phone width!
+    expect(await mobile.zoomPane('%4', true)).toBe(true);
+    expect(liveZoomed).toBe(true);
+    expect(liveActive).toBe('%4');
+
+    // Passive desktop still receives live output frames for visible panes
+    const outputBefore = desktopFrames.filter(f => f.kind === 'output').length;
+    controls[0].emit('output', '%4', Buffer.from('hello-passive'));
+    await new Promise(r => setTimeout(r, 10));
+    expect(desktopFrames.filter(f => f.kind === 'output').length).toBeGreaterThan(outputBefore);
+
+    // Desktop returns active -> both desktop (%3) and mobile (%4) remain interactive peers
+    await desktop.setActivity('active');
+    expect(desktopFrames.filter(f => f.type === 'ready').at(-1)).toMatchObject({
+      sizeLease: 'owner',
+      inputAllowed: true,
+      soloClient: false,
+    });
+    const mobileReadyAfterActive = mobileFrames.filter(f => f.type === 'ready').at(-1);
+    expect(mobileReadyAfterActive).toMatchObject({
+      sizeLease: 'follow-peer',
+      inputAllowed: true,
+      soloClient: false,
+    });
+    expect(mobileReadyAfterActive.paneLeases['%4']?.inputAllowed).toBe(true);
+
+    // Desktop visibility(false) -> visibility(true) preserves mobile's %4 paneOwner without locking mobile out
+    await desktop.visibility(false);
+    await desktop.visibility(true);
+    const mobileAfterVisRestore = mobileFrames.filter(f => f.type === 'ready').at(-1);
+    expect(mobileAfterVisRestore.sizeLease).toBe('follow-peer');
+    expect(mobileAfterVisRestore.inputAllowed).toBe(true);
+    expect(mobileAfterVisRestore.paneLeases['%4']?.inputAllowed).toBe(true);
+
+    mobile.close();
+    desktop.close();
+    pool.dispose();
+  });
+
+  it('preserves desktop input on unallocated panes when mobile claims size via takeover({ paneId, claimSize: true })', async () => {
+    const { pool, controls, target, setWindowSpec } = makeFixture();
+    let liveZoomed = false;
+    let liveActive = '%3';
+    setWindowSpec({ cols: 160, rows: 48, zoomed: false, activePaneId: '%3' });
+    const desktopFrames = [];
+    const mobileFrames = [];
+
+    const desktop = await pool.subscribeWindow(target, f => desktopFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
+    const origCmd = controls[0].command.bind(controls[0]);
+    controls[0].command = async (text, opts) => {
+      if (text.startsWith('resize-pane -Z -t ')) {
+        liveActive = text.slice('resize-pane -Z -t '.length);
+        liveZoomed = !liveZoomed;
+        setWindowSpec({ cols: 160, rows: 48, zoomed: liveZoomed, activePaneId: liveActive });
+      }
+      return origCmd(text, opts);
+    };
+    const mobile = await pool.subscribeWindow(
+      { ...target, device: 'mobile', paneId: '%4', visiblePanesMode: 'active' },
+      f => mobileFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+
+    await mobile.takeover({ paneId: '%4', claimSize: true });
+    const mobileReady = mobileFrames.filter(f => f.type === 'ready').at(-1);
+    const desktopReady = desktopFrames.filter(f => f.type === 'ready').at(-1);
+    expect(mobileReady).toMatchObject({ sizeLease: 'owner', sizeOverridden: true, inputAllowed: true });
+    expect(mobileReady.paneLeases['%4']?.inputAllowed).toBe(true);
+    // Desktop must NOT be kicked into observer — it stays follow-peer with inputAllowed on %3!
+    expect(desktopReady).toMatchObject({ sizeLease: 'follow-peer', inputAllowed: true });
+    expect(desktopReady.paneLeases['%3']?.inputAllowed).toBe(true);
+    expect(await desktop.input('%3', Buffer.from('ls\n'))).toBe(true);
+    expect(await mobile.zoomPane('%4', true)).toBe(true);
+
+    mobile.close();
+    desktop.close();
+    pool.dispose();
+  });
+
+  it('reconciles multi-client viewport demands by synthesizing exact layout, keeping same-pane zoom, and restoring persisted @anymux_saved_tile_layout', async () => {
+    const ninePanes = Array.from({ length: 9 }, (_, i) => ({
+      id: `%${100 + i}`,
+      index: i,
+      x: i === 0 ? 0 : 75 + (i - 1) * 6,
+      y: 0,
+      width: i === 0 ? 74 : 5,
+      height: 18,
+      command: 'agy',
+      label: `p${i}`,
+      cwd: '/repo',
+    }));
+    const { pool, controls, target, setWindowSpec } = makeFixture();
+    let currentSpec = {
+      cols: 122,
+      rows: 18,
+      zoomed: true,
+      activePaneId: '%100',
+      panes: ninePanes,
+    };
+    setWindowSpec(currentSpec);
+
+    const desktopFrames = [];
+    const mobileFrames = [];
+    const desktop = await pool.subscribeWindow(
+      { ...target, paneId: '%100', visiblePanesMode: 'active' },
+      f => desktopFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    const origCmd = controls[0].command.bind(controls[0]);
+    controls[0].command = async (text, opts) => {
+      if (text.includes('resize-pane -Z') && !text.includes('select-layout')) {
+        currentSpec = { ...currentSpec, zoomed: !currentSpec.zoomed };
+        setWindowSpec(currentSpec);
+      } else if (text.includes('select-layout')) {
+        currentSpec = { ...currentSpec, zoomed: false };
+        setWindowSpec(currentSpec);
+      }
+      return origCmd(text, opts);
+    };
+
+    // Case 1: Desktop Cockpit (%100) + Mobile ALSO on %100 -> stays zoomed!
+    await desktop.setViewportDemand({ mode: 'spatial', panes: [{ paneId: '%100', cols: 180, rows: 70 }] });
+    const mobile = await pool.subscribeWindow(
+      { ...target, device: 'mobile', paneId: '%100', visiblePanesMode: 'active' },
+      f => mobileFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    await mobile.setViewportDemand({ mode: 'mobile', panes: [{ paneId: '%100', cols: 46, rows: 32 }] });
+    expect(currentSpec.zoomed).toBe(true);
+
+    // Case 2: Mobile switches to %105 -> synthesizes exact multi-client stage layout (180x70 + 46x32)
+    // and persists @anymux_saved_tile_layout without overwriting @anymux_layout_ratios
+    const ratioWritesBefore = controls[0].commands.filter(c => c.includes('@anymux_layout_ratios')).length;
+    await mobile.setPaneFocus({ paneId: '%105', visiblePaneIds: ['%105'] });
+    await mobile.setViewportDemand({ mode: 'mobile', panes: [{ paneId: '%105', cols: 46, rows: 32 }] });
+    const synthCmd = controls[0].commands.find(c => c.includes('resize-window -t @2') && c.includes("select-layout -t @2 '"));
+    expect(synthCmd).toBeTruthy();
+    expect(synthCmd).toContain('resize-pane -Z');
+    expect(controls[0].commands.some(c => c.includes('@anymux_saved_tile_layout'))).toBe(true);
+    expect(controls[0].commands.filter(c => c.includes('@anymux_layout_ratios'))).toHaveLength(ratioWritesBefore);
+
+    // Case 3: Desktop switches to tile mode -> restores saved tile layout
+    controls[0].commands.length = 0;
+    await desktop.setViewportDemand({ mode: 'tile', panes: null });
+    expect(controls[0].commands.some(c => c.includes('resize-window -t @2 -x 122 -y 18') && c.includes("select-layout -t @2 '"))).toBe(true);
+
+    mobile.close();
+    desktop.close();
+    pool.dispose();
   });
 });

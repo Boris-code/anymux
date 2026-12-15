@@ -580,6 +580,56 @@ private func testFullscreenEscapeGuard() throws {
     try expect(window.cancelOperationCount == 1, "GuardedWebView must forward cancelOperation when not fullscreen")
 }
 
+private func testNativeActivityResolver() throws {
+    let active = NativeActivityResolver.resolve(
+        isVisible: true, isMiniaturized: false, isOccluded: false,
+        isAppActive: true, isKeyWindow: true, isScreenSleeping: false, isSessionInactive: false
+    )
+    try expect(active == NativeActivitySignal(state: .active, immediate: true), "visible active key window must be active")
+
+    let unfocused = NativeActivityResolver.resolve(
+        isVisible: true, isMiniaturized: false, isOccluded: false,
+        isAppActive: false, isKeyWindow: false, isScreenSleeping: false, isSessionInactive: false
+    )
+    try expect(unfocused == NativeActivitySignal(state: .passive, immediate: false), "visible unfocused window must be passive")
+
+    let nonKey = NativeActivityResolver.resolve(
+        isVisible: true, isMiniaturized: false, isOccluded: false,
+        isAppActive: true, isKeyWindow: false, isScreenSleeping: false, isSessionInactive: false
+    )
+    try expect(nonKey == NativeActivitySignal(state: .passive, immediate: false), "non-key visible window must be passive")
+
+    let occluded = NativeActivityResolver.resolve(
+        isVisible: true, isMiniaturized: false, isOccluded: true,
+        isAppActive: false, isKeyWindow: false, isScreenSleeping: false, isSessionInactive: false
+    )
+    try expect(occluded == NativeActivitySignal(state: .hidden, immediate: false), "occluded window must be hidden (non-immediate)")
+
+    let miniaturized = NativeActivityResolver.resolve(
+        isVisible: true, isMiniaturized: true, isOccluded: true,
+        isAppActive: true, isKeyWindow: false, isScreenSleeping: false, isSessionInactive: false
+    )
+    try expect(miniaturized == NativeActivitySignal(state: .hidden, immediate: true), "miniaturized window must be immediate hidden")
+
+    let sleeping = NativeActivityResolver.resolve(
+        isVisible: true, isMiniaturized: false, isOccluded: false,
+        isAppActive: true, isKeyWindow: true, isScreenSleeping: true, isSessionInactive: false
+    )
+    try expect(sleeping == NativeActivitySignal(state: .hidden, immediate: true), "screen sleep must be immediate hidden")
+
+    let locked = NativeActivityResolver.resolve(
+        isVisible: true, isMiniaturized: false, isOccluded: false,
+        isAppActive: true, isKeyWindow: true, isScreenSleeping: false, isSessionInactive: true
+    )
+    try expect(locked == NativeActivitySignal(state: .hidden, immediate: true), "locked session must be immediate hidden")
+
+    let script = NativeActivityResolver.dispatchScript(for: unfocused)
+    try expect(
+        script == "document.dispatchEvent(new CustomEvent('anymux-native-activity', {detail:{state:'passive',immediate:false}}))",
+        "unexpected activity dispatch script: \(script)"
+    )
+}
+
 do {
     try testEndpointResolution()
     try testServiceStateParsing()
@@ -589,7 +639,8 @@ do {
     }
     try testNativeAppearanceConfig()
     try testNativeBrowserLauncher()
-    print("macOS shell self-tests passed: endpoint, TLS pin, loopback policy, service state, native titlebar hit-testing, fullscreen escape guard, appearance config, native browser launcher")
+    try testNativeActivityResolver()
+    print("macOS shell self-tests passed: endpoint, TLS pin, loopback policy, service state, native titlebar hit-testing, fullscreen escape guard, appearance config, native browser launcher, native activity resolver")
 } catch {
     fputs("macOS shell self-test failed: \(error)\n", stderr)
     exit(1)

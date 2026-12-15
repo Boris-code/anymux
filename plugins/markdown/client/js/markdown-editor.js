@@ -262,6 +262,10 @@
     var viewportRafFallback = false;
 
     // --- DOM scaffold ---------------------------------------------------------
+    var prevMdWrap = body.querySelector && body.querySelector('.fp-md-wrap');
+    if (prevMdWrap && typeof prevMdWrap.__fpMarkdownDispose === 'function') {
+      try { prevMdWrap.__fpMarkdownDispose(); } catch (_) { /* ignore */ }
+    }
     body.innerHTML = '';
     var wrap = makeEl('div', 'fp-md-editor');
     wrap.setAttribute('data-fp-hold-refresh', '1');
@@ -958,7 +962,7 @@
         contentType: 'markdown',
         onUpdate: function () {
           if (suppressUpdates || destroyed) return;
-          setDirty(true);
+          if (getEditorMarkdown(editor).trim() !== baseCanonical.trim()) setDirty(true);
           if (pmHost && pmHost.querySelector('code.language-mermaid')) {
             scheduleMermaidRender();
           }
@@ -978,12 +982,12 @@
         });
       }
 
+      renderMermaidPreviews();
+      focusEditor();
       baseCanonical = getEditorMarkdown(editor);
       suppressUpdates = false;
       if (!dirty) setStatus('已保存', false);
-      renderMermaidPreviews();
       updateMenusAndHandles();
-      focusEditor();
     }
 
     function mountVisualMode(fullText) {

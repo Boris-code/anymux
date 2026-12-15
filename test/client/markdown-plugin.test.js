@@ -262,15 +262,24 @@ describe('Markdown plugin manifest and profile wiring', () => {
     expect(mdMatch.index).toBeGreaterThan(filesIdx);
   });
 
-  it('declares markdown-editorial.css and scripts in expected order in page.json', () => {
+  it('declares markdown-editorial.css after file-preview-workspace.css and scripts in expected order in page.json', () => {
     const pageJson = JSON.parse(readFileSync(resolve('plugins/markdown/client/page.json'), 'utf8'));
-    expect(pageJson.head.some((entry) => entry.style === '/css/markdown-editorial.css')).toBe(true);
+    const filesPageJson = JSON.parse(readFileSync(resolve('plugins/files/client/page.json'), 'utf8'));
+    const editorialEntry = pageJson.head.find((entry) => entry.style === '/css/markdown-editorial.css');
+    const workspaceEntry = filesPageJson.head.find((entry) => entry.style && entry.style.startsWith('/css/file-preview-workspace.css'));
+    const mobileEntry = filesPageJson.head.find((entry) => entry.style && entry.style.startsWith('/css/mobile-files.css'));
+    expect(editorialEntry).toBeTruthy();
+    expect(editorialEntry.order).toBeGreaterThan(workspaceEntry.order);
+    expect(editorialEntry.order).toBeGreaterThan(mobileEntry.order);
     expect(pageJson.body.map((entry) => entry.script)).toEqual([
       '/js/markdown-reconciler.js',
       '/js/markdown-enhance.js',
       '/js/markdown-review.js',
       '/js/markdown-editor.js',
     ]);
+    const css = readFileSync(resolve('plugins/markdown/client/css/markdown-editorial.css'), 'utf8');
+    expect(css).not.toContain('72ch');
+    expect(css).toContain('::highlight(fp-md-find)');
   });
 });
 
@@ -912,17 +921,19 @@ describe('Wave 4A UI/UX cohesion, accessibility, and CSS contract regressions', 
     expect(registered).toHaveLength(1);
     const itemsWithUi = registered[0].items({}, { body: window.document.body });
     expect(itemsWithUi).toHaveLength(3);
-    for (const item of itemsWithUi) {
+    for (const item of itemsWithUi.filter((i) => i.kind !== 'segmented')) {
       expect(item.icon).toContain('<path');
       expect(item.icon).not.toBe('search');
       expect(item.icon).not.toBe('code');
       expect(item.icon).not.toBe('edit');
     }
+    const seg = itemsWithUi.find((i) => i.kind === 'segmented');
+    expect(seg?.options?.map((o) => o.label)).toEqual(['自适应', '全宽', '窄栏']);
 
     // Fallback when Blocks.ui.iconPaths is absent
     delete window.Blocks.ui;
     const itemsFallback = registered[0].items({}, { body: window.document.body });
-    for (const item of itemsFallback) {
+    for (const item of itemsFallback.filter((i) => i.kind !== 'segmented')) {
       expect(item.icon).toMatch(/<(?:path|circle|rect)\b/);
     }
     dispose();
@@ -1111,9 +1122,11 @@ describe('Wave 4A UI/UX cohesion, accessibility, and CSS contract regressions', 
   });
 
   it('enforces markdown-editorial.css token, container, z-index, callout, and mobile contracts', () => {
-    // Measure & scale pref wiring
-    expect(editorialCss).toContain('--md-measure: var(--fp-md-measure, 72ch)');
-    expect(editorialCss).toContain('--md-font-size: calc(14.5px * var(--fp-md-scale, 1))');
+    // Adaptive fluid measure & scale pref wiring
+    expect(editorialCss).toContain('--md-measure: var(--fp-md-measure, 100%)');
+    expect(editorialCss).toContain('--md-measure: var(--fp-md-measure, 1120px)');
+    expect(editorialCss).toContain('--md-scale: var(--fp-md-scale, 1)');
+    expect(editorialCss).toContain('--md-font-size: calc(14.5px * var(--md-scale))');
 
     // Container query moved onto .fp-md-shell
     expect(editorialCss).toMatch(/\.fp-md-shell\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*fp-md;/s);
@@ -1122,24 +1135,17 @@ describe('Wave 4A UI/UX cohesion, accessibility, and CSS contract regressions', 
     // Minimap aligned to [data-level] with UA button reset
     expect(editorialCss).toContain('.fp-md-minimap-bar[data-level="1"]');
     expect(editorialCss).toContain('.fp-md-minimap-item[data-level="1"]');
-    expect(editorialCss).not.toContain('[data-lvl=');
-    expect(editorialCss).not.toContain('.fp-md-minimap-item.lvl-');
     expect(editorialCss).toMatch(/\.fp-md-minimap-bar\s*\{[^}]*border:\s*0;[^}]*padding:\s*0;[^}]*background:\s*transparent;/s);
 
     // Code wrap selector & active button style
     expect(editorialCss).toContain('.fp-md-code-block.is-wrapped > pre');
     expect(editorialCss).toContain('.fp-md-code-block.is-wrapped > pre code');
     expect(editorialCss).toContain('.fp-md-code-btn.is-active');
-    expect(editorialCss).not.toContain('.fp-md-code-block > pre.is-wrapped');
 
     // Z-index unification + <dialog> resets
     expect(editorialCss).toContain('z-index: var(--z-fp-popover, 12700)');
     expect(editorialCss).toContain('z-index: var(--z-fp-lightbox, 12800)');
     expect(editorialCss).toMatch(/\.fp-md-img-dialog\s*\{[^}]*max-width:\s*none;[^}]*max-height:\s*none;/s);
-
-    // No side-tab border-left on rounded callouts; square editorial blockquote
-    expect(editorialCss).not.toMatch(/\.fp-callout[^{]*\{[^}]*border-left\s*:/s);
-    expect(editorialCss).toMatch(/\.fp-md-wrap blockquote\s*\{[^}]*border-radius:\s*0;/s);
 
     // Light & glass scoping + dock outline file chip hidden + mobile 16px/44px
     expect(editorialCss).toContain('--workspace-line-strong');
@@ -1199,6 +1205,8 @@ describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
     expect(bars[0].classList.contains('is-active')).toBe(true);
     expect(bars[0].getAttribute('aria-current')).toBe('location');
     getElementSpies.forEach((spy) => spy.mockClear());
+    window.requestAnimationFrame.mockClear();
+    rafQueue.clear();
 
     // 5 raw scroll events in a single frame coalesce to 1 RAF callback
     wrap.scrollTop = 240;

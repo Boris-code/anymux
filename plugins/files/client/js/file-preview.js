@@ -3331,13 +3331,18 @@ var FilePreview = (function () {
     }
     var btnMore = _menuBtn('更多文件操作', '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>', function () {
       var items = _isMobileReader() ? [] : [buttonAction(btnMaximize)];
+      var hasBlockItems = false;
       if (window.Blocks && _currentFile) {
         var blockBody = _overlay && _overlay.querySelector('.fp-body');
-        items = items.concat(window.Blocks.previewActions(_currentFile, {
+        var blockActions = window.Blocks.previewActions(_currentFile, {
           body: blockBody,
           paneId: _currentPaneId,
           refresh: function () { return _refreshCurrent(true); },
-        }));
+        });
+        if (blockActions && blockActions.length) {
+          hasBlockItems = true;
+          items = items.concat(blockActions);
+        }
       }
       if (_currentFile && !_currentFile.isDirectory) {
         var html = modal.querySelector('.fp-html-wrap');
@@ -3346,6 +3351,7 @@ var FilePreview = (function () {
           icon: '<path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m14 4-4 16"/>',
           run: function () { html.__fpToggleSource(); },
         });
+        if (hasBlockItems) items.push({ divider: true });
         if (_nativeBrowserHandler()) {
           items.push({
             label: '在浏览器中打开',
@@ -3355,7 +3361,9 @@ var FilePreview = (function () {
         } else {
           items.push(buttonAction(btnNewTab));
         }
-        items = items.concat(copyItems, [buttonAction(btnShare)], downloadItems);
+        items = items.concat(copyItems, [buttonAction(btnShare)]);
+        if (hasBlockItems) items.push({ divider: true });
+        items = items.concat(downloadItems);
       }
       if (_isMobileReader()) items.push(buttonAction(btnClose));
       return items;
@@ -3466,6 +3474,47 @@ var FilePreview = (function () {
     el.setAttribute('aria-label', anchor.getAttribute('aria-label') || '文件操作');
 
     items.forEach(function (item) {
+      if (!item) return;
+      if (item.divider) {
+        var sep = document.createElement('div');
+        sep.className = 'fp-menu-sep';
+        sep.setAttribute('role', 'separator');
+        el.appendChild(sep);
+        return;
+      }
+      if (item.kind === 'segmented' && Array.isArray(item.options)) {
+        var segRow = document.createElement('div');
+        segRow.className = 'fp-menu-seg-row';
+        if (item.label) {
+          var segLbl = document.createElement('span');
+          segLbl.className = 'fp-menu-seg-label';
+          segLbl.textContent = item.label;
+          segRow.appendChild(segLbl);
+        }
+        var segGrp = document.createElement('div');
+        segGrp.className = 'fp-menu-seg-group';
+        segGrp.setAttribute('role', 'group');
+        item.options.forEach(function (opt) {
+          var optBtn = document.createElement('button');
+          optBtn.type = 'button';
+          optBtn.className = 'fp-menu-seg-btn' + (opt.active ? ' is-active' : '');
+          optBtn.textContent = opt.label;
+          optBtn.setAttribute('aria-pressed', opt.active ? 'true' : 'false');
+          optBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            if (typeof opt.run === 'function') opt.run();
+            segGrp.querySelectorAll('.fp-menu-seg-btn').forEach(function (b) {
+              var active = b === optBtn;
+              b.classList.toggle('is-active', active);
+              b.setAttribute('aria-pressed', active ? 'true' : 'false');
+            });
+          });
+          segGrp.appendChild(optBtn);
+        });
+        segRow.appendChild(segGrp);
+        el.appendChild(segRow);
+        return;
+      }
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'fp-menu-item';
@@ -3508,6 +3557,12 @@ var FilePreview = (function () {
         text.appendChild(hint);
       }
       btn.appendChild(text);
+      if (item.shortcut) {
+        var kbd = document.createElement('kbd');
+        kbd.className = 'fp-menu-kbd';
+        kbd.textContent = item.shortcut;
+        btn.appendChild(kbd);
+      }
       if (item.disabled) {
         btn.disabled = true;
       } else {

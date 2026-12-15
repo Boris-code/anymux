@@ -198,6 +198,7 @@ struct PanelWebView: NSViewRepresentable {
                 model?.markReady()
             }
             (webView as? PanelWKWebView)?.publishFullscreenState()
+            (webView as? PanelWKWebView)?.publishActivityState(force: true)
         }
 
         func webView(
@@ -548,6 +549,20 @@ final class PanelWKWebView: WKWebView {
     private weak var titlebarDragArea: PanelTitlebarDragView?
     private var titlebarDragHeight: NSLayoutConstraint?
     private var lastTitlebarDragRegions: TitlebarDragRegionsPayload?
+    private var isScreenSleeping = false
+    private var isSessionInactive = false
+    private var lastActivitySignal: NativeActivitySignal?
+    nonisolated(unsafe) private var activityObserverTokens: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var workspaceObserverTokens: [NSObjectProtocol] = []
+
+    deinit {
+        for token in activityObserverTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        for token in workspaceObserverTokens {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
+    }
 
     func applyAppearance(_ config: NativeAppearanceConfig) {
         (superview as? PanelBackgroundView)?.applyAppearance(config)
@@ -659,10 +674,93 @@ final class PanelWKWebView: WKWebView {
         nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
     }
 
+    private func removeActivityObservers() {
+        for token in activityObserverTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        activityObserverTokens.removeAll()
+        for token in workspaceObserverTokens {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
+        workspaceObserverTokens.removeAll()
+    }
+
+    private func installActivityObservers(for window: NSWindow) {
+        removeActivityObservers()
+        guard integratedTitlebar else { return }
+        let center = NotificationCenter.default
+        let publish: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.publishActivityState()
+            }
+        }
+        let windowNames: [Notification.Name] = [
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didBecomeKeyNotification,
+        ]
+        for name in windowNames {
+            activityObserverTokens.append(center.addObserver(forName: name, object: window, queue: .main, using: publish))
+        }
+        let appNames: [Notification.Name] = [
+            NSApplication.didResignActiveNotification,
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+        ]
+        for name in appNames {
+            activityObserverTokens.append(center.addObserver(forName: name, object: NSApp, queue: .main, using: publish))
+        }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceObserverTokens.append(workspaceCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isScreenSleeping = true
+                self?.publishActivityState()
+            }
+        })
+        workspaceObserverTokens.append(workspaceCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isScreenSleeping = false
+                self?.publishActivityState()
+            }
+        })
+        workspaceObserverTokens.append(workspaceCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isSessionInactive = true
+                self?.publishActivityState()
+            }
+        })
+        workspaceObserverTokens.append(workspaceCenter.addObserver(
+            forName: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isSessionInactive = false
+                self?.publishActivityState()
+            }
+        })
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         NotificationCenter.default.removeObserver(self, name: NSWindow.willEnterFullScreenNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didEnterFullScreenNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didExitFullScreenNotification, object: nil)
+        removeActivityObservers()
         super.viewWillMove(toWindow: newWindow)
         guard let newWindow else { return }
         newWindow.isOpaque = false
@@ -692,6 +790,23 @@ final class PanelWKWebView: WKWebView {
             name: NSWindow.didExitFullScreenNotification,
             object: newWindow
         )
+        installActivityObservers(for: newWindow)
+    }
+
+    func publishActivityState(force: Bool = false) {
+        guard integratedTitlebar, let window else { return }
+        let signal = NativeActivityResolver.resolve(
+            isVisible: window.isVisible && !NSApp.isHidden,
+            isMiniaturized: window.isMiniaturized,
+            isOccluded: !window.occlusionState.contains(.visible),
+            isAppActive: NSApp.isActive,
+            isKeyWindow: window.isKeyWindow,
+            isScreenSleeping: isScreenSleeping,
+            isSessionInactive: isSessionInactive
+        )
+        guard force || signal != lastActivitySignal else { return }
+        lastActivitySignal = signal
+        evaluateJavaScript(NativeActivityResolver.dispatchScript(for: signal))
     }
 
     func publishFullscreenState() {

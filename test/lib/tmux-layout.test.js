@@ -6,6 +6,7 @@ import {
   extractLayoutRatios,
   layoutTopologySignature,
   parseLayoutRatios,
+  parseSavedTileLayout,
   parseTmuxLayout,
   scaleTmuxLayout,
   serializeTmuxLayout,
@@ -238,11 +239,62 @@ describe('tmux layout parser', () => {
     expect(collectTreeLeafPaneIds(mixed.tree)).toEqual(panes.map(p => p.id));
     expect(parseTmuxLayout(mixed.layoutString)).not.toBeNull();
 
-    // 4. Rejects single pane or overflow above maxDimension on both axes
+    // 4. Rejects single pane by default, accepts single pane with allowSingle: true, and rejects overflow
     expect(buildStageTmuxLayout(panes, [{ paneId: '%1', cols: 68, rows: 58 }])).toBeNull();
+    const single = buildStageTmuxLayout(panes, [{ paneId: '%1', cols: 68, rows: 58 }], { allowSingle: true, maxDimension: 2000 });
+    expect(single).not.toBeNull();
+    expect(collectTreeLeafPaneIds(single.tree)).toEqual(panes.map(p => p.id));
     expect(buildStageTmuxLayout(panes.slice(0, 2), [
       { paneId: '%1', cols: 1200, rows: 1200 },
       { paneId: '%81', cols: 1201, rows: 1201 },
     ], { maxDimension: 2000 })).toBeNull();
+
+    // 5. Multi-client synthesis on 9-pane window: Desktop Cockpit (%1: 180x70) + Mobile (%81: 46x32)
+    const ninePanes = Array.from({ length: 9 }, (_, i) => ({
+      id: `%${100 + i}`,
+      width: i === 0 ? 74 : 5,
+      height: 18,
+    }));
+    const multi = buildStageTmuxLayout(ninePanes, [
+      { paneId: '%100', cols: 180, rows: 70 },
+      { paneId: '%105', cols: 46, rows: 32 },
+    ], { maxDimension: 2000 });
+    expect(multi).not.toBeNull();
+    expect(collectTreeLeafPaneIds(multi.tree)).toEqual(ninePanes.map(p => p.id));
+    const multiLeaves = {};
+    const walkLeaves = (node) => {
+      if (node.type === 'pane') multiLeaves[node.paneId] = node;
+      else node.children?.forEach(walkLeaves);
+    };
+    walkLeaves(multi.tree);
+    expect(multiLeaves['%100'].width).toBe(180);
+    expect(multiLeaves['%105'].width).toBe(46);
+    expect(parseTmuxLayout(multi.layoutString)).not.toBeNull();
+  });
+
+  it('parses and validates persisted @anymux_saved_tile_layout JSON', () => {
+    const layoutString = withChecksum('120x40,0,0{60x40,0,0,1,59x40,61,0,2}');
+    const valid = JSON.stringify({
+      layoutString,
+      windowCols: 120,
+      windowRows: 40,
+      paneIds: ['%1', '%2'],
+    });
+    expect(parseSavedTileLayout(valid)).toEqual({
+      layoutString,
+      windowCols: 120,
+      windowRows: 40,
+      paneIds: ['%1', '%2'],
+    });
+    expect(parseSavedTileLayout(JSON.stringify({
+      layoutString: 'abcd,120x40,0,0{60x40,0,0,1,59x40,61,0,2}',
+      windowCols: 120,
+      windowRows: 40,
+      paneIds: ['%1', '%2'],
+    }))).toBeNull();
+    expect(parseSavedTileLayout('')).toBeNull();
+    expect(parseSavedTileLayout('not-json')).toBeNull();
+    expect(parseSavedTileLayout(JSON.stringify({ layoutString: 'bad', windowCols: 0, windowRows: 40, paneIds: ['%1'] }))).toBeNull();
+    expect(parseSavedTileLayout(JSON.stringify({ layoutString: 'ok', windowCols: 120, windowRows: 40, paneIds: ['bad'] }))).toBeNull();
   });
 });

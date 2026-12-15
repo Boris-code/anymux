@@ -1,7 +1,7 @@
 {
   "serve": ["."],
   "head": [
-    { "order": 52.8, "style": "/css/markdown-editorial.css" }
+    { "order": 56, "style": "/css/markdown-editorial.css" }
   ],
   "body": [
     { "order": 165, "script": "/js/markdown-reconciler.js" },

@@ -42,7 +42,9 @@ describe('window stream gateway', () => {
       resync: (opts) => calls.push(['resync', opts]),
       ack: (paneId, bytes) => calls.push(['ack', paneId, bytes]),
       setPaneFocus: (opts) => calls.push(['pane-focus', opts]),
-      visibility: v => calls.push(['visibility', v]),
+      visibility: (v, opts) => calls.push(opts && Object.keys(opts).length ? ['visibility', v, opts] : ['visibility', v]),
+      setActivity: state => calls.push(['activity', state]),
+      setViewportDemand: opts => calls.push(['viewport-demand', opts]),
     };
     const pool = {
       subscribeWindow: async (_target, send) => {
@@ -77,6 +79,15 @@ describe('window stream gateway', () => {
     ws.emit('message', JSON.stringify({ type: 'ack', paneId: '%5', bytes: 4096 }));
     ws.emit('message', JSON.stringify({ type: 'pane-focus', paneId: '%5', visiblePaneIds: ['%5'] }));
     ws.emit('message', JSON.stringify({ type: 'visibility', visible: false }));
+    ws.emit('message', JSON.stringify({ type: 'visibility', visible: true, passive: true }));
+    ws.emit('message', JSON.stringify({ type: 'activity', state: 'passive' }));
+    ws.emit('message', JSON.stringify({ type: 'activity', state: 'active' }));
+    ws.emit('message', JSON.stringify({
+      type: 'viewport-demand',
+      mode: 'mobile',
+      panes: [{ paneId: '%5', cols: 46, rows: 32 }],
+    }));
+    ws.emit('message', JSON.stringify({ type: 'viewport-demand', mode: 'tile', panes: null }));
     await new Promise(r => setTimeout(r, 10));
 
     expect(calls).toEqual([
@@ -94,7 +105,12 @@ describe('window stream gateway', () => {
       ['resync', { paneId: '%5', forceSnapshot: true, historyLines: 5000 }],
       ['ack', '%5', 4096],
       ['pane-focus', { paneId: '%5', visiblePaneIds: ['%5'] }],
-      ['visibility', false],
+      ['visibility', false, { background: false }],
+      ['visibility', true, { background: false, passive: true }],
+      ['activity', 'passive'],
+      ['activity', 'active'],
+      ['viewport-demand', { mode: 'mobile', panes: [{ paneId: '%5', cols: 46, rows: 32 }] }],
+      ['viewport-demand', { mode: 'tile', panes: null }],
     ]);
 
     ws.close(1000);
@@ -126,12 +142,13 @@ describe('window stream gateway', () => {
     }
 
     const { parseWindowStreamTarget } = await import('../../lib/terminal/window-protocol.js');
-    expect(parseWindowStreamTarget('/ws/window-stream/%402', new URLSearchParams('instanceId=1:2&sessionId=$1&protocol=1&device=mobile&paneId=%255'))).toEqual({
+    expect(parseWindowStreamTarget('/ws/window-stream/%402', new URLSearchParams('instanceId=1:2&sessionId=$1&protocol=1&device=mobile&paneId=%255&passive=1'))).toEqual({
       instanceId: '1:2',
       sessionId: '$1',
       windowId: '@2',
       device: 'mobile',
       paneId: '%5',
+      passive: true,
     });
   });
 
@@ -150,6 +167,33 @@ describe('window stream gateway', () => {
       { type: 'resize-splits', adjustments: [{ path: [-1], index: 0, dir: 'row', delta: 4 }] },
       { type: 'resize-splits', adjustments: [{ path: [], index: 0, dir: 'diag', delta: 4 }] },
       { type: 'resize-splits', layoutSig: 'x'.repeat(2049), adjustments: [{ path: [], index: 0, dir: 'row', delta: 4 }] },
+    ]) {
+      const ws = new Socket();
+      await gw.handle(ws, '/ws/window-stream/%402', params());
+      ws.emit('message', JSON.stringify(payload));
+      await new Promise(r => setTimeout(r, 10));
+      expect(ws.code).toBe(1008);
+      expect(ws.frames.some(f => f.type === 'error' && f.code === 'VALIDATION_ERROR')).toBe(true);
+    }
+  });
+
+  it('rejects malformed activity and viewport-demand messages with VALIDATION_ERROR', async () => {
+    const gw = new WindowStreamGateway({
+      pool: {
+        subscribeWindow: async () => ({
+          close: vi.fn(),
+          setActivity: vi.fn(),
+          setViewportDemand: vi.fn(),
+        }),
+      },
+    });
+    for (const payload of [
+      { type: 'activity', state: 'sleeping' },
+      { type: 'viewport-demand', mode: 'invalid', panes: null },
+      { type: 'viewport-demand', mode: 'mobile', panes: [] },
+      { type: 'viewport-demand', mode: 'mobile', panes: [{ paneId: 'bad', cols: 40, rows: 20 }] },
+      { type: 'viewport-demand', mode: 'mobile', panes: [{ paneId: '%5', cols: 0, rows: 20 }] },
+      { type: 'viewport-demand', mode: 'mobile', panes: [{ paneId: '%5', cols: 40, rows: 20 }, { paneId: '%5', cols: 50, rows: 20 }] },
     ]) {
       const ws = new Socket();
       await gw.handle(ws, '/ws/window-stream/%402', params());
