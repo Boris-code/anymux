@@ -509,3 +509,85 @@ describe('by-id tmux helpers', () => {
     expect([...(await emptyApi.listAllWindowIds())]).toEqual([]);
   });
 });
+
+describe('pane_tty parsing', () => {
+  const SEP = '=:=';
+
+  it('attaches tty from Y=:= lines onto matching panes and leaves legacy lines untouched', () => {
+    const out = [
+      ['C', '0', '%1', 'zsh', `/work/a${SEP}b`, '100'].join(SEP),
+      ['T', '%1', 'zsh ~/work'].join(SEP),
+      ['L', '%1', '主终端'].join(SEP),
+      ['Y', '%1', '/dev/ttys012'].join(SEP),
+      ['0', '%2', 'vim', '/tmp', '200'].join(SEP),
+      ['Y', '%2', ''].join(SEP),
+    ].join('\n');
+
+    const parsed = parsePaneCommands(out);
+    expect(parsed).toEqual([
+      {
+        windowIndex: 0,
+        paneId: '%1',
+        command: 'zsh',
+        path: `/work/a${SEP}b`,
+        pid: 100,
+        title: 'zsh ~/work',
+        label: '主终端',
+        tty: '/dev/ttys012',
+      },
+      {
+        windowIndex: 0,
+        paneId: '%2',
+        command: 'vim',
+        path: '/tmp',
+        pid: 200,
+      },
+    ]);
+    expect('tty' in parsed[1]).toBe(false);
+  });
+
+  it('includes #{pane_tty} in snapshotServerState and populates pane tty', async () => {
+    const { createTmuxApi } = await import('../../lib/tmux.js');
+    const calls = [];
+    const api = createTmuxApi({
+      exec: async (_cmd, args) => {
+        calls.push(args);
+        const stdout = [
+          ['I', '4242:1700000000'].join(SEP),
+          ['S', '$1', 'main', '1', '1', '1700000000'].join(SEP),
+          ['W', '$1', '@1', '0', 'work', '1', '120', '40', '0', '1700000001', '0', 'abcd,120x40,0,0,1'].join(SEP),
+          ['C', '$1', '0', '%1', 'zsh', '/repo', '1234'].join(SEP),
+          ['Y', '%1', '/dev/pts/3'].join(SEP),
+        ].join('\n');
+        return { stdout, stderr: '' };
+      },
+    });
+
+    const snap = await api.snapshotServerState();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain(`Y${SEP}#{pane_id}${SEP}#{pane_tty}`);
+    expect(snap.paneCommandsBySession.get('$1')[0].tty).toBe('/dev/pts/3');
+  });
+
+  it('includes #{pane_tty} in listPaneCommands and populates pane tty', async () => {
+    const { createTmuxApi } = await import('../../lib/tmux.js');
+    const calls = [];
+    const api = createTmuxApi({
+      exec: async (_cmd, args) => {
+        calls.push(args);
+        const stdout = [
+          ['C', '0', '%5', 'node', '/repo', '5555'].join(SEP),
+          ['Y', '%5', '/dev/ttys009'].join(SEP),
+        ].join('\n');
+        return { stdout, stderr: '' };
+      },
+    });
+
+    const panes = await api.listPaneCommands('$1');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain(`Y${SEP}#{pane_id}${SEP}#{pane_tty}`);
+    expect(panes).toEqual([
+      { windowIndex: 0, paneId: '%5', command: 'node', path: '/repo', pid: 5555, tty: '/dev/ttys009' },
+    ]);
+  });
+});
