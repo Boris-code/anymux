@@ -2064,6 +2064,7 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     expect(term.options.rescaleOverlappingGlyphs).toBe(false);
     expect(term.options.scrollSensitivity).toBe(1.15);
     expect(term.options.fastScrollSensitivity).toBe(5);
+    expect(term.options.fontFamily).toContain("ui-monospace, 'SFMono-Regular', 'Menlo', monospace");
 
     // Live output flushes via microtask without waiting for requestAnimationFrame
     rafSpy.mockClear();
@@ -2274,6 +2275,7 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     await session.ready;
     hydrateWindow(f.sockets[0]);
     const term1 = f.terminals[0];
+    expect(term1.options.rescaleOverlappingGlyphs).toBe(true);
     const pane1 = f.host.querySelector('.seam-pane[data-pane-id="%1"]');
     const body1 = pane1.querySelector('.pane-body');
     const rail1 = pane1.querySelector('.seam-rail');

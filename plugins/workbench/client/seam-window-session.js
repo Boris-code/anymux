@@ -125,7 +125,7 @@ import {
   hasActiveStickyModifier,
 } from './mobile/sticky-and-smart-keys.js';
 
-const FONT_FAMILY = "'Anymux Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Symbols Nerd Font Mono', monospace";
+const FONT_FAMILY = "'Anymux Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Symbols Nerd Font Mono', ui-monospace, 'SFMono-Regular', 'Menlo', monospace";
 const MAX_WEBGL_PANES = 6;
 const MAX_RENDER_BACKLOG = 16 * 1024 * 1024;
 const INPUT_CHUNK_BYTES = 32768;
@@ -2732,7 +2732,7 @@ export class SeamWindowSession {
       scrollSensitivity: 1.15,
       fastScrollSensitivity: 5,
       overviewRuler: { width: 0 },
-      rescaleOverlappingGlyphs: false,
+      rescaleOverlappingGlyphs: mobile,
       macOptionClickForcesSelection: mobile,
       convertEol: false,
       allowProposedApi: true,

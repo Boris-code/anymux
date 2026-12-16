@@ -683,7 +683,7 @@ var _terminalMode = (function () {
 var MOBILE_BASE_FONT_SIZE = 13;
 var MOBILE_MIN_FONT_SIZE = 11;
 var DESKTOP_BASE_FONT_SIZE = 14;
-var TERMINAL_FONT_FAMILY = "'Anymux Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Symbols Nerd Font Mono', monospace";
+var TERMINAL_FONT_FAMILY = "'Anymux Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Symbols Nerd Font Mono', ui-monospace, 'SFMono-Regular', 'Menlo', monospace";
 /** How long a new terminal waits for the core font slice before drawing with the fallback. */
 var CORE_FONT_WAIT_MS = 1500;
 /** How long a socket may take to bring up its attach client before it counts as dropped. */

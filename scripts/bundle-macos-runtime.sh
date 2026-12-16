@@ -216,6 +216,7 @@ cat > "$RUNTIME/licenses/THIRD-PARTY-NOTICES.md" <<'NOTICES'
 - libevent and utf8proc: their license files in this directory.
 - macOS ncurses and system frameworks: supplied by macOS, not copied into this runtime.
 - Maple Mono: ../app/plugins/terminal/client/fonts/OFL-MapleMono.txt.
+- JetBrains Mono (technical symbol supplement): ../app/plugins/terminal/client/fonts/OFL-JetBrainsMono.txt.
 - Symbols Nerd Font Mono: ../app/plugins/terminal/client/fonts/LICENSE-SymbolsNerdFont.txt (upstream v3.4.0 and glyph-source notices).
 - npm production packages: each package's original notices in ../app/node_modules/.
 - Anymux: ../app/package.json declares ISC. This source checkout does not contain a root project license text; the declaration is retained as metadata and does not replace a license grant.

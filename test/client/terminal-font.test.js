@@ -3,6 +3,7 @@ import { repoPath } from '../../lib/paths.js';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import * as fontkit from 'fontkit';
 
 describe('terminal font configuration', () => {
   it('uses the bundled Maple Mono build in both terminal entry points', () => {
@@ -52,6 +53,49 @@ describe('terminal font configuration', () => {
     expect(common.reduce((n, s) => n + [...s.chars].length, 0)).toBe(3755);
     expect(slices.slices.at(-1).id).toMatch(/^han-a/);
     expect(license).toContain('SIL OPEN FONT LICENSE Version 1.1');
+  });
+
+  it('ships exact 0.600em monospace symbol supplement faces covering ⌘ and preloads them in coreReady', async () => {
+    const publicDir = resolve(import.meta.dirname, '../../plugins/terminal/client');
+    const fontCss = readFileSync(resolve(publicDir, 'css/terminal-fonts.css'), 'utf8');
+    const symLicense = readFileSync(resolve(publicDir, 'fonts/OFL-JetBrainsMono.txt'), 'utf8');
+    expect(symLicense).toContain('SIL OPEN FONT LICENSE Version 1.1');
+
+    const symMatches = [...fontCss.matchAll(/url\('\/fonts\/amm\/(amm-(400|700)-sym\.[a-f0-9]+\.woff2)'\)/g)];
+    expect(symMatches.map((m) => m[2]).sort()).toEqual(['400', '700']);
+    expect(fontCss).toContain('U+2318');
+
+    for (const [, fileName] of symMatches) {
+      const fullPath = resolve(publicDir, 'fonts/amm', fileName);
+      const raw = readFileSync(fullPath);
+      expect(raw.subarray(0, 4).toString('ascii')).toBe('wOF2');
+      expect(raw.length).toBeLessThan(12_000);
+      const font = fontkit.openSync(fullPath);
+      expect(font.unitsPerEm).toBe(1000);
+      for (const cp of [0x2318, 0x2303, 0x2325, 0x2338, 0x238B, 0x23CE]) {
+        expect(font.hasGlyphForCodePoint(cp)).toBe(true);
+        const glyph = font.glyphForCodePoint(cp);
+        expect(glyph.advanceWidth).toBe(600);
+        expect(glyph.bbox.maxX).toBeLessThanOrEqual(630);
+      }
+    }
+
+    const fontsJs = readFileSync(resolve(publicDir, 'js/terminal-fonts.js'), 'utf8');
+    const loadedCalls = [];
+    const window = {};
+    const document = {
+      fonts: {
+        add() {},
+        load: (spec, text) => {
+          loadedCalls.push({ spec, text });
+          return Promise.resolve([{}]);
+        },
+      },
+    };
+    new Function('window', 'document', fontsJs + '\nwindow.TerminalFonts = TerminalFonts;')(window, document);
+    expect(await window.TerminalFonts.coreReady(0)).toBe(true);
+    expect(loadedCalls.some((c) => c.spec.startsWith('400 ') && c.text === '\u2318')).toBe(true);
+    expect(loadedCalls.some((c) => c.spec.startsWith('700 ') && c.text === '\u2318')).toBe(true);
   });
 
   it('restores macOS text rendering only inside the Swift shell', () => {

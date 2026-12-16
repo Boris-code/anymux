@@ -110,6 +110,8 @@ var TerminalFonts = (function () {
     var load = Promise.all([
       document.fonts.load("400 14px '" + family + "'", 'Aa'),
       document.fonts.load("700 14px '" + family + "'", 'Aa'),
+      Promise.resolve(document.fonts.load("400 14px '" + family + "'", '\u2318')).catch(function () { return []; }),
+      Promise.resolve(document.fonts.load("700 14px '" + family + "'", '\u2318')).catch(function () { return []; }),
     ]).then(function (faces) { return faces[0].length > 0; }, function () { return false; });
     if (!timeoutMs) return load;
     return Promise.race([load, new Promise(function (resolve) { setTimeout(function () { resolve(null); }, timeoutMs); })]);
