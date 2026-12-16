@@ -487,6 +487,37 @@ describe('perf-attribution', () => {
       await flushCache.flush();
       expect(batchedProbe).toHaveBeenCalledTimes(3);
       expect(flushCache.lookup(14, 'e')).toBe('%1');
+
+      // lookup() normalizes undefined/null startKey to '' matching enqueue()
+      const emptyKeyCache = new OrphanEnvCache({ probeFn: async () => new Map([[901, '%7']]) });
+      emptyKeyCache.enqueue([{ pid: 901, startKey: undefined }]);
+      await emptyKeyCache.drain();
+      expect(emptyKeyCache.lookup(901, undefined)).toBe('%7');
+      expect(emptyKeyCache.lookup(901, null)).toBe('%7');
+      expect(emptyKeyCache.lookup(901, '')).toBe('%7');
+
+      // Darwin ps -E non-exit-1 errors (maxBuffer, EAGAIN, ENOENT, signal) do NOT poison _cache with null
+      for (const errSpec of [
+        { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', message: 'maxBuffer exceeded' },
+        { code: 'EAGAIN', message: 'resource temporarily unavailable' },
+        { code: 'ENOENT', message: 'spawn /bin/ps ENOENT' },
+        { code: 2, message: 'usage error' },
+        { code: 1, signal: 'SIGKILL', message: 'killed' },
+      ]) {
+        const cache = new OrphanEnvCache({
+          platform: 'darwin',
+          execFileFn: vi.fn(async () => {
+            const err = new Error(errSpec.message);
+            err.code = errSpec.code;
+            if (errSpec.signal) err.signal = errSpec.signal;
+            err.stdout = '';
+            throw err;
+          }),
+        });
+        cache.enqueue([{ pid: 810, startKey: 'live:1' }]);
+        await cache.drain();
+        expect(cache.lookup(810, 'live:1')).toBeUndefined();
+      }
     });
   });
 

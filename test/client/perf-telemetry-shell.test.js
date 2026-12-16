@@ -742,4 +742,95 @@ describe('AppShell sidebar, agent rows, collapsed radar, and overlay integration
     await Promise.resolve();
     expect(messages.at(-1)).toMatchObject({ height: 44 });
   });
+
+  it('closes server picker on popover open, repositions on window resize, closes on hashchange, and unbinds cleanly', () => {
+    const { w, doc } = bootShellDom();
+    const P = w.PerfTelemetry;
+    const hideServerPicker = vi.fn();
+    w.AppShell = {
+      server: () => ({ id: 'local', name: '本机' }),
+      health: () => ({ state: 'online', node: { installed: true } }),
+      hideServerPicker,
+    };
+
+    Object.defineProperty(w, 'innerWidth', { value: 1200, writable: true, configurable: true });
+    Object.defineProperty(w, 'innerHeight', { value: 800, writable: true, configurable: true });
+
+    const chip = doc.querySelector('#ms-topbar .topbar-perf-chip');
+    chip.getBoundingClientRect = () => ({ left: 900, top: 8, right: 1020, bottom: 34, width: 120, height: 26 });
+
+    const origProtoRect = w.HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(w.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.classList && this.classList.contains('perf-popover')) {
+        return { left: 0, top: 0, right: 340, bottom: 260, width: 340, height: 260 };
+      }
+      return origProtoRect.call(this);
+    });
+
+    P.setSnapshot('local', makeSampleFrame());
+    chip.click();
+    expect(hideServerPicker).toHaveBeenCalledTimes(1);
+
+    const pop = doc.querySelector('.blk-menu.perf-popover');
+    expect(pop).not.toBeNull();
+    expect(parseFloat(pop.style.left)).toBe(680); // 1020 - 340
+
+    // Shrink viewport -> resize event repositions popover inside new bounds
+    w.innerWidth = 420;
+    w.dispatchEvent(new w.Event('resize'));
+    expect(parseFloat(pop.style.left) + 340).toBeLessThanOrEqual(420 - 8);
+    expect(parseFloat(pop.style.left)).toBeGreaterThanOrEqual(8);
+
+    // hashchange closes open popover cleanly
+    w.dispatchEvent(new w.Event('hashchange'));
+    expect(doc.querySelector('.blk-menu.perf-popover')).toBeNull();
+    expect(chip.getAttribute('aria-expanded')).toBe('false');
+
+    // Pane popover open also closes server picker and unbinds listeners after close
+    const paneChip = doc.createElement('button');
+    paneChip.dataset.perfPane = '%12';
+    paneChip.dataset.perfClickable = '1';
+    doc.body.appendChild(paneChip);
+    paneChip.click();
+    expect(hideServerPicker).toHaveBeenCalledTimes(2);
+    expect(doc.querySelector('.blk-menu.perf-popover[data-perf-popover="pane"]')).not.toBeNull();
+    P.closePopover();
+    expect(() => {
+      w.dispatchEvent(new w.Event('resize'));
+      w.dispatchEvent(new w.Event('hashchange'));
+    }).not.toThrow();
+  });
+
+  it('re-patches telemetry immediately when active server health transitions to Basic SSH without changing route', () => {
+    const { w, doc } = bootShellDom({ withAppShell: true });
+    w.Store.setServers([{ id: 'ssh-box', name: 'SSHBox', kind: 'remote', address: { host: '10.0.0.9' } }]);
+    w.Store.setHealth('ssh-box', {
+      state: 'online',
+      node: { installed: true },
+      capabilities: { ssh: { available: true }, tmux: { available: true } },
+    });
+    w.Store.setWorkspace('ssh-box', {
+      serverId: 'ssh-box',
+      provider: 'tmux',
+      sessions: [{ id: '$1', name: 'main', active: true, windows: [{ id: '@1', index: 0, name: 'dev', active: true, panes: [{ id: '%1', index: 0, command: 'zsh', active: true }] }] }],
+    });
+    w.Store.setRoute({ name: 'terminal', params: { serverId: 'ssh-box', sessionId: '$1', windowId: '@1', paneId: '%1' } });
+    w.AppShell.render();
+
+    w.PerfTelemetry.setSnapshot('ssh-box', makeSampleFrame());
+    const chip = doc.querySelector('#ms-topbar .topbar-perf-chip');
+    expect(chip.hidden).toBe(false);
+
+    // Same route, but health transitions to Basic SSH (node.installed === false)
+    const scheduleSpy = vi.spyOn(w.PerfTelemetry, 'schedulePatch');
+    w.Store.setHealth('ssh-box', {
+      state: 'online',
+      node: { installed: false },
+      capabilities: { ssh: { available: true }, tmux: { available: true } },
+    });
+    w.AppShell.render();
+
+    expect(scheduleSpy).toHaveBeenCalled();
+    expect(chip.hidden).toBe(true);
+  });
 });

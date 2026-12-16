@@ -585,4 +585,199 @@ describe('PerfTelemetryService', () => {
     expect(monitor._perfSubs.has(ws)).toBe(false);
     monitor.stop();
   });
+
+  it('captures local snapshot across await _populateCmdlines in getPaneProcesses and getFreshWindowProcesses', async () => {
+    const now = 1_700_000_000_000;
+    const snap = makeSnapshot([
+      makeProc({ pid: 100, ppid: 50, comm: 'bash', cmdline: '', cpuPercent: 1, rssKb: 8 * 1024 }),
+      makeProc({ pid: 101, ppid: 100, comm: 'node', cmdline: '', cpuPercent: 15, rssKb: 128 * 1024 }),
+    ]);
+
+    let pauseNextHydrate = false;
+    let releaseHydrate;
+    const hydrateStarted = new Promise((resolve) => {
+      releaseHydrate = resolve;
+    });
+    let allowContinue;
+    const continueHydrate = new Promise((resolve) => {
+      allowContinue = resolve;
+    });
+
+    const populateCmdlines = vi.fn(async (targetSnap, pids) => {
+      if (!pauseNextHydrate) return;
+      releaseHydrate();
+      await continueHydrate;
+      for (const pid of pids) {
+        const p = targetSnap.byPid.get(pid);
+        if (p && pid === 101) {
+          p.cmdline = 'node /usr/local/bin/claude --resume';
+        }
+      }
+    });
+
+    const svc = new PerfTelemetryService({
+      loadSnapshot: async () => snap,
+      populateCmdlines,
+      readMemory: async () => ({ total: 16384 * MB, used: 4096 * MB }),
+      sampleCpu: () => 20,
+      now: () => now,
+      platform: 'linux',
+    });
+
+    await svc.updateFromMonitor({
+      sessions: [{
+        id: '$1',
+        name: 'main',
+        windowDetails: [{
+          id: '@4',
+          index: 1,
+          name: 'dev',
+          panes: [{ id: '%12', command: 'node', pid: 100, tty: '/dev/pts/1' }],
+        }],
+      }],
+      processSnapshot: snap,
+      serverInstance: '50:1',
+    });
+
+    // Start getPaneProcesses, then reset() clears this._latestSnapshot while _populateCmdlines is awaiting
+    pauseNextHydrate = true;
+    const panePromise = svc.getPaneProcesses('%12');
+    await hydrateStarted;
+    svc.reset('51:2');
+    allowContinue();
+    const paneResult = await panePromise;
+    expect(paneResult.procs.find((p) => p.pid === 101)?.cmdline).toBe('node /usr/local/bin/claude --resume');
+
+    // Same invariant for getFreshWindowProcesses
+    const snap2 = makeSnapshot([
+      makeProc({ pid: 200, ppid: 50, comm: 'bash', cmdline: '', cpuPercent: 1, rssKb: 8 * 1024 }),
+      makeProc({ pid: 201, ppid: 200, comm: 'python3', cmdline: '', cpuPercent: 12, rssKb: 96 * 1024 }),
+    ]);
+    let pauseWinHydrate = false;
+    let releaseWinHydrate;
+    const winHydrateStarted = new Promise((resolve) => { releaseWinHydrate = resolve; });
+    let allowWinContinue;
+    const winContinue = new Promise((resolve) => { allowWinContinue = resolve; });
+
+    const svc2 = new PerfTelemetryService({
+      loadSnapshot: async () => snap2,
+      populateCmdlines: async (targetSnap, pids) => {
+        if (!pauseWinHydrate) return;
+        releaseWinHydrate();
+        await winContinue;
+        for (const pid of pids) {
+          const p = targetSnap.byPid.get(pid);
+          if (p && pid === 201) p.cmdline = 'python3 -m aider';
+        }
+      },
+      readMemory: async () => ({ total: 16384 * MB, used: 4096 * MB }),
+      sampleCpu: () => 20,
+      now: () => now,
+      platform: 'linux',
+    });
+
+    await svc2.updateFromMonitor({
+      sessions: [{
+        id: '$1',
+        name: 'main',
+        windowDetails: [{
+          id: '@4',
+          index: 1,
+          name: 'dev',
+          panes: [{ id: '%12', command: 'python3', pid: 200, tty: '/dev/pts/1' }],
+        }],
+      }],
+      processSnapshot: snap2,
+      serverInstance: '50:1',
+    });
+
+    pauseWinHydrate = true;
+    const winPromise = svc2.getFreshWindowProcesses('main', 1);
+    await winHydrateStarted;
+    svc2.reset('52:3');
+    allowWinContinue();
+    const winResult = await winPromise;
+    expect(winResult.procs.find((p) => p.pid === 201)?.cmdline).toBe('python3 -m aider');
+  });
+
+  it('sets capabilities.processIo and processSwap to false when backed by shared stat-only attribution on Linux (Ruling 9)', async () => {
+    vi.resetModules();
+    vi.doMock('../../lib/platform-system-stats.js', () => ({
+      platformCapabilities: Object.freeze({
+        platform: 'linux',
+        systemCpu: true,
+        systemMemory: true,
+        systemSwap: true,
+        systemDiskIo: true,
+        diskCapacity: true,
+        diskIoPerDevice: false,
+        processStats: true,
+        processCpu: true,
+        processMemory: true,
+        processSwap: true,
+        processIo: true,
+        externalProcesses: true,
+      }),
+      readDiskStats: vi.fn(async () => []),
+      readSystemDiskIo: vi.fn(async () => 4096),
+      readSystemMemory: vi.fn(async () => ({
+        total: 16384 * MB,
+        used: 4096 * MB,
+        cached: 1024 * MB,
+        availablePercent: 75,
+        metric: 'linux-meminfo',
+      })),
+      readSystemSwap: vi.fn(async () => ({ total: 0, used: 0 })),
+      sampleSystemCpuPercent: vi.fn(() => 22),
+    }));
+
+    try {
+      const wsMod = await import('../../lib/api/window-stats.js');
+      wsMod._resetWindowStatsCacheForTests();
+      const now = Date.now();
+      const svc = new PerfTelemetryService({
+        loadSnapshot: async () => makeSnapshot([
+          makeProc({ pid: 100, ppid: 50, comm: 'zsh', cpuPercent: 3, rssKb: 8 * 1024 }),
+        ]),
+        readMemory: async () => ({
+          total: 16384 * MB,
+          used: 4096 * MB,
+          cached: 1024 * MB,
+          availablePercent: 75,
+          metric: 'linux-meminfo',
+        }),
+        sampleCpu: () => 22,
+        now: () => now,
+        platform: 'linux',
+      });
+      await svc.updateFromMonitor({
+        sessions: [{
+          id: '$1',
+          name: 'main',
+          windowDetails: [{
+            id: '@4',
+            index: 1,
+            name: 'dev',
+            panes: [{ id: '%12', command: 'zsh', pid: 100, tty: '/dev/pts/1' }],
+          }],
+        }],
+        serverInstance: '50:1',
+      });
+
+      const clear = wsMod.setSharedTelemetry(svc);
+      try {
+        const data = await wsMod.sampleWindowStats();
+        expect(data.capabilities.platform).toBe('linux');
+        expect(data.capabilities.processStats).toBe(true);
+        expect(data.capabilities.processIo).toBe(false);
+        expect(data.capabilities.processSwap).toBe(false);
+      } finally {
+        clear();
+        wsMod._resetWindowStatsCacheForTests();
+      }
+    } finally {
+      vi.doUnmock('../../lib/platform-system-stats.js');
+      vi.resetModules();
+    }
+  });
 });

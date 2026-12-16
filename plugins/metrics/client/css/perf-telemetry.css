@@ -421,6 +421,7 @@ body.fp-side-open .topbar-perf-chip {
   display: none;
 }
 
+.seam-wing-meta.is-perf-only > .seam-wing-meta-right,
 .seam-cockpit-wing.is-compact .seam-wing-meta > .seam-wing-meta-right {
   margin-left: auto;
 }
@@ -481,6 +482,7 @@ body.fp-side-open .topbar-perf-chip {
   opacity: 0;
 }
 
+.seam-group-member-row.is-active:not(:hover, :focus-within) .seam-member-perf:last-child,
 .seam-cockpit-wing.is-compact .seam-group-member-row.is-active:not(:hover, :focus-within) .seam-member-perf {
   margin-right: 10px;
 }
@@ -951,9 +953,72 @@ body.fp-side-open .topbar-perf-chip {
   color: var(--workspace-text, var(--text-primary));
 }
 
+/* === 7. Performance Panel Terminal Telemetry Mode Control === */
+
+.pp-hdr-r {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pp-telemetry-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pp-telemetry-mode-lbl {
+  font-size: 11px;
+  color: var(--workspace-muted, var(--text-muted));
+  white-space: nowrap;
+}
+
+.pp-tm-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--workspace-muted, var(--text-secondary));
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.pp-tm-btn:hover {
+  color: var(--workspace-text, var(--text-primary));
+  background: var(--workspace-hover, var(--bg-hover));
+}
+
+.pp-tm-btn.pp-active {
+  background: var(--workspace-accent, var(--accent-blue));
+  color: var(--ui-on-accent, var(--workspace-bg, var(--bg-primary)));
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.pp-tm-btn:focus-visible {
+  outline: 2px solid var(--workspace-accent, var(--accent-blue));
+  outline-offset: 2px;
+}
+
 @media (max-width: 767px) {
   .perf-popover .blk-menu-item.perf-pop-win-row {
     min-height: 44px;
+  }
+
+  .pp-telemetry-mode {
+    width: 100%;
+  }
+
+  .pp-tm-btn {
+    flex: 1;
+    min-height: 44px;
+    padding: 4px 6px;
   }
 }
 
@@ -964,6 +1029,7 @@ body.fp-side-open .topbar-perf-chip {
   .seam-member-perf,
   .radar-perf-bar,
   .perf-pop-mode-btn,
+  .pp-tm-btn,
   .perf-cpu,
   .perf-mem {
     transition: none;

@@ -233,7 +233,7 @@
     var cpuDominant = (cpuRank > memRank) || (cpuRank > 0 && cpuRank === memRank) || (cpu >= 50 && memRank === 0);
     var primary = cpuDominant ? 'cpu' : 'mem';
 
-    if (mode === 'off' || (mode === 'hot-only' && tones.overallTone === 'cool')) {
+    if (mode === 'off' || (mode === 'hot-only' && kind !== 'host' && tones.overallTone === 'cool')) {
       return {
         visible: false,
         cpuText: '',
@@ -971,6 +971,16 @@
     closePopover();
   }
 
+  function onPopoverHashchange() {
+    if (!_popoverState) return;
+    closePopover();
+  }
+
+  function onPopoverResize() {
+    if (!_popoverState) return;
+    repositionOpenPopover(_popoverState);
+  }
+
   /** Close any active host or pane performance popover cleanly. */
   function closePopover(opts) {
     if (!_popoverState) return;
@@ -978,10 +988,15 @@
     _popoverState = null;
     _popoverToken += 1;
 
-    var doc = (prev.el && prev.el.ownerDocument) || global.document;
+    var doc = prev.doc || (prev.el && prev.el.ownerDocument) || global.document;
+    var win = prev.win || (doc && doc.defaultView) || global;
     if (doc && typeof doc.removeEventListener === 'function') {
       doc.removeEventListener('mousedown', onPopoverOutsideMousedown, true);
       doc.removeEventListener('keydown', onPopoverKeydown, true);
+    }
+    if (win && typeof win.removeEventListener === 'function') {
+      win.removeEventListener('hashchange', onPopoverHashchange);
+      win.removeEventListener('resize', onPopoverResize);
     }
     if (prev.anchorEl && typeof prev.anchorEl.setAttribute === 'function') {
       prev.anchorEl.setAttribute('aria-expanded', 'false');
@@ -1477,8 +1492,12 @@
       return;
     }
     closePopover();
+    if (global.AppShell && typeof global.AppShell.hideServerPicker === 'function') {
+      global.AppShell.hideServerPicker();
+    }
     var doc = (anchorEl && anchorEl.ownerDocument) || global.document;
     if (!doc || !doc.body) return;
+    var win = doc.defaultView || global;
 
     var token = ++_popoverToken;
     var pop = doc.createElement('div');
@@ -1492,6 +1511,8 @@
       kind: 'host',
       el: pop,
       anchorEl: anchorEl || null,
+      doc: doc,
+      win: win,
       serverId: sid,
       paneId: null,
       token: token,
@@ -1508,6 +1529,10 @@
     positionPopover(pop, anchorEl);
     doc.addEventListener('mousedown', onPopoverOutsideMousedown, true);
     doc.addEventListener('keydown', onPopoverKeydown, true);
+    if (win && typeof win.addEventListener === 'function') {
+      win.addEventListener('hashchange', onPopoverHashchange);
+      win.addEventListener('resize', onPopoverResize);
+    }
   }
 
   /** Open the read-only pane process attribution popover with instant cached rows and lazy drilldown. */
@@ -1522,8 +1547,12 @@
       return;
     }
     closePopover();
+    if (global.AppShell && typeof global.AppShell.hideServerPicker === 'function') {
+      global.AppShell.hideServerPicker();
+    }
     var doc = (anchorEl && anchorEl.ownerDocument) || global.document;
     if (!doc || !doc.body) return;
+    var win = doc.defaultView || global;
 
     var token = ++_popoverToken;
     var pop = doc.createElement('div');
@@ -1539,6 +1568,8 @@
       kind: 'pane',
       el: pop,
       anchorEl: anchorEl || null,
+      doc: doc,
+      win: win,
       serverId: sid,
       paneId: pid,
       token: token,
@@ -1555,6 +1586,10 @@
     positionPopover(pop, anchorEl);
     doc.addEventListener('mousedown', onPopoverOutsideMousedown, true);
     doc.addEventListener('keydown', onPopoverKeydown, true);
+    if (win && typeof win.addEventListener === 'function') {
+      win.addEventListener('hashchange', onPopoverHashchange);
+      win.addEventListener('resize', onPopoverResize);
+    }
 
     if (hasApi) fetchPaneDrilldown(_popoverState);
   }

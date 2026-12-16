@@ -229,10 +229,18 @@
       var perfSid = perfMode === 'status'
         ? this.statusServerId(route)
         : (perfMode === 'settings' ? this.terminalHomeServerId(route) : this.activeServerId());
+      var perfHealth = this.health(perfSid);
+      var perfNodeInstalled = !(perfHealth && perfHealth.node && perfHealth.node.installed === false);
       if (this._lastPerfServerId !== perfSid) {
         this._lastPerfServerId = perfSid;
+        this._lastPerfNodeInstalled = perfNodeInstalled;
         if (global.PerfTelemetry && typeof global.PerfTelemetry.notifyServerChange === 'function') {
           global.PerfTelemetry.notifyServerChange(perfSid);
+        }
+      } else if (this._lastPerfNodeInstalled !== perfNodeInstalled) {
+        this._lastPerfNodeInstalled = perfNodeInstalled;
+        if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
+          global.PerfTelemetry.schedulePatch();
         }
       }
     },

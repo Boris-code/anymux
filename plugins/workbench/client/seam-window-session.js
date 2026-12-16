@@ -1,6 +1,7 @@
 import { validateTarget, validateWindowTarget, newId } from './model.js';
 import { TileRegistry, parseTilePayload } from './tile-registry.js';
 import {
+  cancelWorkplaneDrag,
   captureFlipRects,
   captureOutgoingStageGhost,
   computeNativeStageTransition,
@@ -6181,6 +6182,8 @@ export class SeamWindowSession {
         return;
       }
 
+      cancelWorkplaneDrag(this.treeHost);
+
       for (const entry of this.panes.values()) {
         entry.el.dataset.flipId = 'seam-pane-' + entry.paneId;
         entry.el.dataset.flipRole = 'tile';
@@ -9491,6 +9494,7 @@ export class SeamWindowSession {
     this._cancelWingSettleTimer();
     this._clearWingPointerGuard({ flush: false });
     this._activeDragCleanup?.(false);
+    cancelWorkplaneDrag(this.treeHost);
     this._clearJunctions();
     this._disconnect();
     this.global.clearTimeout(this.wheelTimer);

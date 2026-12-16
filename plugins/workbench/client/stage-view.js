@@ -1292,6 +1292,15 @@ function createTeamWingCard(doc, worker, { gates = [], onTeamAction, targetPaneI
     card.append(tail);
   }
   appendWorkerActions(doc, card, worker, matchedGate, status, onTeamAction);
+  if (worker.pane_id) {
+    const meta = doc.createElement('div');
+    meta.className = 'seam-wing-meta is-perf-only';
+    const right = doc.createElement('span');
+    right.className = 'seam-wing-meta-right';
+    right.append(createPerfChip(doc, worker.pane_id));
+    meta.append(right);
+    card.append(meta);
+  }
 
   return card;
 }
@@ -1627,7 +1636,7 @@ const deckViews = new WeakMap();
 const ribbonViews = new WeakMap();
 const workplaneDrags = new WeakMap();
 
-function cancelWorkplaneDrag(host) {
+export function cancelWorkplaneDrag(host) {
   const cleanup = workplaneDrags.get(host);
   if (typeof cleanup === 'function') {
     workplaneDrags.delete(host);
@@ -2544,6 +2553,7 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       win.removeEventListener?.('mousemove', onMove);
       win.removeEventListener?.('mouseup', cleanup);
       win.removeEventListener?.('pointerup', cleanup);
+      win.removeEventListener?.('pointercancel', cleanup);
       win.removeEventListener?.('blur', cleanup);
       doc.removeEventListener?.('visibilitychange', onVisibilityChange);
       if (workplaneDrags.get(host) === cleanup) {
@@ -2568,6 +2578,7 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
     win.addEventListener?.('mousemove', onMove);
     win.addEventListener?.('mouseup', cleanup);
     win.addEventListener?.('pointerup', cleanup);
+    win.addEventListener?.('pointercancel', cleanup);
     win.addEventListener?.('blur', cleanup);
     doc.addEventListener?.('visibilitychange', onVisibilityChange);
   };

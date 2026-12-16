@@ -1392,5 +1392,81 @@ describe('StatusMonitor', () => {
 
       m.stop();
     });
+
+    it('hydrates Linux pane-tree cmdlines before resolvePaneAgentFromProcesses so runtime-wrapped agents are detected', async () => {
+      const nowMs = 1_700_000_000_000;
+      vi.setSystemTime(nowMs);
+
+      const loadSnapshot = vi.fn(async () => makeSnap([
+        {
+          pid: 100, ppid: 50, pgid: 100, sid: 100, ttyDev: 34817,
+          stat: 'S', foreground: false, cpuPercent: 0.5, cputimeSec: 1, rssKb: 8 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'bash', cmdline: '', basename: 'bash', startKey: '1000',
+        },
+        {
+          pid: 101, ppid: 100, pgid: 101, sid: 100, ttyDev: 34817,
+          stat: 'S+', foreground: true, cpuPercent: 18.0, cputimeSec: 9, rssKb: 256 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'node', cmdline: '', basename: 'node', startKey: '1001',
+        },
+        {
+          // External non-pane process should NOT be hydrated during pane-tree agent resolution
+          pid: 999, ppid: 1, pgid: 999, sid: 999, ttyDev: 0,
+          stat: 'S', foreground: false, cpuPercent: 2.0, cputimeSec: 3, rssKb: 64 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'node', cmdline: '', basename: 'node', startKey: '9999',
+        },
+      ], { sampledAt: nowMs }));
+
+      const hydratedBatches = [];
+      const populateCmdlines = vi.fn(async (snap, pids) => {
+        hydratedBatches.push([...pids]);
+        for (const pid of pids) {
+          const proc = snap.byPid.get(pid);
+          if (!proc) continue;
+          if (pid === 100) {
+            proc.cmdline = 'bash -l';
+            proc.basename = 'bash';
+          } else if (pid === 101) {
+            proc.cmdline = 'node /usr/local/bin/claude';
+            proc.basename = 'node';
+          }
+        }
+      });
+
+      const telemetry = new PerfTelemetryService({
+        loadSnapshot,
+        populateCmdlines,
+        readMemory: async () => ({ total: 16384 * MB, used: 4096 * MB }),
+        sampleCpu: () => 25,
+        now: () => Date.now(),
+        platform: 'linux',
+      });
+
+      const m = new StatusMonitor({
+        snapshotServerState: async () => ({
+          serverInstance: '50:1700000000',
+          sessions: [{ id: '$0', name: 'main', windows: 1, attached: true, lastActivity: '1' }],
+          windowsBySession: new Map([
+            ['$0', [{ id: '@1', index: 0, name: 'dev', active: true, width: 120, height: 40, bell: false, activity: 1 }]],
+          ]),
+          paneCommandsBySession: new Map([
+            ['$0', [{ windowIndex: 0, paneId: '%1', command: 'node', title: 'bash', path: '/repo', pid: 100, tty: '/dev/pts/1' }]],
+          ]),
+        }),
+      });
+      const detach = m.usePerfTelemetry(telemetry);
+
+      const ws = createMockWs();
+      m.subscribe(ws);
+      await m.poll();
+
+      expect(populateCmdlines).toHaveBeenCalledTimes(1);
+      expect(hydratedBatches[0].sort((a, b) => a - b)).toEqual([100, 101]);
+      expect(hydratedBatches[0]).not.toContain(999);
+      expect(m.getAgentStatus().panes['%1']?.agentType).toBe('claude');
+      expect(m._paneMeta.get('%1')?.processCommandLine).toBe('node /usr/local/bin/claude');
+
+      detach();
+      m.stop();
+    });
   });
 });

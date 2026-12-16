@@ -259,6 +259,10 @@ describe('perf-telemetry.css native sibling alignment & responsive coexistence',
     expect(memberHover.length).toBeGreaterThan(0);
     expect(memberHover[0].body).toMatch(/opacity:\s*0/);
 
+    // Active member row active-dot clearance in both non-compact (:last-child) and compact wings
+    expect(css).toContain('.seam-group-member-row.is-active:not(:hover, :focus-within) .seam-member-perf:last-child');
+    expect(css).toContain('.seam-cockpit-wing.is-compact .seam-group-member-row.is-active:not(:hover, :focus-within) .seam-member-perf');
+
     // Edge hairline indicator without glow/hiding
     expect(css).toMatch(/\.seam-edge-seg\.is-warn::after/);
     expect(css).toMatch(/\.seam-edge-seg\.is-hot::after/);
@@ -448,5 +452,35 @@ describe('perf-telemetry.css JSDOM computed style verification', () => {
         expect(closedStyle.backgroundColor).toBe('rgba(255, 255, 255, 0.38)');
       }
     }
+  });
+
+  it('applies active-dot margin clearance to non-compact active group member rows without close button', () => {
+    const css = readCss();
+    const dom = new JSDOM(`<!doctype html><html><head><style>${css}</style></head><body>
+      <div class="seam-cockpit-wing">
+        <div class="seam-group-member-row is-active">
+          <span class="seam-member-title">main</span>
+          <span class="seam-member-perf" id="non-compact-last">12%</span>
+        </div>
+        <div class="seam-group-member-row is-active">
+          <span class="seam-member-title">with-close</span>
+          <span class="seam-member-perf" id="non-compact-before-close">12%</span>
+          <button class="seam-member-close">×</button>
+        </div>
+      </div>
+      <div class="seam-cockpit-wing is-compact">
+        <div class="seam-group-member-row is-active">
+          <span class="seam-member-title">compact</span>
+          <span class="seam-member-perf" id="compact-before-close">12%</span>
+          <button class="seam-member-close">×</button>
+        </div>
+      </div>
+    </body></html>`);
+    doms.push(dom);
+    const w = dom.window;
+    const doc = w.document;
+    expect(w.getComputedStyle(doc.getElementById('non-compact-last')).marginRight).toBe('10px');
+    expect(w.getComputedStyle(doc.getElementById('non-compact-before-close')).marginRight).not.toBe('10px');
+    expect(w.getComputedStyle(doc.getElementById('compact-before-close')).marginRight).toBe('10px');
   });
 });

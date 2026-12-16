@@ -634,13 +634,63 @@ describe('PerfTelemetry subscriptions, group aggregation, and class-only surface
       memText: '43.9G',
     });
   });
+
+  it('keeps host telemetry visible in hot-only mode when cool while hiding cool windows, panes, and groups (Ruling 8)', () => {
+    const { w, doc } = bootPerfDom({
+      html: [
+        '<button id="host" data-perf-host></button>',
+        '<span id="win" data-perf-win="@1"></span>',
+        '<span id="pane" data-perf-pane="%1"></span>',
+        '<span id="grp" data-perf-group="%1,%2"></span>',
+      ].join(''),
+    });
+    const P = w.PerfTelemetry;
+
+    const coolHost = { cpu: 12, memUsedMB: 4096, memTotalMB: 16384, memPct: 25 };
+    expect(P.formatMetricParts('host', coolHost, { mode: 'hot-only' })).toMatchObject({
+      visible: true,
+      overallTone: 'cool',
+      cpuText: '12%',
+      memText: '4.0G',
+    });
+    expect(P.formatMetricParts('pane', { cpu: 8, memMB: 128 }, { mode: 'hot-only' })).toMatchObject({
+      visible: false,
+      overallTone: 'cool',
+    });
+    expect(P.formatMetricParts('host', coolHost, { mode: 'off' })).toMatchObject({
+      visible: false,
+    });
+
+    P.setMode('hot-only');
+    P.setSnapshot('local', makeSampleFrame({
+      host: coolHost,
+      windows: {
+        '@1': { cpu: 10, memMB: 256, procs: 2 },
+      },
+      panes: {
+        '%1': { cpu: 8, memMB: 128, procs: 1, orphanCount: 0, top: [] },
+        '%2': { cpu: 2, memMB: 128, procs: 1, orphanCount: 0, top: [] },
+      },
+    }));
+
+    expect(doc.getElementById('host').hidden).toBe(false);
+    expect(doc.getElementById('host').textContent).toContain('12%');
+    expect(doc.getElementById('host').textContent).toContain('4.0G');
+    expect(doc.getElementById('win').hidden).toBe(true);
+    expect(doc.getElementById('pane').hidden).toBe(true);
+    expect(doc.getElementById('grp').hidden).toBe(true);
+
+    // Off mode still hides the host chip
+    P.setMode('off');
+    expect(doc.getElementById('host').hidden).toBe(true);
+  });
 });
 
 describe('page.json and StatusSocket WS wiring in app.js', () => {
-  it('registers perf-telemetry.js in metrics/client/page.json at order 245', () => {
+  it('registers perf-telemetry.js in metrics/client/page.json at unique order 242', () => {
     const page = JSON.parse(readFileSync(PAGE_JSON_PATH, 'utf8'));
     const entry = (page.body || []).find((b) => b.script === '/js/perf-telemetry.js?v=1');
-    expect(entry).toEqual({ order: 245, script: '/js/perf-telemetry.js?v=1' });
+    expect(entry).toEqual({ order: 242, script: '/js/perf-telemetry.js?v=1' });
   });
 
   it('wires StatusSocket.send, perf-telemetry onmessage, and onStatusConnect in app.js', () => {
