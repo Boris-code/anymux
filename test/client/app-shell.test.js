@@ -2580,8 +2580,8 @@ describe('native titlebar drag regions', () => {
     await Promise.resolve();
     expect(messages.at(-1)).toMatchObject({ height: 44 });
 
-    // Round 4/5: .blk-dialog-overlay, .fp-svg-dialog, .fp-colfilter-pop, .fp-menu, .pane-git-popover & #ms-sidebar-context-menu drop drag height to 0
-    for (const cls of ['blk-dialog-overlay', 'fp-svg-dialog', 'fp-colfilter-pop', 'fp-menu', 'pane-git-popover']) {
+    // Round 4/5: .blk-dialog-overlay, .fp-svg-dialog, .fp-colfilter-pop, .fp-menu, .pane-git-popover, .perf-popover & #ms-sidebar-context-menu drop drag height to 0
+    for (const cls of ['blk-dialog-overlay', 'fp-svg-dialog', 'fp-colfilter-pop', 'fp-menu', 'pane-git-popover', 'perf-popover']) {
       const el = win.document.createElement('div');
       el.className = cls;
       win.document.body.appendChild(el);

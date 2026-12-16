@@ -1,6 +1,7 @@
 import { validateTarget, validateWindowTarget, newId } from './model.js';
 import { TileRegistry, parseTilePayload } from './tile-registry.js';
 import {
+  cancelWorkplaneDrag,
   captureFlipRects,
   captureOutgoingStageGhost,
   computeNativeStageTransition,
@@ -989,6 +990,7 @@ export class SeamWindowSession {
 
     this.stage = doc.createElement('div');
     this.stage.className = 'seam-stage';
+    this.stage.dataset.perfServer = this.target.serverId;
     this.leaseBar = doc.createElement('div');
     this.leaseBar.className = 'seam-lease-bar';
     this.leaseBar.hidden = true;
@@ -2936,6 +2938,19 @@ export class SeamWindowSession {
     gitSlot.className = 'pane-git-slot';
     gitSlot.dataset.paneId = paneId;
     gitSlot.hidden = true;
+    const makePerfBtn = (className, variant) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = className;
+      btn.dataset.perfPane = paneId;
+      btn.dataset.perfVariant = variant;
+      btn.dataset.perfClickable = '1';
+      btn.setAttribute('aria-haspopup', 'dialog');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.hidden = true;
+      return btn;
+    };
+    const perfChip = makePerfBtn('pane-rail-perf-chip', 'rail');
     const makeBtn = (action, label, icon, extraClass = '') => {
       const btn = doc.createElement('button');
       btn.type = 'button';
@@ -2973,7 +2988,7 @@ export class SeamWindowSession {
     confirmNo.textContent = '取消';
     confirmBox.append(confirmLabel, confirmYes, confirmNo);
 
-    rail.append(num, agentStateEl, ico, identity, gitSlot, actions, confirmBox);
+    rail.append(num, agentStateEl, ico, identity, gitSlot, perfChip, actions, confirmBox);
 
     const body = doc.createElement('div');
     body.className = 'pane-body';
@@ -3001,11 +3016,12 @@ export class SeamWindowSession {
     chromelessGitBtn.type = 'button';
     chromelessGitBtn.className = 'pane-btn chromeless-pill-btn chromeless-git-btn';
     chromelessGitBtn.hidden = true;
+    const chromelessPerfBtn = makePerfBtn('pane-btn chromeless-pill-btn chromeless-perf-btn', 'chromeless');
     const chromelessMenuBtn = makeBtn('menu', '窗格菜单', PANE_ICONS.more, 'chromeless-pill-btn');
 
     const chromelessBar = doc.createElement('div');
     chromelessBar.className = 'seam-chromeless-bar';
-    chromelessBar.append(chromelessSplit, chromelessGitBtn, chromelessMenuBtn);
+    chromelessBar.append(chromelessSplit, chromelessGitBtn, chromelessPerfBtn, chromelessMenuBtn);
     chromelessBar.addEventListener('mousedown', (event) => {
       if (event.target.closest('button')) event.preventDefault();
     });
@@ -3124,7 +3140,7 @@ export class SeamWindowSession {
       if (event.target.closest('button')) event.preventDefault();
     });
     rail.addEventListener('click', (event) => {
-      if (event.target.closest('.pane-git-slot')) return;
+      if (event.target.closest('.pane-git-slot, .pane-rail-perf-chip')) return;
       const btn = event.target.closest('[data-pane-action]');
       if (!btn) {
         focusThisPane();
@@ -5578,6 +5594,16 @@ export class SeamWindowSession {
       if (target) this.selectPane(target.paneId);
     });
 
+    const createMobilePerfPill = (paneId) => {
+      const el = doc.createElement('span');
+      el.className = 'pane-pill-perf';
+      el.dataset.perfPane = paneId;
+      el.dataset.perfVariant = 'inline';
+      el.dataset.perfSingle = '1';
+      el.hidden = true;
+      return el;
+    };
+
     const currentBtn = doc.createElement('button');
     currentBtn.type = 'button';
     currentBtn.className = 'seam-mobile-pane-current';
@@ -5591,7 +5617,7 @@ export class SeamWindowSession {
     activeIdxEl.className = 'seam-mobile-pane-current-idx';
     activeIdxEl.textContent = (activeIdx + 1) + '/' + sorted.length;
     if (activeIco) currentBtn.append(activeIco);
-    currentBtn.append(activeTitle, activeIdxEl);
+    currentBtn.append(activeTitle, createMobilePerfPill(activeEntry.paneId), activeIdxEl);
 
     const nextBtn = doc.createElement('button');
     nextBtn.type = 'button';
@@ -5657,6 +5683,7 @@ export class SeamWindowSession {
       const { icoWrap } = buildIconNode(entry);
       if (icoWrap) btn.append(num, icoWrap, name);
       else btn.append(num, name);
+      btn.append(createMobilePerfPill(entry.paneId));
       if (entry.el.classList.contains('is-needs-you')) {
         const dot = doc.createElement('span');
         dot.className = 'seam-mobile-pane-dot';
@@ -5694,6 +5721,7 @@ export class SeamWindowSession {
     countBtn.addEventListener('click', toggleDrawer);
 
     this.mobilePaneBar.replaceChildren(bar, drawer);
+    this.global?.PerfTelemetry?.schedulePatch?.(this.stage);
   }
 
   _layoutTopologyKey() {
@@ -6154,6 +6182,8 @@ export class SeamWindowSession {
         return;
       }
 
+      cancelWorkplaneDrag(this.treeHost);
+
       for (const entry of this.panes.values()) {
         entry.el.dataset.flipId = 'seam-pane-' + entry.paneId;
         entry.el.dataset.flipRole = 'tile';
@@ -6206,6 +6236,7 @@ export class SeamWindowSession {
       }
     } finally {
       this._finalizeTreeScroll(preRenderScroll);
+      this.global?.PerfTelemetry?.schedulePatch?.(this.stage);
     }
   }
 
@@ -9463,6 +9494,7 @@ export class SeamWindowSession {
     this._cancelWingSettleTimer();
     this._clearWingPointerGuard({ flush: false });
     this._activeDragCleanup?.(false);
+    cancelWorkplaneDrag(this.treeHost);
     this._clearJunctions();
     this._disconnect();
     this.global.clearTimeout(this.wheelTimer);

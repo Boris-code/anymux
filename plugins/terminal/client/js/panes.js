@@ -133,6 +133,13 @@ function renderPanePills(container, panes, activePaneId, onPaneClick) {
     } else {
       pill.append(index, label);
     }
+    var perfEl = document.createElement('span');
+    perfEl.className = 'pane-pill-perf';
+    perfEl.dataset.perfPane = String(p.id);
+    perfEl.dataset.perfVariant = 'inline';
+    perfEl.dataset.perfSingle = '1';
+    perfEl.hidden = true;
+    pill.append(perfEl);
     pill.title = '窗格 ' + paneIndex + ' · ' + label.textContent;
     pill.setAttribute('aria-label', pill.title);
     pill.setAttribute('data-pane-id', p.id);
@@ -152,6 +159,9 @@ function renderPanePills(container, panes, activePaneId, onPaneClick) {
 
   container.appendChild(row);
   updatePanePills(row, activePaneId, false);
+  if (window.PerfTelemetry && typeof window.PerfTelemetry.schedulePatch === 'function') {
+    window.PerfTelemetry.schedulePatch(row);
+  }
 }
 
 function updatePanePills(row, activePaneId, animate) {

@@ -2,18 +2,33 @@
 // behind the load, and per-window usage.
 
 import systemStatsRouter from '../../lib/api/system-stats.js';
-import windowStatsRouter from '../../lib/api/window-stats.js';
+import windowStatsRouter, { setSharedTelemetry as setWindowStatsTelemetry } from '../../lib/api/window-stats.js';
 import perfHistoryRouter, { startSampler, stopSampler } from '../../lib/api/perf-history.js';
-import perfDrilldownRouter from '../../lib/api/perf-drilldown.js';
+import perfDrilldownRouter, { setSharedTelemetry as setDrilldownTelemetry } from '../../lib/api/perf-drilldown.js';
 import { MetricsService } from '../../lib/metrics/service.js';
 import { collectLocalMetrics } from '../../lib/metrics/local-collector.js';
 import { createMetricsRouter } from '../../lib/api/metrics.js';
+import { PerfTelemetryService } from '../../lib/perf-telemetry.js';
 
 export const name = 'metrics';
 
 export const inject = ['http'];
 
 export function apply(ctx) {
+  const perfTelemetry = new PerfTelemetryService();
+  ctx.effect(() => {
+    const clearWindowStats = setWindowStatsTelemetry(perfTelemetry);
+    const clearDrilldown = setDrilldownTelemetry(perfTelemetry);
+    return () => {
+      clearWindowStats();
+      clearDrilldown();
+    };
+  }, 'metrics.shared-telemetry');
+
+  ctx.inject(['status'], (innerCtx) => {
+    innerCtx.effect(() => innerCtx.status.usePerfTelemetry(perfTelemetry), 'metrics.perf-telemetry');
+  });
+
   ctx.http.mount('/api/system-stats', systemStatsRouter);
   ctx.http.mount('/api/perf/history', perfHistoryRouter);
   ctx.http.mount('/api/perf/drilldown', perfDrilldownRouter);

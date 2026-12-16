@@ -791,4 +791,78 @@ describe('PerfPanel skeleton', () => {
     expect(metricsCss).toContain('@media (min-width: 1024px) and (prefers-reduced-transparency: reduce)');
     win.PerfPanel.stop();
   });
+
+  it('provides an in-app terminal telemetry mode switcher to recover from off mode and stays synced via onModeChange (Ruling 8)', async () => {
+    const modeDom = bootDom({
+      windowStats: {
+        capabilities: { processIo: false, diskIoPerDevice: false, systemCpu: true, systemMemory: true },
+        total: {
+          cpuCount: 8, systemCpuPercent: 18, windowCpuPercent: 40,
+          systemMemTotal: 16 * 1024 ** 3, systemMemUsed: 4 * 1024 ** 3,
+          systemMemCached: 1024 ** 3, systemDiskIoBps: 0,
+          windowIoBps: 0, hostname: 'box.test', load1: 0.7, uptime: 3600,
+        },
+        windows: [],
+        external: [],
+        disks: [],
+      },
+    });
+    const win = modeDom.window;
+    let mode = 'off';
+    const modeListeners = new Set();
+    const setModeSpy = vi.fn((next) => {
+      mode = next;
+      modeListeners.forEach((fn) => fn(next));
+    });
+    win.PerfTelemetry = {
+      getMode: () => mode,
+      setMode: setModeSpy,
+      onModeChange: (fn) => {
+        modeListeners.add(fn);
+        return () => modeListeners.delete(fn);
+      },
+    };
+
+    win.document.getElementById('root').innerHTML = win.PerfPanel.renderSkeleton('performance');
+    win.PerfPanel.start('performance');
+    await flush();
+
+    const modeControl = win.document.querySelector('.pp-hdr-r .pp-telemetry-mode');
+    expect(modeControl).not.toBeNull();
+    expect(modeControl.textContent).toContain('终端实时显示');
+    const buttons = Array.from(modeControl.querySelectorAll('.pp-tm-btn[data-perf-mode]'));
+    expect(buttons.map((b) => b.getAttribute('data-perf-mode'))).toEqual(['standard', 'single', 'hot-only', 'off']);
+    expect(buttons.map((b) => b.textContent)).toEqual(['常规双值', '极简单值', '仅异常', '关闭']);
+
+    const offBtn = modeControl.querySelector('[data-perf-mode="off"]');
+    const stdBtn = modeControl.querySelector('[data-perf-mode="standard"]');
+    const hotBtn = modeControl.querySelector('[data-perf-mode="hot-only"]');
+    expect(offBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(offBtn.classList.contains('pp-active')).toBe(true);
+    expect(stdBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Recover from 'off' by clicking '常规双值'
+    stdBtn.click();
+    expect(setModeSpy).toHaveBeenCalledWith('standard');
+    expect(stdBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(stdBtn.classList.contains('pp-active')).toBe(true);
+    expect(offBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // External mode change syncs buttons immediately via onModeChange
+    win.PerfTelemetry.setMode('hot-only');
+    expect(hotBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(hotBtn.classList.contains('pp-active')).toBe(true);
+    expect(stdBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Range switcher still works independently without breaking mode buttons
+    const range600 = win.document.querySelector('.pp-rb[data-range="600"]');
+    range600.click();
+    await flush();
+    expect(range600.classList.contains('pp-active')).toBe(true);
+    expect(hotBtn.classList.contains('pp-active')).toBe(true);
+
+    // Stop unsubscribes from onModeChange cleanly
+    win.PerfPanel.stop();
+    expect(modeListeners.size).toBe(0);
+  });
 });

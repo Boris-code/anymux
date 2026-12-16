@@ -555,7 +555,7 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(tree.querySelector('.tree-session-status')).toBeNull();
     const win2AfterAck = tree.querySelector('.tree-window-row[data-window="@2"]');
     expect(win2AfterAck.querySelector('.agent-state-ico')).toBeNull();
-    expect(win2AfterAck.querySelector('.sb-win-pill')).toBeNull();
+    expect(win2AfterAck.querySelector('.sb-win-pill:not(.is-perf)')).toBeNull();
     expect(win2AfterAck.querySelector('.sb-icon-slot .agent-app-icon.is-kind-claude')).not.toBeNull();
     expect(tree.querySelector('.sb-live-collapse')?.classList.contains('is-open')).toBe(false);
 

@@ -33,6 +33,7 @@ var PerfPanel = (function () {
   var drillTokens = new Map();
   var visibilityBound = false;
   var selectionBound = false;
+  var telemetryModeUnsub = null;
   // Claude state is kept identical to the old module so the verbatim paintClaude
   // call site continues to work unchanged.
   var claudeState = { data: null, loading: false };
@@ -136,6 +137,62 @@ var PerfPanel = (function () {
   }
 
   var RANGE_OPTIONS = [{ v: 60, l: '1分' }, { v: 600, l: '10分' }, { v: 3600, l: '1小时' }];
+  var TELEMETRY_MODE_OPTIONS = [
+    { id: 'standard', label: '常规双值' },
+    { id: 'single', label: '极简单值' },
+    { id: 'hot-only', label: '仅异常' },
+    { id: 'off', label: '关闭' },
+  ];
+
+  function getTelemetryApi() {
+    var pt = window.PerfTelemetry;
+    if (!pt || typeof pt.getMode !== 'function' || typeof pt.setMode !== 'function') return null;
+    return pt;
+  }
+
+  function renderTelemetryModeControl() {
+    var pt = getTelemetryApi();
+    if (!pt) return '';
+    var current = pt.getMode();
+    var html = '<div class="pp-telemetry-mode" role="group" aria-label="终端实时显示">';
+    html += '<span class="pp-telemetry-mode-lbl">终端实时显示</span>';
+    html += '<div class="pp-range pp-telemetry-mode-group">';
+    TELEMETRY_MODE_OPTIONS.forEach(function (opt) {
+      var active = opt.id === current;
+      html += '<button type="button" class="pp-tm-btn' + (active ? ' pp-active' : '') + '" data-perf-mode="' + opt.id + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + opt.label + '</button>';
+    });
+    html += '</div></div>';
+    return html;
+  }
+
+  function syncTelemetryModeButtons(root) {
+    var pt = getTelemetryApi();
+    if (!pt) return;
+    var current = pt.getMode();
+    (root || document).querySelectorAll('.pp-tm-btn[data-perf-mode]').forEach(function (btn) {
+      var active = btn.getAttribute('data-perf-mode') === current;
+      btn.classList.toggle('pp-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function bindTelemetryModeButtons(root) {
+    (root || document).querySelectorAll('.pp-tm-btn[data-perf-mode]').forEach(function (btn) {
+      if (btn._ppTelemetryModeBound) return;
+      btn._ppTelemetryModeBound = true;
+      btn.addEventListener('click', function (e) {
+        var nextMode = e.currentTarget.getAttribute('data-perf-mode');
+        var pt = getTelemetryApi();
+        if (!nextMode || !pt) return;
+        pt.setMode(nextMode);
+        syncTelemetryModeButtons(root);
+      });
+    });
+  }
+
+  function onTelemetryModeChange() {
+    syncTelemetryModeButtons(document.getElementById('perf-view-root'));
+  }
   var TABLE_HEAD_HTML =
     '<div class="pp-wt-head">' +
       '<span>名称</span><span class="pp-r">CPU</span><span>CPU 趋势</span>' +
@@ -200,7 +257,7 @@ var PerfPanel = (function () {
   function renderHero(s, alerts) {
     var html = '<div class="pp-hdr">';
     html += '<div class="pp-hdr-l">' + renderHdrLeft(s, alerts) + '</div>';
-    html += '<div class="pp-hdr-r"><div class="pp-range" role="group" aria-label="统计时间范围">';
+    html += '<div class="pp-hdr-r">' + renderTelemetryModeControl() + '<div class="pp-range" role="group" aria-label="统计时间范围">';
     RANGE_OPTIONS.forEach(function (r) {
       var active = r.v === state.range;
       html += '<button type="button" class="pp-rb' + (active ? ' pp-active' : '') + '" data-range="' + r.v + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + r.l + '</button>';
@@ -616,7 +673,7 @@ var PerfPanel = (function () {
   }
 
   function bindRangeButtons(root) {
-    (root || document).querySelectorAll('.pp-rb').forEach(function (b) {
+    (root || document).querySelectorAll('.pp-rb[data-range]').forEach(function (b) {
       if (b._ppRangeBound) return;
       b._ppRangeBound = true;
       b.addEventListener('click', function (e) {
@@ -693,11 +750,12 @@ var PerfPanel = (function () {
 
     if (hdrL && hdrR && kpisEl && pressureList && trendEl && wtCard) {
       hdrL.innerHTML = renderHdrLeft(s, alerts);
-      hdrR.querySelectorAll('.pp-rb').forEach(function (btn) {
+      hdrR.querySelectorAll('.pp-rb[data-range]').forEach(function (btn) {
         var active = Number(btn.getAttribute('data-range')) === state.range;
         btn.classList.toggle('pp-active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
+      syncTelemetryModeButtons(hdrR);
       kpisEl.innerHTML = renderKpisInner(s);
       if (pressureHintEl) pressureHintEl.textContent = pressureHint;
       pressureList.innerHTML = renderPressureList(s);
@@ -726,6 +784,7 @@ var PerfPanel = (function () {
     html += '<div class="pp-card pp-wt-card"><div class="pp-card-title"><h3>窗口与系统进程</h3><span class="pp-hint">按 CPU 排序</span></div></div>';
     root.innerHTML = html;
     bindRangeButtons(root);
+    bindTelemetryModeButtons(root);
     reconcileWindowTable(root.querySelector('.pp-wt-card'), s, focusedKey);
   }
 
@@ -1546,6 +1605,12 @@ var PerfPanel = (function () {
       document.addEventListener('selectionchange', onSelectionChange);
       selectionBound = true;
     }
+    if ((selected === 'all' || selected === 'performance') && !telemetryModeUnsub) {
+      var pt = getTelemetryApi();
+      if (pt && typeof pt.onModeChange === 'function') {
+        telemetryModeUnsub = pt.onModeChange(onTelemetryModeChange);
+      }
+    }
 
     if (selected === 'all' || selected === 'performance') {
       state.timers.snap = setInterval(tickSnap, POLL_MS);
@@ -1583,6 +1648,10 @@ var PerfPanel = (function () {
     if (selectionBound) {
       document.removeEventListener('selectionchange', onSelectionChange);
       selectionBound = false;
+    }
+    if (typeof telemetryModeUnsub === 'function') {
+      telemetryModeUnsub();
+      telemetryModeUnsub = null;
     }
   }
 

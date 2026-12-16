@@ -518,6 +518,13 @@ class StatusSocket {
     }, 120);
   }
 
+  send(payload) {
+    var openState = typeof WebSocket !== 'undefined' && typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1;
+    if (this._ws && this._ws.readyState === openState && typeof this._ws.send === 'function') {
+      this._ws.send(JSON.stringify(payload));
+    }
+  }
+
   connect() {
     this._started = true;
     var protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -546,6 +553,9 @@ class StatusSocket {
       if (typeof AgentStatus !== 'undefined' && AgentStatus.fetch) {
         AgentStatus.fetch(serverId);
       }
+      if (typeof PerfTelemetry !== 'undefined' && typeof PerfTelemetry.onStatusConnect === 'function') {
+        PerfTelemetry.onStatusConnect(serverId);
+      }
     };
 
     this._ws.onmessage = function (event) {
@@ -566,6 +576,12 @@ class StatusSocket {
         if (data && data.type === 'agent-status') {
           if (typeof AgentStatus !== 'undefined' && AgentStatus.setSnapshot) {
             AgentStatus.setSnapshot(serverId, data.data);
+          }
+          return;
+        }
+        if (data && data.type === 'perf-telemetry') {
+          if (typeof PerfTelemetry !== 'undefined' && typeof PerfTelemetry.setSnapshot === 'function') {
+            PerfTelemetry.setSnapshot(serverId, data.data);
           }
           return;
         }
@@ -731,6 +747,7 @@ class StatusSocket {
 // === Init ===
 
 var statusSocket = new StatusSocket();
+window.StatusSocket = statusSocket;
 window.addEventListener('terminal-target-server', function () { statusSocket.retarget(); });
 
 function init() {

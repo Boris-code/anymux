@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AgentEventService } from '../../lib/agent-events.js';
 import { StatusMonitor } from '../../lib/monitor.js';
+import { PerfTelemetryService } from '../../lib/perf-telemetry.js';
 
 // Mock tmux module
 vi.mock('../../lib/tmux.js', () => ({
@@ -1142,6 +1143,330 @@ describe('StatusMonitor', () => {
       m.subscribe(ws);
       const replayed = ws.send.mock.calls.map(([msg]) => JSON.parse(msg));
       expect(replayed.map((m2) => m2.serverId)).toEqual(['keep-box']);
+    });
+  });
+
+  describe('perf-telemetry integration & demand-gating', () => {
+    const MB = 1024 * 1024;
+
+    function makeSnap(procs, { sampledAt = Date.now(), cpuCount = 8, available = true, stale = false } = {}) {
+      const byPid = new Map();
+      const children = new Map();
+      for (const p of procs) {
+        byPid.set(p.pid, p);
+        if (p.ppid > 0 && p.ppid !== p.pid) {
+          const list = children.get(p.ppid) || [];
+          list.push(p.pid);
+          children.set(p.ppid, list);
+        }
+      }
+      return { available, stale, sampledAt, cpuCount, byPid, children };
+    }
+
+    function makeServerSnapshot(serverInstance = '100:1700000000', paneId = '%1', windowId = '@1', pid = 100) {
+      return {
+        serverInstance,
+        sessions: [{ id: '$0', name: 'main', windows: 1, attached: true, lastActivity: '1' }],
+        windowsBySession: new Map([
+          ['$0', [{ id: windowId, index: 0, name: 'dev', active: true, width: 120, height: 40, bell: false, activity: 1 }]],
+        ]),
+        paneCommandsBySession: new Map([
+          ['$0', [{ windowIndex: 0, paneId, command: 'zsh', title: 'zsh', path: '/repo', pid, tty: '/dev/ttys001' }]],
+        ]),
+      };
+    }
+
+    it('shares a single loadSnapshot across agent detection and PerfTelemetryService and replays cached telemetry on subscribe', async () => {
+      const nowMs = 1_700_000_000_000;
+      vi.setSystemTime(nowMs);
+
+      const loadSnapshot = vi.fn(async () => makeSnap([
+        {
+          pid: 100, ppid: 50, pgid: 100, sid: 100, ttyDev: '16/1',
+          stat: 'S', foreground: false, cpuPercent: 1.0, cputimeSec: 1, rssKb: 10 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'zsh', cmdline: 'zsh', basename: 'zsh', startKey: 'zsh:1',
+        },
+        {
+          pid: 101, ppid: 100, pgid: 101, sid: 100, ttyDev: '16/1',
+          stat: 'S+', foreground: true, cpuPercent: 32.0, cputimeSec: 5, rssKb: 512 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'codex', cmdline: 'codex --full-auto', basename: 'codex', startKey: 'codex:1',
+        },
+      ], { sampledAt: nowMs }));
+
+      const telemetry = new PerfTelemetryService({
+        loadSnapshot,
+        readMemory: async () => ({ total: 16384 * MB, used: 8192 * MB }),
+        sampleCpu: () => 25.0,
+        now: () => Date.now(),
+        platform: 'darwin',
+      });
+
+      const m = new StatusMonitor({
+        snapshotServerState: async () => makeServerSnapshot(),
+      });
+      const detach = m.usePerfTelemetry(telemetry);
+
+      const ws = createMockWs();
+      m.subscribe(ws);
+      await m.poll();
+
+      expect(loadSnapshot).toHaveBeenCalledTimes(1);
+      expect(m.getAgentStatus().panes['%1']?.agentType).toBe('codex');
+
+      const frames = ws.send.mock.calls.map(([raw]) => JSON.parse(raw));
+      const perfFrames = frames.filter((f) => f.type === 'perf-telemetry');
+      expect(perfFrames).toHaveLength(1);
+      expect(perfFrames[0].data.panes['%1']).toMatchObject({
+        cpu: 33.0,
+        memMB: 522,
+        procs: 2,
+      });
+
+      // Late subscriber immediately receives cached perf-telemetry replay
+      const ws2 = createMockWs();
+      m.subscribe(ws2);
+      const replayed = ws2.send.mock.calls.map(([raw]) => JSON.parse(raw));
+      expect(replayed.some((f) => f.type === 'perf-telemetry')).toBe(true);
+
+      detach();
+      m.stop();
+    });
+
+    it('gates telemetry updates by subscriber demand (active: false skips, hidden: true throttles >= 10s)', async () => {
+      let nowMs = 1_700_000_000_000;
+      vi.setSystemTime(nowMs);
+      let cpu = 10;
+
+      const loadSnapshot = vi.fn(async () => makeSnap([
+        {
+          pid: 100, ppid: 50, pgid: 100, sid: 100, ttyDev: '16/1',
+          stat: 'S', foreground: false, cpuPercent: cpu, cputimeSec: 1, rssKb: 64 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'zsh', cmdline: 'zsh', basename: 'zsh', startKey: 'zsh:1',
+        },
+      ], { sampledAt: nowMs }));
+
+      const telemetry = new PerfTelemetryService({
+        loadSnapshot,
+        readMemory: async () => ({ total: 16384 * MB, used: 4096 * MB }),
+        sampleCpu: () => cpu,
+        now: () => Date.now(),
+        platform: 'darwin',
+      });
+      const updateSpy = vi.spyOn(telemetry, 'updateFromMonitor');
+
+      const m = new StatusMonitor({
+        snapshotServerState: async () => makeServerSnapshot(),
+      });
+      m.usePerfTelemetry(telemetry);
+
+      const ws = createMockWs();
+      m.subscribe(ws);
+      m.setPerfSubscription(ws, { active: false, hidden: false });
+
+      await m.poll();
+      expect(updateSpy).not.toHaveBeenCalled();
+      expect(ws.send.mock.calls.map(([r]) => JSON.parse(r)).filter((f) => f.type === 'perf-telemetry')).toHaveLength(0);
+
+      // Switch to active + hidden -> runs first tick immediately, then throttles < 10_000 ms
+      ws.send.mockClear();
+      m.setPerfSubscription(ws, { active: true, hidden: true });
+      await m.poll();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(ws.send.mock.calls.map(([r]) => JSON.parse(r)).filter((f) => f.type === 'perf-telemetry')).toHaveLength(1);
+
+      ws.send.mockClear();
+      nowMs += 5_000;
+      vi.setSystemTime(nowMs);
+      cpu = 40;
+      await m.poll();
+      expect(updateSpy).toHaveBeenCalledTimes(1); // skipped during < 10_000 ms hidden throttle
+      expect(ws.send.mock.calls.map(([r]) => JSON.parse(r)).filter((f) => f.type === 'perf-telemetry')).toHaveLength(0);
+
+      nowMs += 5_000; // 10_000 ms elapsed since last hidden tick
+      vi.setSystemTime(nowMs);
+      await m.poll();
+      expect(updateSpy).toHaveBeenCalledTimes(2);
+      expect(ws.send.mock.calls.map(([r]) => JSON.parse(r)).filter((f) => f.type === 'perf-telemetry')).toHaveLength(1);
+
+      m.stop();
+    });
+
+    it('keeps broadcasting status & agent-status when shared snapshot fails and resets/broadcasts empty frame on tmux restart (Review Focus #5)', async () => {
+      let nowMs = 1_700_000_000_000;
+      vi.setSystemTime(nowMs);
+      let failScan = false;
+      let serverInstance = '100:1700000000';
+      let paneId = '%1';
+      let windowId = '@1';
+      let pid = 100;
+
+      const loadSnapshot = vi.fn(async () => {
+        if (failScan) throw new Error('ps timed out');
+        return makeSnap([
+          {
+            pid, ppid: 50, pgid: pid, sid: pid, ttyDev: '16/1',
+            stat: 'S', foreground: false, cpuPercent: 15, cputimeSec: 2, rssKb: 100 * 1024,
+            swapKb: 0, ioBps: 0, comm: 'zsh', cmdline: 'zsh', basename: 'zsh', startKey: `zsh:${pid}`,
+          },
+        ], { sampledAt: nowMs });
+      });
+
+      const telemetry = new PerfTelemetryService({
+        loadSnapshot,
+        readMemory: async () => ({ total: 16384 * MB, used: 8192 * MB }),
+        sampleCpu: () => 22,
+        now: () => Date.now(),
+        platform: 'darwin',
+      });
+      const resetSpy = vi.spyOn(telemetry, 'reset');
+
+      const m = new StatusMonitor({
+        snapshotServerState: async () => ({
+          serverInstance,
+          sessions: [{ id: '$0', name: 'main', windows: 1, attached: true, lastActivity: '1' }],
+          windowsBySession: new Map([
+            ['$0', [{ id: windowId, index: 0, name: 'dev', active: true, width: 120, height: 40, bell: false, activity: 1 }]],
+          ]),
+          paneCommandsBySession: new Map([
+            ['$0', [{ windowIndex: 0, paneId, command: 'codex', title: 'codex', path: '/repo', pid, tty: '/dev/ttys001' }]],
+          ]),
+        }),
+      });
+      m.usePerfTelemetry(telemetry);
+
+      const ws = createMockWs();
+      m.subscribe(ws);
+
+      // Initial healthy poll
+      await m.poll();
+      const firstValidPerf = telemetry.getLatestFrame();
+      expect(firstValidPerf.panes['%1']).toBeDefined();
+
+      // Now shared snapshot throws while tmux continues running -> status and agent-status still broadcast
+      ws.send.mockClear();
+      failScan = true;
+      nowMs += 2_000;
+      vi.setSystemTime(nowMs);
+      await m.poll();
+
+      const afterFailMsgs = ws.send.mock.calls.map(([r]) => JSON.parse(r));
+      expect(afterFailMsgs.some((msg) => msg.type === 'error')).toBe(false);
+      expect(telemetry.getLatestFrame()).toEqual(firstValidPerf);
+
+      // Trigger an agent-status change while snapshot still fails -> agent-status broadcasts normally
+      m.handleAgentEvent({
+        paneId: '%1',
+        state: 'agent_running',
+        agent: 'codex',
+        windowId: '@1',
+        tmuxServerPid: '100',
+      });
+      expect(ws.send.mock.calls.map(([r]) => JSON.parse(r)).some((msg) => msg.type === 'agent-status')).toBe(true);
+
+      // Now tmux restarts with a new serverInstance and pane -> reset(nextInstance) runs and empty reset frame broadcasts
+      ws.send.mockClear();
+      failScan = false;
+      serverInstance = '200:1700001000';
+      paneId = '%9';
+      windowId = '@9';
+      pid = 900;
+      nowMs += 2_000;
+      vi.setSystemTime(nowMs);
+      await m.poll();
+
+      expect(resetSpy).toHaveBeenCalledWith('200:1700001000');
+      const restartPerfFrames = ws.send.mock.calls
+        .map(([r]) => JSON.parse(r))
+        .filter((msg) => msg.type === 'perf-telemetry');
+      expect(restartPerfFrames.length).toBeGreaterThanOrEqual(2);
+      expect(restartPerfFrames[0].data).toMatchObject({
+        serverInstance: '200:1700001000',
+        host: null,
+        windows: {},
+        panes: {},
+      });
+      const finalPerf = restartPerfFrames.at(-1).data;
+      expect(finalPerf.serverInstance).toBe('200:1700001000');
+      expect(finalPerf.panes['%1']).toBeUndefined();
+      expect(finalPerf.panes['%9']).toBeDefined();
+
+      m.stop();
+    });
+
+    it('hydrates Linux pane-tree cmdlines before resolvePaneAgentFromProcesses so runtime-wrapped agents are detected', async () => {
+      const nowMs = 1_700_000_000_000;
+      vi.setSystemTime(nowMs);
+
+      const loadSnapshot = vi.fn(async () => makeSnap([
+        {
+          pid: 100, ppid: 50, pgid: 100, sid: 100, ttyDev: 34817,
+          stat: 'S', foreground: false, cpuPercent: 0.5, cputimeSec: 1, rssKb: 8 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'bash', cmdline: '', basename: 'bash', startKey: '1000',
+        },
+        {
+          pid: 101, ppid: 100, pgid: 101, sid: 100, ttyDev: 34817,
+          stat: 'S+', foreground: true, cpuPercent: 18.0, cputimeSec: 9, rssKb: 256 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'node', cmdline: '', basename: 'node', startKey: '1001',
+        },
+        {
+          // External non-pane process should NOT be hydrated during pane-tree agent resolution
+          pid: 999, ppid: 1, pgid: 999, sid: 999, ttyDev: 0,
+          stat: 'S', foreground: false, cpuPercent: 2.0, cputimeSec: 3, rssKb: 64 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'node', cmdline: '', basename: 'node', startKey: '9999',
+        },
+      ], { sampledAt: nowMs }));
+
+      const hydratedBatches = [];
+      const populateCmdlines = vi.fn(async (snap, pids) => {
+        hydratedBatches.push([...pids]);
+        for (const pid of pids) {
+          const proc = snap.byPid.get(pid);
+          if (!proc) continue;
+          if (pid === 100) {
+            proc.cmdline = 'bash -l';
+            proc.basename = 'bash';
+          } else if (pid === 101) {
+            proc.cmdline = 'node /usr/local/bin/claude';
+            proc.basename = 'node';
+          }
+        }
+      });
+
+      const telemetry = new PerfTelemetryService({
+        loadSnapshot,
+        populateCmdlines,
+        readMemory: async () => ({ total: 16384 * MB, used: 4096 * MB }),
+        sampleCpu: () => 25,
+        now: () => Date.now(),
+        platform: 'linux',
+      });
+
+      const m = new StatusMonitor({
+        snapshotServerState: async () => ({
+          serverInstance: '50:1700000000',
+          sessions: [{ id: '$0', name: 'main', windows: 1, attached: true, lastActivity: '1' }],
+          windowsBySession: new Map([
+            ['$0', [{ id: '@1', index: 0, name: 'dev', active: true, width: 120, height: 40, bell: false, activity: 1 }]],
+          ]),
+          paneCommandsBySession: new Map([
+            ['$0', [{ windowIndex: 0, paneId: '%1', command: 'node', title: 'bash', path: '/repo', pid: 100, tty: '/dev/pts/1' }]],
+          ]),
+        }),
+      });
+      const detach = m.usePerfTelemetry(telemetry);
+
+      const ws = createMockWs();
+      m.subscribe(ws);
+      await m.poll();
+
+      expect(populateCmdlines).toHaveBeenCalledTimes(1);
+      expect(hydratedBatches[0].sort((a, b) => a - b)).toEqual([100, 101]);
+      expect(hydratedBatches[0]).not.toContain(999);
+      expect(m.getAgentStatus().panes['%1']?.agentType).toBe('claude');
+      expect(m._paneMeta.get('%1')?.processCommandLine).toBe('node /usr/local/bin/claude');
+
+      detach();
+      m.stop();
     });
   });
 });

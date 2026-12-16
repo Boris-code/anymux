@@ -1013,6 +1013,67 @@ function enablePaneDrag(card, paneId, { onMicroClick = null } = {}) {
   });
 }
 
+function createPerfChip(doc, paneId, { groupIds = null, clickable = Boolean(paneId) } = {}) {
+  const el = doc.createElement(clickable ? 'button' : 'span');
+  if (clickable) el.type = 'button';
+  el.className = 'seam-perf-chip';
+  if (groupIds) el.dataset.perfGroup = groupIds;
+  else if (paneId) el.dataset.perfPane = paneId;
+  el.dataset.perfVariant = 'chip';
+  if (clickable) {
+    el.dataset.perfClickable = '1';
+    el.setAttribute('aria-haspopup', 'dialog');
+    el.setAttribute('aria-expanded', 'false');
+  }
+  el.hidden = true;
+  return el;
+}
+
+function createCardMetaRow(doc, { model, status, paneId }) {
+  const metaItems = model.metaItems || [];
+  const telemetryAt = model.updatedAt || model.startedAt;
+  const showTime = Boolean(telemetryAt && ['working', 'needs_you', 'done'].includes(status));
+  const hasMetaOther = Boolean(metaItems.length || model.contextLevel || showTime);
+  const meta = doc.createElement('div');
+  meta.className = 'seam-wing-meta' + (hasMetaOther ? '' : ' is-perf-only');
+  const left = doc.createElement('span');
+  left.className = 'seam-wing-meta-left';
+  left.textContent = metaItems.join(' · ');
+  const right = doc.createElement('span');
+  right.className = 'seam-wing-meta-right';
+  if (paneId) right.append(createPerfChip(doc, paneId));
+  if (model.contextLevel) {
+    const chip = doc.createElement('span');
+    chip.className = 'seam-ctx-chip is-' + model.contextLevel;
+    chip.textContent = Math.round(model.contextPct) + '%';
+    right.append(chip);
+  }
+  if (showTime) {
+    const time = doc.createElement('span');
+    time.className = 'seam-wing-time';
+    time.dataset.ts = String(telemetryAt);
+    time.textContent = stageRelativeTime(telemetryAt);
+    right.append(time);
+  }
+  meta.append(left, right);
+  return { meta, hasMetaOther };
+}
+
+function collectGroupMemberPaneIds(groupModel) {
+  const list = groupModel?.members?.length
+    ? groupModel.members
+    : (Array.isArray(groupModel?.visibleMembers) ? groupModel.visibleMembers : []);
+  const seen = new Set();
+  const ids = [];
+  for (const member of list) {
+    const pid = member?.paneId;
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    ids.push(pid);
+  }
+  return ids;
+}
+
 export function createWingCard(doc, entry, { status, cardModel, onSelect, onSplitIn, onOpenUrl, onClosePane, enableDrag = false, isActive = false } = {}) {
   const model = cardModel || buildPaneCardModel(entry, { status });
   status ??= model.status;
@@ -1064,9 +1125,11 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
   }
   const telemetryAt = model.updatedAt || model.startedAt;
   const showTime = Boolean(telemetryAt && ['working', 'needs_you', 'done'].includes(status));
-  if (model.compact && (model.contextLevel || showTime)) {
+  if (model.compact) {
+    const hasCompactOther = Boolean(model.contextLevel || showTime);
     const compactMeta = doc.createElement('span');
-    compactMeta.className = 'seam-wing-compact-telemetry';
+    compactMeta.className = 'seam-wing-compact-telemetry' + (hasCompactOther ? '' : ' is-perf-only');
+    if (entry.paneId) compactMeta.append(createPerfChip(doc, entry.paneId));
     if (model.contextLevel) {
       const chip = doc.createElement('span');
       chip.className = 'seam-ctx-chip is-' + model.contextLevel;
@@ -1082,9 +1145,12 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     }
     head.append(compactMeta);
   }
-  if (!model.compact && (model.primaryText || metaItems.length || hasProgress || model.contextLevel || showTime)) {
+  if (!model.compact) {
+    const hasSummaryBody = Boolean(model.actionVerb || model.primaryText || hasProgress);
+    const { meta, hasMetaOther } = createCardMetaRow(doc, { model, status, paneId: entry.paneId });
     const summary = doc.createElement('div');
-    summary.className = 'seam-wing-summary is-' + (model.primaryTone || 'default');
+    summary.className = 'seam-wing-summary is-' + (model.primaryTone || 'default')
+      + (!hasSummaryBody && !hasMetaOther ? ' is-perf-only' : '');
     if (model.actionVerb) {
       const verb = doc.createElement('span');
       verb.className = 'seam-wing-verb';
@@ -1105,30 +1171,7 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
       progress.setAttribute('aria-label', '进度');
       summary.append(progress);
     }
-    if (metaItems.length || model.contextLevel || showTime) {
-      const meta = doc.createElement('div');
-      meta.className = 'seam-wing-meta';
-      const left = doc.createElement('span');
-      left.className = 'seam-wing-meta-left';
-      left.textContent = metaItems.join(' · ');
-      const right = doc.createElement('span');
-      right.className = 'seam-wing-meta-right';
-      if (model.contextLevel) {
-        const chip = doc.createElement('span');
-        chip.className = 'seam-ctx-chip is-' + model.contextLevel;
-        chip.textContent = Math.round(model.contextPct) + '%';
-        right.append(chip);
-      }
-      if (showTime) {
-        const time = doc.createElement('span');
-        time.className = 'seam-wing-time';
-        time.dataset.ts = String(telemetryAt);
-        time.textContent = stageRelativeTime(telemetryAt);
-        right.append(time);
-      }
-      meta.append(left, right);
-      summary.append(meta);
-    }
+    summary.append(meta);
     card.append(summary);
   }
   bindPaneCardSelection(card, entry.paneId, onSelect, effectiveSplitIn);
@@ -1249,6 +1292,15 @@ function createTeamWingCard(doc, worker, { gates = [], onTeamAction, targetPaneI
     card.append(tail);
   }
   appendWorkerActions(doc, card, worker, matchedGate, status, onTeamAction);
+  if (worker.pane_id) {
+    const meta = doc.createElement('div');
+    meta.className = 'seam-wing-meta is-perf-only';
+    const right = doc.createElement('span');
+    right.className = 'seam-wing-meta-right';
+    right.append(createPerfChip(doc, worker.pane_id));
+    meta.append(right);
+    card.append(meta);
+  }
 
   return card;
 }
@@ -1390,6 +1442,15 @@ export function createGroupWingCard(doc, groupModel, {
   count.className = 'seam-group-count';
   count.textContent = String(groupModel.memberCount);
   head.append(count);
+  const groupPaneIds = collectGroupMemberPaneIds(groupModel);
+  if (groupPaneIds.length > 0) {
+    const groupPerf = doc.createElement('span');
+    groupPerf.className = 'seam-group-perf';
+    groupPerf.dataset.perfGroup = groupPaneIds.join(',');
+    groupPerf.dataset.perfVariant = 'group-pill';
+    groupPerf.hidden = true;
+    head.append(groupPerf);
+  }
   card.append(head);
 
   const membersBox = doc.createElement('div');
@@ -1439,6 +1500,14 @@ export function createGroupWingCard(doc, groupModel, {
     excerptEl.className = 'seam-member-excerpt';
     excerptEl.textContent = member.excerpt || '';
     row.append(createStatusDot(doc, member.status), nameEl, excerptEl);
+    if (member.paneId) {
+      const memberPerf = doc.createElement('span');
+      memberPerf.className = 'seam-member-perf';
+      memberPerf.dataset.perfPane = member.paneId;
+      memberPerf.dataset.perfVariant = 'inline';
+      memberPerf.hidden = true;
+      row.append(memberPerf);
+    }
 
     if (member.needsAttention && member.worker) {
       const choiceLabel = member.matchedGate ? String(member.matchedGate.options?.[0] || '确认') : '允许';
@@ -1567,7 +1636,7 @@ const deckViews = new WeakMap();
 const ribbonViews = new WeakMap();
 const workplaneDrags = new WeakMap();
 
-function cancelWorkplaneDrag(host) {
+export function cancelWorkplaneDrag(host) {
   const cleanup = workplaneDrags.get(host);
   if (typeof cleanup === 'function') {
     workplaneDrags.delete(host);
@@ -1733,12 +1802,17 @@ function updateEdgeControls(view, items, team) {
   strip.replaceChildren();
   team.workers.forEach((worker) => {
     const status = findWorkerGate(worker, team.gates) ? 'needs_you' : teamWorkerStatus(doc, worker);
-    addSegment(worker.name || worker.id, status, () => {
+    const seg = addSegment(worker.name || worker.id, status, () => {
       view.openDrawer();
       const card = Array.from(drawer.querySelectorAll('[data-worker-id]'))
         .find((element) => element.dataset.workerId === String(worker.id));
       card?.querySelector('button')?.focus();
-    }).dataset.workerId = worker.id;
+    });
+    seg.dataset.workerId = worker.id;
+    if (worker.pane_id) {
+      seg.dataset.perfVariant = 'edge';
+      seg.dataset.perfPane = worker.pane_id;
+    }
   });
   items.forEach((item) => {
     if (item.kind === 'group' && item.groupModel) {
@@ -1749,6 +1823,11 @@ function updateEdgeControls(view, items, team) {
       });
       seg.dataset.groupId = gm.groupId;
       if (gm.isImplicit && gm.primaryPaneId) seg.dataset.paneId = gm.primaryPaneId;
+      const groupPaneIds = collectGroupMemberPaneIds(gm);
+      if (groupPaneIds.length > 0) {
+        seg.dataset.perfVariant = 'edge';
+        seg.dataset.perfGroup = groupPaneIds.join(',');
+      }
       if (item.isActive) {
         seg.classList.add('is-active');
         seg.setAttribute('aria-current', 'true');
@@ -1758,6 +1837,10 @@ function updateEdgeControls(view, items, team) {
     const entry = item.entry || item;
     const seg = addSegment(paneDisplayLabel(entry), getStatus?.(entry) || 'idle', () => onSelect?.(entry.paneId));
     seg.dataset.paneId = entry.paneId;
+    if (entry.paneId) {
+      seg.dataset.perfVariant = 'edge';
+      seg.dataset.perfPane = entry.paneId;
+    }
     if (item.isActive) {
       seg.classList.add('is-active');
       seg.setAttribute('aria-current', 'true');
@@ -1906,6 +1989,7 @@ export function refreshWingContainer(host, opts = {}) {
       view.drawer.toggleAttribute('inert', !opts.edgeOpen);
     }
     restoreWingFocus(view, focusedWing);
+    doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
     return true;
   }
   if (!hasCards) {
@@ -1914,6 +1998,7 @@ export function refreshWingContainer(host, opts = {}) {
       layout.append(view.addRail);
     }
     restoreWingFocus(view, focusedWing);
+    doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
     return true;
   }
 
@@ -1945,6 +2030,7 @@ export function refreshWingContainer(host, opts = {}) {
   if (right.prevScrollTop > 0) right.wing.scrollTop = right.prevScrollTop;
   animateWingCards({ ...right, hovered: Boolean(view.hovered) }, animOpts);
   restoreWingFocus(view, focusedWing);
+  doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
   return true;
 }
 
@@ -2073,6 +2159,10 @@ export function refreshDeckBackCards(host, opts = {}) {
       count.className = 'seam-group-count';
       count.textContent = String(gm.memberCount);
       row.append(createGroupMinimapSvg(doc, gm), title, tail, count);
+      const groupPaneIds = collectGroupMemberPaneIds(gm);
+      if (groupPaneIds.length > 0) {
+        row.append(createPerfChip(doc, null, { groupIds: groupPaneIds.join(','), clickable: false }));
+      }
       if (gm.canDissolve && onDissolveGroup) {
         const splits = doc.createElement('span');
         splits.className = 'seam-wing-splits';
@@ -2143,6 +2233,9 @@ export function refreshDeckBackCards(host, opts = {}) {
     tail.className = 'seam-deck-tail';
     tail.textContent = snippet;
     row.append(createStatusDot(doc, card.dataset.status), createPaneIcon(doc, model?.iconSvg), title, tail);
+    if (paneId) {
+      row.append(createPerfChip(doc, paneId));
+    }
     if (model?.openUrl && onOpenUrl) {
       row.append(createStageAction(doc, 'open-url', '打开链接', STAGE_ACTION_ICONS.externalUrl,
         () => onOpenUrl(model.openUrl), ' seam-wing-url-btn'));
@@ -2188,6 +2281,7 @@ export function refreshDeckBackCards(host, opts = {}) {
   stage.style.setProperty('--seam-deck-step', stepY + 'px');
   front.style.top = (capOffset + visibleBack.length * stepY) + 'px';
   restoreAddButtonFocus(stage, focusedAdd);
+  doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
   return true;
 }
 
@@ -2247,6 +2341,7 @@ export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidth
     && entries.every((e, i) => existing.cols[i]?.contains(e.el))) {
     existing.options = { doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, onSelect, onAddPane };
     focusRibbonPane(host, activePaneId, { smooth: true });
+    doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
     return;
   }
 
@@ -2287,7 +2382,13 @@ export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidth
     dot.className = 'seam-stage-dot ' + getStatus(entry);
     const label = doc.createElement('span');
     label.textContent = '#' + ((entry.meta?.index ?? 0) + 1) + ' ' + paneDisplayLabel(entry);
-    item.append(dot, label);
+    const perf = doc.createElement('span');
+    perf.className = 'seam-ribbon-mini-perf';
+    perf.dataset.perfPane = entry.paneId;
+    perf.dataset.perfVariant = 'inline';
+    perf.dataset.perfSingle = '1';
+    perf.hidden = true;
+    item.append(dot, label, perf);
     item.addEventListener('click', (e) => {
       e.stopPropagation();
       const latest = ribbonViews.get(host)?.options?.onSelect || onSelect;
@@ -2370,6 +2471,7 @@ export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidth
     options: { doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, onSelect, onAddPane },
   });
   focusRibbonPane(host, activePaneId, { smooth: false });
+  doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
 }
 
 function bezierEdgeD(fromPos, toPos, toW = 300, fromW = 340, fromH = 232, toH = 164) {
@@ -2450,11 +2552,15 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       active = false;
       win.removeEventListener?.('mousemove', onMove);
       win.removeEventListener?.('mouseup', cleanup);
+      win.removeEventListener?.('pointerup', cleanup);
+      win.removeEventListener?.('pointercancel', cleanup);
       win.removeEventListener?.('blur', cleanup);
       doc.removeEventListener?.('visibilitychange', onVisibilityChange);
       if (workplaneDrags.get(host) === cleanup) {
         workplaneDrags.delete(host);
       }
+      doc.body?.classList?.remove('is-workplane-dragging');
+      doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
     };
     const onVisibilityChange = () => {
       if (doc.hidden) cleanup();
@@ -2468,8 +2574,11 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       handleMove(ev);
     };
     workplaneDrags.set(host, cleanup);
+    doc.body?.classList?.add('is-workplane-dragging');
     win.addEventListener?.('mousemove', onMove);
     win.addEventListener?.('mouseup', cleanup);
+    win.addEventListener?.('pointerup', cleanup);
+    win.addEventListener?.('pointercancel', cleanup);
     win.addEventListener?.('blur', cleanup);
     doc.addEventListener?.('visibilitychange', onVisibilityChange);
   };
@@ -2535,32 +2644,8 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       text.textContent = model.primaryText;
       tail.append(text);
     }
-    const wpTelemetryAt = model.updatedAt || model.startedAt;
-    const wpShowTime = Boolean(wpTelemetryAt && ['working', 'needs_you', 'done'].includes(status));
-    if (model.metaItems?.length || model.contextLevel || wpShowTime) {
-      const meta = doc.createElement('div');
-      meta.className = 'seam-wing-meta';
-      const left = doc.createElement('span');
-      left.className = 'seam-wing-meta-left';
-      left.textContent = (model.metaItems || []).join(' · ');
-      const right = doc.createElement('span');
-      right.className = 'seam-wing-meta-right';
-      if (model.contextLevel) {
-        const chip = doc.createElement('span');
-        chip.className = 'seam-ctx-chip is-' + model.contextLevel;
-        chip.textContent = Math.round(model.contextPct) + '%';
-        right.append(chip);
-      }
-      if (wpShowTime) {
-        const time = doc.createElement('span');
-        time.className = 'seam-wing-time';
-        time.dataset.ts = String(wpTelemetryAt);
-        time.textContent = stageRelativeTime(wpTelemetryAt);
-        right.append(time);
-      }
-      meta.append(left, right);
-      tail.append(meta);
-    }
+    const { meta } = createCardMetaRow(doc, { model, status, paneId: entry.paneId });
+    tail.append(meta);
 
     sheet.append(head, tail);
     sheet.addEventListener('keydown', (e) => {
@@ -2728,6 +2813,7 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
 
   wp.append(canvas, ctrls);
   host.replaceChildren(wp);
+  doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
 }
 
 export function createRatioBubble(doc) {
