@@ -1,7 +1,8 @@
 {
   "serve": ["."],
   "head": [
-    { "order": 50.5, "style": "/css/metrics.css" }
+    { "order": 50.5, "style": "/css/metrics.css" },
+    { "order": 50.55, "style": "/css/perf-telemetry.css?v=1" }
   ],
   "body": [
     { "order": 230, "script": "/js/system-stats.js?v=2" },
