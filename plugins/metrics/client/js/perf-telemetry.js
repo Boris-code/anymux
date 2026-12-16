@@ -1445,19 +1445,28 @@
         state.drilldown = payload;
       }
       renderPanePopoverContent(state);
+      repositionOpenPopover(state);
     }, function () {
       if (!_popoverState || _popoverState.token !== token || _popoverState.kind !== 'pane') return;
       if (_popoverState.serverId !== sid || _popoverState.paneId !== pid) return;
       state.loading = false;
       state.loadError = true;
       renderPanePopoverContent(state);
+      repositionOpenPopover(state);
     });
+  }
+
+  function repositionOpenPopover(state) {
+    if (!state || !state.el || !state.el.isConnected) return;
+    var anchor = (state.anchorEl && state.anchorEl.isConnected !== false) ? state.anchorEl : null;
+    positionPopover(state.el, anchor);
   }
 
   function refreshOpenPopover() {
     if (!_popoverState) return;
     if (_popoverState.kind === 'host') renderHostPopoverContent(_popoverState);
     else if (_popoverState.kind === 'pane') renderPanePopoverContent(_popoverState);
+    repositionOpenPopover(_popoverState);
   }
 
   /** Open the unified host telemetry popover anchored to `anchorEl`, toggling closed on repeat click. */

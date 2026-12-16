@@ -466,6 +466,105 @@ describe('PerfTelemetry unified Host & Pane popovers', () => {
     remoteChip.click();
     expect(apiGet).toHaveBeenCalledWith('/n/remote-1/api/perf/drilldown?paneId=%2512');
   });
+
+  it('re-clamps .perf-popover inside viewport after lazy drilldown expansion, drilldown error note, and live snapshot refresh', async () => {
+    let resolveDrill;
+    let rejectDrill;
+    let callIdx = 0;
+    const apiGet = vi.fn(() => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Promise((resolve) => { resolveDrill = resolve; });
+      }
+      return new Promise((_resolve, reject) => { rejectDrill = reject; });
+    });
+
+    const { w, doc } = bootShellDom({
+      apiGet,
+      extraBody: `
+        <button id="bottom-pane-chip" type="button" data-perf-pane="%13" data-perf-server="local" data-perf-clickable="1"></button>
+        <button id="bottom-host-chip" type="button" data-perf-host="1" data-perf-server="local"></button>
+      `,
+    });
+
+    Object.defineProperty(w, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(w, 'innerHeight', { value: 800, configurable: true });
+
+    const paneChip = doc.getElementById('bottom-pane-chip');
+    paneChip.getBoundingClientRect = () => ({ left: 40, right: 120, top: 600, bottom: 620, width: 80, height: 20 });
+
+    const hostChip = doc.getElementById('bottom-host-chip');
+    hostChip.getBoundingClientRect = () => ({ left: 900, right: 980, top: 600, bottom: 620, width: 80, height: 20 });
+
+    const P = w.PerfTelemetry;
+    // Initial frame: %13 has 1 small cached proc; initial popover height fits below anchor (626 + 140 = 766 <= 792)
+    P.setSnapshot('local', makeSampleFrame());
+
+    const origProtoRect = w.HTMLElement.prototype.getBoundingClientRect;
+    let currentPopHeight = 140;
+    vi.spyOn(w.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.classList && this.classList.contains('perf-popover')) {
+        return { left: 0, top: 0, right: 340, bottom: currentPopHeight, width: 340, height: currentPopHeight };
+      }
+      return origProtoRect.call(this);
+    });
+
+    // 1. Lazy drilldown success expands popover height to 380px -> must re-clamp inside [8, vh - 8]
+    paneChip.click();
+    const panePop = doc.querySelector('.blk-menu.perf-popover');
+    expect(panePop).not.toBeNull();
+    expect(parseFloat(panePop.style.top)).toBe(626);
+
+    currentPopHeight = 380;
+    resolveDrill({
+      pane: { paneId: '%13', windowName: 'idle', command: 'zsh', cpuPercent: 12.0, memMB: 536 },
+      procs: [
+        { pid: 4301, comm: 'zsh', cmd: 'zsh', cpuPercent: 0.4, memMB: 12, tier: 'ppid' },
+        { pid: 4302, comm: 'node', cmd: 'node a.js', cpuPercent: 3.1, memMB: 140, tier: 'ppid' },
+        { pid: 4303, comm: 'esbuild', cmd: 'esbuild', cpuPercent: 4.5, memMB: 180, tier: 'pgid' },
+        { pid: 4304, comm: 'worker', cmd: 'worker', cpuPercent: 4.0, memMB: 204, tier: 'env' },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const reClampedTop = parseFloat(panePop.style.top);
+    expect(reClampedTop).toBeGreaterThanOrEqual(8);
+    expect(reClampedTop + 380).toBeLessThanOrEqual(w.innerHeight - 8);
+
+    // 2. Drilldown error render when popover height changes also re-clamps inside viewport
+    P.closePopover();
+    currentPopHeight = 140;
+    P.setSnapshot('local', makeSampleFrame({
+      panes: {
+        '%13': { cpu: 2.3, memMB: 536, procs: 0, orphanCount: 0, top: [] },
+      },
+    }));
+    paneChip.click();
+    const errPop = doc.querySelector('.blk-menu.perf-popover');
+    expect(parseFloat(errPop.style.top)).toBe(626);
+
+    currentPopHeight = 300;
+    rejectDrill(new Error('network error'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const errTop = parseFloat(errPop.style.top);
+    expect(errTop).toBeGreaterThanOrEqual(8);
+    expect(errTop + 300).toBeLessThanOrEqual(w.innerHeight - 8);
+
+    // 3. Live snapshot refresh expanding host popover re-clamps inside viewport
+    P.closePopover();
+    currentPopHeight = 150;
+    P.setSnapshot('local', makeSampleFrame({ windows: {} }));
+    hostChip.click();
+    const hostPop = doc.querySelector('.blk-menu.perf-popover');
+    expect(parseFloat(hostPop.style.top)).toBe(626);
+
+    currentPopHeight = 410;
+    P.setSnapshot('local', makeSampleFrame());
+    const hostTop = parseFloat(hostPop.style.top);
+    expect(hostTop).toBeGreaterThanOrEqual(8);
+    expect(hostTop + 410).toBeLessThanOrEqual(w.innerHeight - 8);
+  });
 });
 
 describe('AppShell sidebar, agent rows, collapsed radar, and overlay integration', () => {
