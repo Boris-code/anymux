@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import {
   normalizeTtyKey,
@@ -515,7 +516,12 @@ describe('perf-attribution', () => {
       ];
 
       const snapshot = makeSnapshot([...p1Procs, ...p2Procs, ...extProcs], { cpuCount: 4 });
-      const result = attributeProcesses({ panes, snapshot, platform: 'darwin' });
+      const result = attributeProcesses({
+        panes,
+        snapshot,
+        platform: 'darwin',
+        memTotalBytes: 16 * 1024 ** 3,
+      });
 
       const pane1 = result.panesById.get('%1');
       expect(pane1.procs).toHaveLength(7);
@@ -536,7 +542,57 @@ describe('perf-attribution', () => {
       expect(win4.cpuPercent).toBeCloseTo(216, 5);
 
       expect(result.external.procCount).toBe(3);
-      expect(result.external.byComm.map((g) => g.comm)).toEqual(['bigmem', 'active']);
+      expect(result.external.byComm.map((g) => g.comm)).toEqual(['active', 'bigmem']);
+    });
+
+    it('normalizes CPU and memory pressure onto [0, 1] scale using memTotalBytes (Ruling 5)', () => {
+      const panes = [makePane({ paneId: '%1', windowId: '@1', pid: 100 })];
+      const snapshot = makeSnapshot([
+        makeProc({ pid: 100, ppid: 50, ttyDev: '16/1', cpuPercent: 0, rssKb: 1024, comm: 'zsh' }),
+        // 0% CPU / 64 MB -> memShare = 64/16384 ~= 0.0039
+        makeProc({ pid: 101, ppid: 100, ttyDev: '16/1', cpuPercent: 0, rssKb: 64 * 1024, comm: 'idle-64m' }),
+        // 150% CPU / 32 MB -> cpuShare = 150/400 = 0.375, memShare ~= 0.0020 -> 0.377
+        makeProc({ pid: 102, ppid: 100, ttyDev: '16/1', cpuPercent: 150, rssKb: 32 * 1024, comm: 'hot-cpu' }),
+        // 0% CPU / 8 GiB -> memShare = 8/16 = 0.5 -> 0.5
+        makeProc({ pid: 103, ppid: 100, ttyDev: '16/1', cpuPercent: 0, rssKb: 8 * 1024 * 1024, comm: 'huge-mem' }),
+        // 5% CPU / 16 MB -> cpuShare = 5/400 = 0.0125, memShare ~= 0.0010 -> 0.0135
+        makeProc({ pid: 104, ppid: 100, ttyDev: '16/1', cpuPercent: 5, rssKb: 16 * 1024, comm: 'warm-16m' }),
+      ], { cpuCount: 4 });
+
+      const result = attributeProcesses({
+        panes,
+        snapshot,
+        platform: 'darwin',
+        memTotalBytes: 16 * 1024 ** 3,
+      });
+
+      expect(result.panesById.get('%1').topProcs.map((p) => p.comm)).toEqual([
+        'huge-mem',
+        'hot-cpu',
+        'warm-16m',
+        'idle-64m',
+        'zsh',
+      ]);
+
+      // Verify non-positive os.totalmem() falls back to 16 GiB (16 * 1024 ** 3)
+      const spy = vi.spyOn(os, 'totalmem').mockReturnValue(0);
+      try {
+        const fallbackResult = attributeProcesses({
+          panes,
+          snapshot,
+          platform: 'darwin',
+          memTotalBytes: 0,
+        });
+        expect(fallbackResult.panesById.get('%1').topProcs.map((p) => p.comm)).toEqual([
+          'huge-mem',
+          'hot-cpu',
+          'warm-16m',
+          'idle-64m',
+          'zsh',
+        ]);
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('handles unavailable snapshots safely without throwing', () => {
