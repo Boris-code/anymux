@@ -124,6 +124,29 @@ describe('perf-telemetry.css native sibling alignment & responsive coexistence',
     const mobileRule = findRuleBody(css, '.topbar-perf-chip.is-mobile').find((r) => r.selector === '.topbar-perf-chip.is-mobile');
     expect(mobileRule).toBeDefined();
     expect(mobileRule.body).toMatch(/height:\s*26px/);
+
+    // Light, backdrop, and light+backdrop modes must exist and never override :hover or [aria-expanded="true"]
+    expect(css).toContain(':where(html[data-color-scheme="light"]) .topbar-perf-chip');
+    expect(css).toContain(':where(html[data-backdrop-active]) .topbar-perf-chip');
+    expect(css).toContain(':where(html[data-backdrop-active][data-color-scheme="light"]) .topbar-perf-chip');
+    expect(css).not.toMatch(/(?:^|\n)\s*html\[data-color-scheme="light"\]\s+\.topbar-perf-chip\s*\{/);
+    expect(css).not.toMatch(/(?:^|\n)\s*html\[data-backdrop-active\]\s+\.topbar-perf-chip\s*\{/);
+    expect(css).not.toMatch(/(?:^|\n)\s*html\[data-backdrop-active\]\[data-color-scheme="light"\]\s+\.topbar-perf-chip\s*\{/);
+
+    const clean = stripComments(css);
+    const lightIdx = clean.indexOf(':where(html[data-color-scheme="light"]) .topbar-perf-chip');
+    const backdropIdx = clean.indexOf(':where(html[data-backdrop-active]) .topbar-perf-chip');
+    const lightBackdropIdx = clean.indexOf(':where(html[data-backdrop-active][data-color-scheme="light"]) .topbar-perf-chip');
+    const hoverIdx = clean.indexOf('.topbar-perf-chip:hover');
+    const expandedIdx = clean.indexOf('.topbar-perf-chip[aria-expanded="true"]');
+    expect(Math.max(lightIdx, backdropIdx, lightBackdropIdx)).toBeLessThan(hoverIdx);
+    expect(hoverIdx).toBeLessThan(expandedIdx);
+
+    const backdropHover = findRuleBody(css, ':where(html[data-backdrop-active]) .topbar-perf-chip:hover');
+    expect(backdropHover.length).toBeGreaterThan(0);
+    const backdropExpanded = findRuleBody(css, ':where(html[data-backdrop-active]) .topbar-perf-chip[aria-expanded="true"]');
+    expect(backdropExpanded.length).toBeGreaterThan(0);
+    expect(backdropExpanded[0].body).toContain('--workspace-accent');
   });
 
   it('aligns .pane-rail-perf-chip with .pane-rail-git-chip, hides on .seam-pane.is-confirming, and sets @container pane breakpoints', () => {
@@ -398,5 +421,32 @@ describe('perf-telemetry.css JSDOM computed style verification', () => {
 
     const popLink = w.getComputedStyle(doc.querySelector('.perf-pop-link'));
     expect(popLink.height).toBe('26px');
+  });
+
+  it('preserves .topbar-perf-chip[aria-expanded="true"] and :hover over light and backdrop base rules in JSDOM', () => {
+    const css = readCss();
+    for (const attrs of [
+      '',
+      'data-color-scheme="light"',
+      'data-backdrop-active="1"',
+      'data-backdrop-active="1" data-color-scheme="light"',
+    ]) {
+      const dom = new JSDOM(`<!doctype html><html ${attrs}><head><style>${css}</style></head><body>
+        <header class="workspace-chrome"><div class="ms-topbar">
+          <button class="topbar-perf-chip" id="closed" aria-expanded="false"></button>
+          <button class="topbar-perf-chip" id="open" aria-expanded="true"></button>
+        </div></header>
+      </body></html>`);
+      doms.push(dom);
+      const w = dom.window;
+      const doc = w.document;
+      const closedStyle = w.getComputedStyle(doc.getElementById('closed'));
+      const openStyle = w.getComputedStyle(doc.getElementById('open'));
+      expect(closedStyle.color).toContain('--workspace-muted');
+      expect(openStyle.color).toContain('--workspace-text');
+      if (attrs.includes('data-backdrop-active="1" data-color-scheme="light"')) {
+        expect(closedStyle.backgroundColor).toBe('rgba(255, 255, 255, 0.38)');
+      }
+    }
   });
 });
