@@ -74,6 +74,7 @@
     _statusUnsub: null,
     _mobileWorkspaceKeydown: null,
     _lastTerminalServerId: null,
+    _lastPerfServerId: null,
     _sidebarScrollByServer: {},
     _lastSidebarServerId: null,
     _crossWindowActivityByServer: {},
@@ -224,6 +225,16 @@
       if (typeof global.NotificationPanel !== 'undefined' && global.NotificationPanel.syncAttention) {
         global.NotificationPanel.syncAttention();
       }
+      var perfMode = this.mode(route);
+      var perfSid = perfMode === 'status'
+        ? this.statusServerId(route)
+        : (perfMode === 'settings' ? this.terminalHomeServerId(route) : this.activeServerId());
+      if (this._lastPerfServerId !== perfSid) {
+        this._lastPerfServerId = perfSid;
+        if (global.PerfTelemetry && typeof global.PerfTelemetry.notifyServerChange === 'function') {
+          global.PerfTelemetry.notifyServerChange(perfSid);
+        }
+      }
     },
 
     isStandaloneStatus: function (route) {
@@ -287,6 +298,9 @@
             if (global.AgentIcons && typeof global.AgentIcons.syncSpinnerPhases === 'function') {
               global.AgentIcons.syncSpinnerPhases(first);
             }
+            if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
+              global.PerfTelemetry.schedulePatch(first);
+            }
           }
           return;
         }
@@ -300,6 +314,9 @@
           context.firstElementChild.scrollTop = this._sidebarScrollByServer[serverId] || 0;
           if (global.AgentIcons && typeof global.AgentIcons.syncSpinnerPhases === 'function') {
             global.AgentIcons.syncSpinnerPhases(context.firstElementChild);
+          }
+          if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
+            global.PerfTelemetry.schedulePatch(context.firstElementChild);
           }
         }
         return;
@@ -920,11 +937,15 @@
           + ' aria-label="' + esc(entry.win.name + ' · ' + entry.session.name) + '"'
           + ' aria-describedby="ms-rail-radar-popover">'
           + '<span class="radar-window-badge">' + esc(badge) + '</span>'
+          + '<span class="radar-perf-bar" data-perf-radar-win="' + esc(entry.win.id) + '" data-perf-server="' + esc(serverId) + '" aria-hidden="true" hidden></span>'
           + '<span class="radar-status-dot is-' + esc(radarDotStatus) + '" aria-hidden="true"></span></button>';
       }, this).join('');
       if (radar._lastHtml !== html) {
         radar._lastHtml = html;
         radar.innerHTML = html;
+        if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
+          global.PerfTelemetry.schedulePatch(radar);
+        }
       }
     },
 
@@ -967,13 +988,18 @@
           + (global.AgentIcons ? global.AgentIcons.statusIcon(status, info.unread, {
             surface: 'pane', updatedAt: info.updatedAt, interactiveKind: info.interactiveKind,
           }) : '')
-          + '<span>' + esc(title) + '</span></button>';
+          + '<span>' + esc(title) + '</span>'
+          + (pane.id ? '<span class="rail-radar-perf" data-perf-pane="' + esc(pane.id) + '" data-perf-server="' + esc(serverId) + '" data-perf-variant="inline" data-perf-single="1" hidden></span>' : '')
+          + '</button>';
       }).join('');
       var moreHtml = overflowCount > 0
         ? '<small class="rail-radar-more">+' + esc(String(overflowCount)) + ' 个窗格</small>'
         : '';
       popover.innerHTML = '<strong>' + esc(win.name || win.id) + '</strong><small>' + esc(session.name) + '</small>'
         + (rows ? '<div class="rail-radar-rows">' + rows + moreHtml + '</div>' : '');
+      if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
+        global.PerfTelemetry.schedulePatch(popover);
+      }
       popover.setAttribute('role', 'region');
       popover.setAttribute('aria-label', (win.name || win.id) + ' 窗格');
       popover.hidden = false;
@@ -1170,6 +1196,7 @@
           + '<span class="agent-row-title">' + esc(titleText) + '</span>'
           + subagentHtml
           + metaHtml
+          + '<span class="agent-row-perf" data-perf-pane="' + esc(pane.id) + '" data-perf-server="' + esc(serverId) + '" data-perf-variant="inline" hidden></span>'
           + '</button>'
           + '</div>';
       }).join('');
@@ -1215,9 +1242,17 @@
         : (winAgent && winAgent.status === 'failed'
             ? ' is-failed'
             : (winAgent && winAgent.status === 'done' && winAgent.unread ? ' is-done-unread' : ''));
-      var winRightHtml = (command || winPillsHtml)
-        ? '<span class="sb-win-right">' + (command ? '<span class="cmd">' + esc(command) + '</span>' : '') + winPillsHtml + '</span>'
-        : '';
+      var hasWinExtras = Boolean(command || winPillsHtml);
+      var winPerfHtml = '<span class="sb-win-pill is-perf"'
+        + ' data-perf-win="' + esc(win.id) + '"'
+        + ' data-perf-server="' + esc(serverId) + '"'
+        + ' data-perf-has-pills="' + (winPillsHtml ? '1' : '0') + '"'
+        + ' hidden></span>';
+      var winRightHtml = '<span class="sb-win-right' + (hasWinExtras ? '' : ' is-perf-only') + '">'
+        + (command ? '<span class="cmd">' + esc(command) + '</span>' : '')
+        + winPillsHtml
+        + winPerfHtml
+        + '</span>';
       var menuHtml = (windowAction || actions.renameWindow || actions.closeWindow)
         ? '<span class="tree-row-actions"><button type="button" class="tree-add-button tree-menu-button" data-action="workspace-entity-menu"'
           + ' aria-label="' + esc(win.name) + ' 的窗口操作" aria-haspopup="menu" aria-expanded="false"'
@@ -1351,6 +1386,9 @@
         if (global.AgentIcons && typeof global.AgentIcons.syncSpinnerPhases === 'function') {
           global.AgentIcons.syncSpinnerPhases(tree);
         }
+        if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
+          global.PerfTelemetry.schedulePatch(tree);
+        }
         var filter = el('ms-mobile-workspace-filter');
         if (filter && filter.value) this._applyMobileWorkspaceFilter(filter.value);
       }
@@ -1459,6 +1497,9 @@
               nextList.setAttribute('data-filter-expanded', '1');
               group.appendChild(nextList);
               injectedList = nextList;
+              if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
+                global.PerfTelemetry.schedulePatch(nextList);
+              }
             }
           }
         }
@@ -2669,7 +2710,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover:not([hidden]),.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -2708,7 +2749,7 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,#ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,#ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
     var observedOverlays = typeof global.WeakSet === 'function' ? new global.WeakSet() : null;
     var overlayAttrObserver = new global.MutationObserver(syncTitlebar);
     var watchOverlayNode = function (node) {
