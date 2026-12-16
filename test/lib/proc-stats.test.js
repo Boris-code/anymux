@@ -156,4 +156,21 @@ describe('Linux proc-stats', () => {
     const pids = await mod.collectPids(10);
     expect(pids.sort((a, b) => a - b)).toEqual([10, 25, 30]);
   });
+
+  it('falls back to task/<pid>/children when cold readdir(/proc) throws', async () => {
+    const readFile = vi.fn(async (filePath) => {
+      if (filePath === '/proc/10/task/10/children') return '11\n';
+      if (filePath === '/proc/11/task/11/children') return '';
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+
+    vi.doMock('node:fs/promises', () => ({
+      readFile,
+      readdir: vi.fn().mockRejectedValue(Object.assign(new Error('EMFILE'), { code: 'EMFILE' })),
+    }));
+
+    const mod = await import('../../lib/proc-stats.js');
+    const pids = await mod.collectPids(10);
+    expect(pids.sort((a, b) => a - b)).toEqual([10, 11]);
+  });
 });

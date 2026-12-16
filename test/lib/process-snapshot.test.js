@@ -318,6 +318,55 @@ describe('process-snapshot', () => {
       expect(snap2.byPid.get(300).cpuPercent).toBe(0);
       expect(snap2.byPid.get(300).startKey).toBe('9999');
     });
+
+    it('returns prior snapshot marked stale:true, preserves CPU baselines, and recovers after readdir failure', async () => {
+      let utime = 100;
+      const readFileFn = vi.fn(async (filePath) => {
+        if (filePath === '/proc/200/stat') {
+          return makeLinuxStat({ pid: 200, comm: 'node', ppid: 1, utime, starttime: 555 });
+        }
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+
+      // Cold readdir failure does not throw and returns stale empty snapshot
+      const coldFailSnap = await loadLinuxProcessSnapshot({
+        now: 1000,
+        readFileFn,
+        readdirFn: vi.fn().mockRejectedValue(Object.assign(new Error('EMFILE'), { code: 'EMFILE' })),
+      });
+      expect(coldFailSnap.available).toBe(true);
+      expect(coldFailSnap.stale).toBe(true);
+      expect(coldFailSnap.byPid.size).toBe(0);
+
+      // Healthy poll at t=2000 succeeds and establishes CPU baseline (utime=100)
+      const okSnap = await loadLinuxProcessSnapshot({
+        now: 2000,
+        readFileFn,
+        readdirFn: vi.fn().mockResolvedValue(['200']),
+      });
+      expect(okSnap.stale).toBe(false);
+      expect(okSnap.byPid.get(200).cpuPercent).toBe(0);
+
+      // Transient readdir failure at t=4000 returns prior snapshot marked stale: true without wiping baseline
+      const staleSnap = await loadLinuxProcessSnapshot({
+        now: 4000,
+        readFileFn,
+        readdirFn: vi.fn().mockRejectedValue(Object.assign(new Error('EMFILE'), { code: 'EMFILE' })),
+      });
+      expect(staleSnap.available).toBe(true);
+      expect(staleSnap.stale).toBe(true);
+      expect(staleSnap.byPid.get(200)).toBeDefined();
+
+      // Immediate recovery at t=4000 computes delta CPU against preserved t=2000 baseline (+200 jiffies / 2s = 100%)
+      utime = 300;
+      const recovered = await loadLinuxProcessSnapshot({
+        now: 4000,
+        readFileFn,
+        readdirFn: vi.fn().mockResolvedValue(['200']),
+      });
+      expect(recovered.stale).toBe(false);
+      expect(recovered.byPid.get(200).cpuPercent).toBeCloseTo(100, 5);
+    });
   });
 
   describe('Windows win32 guard', () => {
