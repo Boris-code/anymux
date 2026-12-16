@@ -1522,7 +1522,7 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
   flex: none;
   transform-origin: right center;
   transform: rotateY(-8deg);
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
   margin-bottom: 4px;
 }
 .seam-wing-group-wrap::before {
@@ -1545,6 +1545,12 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
   transform-origin: left center;
   transform: rotateY(8deg);
 }
+.seam-wing-group-wrap.is-active,
+.seam-cockpit-layout.wing-left .seam-wing-group-wrap.is-active,
+.seam-cockpit-wing.wing-side-left .seam-wing-group-wrap.is-active {
+  transform: rotateY(0deg);
+  z-index: 4;
+}
 .seam-wing-group-wrap:is(:hover, :focus-within) {
   z-index: 6;
 }
@@ -1565,7 +1571,7 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
   border-radius: 10px; border: 1px solid var(--workspace-line-strong, var(--border));
   padding: 9px 11px 9px 14px; cursor: pointer; transform-origin: right center;
   transform: rotateY(-8deg);
-  transition: border-color 140ms ease, box-shadow 200ms ease, background-color 160ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, border-color 140ms ease, box-shadow 200ms ease, background-color 160ms ease;
   display: flex; flex-direction: column; gap: 5px;
 }
 .seam-wing-card.is-team {
@@ -1576,6 +1582,12 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 }
 .seam-cockpit-layout.wing-left .seam-wing-card,
 .seam-cockpit-wing.wing-side-left .seam-wing-card { transform-origin: left center; transform: rotateY(8deg); }
+.seam-wing-card.is-active,
+.seam-cockpit-layout.wing-left .seam-wing-card.is-active,
+.seam-cockpit-wing.wing-side-left .seam-wing-card.is-active {
+  transform: rotateY(0deg);
+  z-index: 4;
+}
 .seam-wing-card:is(:hover, :focus-within) { z-index: 6; border-color: var(--workspace-accent, var(--accent-blue)); box-shadow: 0 12px 28px var(--wb-shadow-mid); }
 .seam-wing-card.is-needs-you { border-color: var(--accent-yellow, #e0af68); }
 .seam-wing-card.is-split { border-color: var(--workspace-accent, var(--accent-blue)); }
@@ -1645,16 +1657,45 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet):is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg));
 }
+.seam-cockpit-wing:has(.seam-wing-card.is-active) > .seam-wing-card:not(.is-active):not(.is-needs-you):not(.is-team),
+.seam-cockpit-wing:has(.seam-wing-card.is-active) .seam-wing-group > .seam-wing-card:not(.is-active):not(.is-needs-you):not(.is-team),
+.seam-cockpit-wing:has(.seam-wing-card.is-active) .seam-wing-group-wrap:not(.is-active) {
+  opacity: 0.7;
+}
+html[data-color-scheme="light"] .seam-cockpit-wing:has(.seam-wing-card.is-active) > .seam-wing-card:not(.is-active):not(.is-needs-you):not(.is-team),
+html[data-color-scheme="light"] .seam-cockpit-wing:has(.seam-wing-card.is-active) .seam-wing-group > .seam-wing-card:not(.is-active):not(.is-needs-you):not(.is-team),
+html[data-color-scheme="light"] .seam-cockpit-wing:has(.seam-wing-card.is-active) .seam-wing-group-wrap:not(.is-active) {
+  opacity: 0.8;
+}
+.seam-cockpit-wing:has(.seam-wing-card.is-active) .seam-wing-card:is(:hover, :focus-within),
+.seam-cockpit-wing:has(.seam-wing-card.is-active) .seam-wing-group-wrap:is(:hover, :focus-within) {
+  opacity: 1;
+}
 .seam-wing-card.is-active {
-  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 58%, var(--workspace-line-strong, var(--border)));
-  background: color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg));
-  box-shadow: 0 10px 24px var(--wb-shadow-mid);
+  border-color: var(--workspace-accent, var(--accent-blue));
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 10%, color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 42%, transparent), 0 12px 28px var(--wb-shadow-mid);
 }
 .seam-wing-card.is-active[data-status="needs_you"] {
   border-color: var(--accent-yellow, #e0af68);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-yellow, #e0af68) 44%, transparent), 0 12px 28px var(--wb-shadow-mid);
 }
 .seam-wing-card.is-active[data-status="failed"] {
   border-color: var(--accent-red, #f7768e);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-red, #f7768e) 44%, transparent), 0 12px 28px var(--wb-shadow-mid);
+}
+.seam-wing-card.is-active[data-status]:not(.is-group-inner)::before {
+  top: 6px;
+  bottom: 6px;
+  width: 3.5px;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--stage-rail-color, var(--workspace-accent, var(--accent-blue))) 72%, transparent);
+}
+.seam-wing-card.is-active.is-compact[data-status]:not(.is-group-inner)::before {
+  top: 5px;
+  bottom: 5px;
+}
+.seam-wing-card.is-active:is([data-status="idle"], [data-status="done"]:not(.is-unread)):not(.is-group-inner)::before {
+  --stage-rail-color: var(--workspace-accent, var(--accent-blue));
 }
 .seam-wing-card:not(.is-active) .seam-wing-title {
   color: color-mix(in srgb, var(--workspace-text, var(--text-primary)) 86%, transparent);
@@ -2156,6 +2197,16 @@ html[data-backdrop-active] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet)
 html[data-backdrop-active] :is(.seam-wing-card.is-active, .seam-wing-card:hover, .seam-deck-back:hover, .seam-wp-sheet.is-active, .seam-wp-sheet:hover)::after {
   background: var(--glass-rim-active);
 }
+html[data-backdrop-active] .seam-wing-card.is-active::after {
+  padding: 1.5px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, white) 30%,
+    color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 46%, rgba(255, 255, 255, 0.30)) 64%,
+    color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 84%, white) 100%
+  );
+}
 html[data-backdrop-active] :is(.seam-wing-card.is-needs-you, .seam-deck-back.is-needs-you, .seam-wp-sheet.is-needs-you)::after {
   background: var(--glass-rim-attention);
 }
@@ -2168,6 +2219,9 @@ html[data-backdrop-active][data-color-scheme="light"] :is(.seam-wing-card.is-act
     rgba(255, 255, 255, 0.22) 56%,
     color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 68%, white) 100%
   );
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-card.is-active::after {
+  padding: 1.5px;
 }
 html:is([data-native-transparency], [data-wallpaper-active])[data-color-scheme="light"] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet) {
   --card-sheen: var(--glass-card-sheen);
@@ -2222,9 +2276,16 @@ html[data-backdrop-active] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet)
   background: var(--card-sheen, var(--glass-card-sheen)), color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg, var(--glass-card-hover-bg)));
 }
 html[data-backdrop-active] .seam-wing-card.is-active {
-  border-color: var(--glass-outer-stroke);
-  background: var(--card-sheen, var(--glass-card-sheen)), color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg, var(--glass-card-hover-bg)));
-  box-shadow: var(--glass-pane-active-shadow, var(--glass-card-shadow));
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 68%, rgba(255, 255, 255, 0.32));
+  background:
+    linear-gradient(155deg, color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 14%, rgba(255, 255, 255, 0.14)) 0%, rgba(255, 255, 255, 0.04) 48%, color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 9%, rgba(255, 255, 255, 0.08)) 100%),
+    color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg, var(--glass-card-hover-bg)));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), var(--glass-pane-active-shadow, var(--glass-card-shadow));
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-card.is-active {
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 74%, white);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 10%, rgba(255, 255, 255, 0.86)) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), var(--glass-pane-active-shadow, var(--glass-card-shadow));
 }
 html[data-backdrop-active] .seam-wing-card.is-active[data-status="needs_you"] {
   border-color: color-mix(in srgb, var(--accent-yellow, #e0af68) 64%, var(--glass-outer-stroke));
