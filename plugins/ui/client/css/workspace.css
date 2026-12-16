@@ -470,37 +470,37 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .sb-live-item.is-attention { background:color-mix(in srgb,var(--agent-permission) 11%,transparent); }
 .sb-live-item.is-failed { background:color-mix(in srgb,var(--agent-failed) 11%,transparent); }
 .sb-live-item.is-done-unread { background:color-mix(in srgb,var(--agent-done) 8%,transparent); }
-.sb-live-strip:has(.sb-live-item.is-active) .sb-live-item:not(.is-active):not(.is-attention):not(.is-question):not(.is-failed) { opacity:.68; }
+.sb-live-strip:has(.sb-live-item.is-active) .sb-live-item:not(.is-active):not(.is-attention):not(.is-question):not(.is-failed) { opacity:.78; }
 .sb-live-strip:has(.sb-live-item.is-active) .sb-live-item:is(:hover,:focus-visible) { opacity:1; }
 .sb-live-item.is-active {
-  background:color-mix(in srgb,var(--workspace-accent) 11%,color-mix(in srgb,var(--workspace-text) 9%,transparent));
-  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 14%,transparent),inset 0 0 0 1px color-mix(in srgb,var(--workspace-accent) 44%,transparent);
+  background:color-mix(in srgb,var(--workspace-text) 13%,transparent);
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 14%,transparent);
 }
 .sb-live-item.is-active:hover,.sb-live-item.is-active:focus-visible {
-  background:color-mix(in srgb,var(--workspace-accent) 14%,color-mix(in srgb,var(--workspace-text) 12%,transparent));
+  background:color-mix(in srgb,var(--workspace-text) 16%,transparent);
 }
 .sb-live-item.is-active.is-question {
-  background:color-mix(in srgb,var(--agent-question) 14%,color-mix(in srgb,var(--workspace-text) 6%,transparent));
-  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 12%,transparent),inset 0 0 0 1px color-mix(in srgb,var(--agent-question) 46%,transparent);
+  background:color-mix(in srgb,var(--agent-question) 15%,color-mix(in srgb,var(--workspace-text) 8%,transparent));
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 14%,transparent);
 }
 .sb-live-item.is-active.is-attention {
-  background:color-mix(in srgb,var(--agent-permission) 14%,color-mix(in srgb,var(--workspace-text) 6%,transparent));
-  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 12%,transparent),inset 0 0 0 1px color-mix(in srgb,var(--agent-permission) 46%,transparent);
+  background:color-mix(in srgb,var(--agent-permission) 15%,color-mix(in srgb,var(--workspace-text) 8%,transparent));
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 14%,transparent);
 }
 .sb-live-item.is-active.is-failed {
-  background:color-mix(in srgb,var(--agent-failed) 14%,color-mix(in srgb,var(--workspace-text) 6%,transparent));
-  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 12%,transparent),inset 0 0 0 1px color-mix(in srgb,var(--agent-failed) 46%,transparent);
+  background:color-mix(in srgb,var(--agent-failed) 15%,color-mix(in srgb,var(--workspace-text) 8%,transparent));
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 14%,transparent);
 }
 .sb-live-item.is-active.is-done-unread {
-  background:color-mix(in srgb,var(--agent-done) 11%,color-mix(in srgb,var(--workspace-text) 6%,transparent));
-  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 12%,transparent),inset 0 0 0 1px color-mix(in srgb,var(--agent-done) 42%,transparent);
+  background:color-mix(in srgb,var(--agent-done) 12%,color-mix(in srgb,var(--workspace-text) 8%,transparent));
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--workspace-text) 14%,transparent);
 }
-.sb-live-item.is-active .sb-live-title strong { font-weight:650; color:var(--workspace-text); }
-.sb-live-item.is-active .sb-live-title span { color:color-mix(in srgb,var(--workspace-text) 68%,transparent); }
+.sb-live-item.is-active .sb-live-title strong { font-weight:620; color:var(--workspace-text); }
+.sb-live-item.is-active .sb-live-title span { color:color-mix(in srgb,var(--workspace-text) 64%,transparent); }
 .sb-live-item.is-active .sb-live-right::before {
-  content:""; width:6px; height:6px; flex:0 0 6px; border-radius:999px;
+  content:""; width:5px; height:5px; flex:0 0 5px; border-radius:999px;
   background:var(--workspace-accent);
-  box-shadow:0 0 8px color-mix(in srgb,var(--workspace-accent) 65%,transparent);
+  box-shadow:0 0 5px color-mix(in srgb,var(--workspace-accent) 40%,transparent);
 }
 .sb-live-title { flex:1 1 auto; min-width:0; display:flex; align-items:baseline; gap:4px; overflow:hidden; }
 .sb-live-title strong { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:560; color:var(--workspace-text); }
@@ -949,28 +949,28 @@ html[data-backdrop-active] .sb-live-strip {
   background:var(--glass-pill-bg);
 }
 html[data-backdrop-active] .sb-live-item.is-active {
-  background:linear-gradient(180deg,color-mix(in srgb,var(--workspace-accent) 14%,rgba(255,255,255,.16)),color-mix(in srgb,var(--workspace-accent) 8%,rgba(255,255,255,.08)));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.26),inset 0 0 0 1px color-mix(in srgb,var(--workspace-accent) 55%,rgba(255,255,255,.20)),0 4px 12px -2px rgba(0,0,0,.22);
+  background:radial-gradient(110% 130% at 15% 0%,rgba(255,255,255,.22) 0%,rgba(255,255,255,.10) 56%,rgba(255,255,255,.065) 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.24),0 3px 10px -2px rgba(0,0,0,.24);
 }
 html[data-backdrop-active] .sb-live-item.is-active.is-question {
-  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-question) 15%,rgba(255,255,255,.11)),color-mix(in srgb,var(--agent-question) 11%,rgba(255,255,255,.05)));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 1px color-mix(in srgb,var(--agent-question) 52%,transparent),0 4px 12px -2px rgba(0,0,0,.22);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-question) 15%,rgba(255,255,255,.13)),color-mix(in srgb,var(--agent-question) 10%,rgba(255,255,255,.06)));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 3px 10px -2px rgba(0,0,0,.22);
 }
 html[data-backdrop-active] .sb-live-item.is-active.is-attention {
-  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-permission) 15%,rgba(255,255,255,.11)),color-mix(in srgb,var(--agent-permission) 11%,rgba(255,255,255,.05)));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 1px color-mix(in srgb,var(--agent-permission) 52%,transparent),0 4px 12px -2px rgba(0,0,0,.22);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-permission) 15%,rgba(255,255,255,.13)),color-mix(in srgb,var(--agent-permission) 10%,rgba(255,255,255,.06)));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 3px 10px -2px rgba(0,0,0,.22);
 }
 html[data-backdrop-active] .sb-live-item.is-active.is-failed {
-  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-failed) 15%,rgba(255,255,255,.11)),color-mix(in srgb,var(--agent-failed) 11%,rgba(255,255,255,.05)));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 1px color-mix(in srgb,var(--agent-failed) 52%,transparent),0 4px 12px -2px rgba(0,0,0,.22);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-failed) 15%,rgba(255,255,255,.13)),color-mix(in srgb,var(--agent-failed) 10%,rgba(255,255,255,.06)));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 3px 10px -2px rgba(0,0,0,.22);
 }
 html[data-backdrop-active] .sb-live-item.is-active.is-done-unread {
-  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-done) 12%,rgba(255,255,255,.11)),color-mix(in srgb,var(--agent-done) 9%,rgba(255,255,255,.05)));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 1px color-mix(in srgb,var(--agent-done) 48%,transparent),0 4px 12px -2px rgba(0,0,0,.22);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--agent-done) 12%,rgba(255,255,255,.13)),color-mix(in srgb,var(--agent-done) 9%,rgba(255,255,255,.06)));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 3px 10px -2px rgba(0,0,0,.22);
 }
 html[data-backdrop-active][data-color-scheme="light"] .sb-live-item.is-active {
-  background:linear-gradient(180deg,rgba(255,255,255,.94),color-mix(in srgb,var(--workspace-accent) 9%,rgba(255,255,255,.80)));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,1),inset 0 0 0 1px color-mix(in srgb,var(--workspace-accent) 55%,transparent),0 2px 6px rgba(15,23,42,.10);
+  background:linear-gradient(180deg,rgba(255,255,255,.94),rgba(255,255,255,.78));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,1),0 2px 6px rgba(15,23,42,.08);
 }
 html[data-backdrop-active] .rail-radar-rows { border-top-color:var(--glass-hairline-soft); }
 html[data-backdrop-active] :is(.ms-modal,.ms-popover,#ms-sidebar-context-menu,.workspace-terminal-menu,.workspace-pane-menu,.ms-toast,.rail-radar-popover) {

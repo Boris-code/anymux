@@ -722,11 +722,14 @@ describe('native window transparency', () => {
     expect(workbenchCss).toMatch(/html\[data-backdrop-active\]\s*:is\([^)]*\.seam-wing-card\.is-active[^)]*\)::after/);
     expect(workbenchCss).toContain('html[data-backdrop-active] .seam-wing-card.is-active');
     expect(workbenchCss).toContain('html[data-backdrop-active][data-color-scheme="light"] .seam-group-member-row.is-active');
-    expect(workbenchCss).toMatch(/\.seam-wing-card\.is-active[^{]*\{[^}]*transform:\s*rotateY\(0deg\)/);
-    expect(workbenchCss).toMatch(/html\[data-backdrop-active\]\s+\.seam-wing-card\.is-active::after\s*\{[^}]*padding:\s*1\.5px/);
+    expect(workbenchCss).not.toMatch(/\.seam-wing-card\.is-active[^{]*\{[^}]*transform\s*:/);
+    expect(workbenchCss).toContain('radial-gradient(120% 95% at 14% 0%');
+    expect(workbenchCss).not.toContain('padding: 1.5px');
 
     expect(workspaceCss).toContain('.sb-live-item.is-active');
     expect(workspaceCss).toContain('.sb-live-strip:has(.sb-live-item.is-active)');
+    expect(workspaceCss).toContain('radial-gradient(110% 130% at 15% 0%');
+    expect(workspaceCss).not.toMatch(/\.sb-live-item\.is-active[^{]*\{[^}]*inset 0 0 0 1px/);
     expect(workspaceCss).toContain('.sb-live-item.is-active .sb-live-right::before');
     expect(workspaceCss).toContain('html[data-backdrop-active] .sb-live-item.is-active');
     expect(workspaceCss).toContain('html[data-backdrop-active][data-color-scheme="light"] .sb-live-item.is-active');
