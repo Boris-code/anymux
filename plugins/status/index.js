@@ -14,6 +14,19 @@ export const name = 'status';
 
 export const inject = ['launch', 'http'];
 
+function parseWsControlMessage(raw) {
+  if (typeof raw === 'string') return JSON.parse(raw);
+  if (Buffer.isBuffer(raw)) return JSON.parse(raw.toString('utf8'));
+  if (Array.isArray(raw)) return JSON.parse(Buffer.concat(raw).toString('utf8'));
+  if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
+    const buf = raw instanceof ArrayBuffer
+      ? Buffer.from(raw)
+      : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+    return JSON.parse(buf.toString('utf8'));
+  }
+  return null;
+}
+
 export function apply(ctx) {
   // Notices and agent hook state are optional: the socket carries workspace
   // changes and server health with or without them.
@@ -49,6 +62,19 @@ export function apply(ctx) {
   ctx.http.websocket('/ws/status', ({ ws }) => {
     sockets.add(ws);
     monitor.subscribe(ws);
+    ws.on('message', (raw) => {
+      try {
+        const msg = parseWsControlMessage(raw);
+        if (msg && msg.type === 'perf-sub') {
+          monitor.setPerfSubscription(ws, {
+            active: msg.active !== false,
+            hidden: Boolean(msg.hidden),
+          });
+        }
+      } catch {
+        // Ignore malformed or non-JSON control messages on /ws/status.
+      }
+    });
     ws.on('close', () => {
       sockets.delete(ws);
       monitor.unsubscribe(ws);
