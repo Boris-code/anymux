@@ -133,4 +133,27 @@ describe('Linux proc-stats', () => {
     expect(recycled.cpuPercent).toBe(0);
     expect(recycled.ioBps).toBe(0);
   });
+
+  it('captures worker-thread children via full-table /proc/<pid>/stat scan when readdir returns PIDs', async () => {
+    const statLines = new Map([
+      [10, '10 (node) S 1 10 10 0 -1 0 0 0 0 0 10 0 0 0 20 0 4 0 100 0 100 0'],
+      [25, '25 (python3) S 10 10 10 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0 200 0 50 0'],
+      [30, '30 (grep) S 25 10 10 0 -1 0 0 0 0 0 1 0 0 0 20 0 1 0 250 0 20 0'],
+    ]);
+    const readFile = vi.fn(async (filePath) => {
+      if (filePath === '/proc/10/task/10/children') return ''; // omits worker-thread child 25
+      const m = filePath.match(/^\/proc\/(\d+)\/stat$/);
+      if (m && statLines.has(Number(m[1]))) return statLines.get(Number(m[1]));
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+
+    vi.doMock('node:fs/promises', () => ({
+      readFile,
+      readdir: vi.fn(async () => ['10', '25', '30']),
+    }));
+
+    const mod = await import('../../lib/proc-stats.js');
+    const pids = await mod.collectPids(10);
+    expect(pids.sort((a, b) => a - b)).toEqual([10, 25, 30]);
+  });
 });
