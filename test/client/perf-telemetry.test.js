@@ -536,6 +536,104 @@ describe('PerfTelemetry subscriptions, group aggregation, and class-only surface
     expect(edge.classList.contains('is-warn')).toBe(true);
     expect(edge.textContent).toBe('');
   });
+
+  it('preserves edge navigation button visibility across off, unavailable, cold, and hot-only cool while toggling tones', () => {
+    const { w, doc } = bootPerfDom({
+      html: `
+        <button id="edge-pane" class="seam-edge-seg" data-perf-pane="%12" data-perf-variant="edge"></button>
+        <button id="edge-group" class="seam-edge-seg" data-perf-group="%12,%13" data-perf-variant="edge"></button>
+        <button id="edge-cold" class="seam-edge-seg" data-perf-pane="%999" data-perf-variant="edge"></button>
+      `,
+    });
+    const P = w.PerfTelemetry;
+    const edgePane = doc.getElementById('edge-pane');
+    const edgeGroup = doc.getElementById('edge-group');
+    const edgeCold = doc.getElementById('edge-cold');
+
+    // Cold (no snapshot yet): buttons remain visible with no tone classes
+    P.schedulePatch();
+    expect(edgePane.hidden).toBe(false);
+    expect(edgePane.classList.contains('is-cool') || edgePane.classList.contains('is-warn') || edgePane.classList.contains('is-hot')).toBe(false);
+    expect(edgeCold.hidden).toBe(false);
+
+    // Active warn/hot snapshot applies tones and keeps missing pane visible with zero tones
+    P.setSnapshot('local', makeSampleFrame());
+    expect(edgePane.hidden).toBe(false);
+    expect(edgePane.classList.contains('is-warn')).toBe(true);
+    expect(edgeGroup.hidden).toBe(false);
+    expect(edgeGroup.classList.contains('is-hot')).toBe(true);
+    expect(edgeCold.hidden).toBe(false);
+    expect(edgeCold.classList.contains('is-cool') || edgeCold.classList.contains('is-warn') || edgeCold.classList.contains('is-hot')).toBe(false);
+
+    // hot-only + cool clears tone classes without hiding the edge button
+    P.setSnapshot('local', makeSampleFrame({
+      panes: {
+        '%12': { cpu: 10, memMB: 256, procs: 1, orphanCount: 0, top: [] },
+        '%13': { cpu: 5, memMB: 128, procs: 1, orphanCount: 0, top: [] },
+      },
+    }));
+    P.setMode('hot-only');
+    expect(edgePane.hidden).toBe(false);
+    expect(edgePane.classList.contains('is-cool')).toBe(false);
+    expect(edgePane.classList.contains('is-warn')).toBe(false);
+    expect(edgePane.classList.contains('is-hot')).toBe(false);
+    expect(edgeGroup.hidden).toBe(false);
+    expect(edgeGroup.classList.contains('is-cool')).toBe(false);
+
+    // hot-only + warn/hot applies tone classes and stays visible
+    P.setSnapshot('local', makeSampleFrame());
+    expect(edgePane.hidden).toBe(false);
+    expect(edgePane.classList.contains('is-warn')).toBe(true);
+    expect(edgeGroup.hidden).toBe(false);
+    expect(edgeGroup.classList.contains('is-hot')).toBe(true);
+
+    // setMode('off') clears tone classes without hiding edge buttons
+    P.setMode('off');
+    expect(edgePane.hidden).toBe(false);
+    expect(edgePane.classList.contains('is-warn')).toBe(false);
+    expect(edgeGroup.hidden).toBe(false);
+    expect(edgeGroup.classList.contains('is-hot')).toBe(false);
+
+    // available: false clears tone classes without hiding edge buttons
+    P.setMode('standard');
+    P.setSnapshot('local', { available: false, ts: 1734350002000, host: null, windows: {}, panes: {} });
+    expect(edgePane.hidden).toBe(false);
+    expect(edgePane.classList.contains('is-cool') || edgePane.classList.contains('is-warn') || edgePane.classList.contains('is-hot')).toBe(false);
+    expect(edgeGroup.hidden).toBe(false);
+    expect(edgeGroup.classList.contains('is-cool') || edgeGroup.classList.contains('is-warn') || edgeGroup.classList.contains('is-hot')).toBe(false);
+  });
+
+  it('computes host memTone from memUsedMB/memTotalMB when memPct is null or omitted during DOM patch', () => {
+    const { w, doc } = bootPerfDom({
+      html: '<button id="host" data-perf-host></button>',
+    });
+    const P = w.PerfTelemetry;
+
+    // 45000 / 49152 = 91.55% >= 88% -> memTone: 'hot', overallTone: 'hot'
+    P.setSnapshot('local', makeSampleFrame({
+      host: {
+        cpu: 20,
+        memMB: null,
+        memUsedMB: 45000,
+        memTotalMB: 49152,
+        memPct: null,
+      },
+    }));
+
+    const hostEl = doc.getElementById('host');
+    expect(hostEl.hidden).toBe(false);
+    expect(hostEl.classList.contains('is-hot')).toBe(true);
+    expect(hostEl.querySelector('.perf-mem')?.classList.contains('is-hot')).toBe(true);
+    expect(hostEl.querySelector('.perf-mem')?.textContent).toBe('43.9G');
+
+    // Omitted memPct and memMB should also fall back cleanly
+    expect(P.formatMetricParts('host', { cpu: 20, memUsedMB: 45000, memTotalMB: 49152 })).toMatchObject({
+      visible: true,
+      memTone: 'hot',
+      overallTone: 'hot',
+      memText: '43.9G',
+    });
+  });
 });
 
 describe('page.json and StatusSocket WS wiring in app.js', () => {

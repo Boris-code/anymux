@@ -33,6 +33,12 @@
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
 
+  function finiteOrNull(value) {
+    if (value == null || value === '') return null;
+    var n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
   function readStoredMode() {
     try {
       var ls = global.localStorage;
@@ -144,9 +150,8 @@
   function toneFor(kind, stats) {
     var s = stats || {};
     var cpu = clampNonNeg(s.cpu);
-    var memMB = Number.isFinite(Number(s.memMB))
-      ? clampNonNeg(s.memMB)
-      : clampNonNeg(s.memUsedMB);
+    var rawMemMB = finiteOrNull(s.memMB);
+    var memMB = rawMemMB !== null ? clampNonNeg(rawMemMB) : clampNonNeg(s.memUsedMB);
     var memTotalMB = clampNonNeg(s.memTotalMB);
 
     var cpuTone;
@@ -154,8 +159,9 @@
 
     if (kind === 'host') {
       cpuTone = pickTier(cpu, 60, 80);
-      var memPct = Number.isFinite(Number(s.memPct))
-        ? clampNonNeg(s.memPct)
+      var rawMemPct = finiteOrNull(s.memPct);
+      var memPct = rawMemPct !== null
+        ? clampNonNeg(rawMemPct)
         : (memTotalMB > 0 ? (memMB / memTotalMB) * 100 : 0);
       memTone = pickTier(memPct, 75, 88);
     } else if (kind === 'window') {
@@ -193,12 +199,10 @@
     var o = opts || {};
     var mode = o.mode && VALID_MODES[o.mode] ? o.mode : _mode;
     var cpu = clampNonNeg(stats.cpu);
-    var memMB = Number.isFinite(Number(stats.memMB))
-      ? clampNonNeg(stats.memMB)
-      : clampNonNeg(stats.memUsedMB);
-    var memTotalMB = Number.isFinite(Number(o.memTotalMB))
-      ? clampNonNeg(o.memTotalMB)
-      : clampNonNeg(stats.memTotalMB);
+    var rawMemMB = finiteOrNull(stats.memMB);
+    var memMB = rawMemMB !== null ? clampNonNeg(rawMemMB) : clampNonNeg(stats.memUsedMB);
+    var rawOptTotal = finiteOrNull(o.memTotalMB);
+    var memTotalMB = rawOptTotal !== null ? clampNonNeg(rawOptTotal) : clampNonNeg(stats.memTotalMB);
 
     var tones = toneFor(kind, {
       cpu: cpu,
@@ -577,21 +581,22 @@
 
     if (variant === 'edge') {
       if (_mode === 'off' || !stats) {
-        return { classOnly: true, visible: false, tone: null, key: 'e:h' };
+        return { classOnly: true, preserveVisibility: true, visible: false, tone: null, key: 'e:h' };
       }
       var eTones = toneFor(kind, {
         cpu: stats.cpu,
         memMB: stats.memMB,
         memUsedMB: stats.memUsedMB,
         memPct: stats.memPct,
-        memTotalMB: memTotalMB,
+        memTotalMB: memTotalMB > 0 ? memTotalMB : stats.memTotalMB,
       });
-      var eVisible = !(_mode === 'hot-only' && eTones.overallTone === 'cool');
+      var eActive = !(_mode === 'hot-only' && eTones.overallTone === 'cool');
       return {
         classOnly: true,
-        visible: eVisible,
-        tone: eVisible ? eTones.overallTone : null,
-        key: eVisible ? ('e:v:' + eTones.overallTone) : 'e:h',
+        preserveVisibility: true,
+        visible: eActive,
+        tone: eActive ? eTones.overallTone : null,
+        key: eActive ? ('e:v:' + eTones.overallTone) : 'e:h',
       };
     }
 
@@ -600,7 +605,7 @@
       mode: _mode,
       singleOnly: singleOnly,
       forbidBarePercent: forbidBare,
-      memTotalMB: memTotalMB,
+      memTotalMB: memTotalMB > 0 ? memTotalMB : undefined,
     });
 
     if (!parts.visible) {
@@ -627,13 +632,14 @@
     if (el._perfKey === spec.key) return;
 
     if (spec.classOnly) {
-      if (!spec.visible) {
-        if (!el.hidden) el.hidden = true;
-        applyToneClass(el, null);
-      } else {
-        if (el.hidden) el.hidden = false;
-        applyToneClass(el, spec.tone);
+      if (!spec.preserveVisibility) {
+        if (spec.visible) {
+          if (el.hidden) el.hidden = false;
+        } else if (!el.hidden) {
+          el.hidden = true;
+        }
       }
+      applyToneClass(el, spec.visible ? spec.tone : null);
       el._perfKey = spec.key;
       return;
     }
