@@ -205,17 +205,25 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(win1Row.querySelector('.sb-win-pill.is-done-unread .agent-state-ico.is-done')).not.toBeNull();
     expect(win1Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('1');
 
-    // 1A cross-window triage strip shows task-first titles, summary head, and real relative times
+    // 1A triage strip keeps current-window panes visible & highlighted while showing summary head and real relative times
     const collapse = tree.querySelector('.sb-live-collapse');
     expect(collapse.classList.contains('is-open')).toBe(true);
     expect(tree.querySelector('.sb-live-summary')?.textContent).toContain('待确认 2');
+    expect(tree.querySelector('.sb-live-summary')?.textContent).toContain('进行中 1');
+    expect(tree.querySelector('.sb-live-summary')?.textContent).toContain('已完成 1');
     const liveItems = tree.querySelectorAll('.sb-live-strip .sb-live-item');
-    expect(liveItems).toHaveLength(2);
+    expect(liveItems).toHaveLength(3);
+    expect(tree.querySelector('.sb-live-more')?.textContent).toBe('展开其余 1 项');
     expect(liveItems[0].dataset.locate).toBe('1');
     expect(liveItems[0].classList.contains('is-attention')).toBe(true);
     expect(liveItems[0].querySelector('.sb-live-title')?.textContent).toBe('自更新 · billing');
     expect(liveItems[0].querySelector('.sb-live-cue')?.textContent).toBe('需确认');
     expect(liveItems[0].querySelector('.sb-live-time')?.textContent).toBe('2m');
+    const itemPaneId = (n) => n.dataset.pane || decodeURIComponent(n.dataset.route?.split('/').pop() || '');
+    const activeLiveItem = [...liveItems].find((n) => itemPaneId(n) === '%1');
+    expect(activeLiveItem?.classList.contains('is-active')).toBe(true);
+    expect(activeLiveItem?.getAttribute('aria-current')).toBe('true');
+    expect([...liveItems].some((n) => n.classList.contains('is-active') && itemPaneId(n) !== '%1')).toBe(false);
 
     // refreshRelativeTimes() updates .sb-live-time[data-ts]
     const timeNode = liveItems[0].querySelector('.sb-live-time[data-ts]');
@@ -515,23 +523,31 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(win1Row.querySelector('.sb-icon-slot .agent-state-ico')).toBeNull();
     expect(win2Row.querySelector('.sb-icon-slot .agent-state-ico')).toBeNull();
 
-    // T1 + 1A + 2A: unread done shows right-rail .sb-win-pill.is-done-unread and non-current @2 appears in .sb-live-strip with task-first title
+    // T1 + 1A + 2A: unread done shows right-rail .sb-win-pill.is-done-unread and both @1 and @2 appear in .sb-live-strip until acknowledged
     expect(tree.querySelector('.tree-agent-list')).toBeNull();
     expect(win1Row.querySelector('.sb-win-pill.is-done-unread .agent-state-ico.is-done.is-unread')).not.toBeNull();
     expect(win1Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('1');
     expect(win2Row.querySelector('.sb-win-pill.is-done-unread')?.textContent).toBe('1');
     expect(tree.querySelector('.sb-live-collapse')?.classList.contains('is-open')).toBe(true);
-    const liveItems = tree.querySelectorAll('.sb-live-strip .sb-live-item');
-    expect(liveItems).toHaveLength(1);
-    expect(liveItems[0].classList.contains('is-done-unread')).toBe(true);
+    const liveItems = [...tree.querySelectorAll('.sb-live-strip .sb-live-item')];
+    expect(liveItems).toHaveLength(2);
+    expect(liveItems.every((n) => n.classList.contains('is-done-unread'))).toBe(true);
     expect(liveItems[0].querySelector('.sb-live-cue')?.textContent).toBe('已完成');
+    const win1Item = liveItems.find((n) => decodeURIComponent(n.dataset.window || n.dataset.route || '').includes('@1'));
+    expect(win1Item?.classList.contains('is-active')).toBe(false);
+    tree.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@1', paneId: '%2' } });
+    expect([...tree.querySelectorAll('.sb-live-strip .sb-live-item')].find((n) => decodeURIComponent(n.dataset.route || '').includes('%2'))?.classList.contains('is-active')).toBe(true);
+    renderTree();
 
-    // Acknowledge @1 (%2): @1 clears unread pill cleanly
+    // Acknowledge @1 (%2): @1 clears unread pill and leaves strip while @2 remains
     w.AgentStatus.acknowledge('local', { windowId: '@1', paneId: '%2' });
     renderTree();
     const win1AfterAck = tree.querySelector('.tree-window-row[data-window="@1"]');
     expect(win1AfterAck.querySelector('.agent-state-ico')).toBeNull();
     expect(win1AfterAck.querySelector('.sb-win-pill.is-done-unread')).toBeNull();
+    expect(tree.querySelectorAll('.sb-live-strip .sb-live-item')).toHaveLength(1);
+    const remainingItem = tree.querySelector('.sb-live-strip .sb-live-item');
+    expect(decodeURIComponent(remainingItem?.dataset.window || remainingItem?.dataset.route || '')).toContain('@2');
 
     // Acknowledge @2 (%3): @2 clears pill & dot, and .sb-live-collapse closes
     w.AgentStatus.acknowledge('local', { windowId: '@2', paneId: '%3' });
@@ -680,5 +696,71 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(liveItem.querySelector('.sb-live-title')?.textContent).toContain('是否开启自动迁移？');
     expect(liveItem.querySelector('.sb-live-title')?.textContent).not.toContain('{');
     expect(tree.querySelector('.tree-window-row[data-window="@1"] .sb-win-pill.is-question')?.textContent).toBe('1');
+  });
+
+  it('keeps active working pane highlighted in .sb-live-strip across switches and while hover-frozen', () => {
+    const w = bootSidebarDom();
+    const now = Date.now() - 30_000;
+    w.Store.setWorkspace('local', {
+      provider: 'tmux',
+      instanceId: '1:1',
+      actions: {},
+      sessions: [{
+        id: '$1',
+        name: 'main',
+        windows: [
+          {
+            id: '@1',
+            index: 0,
+            name: 'dev',
+            panes: [
+              { id: '%1', index: 0, command: 'codex', active: true },
+              { id: '%2', index: 1, command: 'claude', active: false },
+            ],
+          },
+          {
+            id: '@2',
+            index: 1,
+            name: 'ops',
+            panes: [{ id: '%3', index: 0, command: 'claude', active: true }],
+          },
+        ],
+      }],
+    });
+    w.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      updatedAt: now,
+      panes: {
+        '%1': { paneId: '%1', agentType: 'codex', status: 'working', prompt: 'Task A', updatedAt: now },
+        '%2': { paneId: '%2', agentType: 'claude', status: 'working', prompt: 'Task B', updatedAt: now - 5_000 },
+        '%3': { paneId: '%3', agentType: 'claude', status: 'working', prompt: 'Task C', updatedAt: now - 10_000 },
+      },
+      windows: {},
+      sessions: {},
+    });
+
+    const tree = w.document.getElementById('tree');
+    const renderRoute = (windowId, paneId) => {
+      tree.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId, paneId } });
+    };
+    const paneIdOf = (n) => n.dataset.pane || decodeURIComponent(n.dataset.route?.split('/').pop() || '');
+    const ids = () => [...tree.querySelectorAll('.sb-live-strip .sb-live-item')].map(paneIdOf);
+    const activeIds = () => [...tree.querySelectorAll('.sb-live-strip .sb-live-item.is-active')].map(paneIdOf);
+
+    renderRoute('@1', '%1');
+    expect(ids()).toEqual(['%1', '%2', '%3']);
+    expect(activeIds()).toEqual(['%1']);
+    expect(tree.querySelector('.sb-live-item.is-active')?.getAttribute('aria-current')).toBe('true');
+
+    // Hover-freeze the live strip, then switch to @2 (%3) -> highlight updates immediately without changing order
+    w.AppShell.setCrossWindowActivityFrozen('local', true);
+    renderRoute('@2', '%3');
+    expect(ids()).toEqual(['%1', '%2', '%3']);
+    expect(activeIds()).toEqual(['%3']);
+
+    // Switching within the same window (@1 %1 -> @1 %2) updates .is-active while frozen
+    renderRoute('@1', '%2');
+    expect(ids()).toEqual(['%1', '%2', '%3']);
+    expect(activeIds()).toEqual(['%2']);
   });
 });

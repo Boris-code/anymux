@@ -1547,6 +1547,10 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 .seam-wing-group-wrap:is(:hover, :focus-within) {
   z-index: 6;
 }
+.seam-wing-group-wrap.is-active::before {
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 58%, var(--workspace-line-strong, var(--border)));
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 14%, var(--workspace-panel, var(--bg-card)));
+}
 .seam-wing-group-wrap:is(:hover, :focus-within)::before { bottom: -6px; }
 .seam-wing-group-wrap > .seam-wing-card {
   position: relative;
@@ -1639,6 +1643,48 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 }
 :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet):is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg));
+}
+.seam-wing-card.is-active,
+.seam-wing-card.is-active[data-status="idle"],
+.seam-wing-card.is-active[data-status="done"].is-read {
+  --card-tint: var(--workspace-accent, var(--accent-blue));
+  --card-tint-pct: 14%;
+  border-color: var(--workspace-accent, var(--accent-blue));
+  background: color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 34%, transparent), 0 10px 24px var(--wb-shadow-mid);
+}
+.seam-wing-card.is-active[data-status="working"] {
+  --card-tint: var(--workspace-accent, var(--accent-blue));
+  --card-tint-pct: 16%;
+}
+.seam-wing-card.is-active[data-status="done"].is-unread {
+  --card-tint: var(--accent-green, #9ece6a);
+  --card-tint-pct: 14%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-green, #9ece6a) 38%, transparent), 0 10px 24px var(--wb-shadow-mid);
+}
+.seam-wing-card.is-active[data-status="needs_you"] {
+  --card-tint: var(--accent-yellow, #e0af68);
+  --card-tint-pct: 16%;
+  border-color: var(--accent-yellow, #e0af68);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-yellow, #e0af68) 42%, transparent), 0 10px 24px var(--wb-shadow-mid);
+}
+.seam-wing-card.is-active[data-status="failed"] {
+  --card-tint: var(--accent-red, #f7768e);
+  --card-tint-pct: 16%;
+  border-color: var(--accent-red, #f7768e);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-red, #f7768e) 42%, transparent), 0 10px 24px var(--wb-shadow-mid);
+}
+.seam-wing-card.is-active[data-status]:not(.is-group-inner)::before {
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+}
+.seam-wing-card.is-active.is-compact[data-status]:not(.is-group-inner)::before {
+  top: 6px;
+  bottom: 6px;
+}
+.seam-wing-card.is-active:is([data-status="idle"], [data-status="done"]:not(.is-unread)):not(.is-group-inner)::before {
+  --stage-rail-color: var(--workspace-accent, var(--accent-blue));
 }
 :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet, .seam-group-member-row):focus-visible {
   outline: 2px solid var(--workspace-accent, var(--accent-blue));
@@ -1736,6 +1782,13 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
   flex: 1 1 auto; min-width: 0; font-size: 10.5px;
   color: var(--workspace-muted, var(--text-secondary));
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.seam-group-member-row.is-active {
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 42%, transparent);
+}
+.seam-group-member-row.is-active .seam-member-name {
+  color: var(--workspace-text, var(--text-primary));
 }
 .seam-group-member-row.is-needs-you .seam-member-excerpt { color: var(--accent-yellow, #e0af68); }
 .seam-group-member-row.is-url .seam-member-excerpt { color: var(--workspace-accent, var(--accent-blue)); }
@@ -1851,6 +1904,10 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 .seam-edge-seg.needs_you { background: var(--accent-yellow, #e0af68); box-shadow: 0 0 8px var(--accent-yellow, #e0af68); }
 .seam-edge-seg.done { background: var(--accent-green, #9ece6a); }
 .seam-edge-seg.failed { background: var(--accent-red, #f7768e); }
+.seam-edge-seg.is-active {
+  box-shadow: 0 0 0 1.5px var(--workspace-text, #fff), 0 0 8px var(--workspace-accent, var(--accent-blue));
+  transform: scaleX(1.3);
+}
 .seam-edge-hover-zone { position: absolute; top: 0; right: 0; bottom: 0; width: 26px; z-index: 24; }
 .seam-edge-drawer {
   position: absolute; top: 10px; right: 24px; bottom: 10px; width: 248px; z-index: 28; padding: 10px; overflow-y: auto;
@@ -2082,14 +2139,14 @@ html[data-backdrop-active] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet)
   pointer-events: none;
   z-index: 4;
 }
-html[data-backdrop-active] :is(.seam-wing-card:hover, .seam-deck-back:hover, .seam-wp-sheet.is-active, .seam-wp-sheet:hover)::after {
+html[data-backdrop-active] :is(.seam-wing-card.is-active, .seam-wing-card:hover, .seam-deck-back:hover, .seam-wp-sheet.is-active, .seam-wp-sheet:hover)::after {
   background: var(--glass-rim-active);
 }
 html[data-backdrop-active] :is(.seam-wing-card.is-needs-you, .seam-deck-back.is-needs-you, .seam-wp-sheet.is-needs-you)::after {
   background: var(--glass-rim-attention);
 }
 html[data-backdrop-active][data-color-scheme="light"] .wb-stage:not(.wb-mobile) .seam-pane.is-active:not(.is-locate-flash)::after,
-html[data-backdrop-active][data-color-scheme="light"] :is(.seam-wing-card:hover, .seam-deck-back:hover, .seam-wp-sheet.is-active, .seam-wp-sheet:hover)::after {
+html[data-backdrop-active][data-color-scheme="light"] :is(.seam-wing-card.is-active, .seam-wing-card:hover, .seam-deck-back:hover, .seam-wp-sheet.is-active, .seam-wp-sheet:hover)::after {
   background: linear-gradient(
     135deg,
     color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 82%, white) 0%,
@@ -2149,6 +2206,36 @@ html:is([data-native-transparency], [data-wallpaper-active])[data-color-scheme="
 html[data-backdrop-active] :is(.seam-wing-card, .seam-deck-back, .seam-wp-sheet):is(:hover, :focus-within) {
   border-color: var(--glass-outer-stroke);
   background: var(--card-sheen, var(--glass-card-sheen)), color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg, var(--glass-card-hover-bg)));
+}
+html[data-backdrop-active] .seam-wing-card.is-active,
+html[data-backdrop-active] .seam-wing-card.is-active[data-status="idle"],
+html[data-backdrop-active] .seam-wing-card.is-active[data-status="done"].is-read {
+  --card-tint: var(--workspace-accent, var(--accent-blue));
+  --card-tint-pct: 16%;
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 58%, var(--glass-outer-stroke));
+  background: var(--card-sheen, var(--glass-card-sheen)), color-mix(in srgb, var(--card-tint) var(--card-tint-pct), var(--card-hover-base-bg, var(--glass-card-hover-bg)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 38%, transparent), var(--glass-pane-active-shadow, var(--glass-card-shadow));
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-card.is-active,
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-card.is-active[data-status="idle"],
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-card.is-active[data-status="done"].is-read {
+  --card-tint-pct: 18%;
+}
+html[data-backdrop-active] .seam-wing-card.is-active[data-status="needs_you"] {
+  --card-tint: var(--accent-yellow, #e0af68);
+  --card-tint-pct: 16%;
+  border-color: color-mix(in srgb, var(--accent-yellow, #e0af68) 68%, var(--glass-outer-stroke));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-yellow, #e0af68) 42%, transparent), var(--glass-card-shadow);
+}
+html[data-backdrop-active] .seam-wing-card.is-active[data-status="failed"] {
+  --card-tint: var(--accent-red, #f7768e);
+  --card-tint-pct: 16%;
+  border-color: color-mix(in srgb, var(--accent-red, #f7768e) 64%, var(--glass-outer-stroke));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-red, #f7768e) 42%, transparent), var(--glass-card-shadow);
+}
+html[data-backdrop-active] .seam-wing-group-wrap.is-active::before {
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 58%, var(--glass-outer-stroke));
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 14%, var(--glass-card-bg));
 }
 html[data-backdrop-active] .seam-wing-card:not(.is-split) .seam-wing-splits {
   background: var(--glass-pill-hover-bg, color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 78%, transparent));

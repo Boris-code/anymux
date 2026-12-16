@@ -2194,7 +2194,7 @@ describe('native titlebar drag regions', () => {
     // Cross-window strip omits redundant '处理中' label for working panes
     win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$0', windowId: '@1' } });
     win.AppShell.render();
-    const liveCue = win.document.querySelector('#ms-server-context .sb-live-cue');
+    const liveCue = win.document.querySelector('#ms-server-context .sb-live-item.is-working .sb-live-cue');
     expect(liveCue).toBeNull();
 
     // _animateTerminalWindowChange records pending native slide even when native terminal is active

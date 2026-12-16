@@ -709,6 +709,21 @@ describe('native window transparency', () => {
     expect(workbenchCss).toMatch(/\.seam-cockpit-layout\.wing-left\s+\.seam-cockpit-wing,\s*\.seam-cockpit-wing\.wing-side-left\s*\{\s*padding:\s*2px 0 10px 4px;\s*\}/);
     expect(workbenchCss).toMatch(/html:is\(\[data-native-transparency\],\s*\[data-wallpaper-active\]\)\s*:is\(\.seam-wing-add-slot,\s*\.seam-wing-add-rail\)\s*\{\s*border-radius:\s*14px;\s*\}/);
   });
+
+  it('highlights active cockpit wing cards and sidebar live strip items cleanly in standard and Liquid Glass themes', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    const workspaceCss = readFileSync('plugins/ui/client/css/workspace.css', 'utf8');
+
+    expect(workbenchCss).toContain('.seam-wing-card.is-active');
+    expect(workbenchCss).toContain('.seam-group-member-row.is-active');
+    expect(workbenchCss).toContain('.seam-edge-seg.is-active');
+    expect(workbenchCss).toMatch(/html\[data-backdrop-active\]\s*:is\([^)]*\.seam-wing-card\.is-active[^)]*\)::after/);
+    expect(workbenchCss).toContain('html[data-backdrop-active] .seam-wing-card.is-active');
+    expect(workbenchCss).not.toMatch(/\.seam-wing-card\.is-active[^{]*\{[^}]*transform\s*:/);
+
+    expect(workspaceCss).toContain('.sb-live-item.is-active');
+    expect(workspaceCss).toContain('html[data-backdrop-active] .sb-live-item.is-active');
+  });
 });
 
 describe('wallpapers, glass engine, auto scheme, custom themes & typography', () => {

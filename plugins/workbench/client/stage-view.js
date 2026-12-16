@@ -107,29 +107,41 @@ export function captureFlipRects(root, { reducedMotion = false } = {}) {
   root.querySelectorAll('[data-flip-id]').forEach((el) => {
     const r = el.getBoundingClientRect?.();
     if (r && r.width > 0 && r.height > 0) {
-      map.set(el.dataset.flipId, {
+      const role = el.dataset.flipRole || '';
+      const flipId = el.dataset.flipId;
+      const rectInfo = {
         left: r.left,
         top: r.top,
         width: r.width,
         height: r.height,
-        role: el.dataset.flipRole || '',
-      });
+        role,
+      };
+      if (role) map.set(role + ':' + flipId, rectInfo);
+      if (!map.has(flipId) || (role !== 'wing' && map.get(flipId).role === 'wing')) {
+        map.set(flipId, rectInfo);
+      }
     }
   });
   root.querySelectorAll('.seam-wing-group-wrap[data-flip-role], .seam-deck-back[data-flip-role]').forEach((card) => {
     const r = card.getBoundingClientRect?.();
     if (!r || r.width <= 0 || r.height <= 0) return;
+    const role = card.dataset.flipRole || '';
     const rectInfo = {
       left: r.left,
       top: r.top,
       width: r.width,
       height: r.height,
-      role: card.dataset.flipRole || '',
+      role,
     };
     card.querySelectorAll('[data-pane-id]').forEach((member) => {
       const pid = member.dataset.paneId;
-      if (pid && !map.has('seam-pane-' + pid)) {
-        map.set('seam-pane-' + pid, rectInfo);
+      if (!pid) return;
+      const flipKey = 'seam-pane-' + pid;
+      if (role && !map.has(role + ':' + flipKey)) {
+        map.set(role + ':' + flipKey, rectInfo);
+      }
+      if (!map.has(flipKey) || (role !== 'wing' && map.get(flipKey).role === 'wing')) {
+        map.set(flipKey, rectInfo);
       }
     });
   });
@@ -313,7 +325,8 @@ function resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode =
     return { tx: 0, ty: -72, scale: 0.92, opacity: 0, tilt: 0, duration: nativeMode ? 300 : 200, isDeck: true };
   }
   const destEl = outgoingGhost.primaryPaneId
-    ? root.querySelector?.('[data-flip-id="seam-pane-' + outgoingGhost.primaryPaneId + '"]')
+    ? (root.querySelector?.('.seam-cockpit-wing [data-flip-id="seam-pane-' + outgoingGhost.primaryPaneId + '"], .seam-cockpit-wing [data-pane-id="' + outgoingGhost.primaryPaneId + '"], .seam-deck-back[data-flip-id="seam-pane-' + outgoingGhost.primaryPaneId + '"]')
+      || [...(root.querySelectorAll?.('[data-flip-id="seam-pane-' + outgoingGhost.primaryPaneId + '"]') || [])].find((n) => !n.closest?.('.seam-stage-ghost')))
     : null;
   const dr = destEl?.getBoundingClientRect?.();
   const sr = outgoingGhost.rect;
@@ -563,7 +576,8 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
   for (const { el, role } of candidates) {
     const next = el.getBoundingClientRect?.();
     if (!next || next.width <= 0 || next.height <= 0) continue;
-    const prev = beforeMap.get(el.dataset.flipId);
+    const prev = (role === 'wing' && beforeMap.get('wing:' + el.dataset.flipId))
+      || beforeMap.get(el.dataset.flipId);
     const computedStyle = win?.getComputedStyle?.(el);
     const computedT = computedStyle?.transform;
     const computedOrigin = computedStyle?.transformOrigin || 'center center';
@@ -999,11 +1013,12 @@ function enablePaneDrag(card, paneId, { onMicroClick = null } = {}) {
   });
 }
 
-export function createWingCard(doc, entry, { status, cardModel, onSelect, onSplitIn, onOpenUrl, onClosePane, enableDrag = false } = {}) {
+export function createWingCard(doc, entry, { status, cardModel, onSelect, onSplitIn, onOpenUrl, onClosePane, enableDrag = false, isActive = false } = {}) {
   const model = cardModel || buildPaneCardModel(entry, { status });
   status ??= model.status;
   const card = doc.createElement('div');
   card.className = 'seam-wing-card'
+    + (isActive ? ' is-active' : '')
     + (model.compact ? ' is-compact' : '')
     + (status === 'needs_you' ? ' is-needs-you' : '')
     + (status === 'done' ? (model.unread ? ' is-unread' : ' is-read') : '')
@@ -1013,6 +1028,7 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
   card.dataset.flipId = 'seam-pane-' + entry.paneId;
   card.dataset.flipRole = 'wing';
   card.setAttribute('aria-label', model.title);
+  if (isActive) card.setAttribute('aria-current', 'true');
 
   const head = doc.createElement('div');
   head.className = 'seam-wing-head';
@@ -1027,10 +1043,11 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     head.append(createStageAction(doc, 'open-url', '打开链接', STAGE_ACTION_ICONS.externalUrl,
       () => onOpenUrl(model.openUrl), ' seam-wing-url-btn'));
   }
-  if (onSplitIn || onClosePane) {
+  const effectiveSplitIn = isActive ? null : onSplitIn;
+  if (effectiveSplitIn || onClosePane) {
     head.append(createSplitActions(
       doc,
-      onSplitIn ? (dir) => onSplitIn(entry.paneId, dir) : null,
+      effectiveSplitIn ? (dir) => effectiveSplitIn(entry.paneId, dir) : null,
       null,
       onClosePane ? () => onClosePane(entry.paneId) : null,
     ));
@@ -1114,12 +1131,12 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     }
     card.append(summary);
   }
-  bindPaneCardSelection(card, entry.paneId, onSelect, onSplitIn);
-  if (enableDrag) {
+  bindPaneCardSelection(card, entry.paneId, onSelect, effectiveSplitIn);
+  if (enableDrag && !isActive) {
     enablePaneDrag(card, entry.paneId, {
       onMicroClick: (p) => {
-        if (onSplitIn && p.altKey) onSplitIn(entry.paneId, 'right');
-        else if (onSplitIn && p.shiftKey) onSplitIn(entry.paneId, 'bottom');
+        if (effectiveSplitIn && p.altKey) effectiveSplitIn(entry.paneId, 'right');
+        else if (effectiveSplitIn && p.shiftKey) effectiveSplitIn(entry.paneId, 'bottom');
         else onSelect?.(entry.paneId);
       },
     });
@@ -1318,9 +1335,11 @@ export function createGroupWingCard(doc, groupModel, {
   onClosePane,
   onTeamAction,
   enableDrag = false,
+  isActive = false,
+  activePaneId = null,
 } = {}) {
   const wrap = doc.createElement('div');
-  wrap.className = 'seam-wing-group-wrap';
+  wrap.className = 'seam-wing-group-wrap' + (isActive ? ' is-active' : '');
   wrap.dataset.groupId = groupModel.groupId;
   wrap.dataset.status = groupModel.status;
   wrap.dataset.flipId = groupModel.isImplicit && groupModel.primaryPaneId
@@ -1333,6 +1352,7 @@ export function createGroupWingCard(doc, groupModel, {
 
   const card = doc.createElement('div');
   card.className = 'seam-wing-card is-pane-group'
+    + (isActive ? ' is-active' : '')
     + (groupModel.isImplicit ? ' is-implicit-group' : '')
     + (groupModel.hasTeam ? ' is-team' : '')
     + (groupModel.hasNeedsYou ? ' is-needs-you' : '');
@@ -1342,6 +1362,7 @@ export function createGroupWingCard(doc, groupModel, {
     card.dataset.paneId = groupModel.primaryPaneId;
   }
   card.setAttribute('aria-label', groupModel.title);
+  if (isActive) card.setAttribute('aria-current', 'true');
 
   const head = doc.createElement('div');
   head.className = 'seam-wing-head';
@@ -1374,8 +1395,10 @@ export function createGroupWingCard(doc, groupModel, {
   const membersBox = doc.createElement('div');
   membersBox.className = 'seam-group-members';
   for (const member of (groupModel.visibleMembers || [])) {
+    const isActiveMember = Boolean(isActive && activePaneId && member.paneId === activePaneId);
     const row = doc.createElement('div');
     row.className = 'seam-group-member-row'
+      + (isActiveMember ? ' is-active' : '')
       + (member.isSubagent && !member.unparented ? ' is-subagent' : '')
       + (member.status === 'needs_you' || member.needsAttention ? ' is-needs-you' : '')
       + (member.openUrl ? ' is-url' : '');
@@ -1384,6 +1407,7 @@ export function createGroupWingCard(doc, groupModel, {
     row.dataset.memberKey = member.key;
     if (member.paneId) row.dataset.paneId = member.paneId;
     if (member.worker?.id) row.dataset.workerId = member.worker.id;
+    if (isActiveMember) row.setAttribute('aria-current', 'true');
 
     const triggerMember = () => {
       if (typeof onSelectGroupMember === 'function') onSelectGroupMember(groupModel.groupId, member);
@@ -1451,8 +1475,8 @@ export function createGroupWingCard(doc, groupModel, {
   }
   card.append(membersBox);
 
-  bindGroupCardSelection(card, groupModel, { onSelectGroup, onSelect, onSplitIn });
-  if (groupModel.isImplicit && enableDrag && groupModel.primaryPaneId) {
+  bindGroupCardSelection(card, groupModel, { onSelectGroup, onSelect, onSplitIn: isActive ? null : onSplitIn });
+  if (groupModel.isImplicit && enableDrag && !isActive && groupModel.primaryPaneId) {
     enablePaneDrag(card, groupModel.primaryPaneId, {
       onMicroClick: (p) => {
         if (p.memberRow && p.memberRow.isConnected) {
@@ -1484,16 +1508,19 @@ function resolveWingItems(options, team) {
 function renderWingItems(container, items, options) {
   const { doc, getStatus, getCardModel, onSelect, onSelectGroup, onSelectGroupMember, onDissolveGroup, onSplitIn, onOpenUrl, onClosePane, onDropOnStage, onTeamAction } = options;
   items.forEach((item) => {
+    const isActive = Boolean(item.isActive);
     if (item.kind === 'group' && item.groupModel) {
       container.append(createGroupWingCard(doc, item.groupModel, {
         onSelect,
         onSelectGroup,
         onSelectGroupMember,
-        onDissolveGroup,
+        onDissolveGroup: item.canDissolveActive === false ? null : onDissolveGroup,
         onSplitIn,
         onClosePane,
         onTeamAction,
-        enableDrag: Boolean(onDropOnStage),
+        enableDrag: Boolean(onDropOnStage) && !isActive,
+        isActive,
+        activePaneId: item.activePaneId || null,
       }));
       return;
     }
@@ -1505,7 +1532,8 @@ function renderWingItems(container, items, options) {
       onSplitIn,
       onOpenUrl,
       onClosePane,
-      enableDrag: Boolean(onDropOnStage),
+      enableDrag: Boolean(onDropOnStage) && !isActive,
+      isActive,
     }));
   });
 }
@@ -1721,10 +1749,19 @@ function updateEdgeControls(view, items, team) {
       });
       seg.dataset.groupId = gm.groupId;
       if (gm.isImplicit && gm.primaryPaneId) seg.dataset.paneId = gm.primaryPaneId;
+      if (item.isActive) {
+        seg.classList.add('is-active');
+        seg.setAttribute('aria-current', 'true');
+      }
       return;
     }
     const entry = item.entry || item;
-    addSegment(paneDisplayLabel(entry), getStatus?.(entry) || 'idle', () => onSelect?.(entry.paneId)).dataset.paneId = entry.paneId;
+    const seg = addSegment(paneDisplayLabel(entry), getStatus?.(entry) || 'idle', () => onSelect?.(entry.paneId));
+    seg.dataset.paneId = entry.paneId;
+    if (item.isActive) {
+      seg.classList.add('is-active');
+      seg.setAttribute('aria-current', 'true');
+    }
   });
   if (onAddPane) strip.append(createAddPaneButton(doc, 'seam-edge-add', 'standalone', onAddPane));
   const prevDrawerScrollTop = drawer.scrollTop || 0;

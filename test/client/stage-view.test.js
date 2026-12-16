@@ -672,7 +672,8 @@ describe('SeamWindowSession spatial stage integration', () => {
       session.setStageMode('cockpit');
       expect(session.stageMode).toBe('cockpit');
       expect(stageEvents.at(-1)?.mode).toBe('cockpit');
-      expect(f.host.querySelectorAll('.seam-wing-card')).toHaveLength(2);
+      expect(f.host.querySelectorAll('.seam-wing-card')).toHaveLength(3);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%1"]')?.classList.contains('is-active')).toBe(true);
       expect(f.host.querySelectorAll('.seam-pane')).toHaveLength(1);
       expect(f.host.querySelector('.seam-pane')?.dataset.paneId).toBe('%1');
 
@@ -681,10 +682,13 @@ describe('SeamWindowSession spatial stage integration', () => {
       expect(session.stageMode).toBe('cockpit');
       expect(session.zoomed).toBe(true);
 
-      // Clicking wing card immediately promotes clicked pane to Z=0 stage
+      // Clicking wing card immediately promotes clicked pane to Z=0 stage while keeping active card highlighted
       f.host.querySelector('.seam-wing-card[data-pane-id="%2"]').click();
       expect(session.activePaneId).toBe('%2');
       expect(f.host.querySelector('.seam-pane')?.dataset.paneId).toBe('%2');
+      expect(f.host.querySelectorAll('.seam-wing-card')).toHaveLength(3);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%2"]')?.classList.contains('is-active')).toBe(true);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%1"]')?.classList.contains('is-active')).toBe(false);
 
       session.setCockpitLayout('edge');
       expect(f.host.querySelector('.seam-edge-strip')).not.toBeNull();
@@ -802,8 +806,9 @@ describe('SeamWindowSession spatial stage integration', () => {
       expect(session.zoomed).toBe(true);
       expect(session.activePaneId).toBe('%2');
       expect(f.host.querySelector('.seam-pane')?.dataset.paneId).toBe('%2');
-      expect(f.host.querySelectorAll('.seam-wing-card')).toHaveLength(1);
-      expect(f.host.querySelector('.seam-wing-card')?.dataset.paneId).toBe('%3');
+      expect(f.host.querySelectorAll('.seam-wing-card')).toHaveLength(2);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%2"]')?.classList.contains('is-active')).toBe(true);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%3"]')?.classList.contains('is-active')).toBe(false);
       expect(socket.sent).toContainEqual({ type: 'zoom-pane', paneId: '%2', zoomed: true });
     } finally {
       session.dispose();
@@ -4308,18 +4313,19 @@ describe('collapsed pane close actions across spatial views', () => {
       }
       expect(session.status).toBe('live');
 
-      // Switch to %2 -> just-left %3 receives freshest MRU stamp and sits right under working %4 and above untouched idle %1
+      // Switch to %2 -> active %2 card stays highlighted in wing while just-left %3 receives freshest MRU stamp right under working %4 and above untouched idle %1
       session.selectPane('%2');
       const wingOrderAfterSwitch = [...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId);
-      expect(wingOrderAfterSwitch).toEqual(['%4', '%3', '%1']);
+      expect(wingOrderAfterSwitch).toEqual(['%4', '%2', '%3', '%1']);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%2"]')?.classList.contains('is-active')).toBe(true);
 
       // Background pane %1 starts working -> held for 3s, then auto-promotes above %3 via _wingSettleTimer (index 0 < index 3 among zero-MRU working panes)
       statuses['%1'] = 'working';
       session._refreshSpatialCards();
-      expect([...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId)).toEqual(['%4', '%3', '%1']);
+      expect([...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId)).toEqual(['%4', '%2', '%3', '%1']);
 
       await vi.advanceTimersByTimeAsync(3100);
-      expect([...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId)).toEqual(['%1', '%4', '%3']);
+      expect([...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId)).toEqual(['%1', '%4', '%2', '%3']);
     } finally {
       vi.useRealTimers();
       session.dispose();
@@ -4375,30 +4381,32 @@ describe('collapsed pane close actions across spatial views', () => {
       }
 
       const wingOrder = () => [...f.host.querySelectorAll('.seam-wing-card[data-pane-id]')].map((n) => n.dataset.paneId);
-      expect(wingOrder()).toEqual(['%4', '%2', '%3']);
+      expect(wingOrder()).toEqual(['%4', '%1', '%2', '%3']);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%1"]')?.classList.contains('is-active')).toBe(true);
 
       // Simulate user hovering into the right wing before clicking %3
       const wing = f.host.querySelector('.seam-cockpit-wing');
       wing.dispatchEvent(new f.win.Event('pointerenter'));
       expect(session._wingHoverFrozen).toBe(true);
 
-      // Click wing card %3 while frozen -> %1 leaves stage and lands IMMEDIATELY in MRU slot (['%4', '%1', '%2']), not at bottom
+      // Click wing card %3 while frozen -> %1 leaves stage and lands IMMEDIATELY in MRU slot, %3 stays highlighted as active
       f.host.querySelector('.seam-wing-card[data-pane-id="%3"]').click();
       expect(session.activePaneId).toBe('%3');
-      expect(wingOrder()).toEqual(['%4', '%1', '%2']);
+      expect(wingOrder()).toEqual(['%4', '%3', '%1', '%2']);
+      expect(f.host.querySelector('.seam-wing-card[data-pane-id="%3"]')?.classList.contains('is-active')).toBe(true);
       expect(session._wingHoverFrozen).toBe(true);
 
       // Passive background change while still hovered stays frozen
       statuses['%2'] = 'working';
       session._refreshSpatialCards();
-      expect(wingOrder()).toEqual(['%4', '%1', '%2']);
+      expect(wingOrder()).toEqual(['%4', '%3', '%1', '%2']);
 
       // Pointer leaves wing -> reverts %1/%2 settled state with zero jump for %1; only passive %2 promotion waits 3s
       wing.dispatchEvent(new f.win.Event('pointerleave'));
       expect(session._wingHoverFrozen).toBe(false);
-      expect(wingOrder()).toEqual(['%4', '%1', '%2']);
+      expect(wingOrder()).toEqual(['%4', '%3', '%1', '%2']);
       await vi.advanceTimersByTimeAsync(3100);
-      expect(wingOrder()).toEqual(['%2', '%4', '%1']);
+      expect(wingOrder()).toEqual(['%2', '%4', '%3', '%1']);
     } finally {
       vi.useRealTimers();
       session.dispose();
@@ -4776,5 +4784,136 @@ describe('stage-view runtime performance & focus/listener hygiene', () => {
     expect(pos2).toEqual({ x: startX2, y: startY2 });
 
     dom.window.close();
+  });
+});
+
+describe('active cockpit wing card & group highlighting + FLIP role isolation', () => {
+  it('keeps active wing card & split group highlighted across layouts, hides self-split/drag, and collapses 1-of-1/deck cleanly', async () => {
+    const f = createSessionFixture();
+    f.win.ContextMenu = { open: vi.fn() };
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: true, activePaneId: '%1' });
+
+      // 1. Right cockpit wing keeps active %1 highlighted with no split-into-self actions or drag
+      const activeCard1 = f.host.querySelector('.seam-wing-card[data-pane-id="%1"]');
+      expect(activeCard1).not.toBeNull();
+      expect(activeCard1.classList.contains('is-active')).toBe(true);
+      expect(activeCard1.getAttribute('aria-current')).toBe('true');
+      expect(activeCard1.draggable).toBe(false);
+      expect(activeCard1.querySelector('[data-wing-action="split-right"]')).toBeNull();
+      expect(activeCard1.querySelector('[data-wing-action="split-bottom"]')).toBeNull();
+      expect(activeCard1.querySelector('[data-wing-action="close"]')).not.toBeNull();
+
+      // Context menu on active solo wing card omits switch-to-stage / split actions
+      activeCard1.dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      const soloMenuIds = f.win.ContextMenu.open.mock.calls.at(-1)[0].items.map((it) => it.id).filter(Boolean);
+      expect(soloMenuIds).toEqual(['close']);
+
+      // Background card still has split actions and drag enabled
+      const bgCard2 = f.host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+      expect(bgCard2.classList.contains('is-active')).toBe(false);
+      expect(bgCard2.draggable).toBe(true);
+      expect(bgCard2.querySelector('[data-wing-action="split-right"]')).not.toBeNull();
+
+      // Left & Edge layouts highlight active card/segment too
+      session.setCockpitLayout('left');
+      expect(f.host.querySelector('.seam-cockpit-layout.wing-left .seam-wing-card[data-pane-id="%1"]')?.classList.contains('is-active')).toBe(true);
+      session.setCockpitLayout('edge');
+      const activeSeg = f.host.querySelector('.seam-edge-seg[data-pane-id="%1"]');
+      expect(activeSeg?.classList.contains('is-active')).toBe(true);
+      expect(activeSeg?.getAttribute('aria-current')).toBe('true');
+      session.setCockpitLayout('right');
+
+      // 2. Splitting %2 into stage renders an active split group card in the wing with focused member row .is-active
+      expect(session.splitPaneIntoStage('%2', 'right')).toBe(true);
+      const gid = session.activeStageGroupId;
+      const activeGroupCard = f.host.querySelector(`.seam-wing-card.is-pane-group.is-active[data-group-id="${gid}"]`);
+      expect(activeGroupCard).not.toBeNull();
+      expect(activeGroupCard.getAttribute('aria-current')).toBe('true');
+      expect(activeGroupCard.querySelector('.seam-group-member-row[data-pane-id="%2"]')?.classList.contains('is-active')).toBe(true);
+      expect(activeGroupCard.querySelector('.seam-group-member-row[data-pane-id="%1"]')?.classList.contains('is-active')).toBe(false);
+
+      // Clicking unfocused member row %1 focuses %1 on stage and moves row highlight to %1
+      activeGroupCard.querySelector('.seam-group-member-row[data-pane-id="%1"]').click();
+      expect(session.activePaneId).toBe('%1');
+      expect(f.host.querySelector(`.seam-wing-card.is-pane-group[data-group-id="${gid}"] .seam-group-member-row[data-pane-id="%1"]`)?.classList.contains('is-active')).toBe(true);
+
+      // Context menu on active group card omits "打开窗格组"
+      f.host.querySelector(`.seam-wing-card.is-pane-group[data-group-id="${gid}"]`)
+        .dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      const groupMenuIds = f.win.ContextMenu.open.mock.calls.at(-1)[0].items.map((it) => it.id).filter(Boolean);
+      expect(groupMenuIds).not.toContain('select-group');
+      expect(groupMenuIds).toContain('dissolve-group');
+
+      // Deck mode still never duplicates front panes in .seam-deck-back
+      session.setStageMode('deck');
+      expect(f.host.querySelectorAll('.seam-deck-back')).toHaveLength(1);
+      expect(f.host.querySelector('.seam-deck-back')?.dataset.paneId).toBe('%3');
+      session.setStageMode('cockpit');
+
+      // Splitting the last background pane %3 onto stage (all 3 panes staged, 0 background) collapses the wing cleanly
+      expect(session.splitPaneIntoStage('%3', 'bottom', '%2')).toBe(true);
+      expect(f.host.querySelector('.seam-cockpit-wing')).toBeNull();
+      expect(f.host.querySelector('.seam-wing-add-rail')).not.toBeNull();
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('scopes FLIP rects by role so both-wing active cards never overwrite stage rects or falsely fly in on switch', async () => {
+    const f = createSessionFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit', cockpitLayout: 'both' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: true, activePaneId: '%1' });
+      expect(f.host.querySelectorAll('.seam-cockpit-wing')).toHaveLength(2);
+
+      // Simulate DOM rects in both-wing layout (where leftWing appears before .seam-cockpit-stage in DOM)
+      const stageEl = f.host.querySelector('.seam-cockpit-stage');
+      stageEl.getBoundingClientRect = () => ({ left: 260, top: 8, width: 700, height: 660 });
+      for (const pid of ['%1', '%2', '%3']) {
+        const paneEl = session.panes.get(pid).el;
+        paneEl.getBoundingClientRect = () => ({ left: 260, top: 8, width: 700, height: 660 });
+      }
+      f.host.querySelectorAll('.seam-cockpit-wing [data-flip-id]').forEach((card, idx) => {
+        const isLeft = Boolean(card.closest('.wing-side-left'));
+        card.getBoundingClientRect = () => ({ left: isLeft ? 8 : 980, top: 12 + idx * 90, width: 220, height: 80 });
+      });
+
+      const animCalls = [];
+      const origAnimate = f.win.HTMLElement.prototype.animate;
+      const origGetAnimations = f.win.HTMLElement.prototype.getAnimations;
+      f.win.HTMLElement.prototype.animate = function mockAnimate(keyframes, options) {
+        const handle = { cancelled: false, onfinish: null, oncancel: null, cancel() { this.cancelled = true; } };
+        animCalls.push({ el: this, role: this.dataset?.flipRole || '', flipId: this.dataset?.flipId || '', keyframes, options, handle });
+        return handle;
+      };
+      f.win.HTMLElement.prototype.getAnimations = () => [];
+
+      // Before switching, verify captureFlipRects keeps stage rect on unscoped key AND wing rect on wing: key
+      const captured = captureFlipRects(f.host);
+      expect(captured.get('seam-pane-%1')?.role).toBe('stage');
+      expect(captured.get('wing:seam-pane-%1')?.role).toBe('wing');
+      expect(captured.get('seam-pane-%2')?.role).toBe('wing');
+
+      // Switch %1 -> %2: %2 enters stage smoothly, while active wing card %1 must NOT trigger cross-role fly-in (scale(0.95) / cxDiff slide-in from stage)
+      f.host.querySelector('.seam-wing-card[data-pane-id="%2"]').click();
+      const wingEntryCalls = animCalls.filter((c) => c.role === 'wing' && c.keyframes?.some((kf) => typeof kf.opacity === 'number' && kf.opacity < 1));
+      expect(wingEntryCalls).toHaveLength(0);
+      const stageEntryCalls = animCalls.filter((c) => (c.role === 'stage' || c.role === 'main') && c.flipId === 'seam-pane-%2');
+      expect(stageEntryCalls.length).toBeGreaterThanOrEqual(1);
+
+      animCalls.forEach(({ handle }) => handle.onfinish?.());
+      f.win.HTMLElement.prototype.animate = origAnimate;
+      f.win.HTMLElement.prototype.getAnimations = origGetAnimations;
+    } finally {
+      session.dispose();
+      f.close();
+    }
   });
 });

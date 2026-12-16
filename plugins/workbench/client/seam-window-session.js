@@ -4244,8 +4244,40 @@ export class SeamWindowSession {
 
     const teamInfo = this._resolveStageTeam(stageIds);
     const activeWorkerPaneIds = new Set((teamInfo?.teamWorkers || []).map((w) => w?.pane_id).filter(Boolean));
-    const claimed = new Set(stageIds);
+    const useDeck = this.stageMode === 'deck' || this._autoSqueezedToDeck;
+    const hasBackgroundPanes = this.panes.size > stageIdSet.size;
+    const includeStageInWing = !useDeck && (hasBackgroundPanes || (teamInfo?.teamWorkers?.length || 0) > 0);
+    const claimed = includeStageInWing ? new Set() : new Set(stageIds);
     const rawItems = [];
+
+    if (includeStageInWing && stageIds.length >= 2) {
+      const activeGroupEntry = this.activeStageGroupId
+        ? this.stageGroups.find((g) => g.id === this.activeStageGroupId)
+        : null;
+      stageIds.forEach((id) => claimed.add(id));
+      const groupModel = buildPaneGroupCardModel({
+        groupId: activeGroupEntry?.id || 'stage-active',
+        root: stageGroup,
+        isImplicit: false,
+        entriesByPaneId,
+        cardModelsByPaneId: cardModels,
+        workersByParent: new Map(),
+        workersByPaneId,
+        gates: activeGates,
+        resolveWorkerStatus: (w) => this.global?.AnymuxTeamModel?.normalizeWorkerStatus?.(w),
+        paneLastFocusedAt: this._paneLastFocusedAt,
+      });
+      rawItems.push({
+        kind: 'group',
+        orderKey: groupModel.orderKey,
+        minIndex: groupModel.minIndex,
+        lastFocusedAt: groupModel.lastFocusedAt || 0,
+        groupModel,
+        isActive: true,
+        activePaneId: targetEntry.paneId,
+        canDissolveActive: Boolean(activeGroupEntry),
+      });
+    }
 
     for (const g of this.stageGroups) {
       if (!g || g.id === this.activeStageGroupId) continue;
@@ -4278,7 +4310,10 @@ export class SeamWindowSession {
 
     for (const entry of this.panes.values()) {
       if (claimed.has(entry.paneId) || activeWorkerPaneIds.has(entry.paneId)) continue;
-      const bgSubs = (workersByParent.get(entry.paneId) || []).filter((w) => !w.pane_id || !this.panes.has(w.pane_id));
+      const isStagePane = stageIdSet.has(entry.paneId);
+      const bgSubs = !isStagePane
+        ? (workersByParent.get(entry.paneId) || []).filter((w) => !w.pane_id || !this.panes.has(w.pane_id))
+        : [];
       if (bgSubs.length > 0) {
         claimed.add(entry.paneId);
         const groupModel = buildPaneGroupCardModel({
@@ -4311,6 +4346,7 @@ export class SeamWindowSession {
         paneId: entry.paneId,
         entry,
         cardModel,
+        isActive: isStagePane,
       });
     }
 
@@ -6828,41 +6864,30 @@ export class SeamWindowSession {
         return this._openPaneRailMenu(rail.dataset.paneId, { x: clientX, y: clientY });
       }
 
+      const stagedCardItems = (paneId) => {
+        const stagedItems = [];
+        if (paneId !== this.activePaneId) {
+          stagedItems.push({ id: 'focus', label: '聚焦窗格', action: () => this.selectPane(paneId) });
+        }
+        if (this._isStageSplit()) {
+          stagedItems.push({ id: 'unstage', label: '收回至后台', action: () => this.unstagePane(paneId) });
+        }
+        if (stagedItems.length) stagedItems.push({ separator: true });
+        stagedItems.push({ id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) });
+        return stagedItems;
+      };
+
       const memberRow = targetEl.closest?.('.seam-group-member-row[data-pane-id]');
       if (memberRow && !memberRow.classList.contains('is-subagent') && !memberRow.dataset.workerId) {
         const paneId = memberRow.dataset.paneId;
         if (this.panes.has(paneId)) {
+          const isStaged = this._isSpatialFocusMode() && containsStagePane(this.stageGroup, paneId);
           ContextMenu.open({
             x: clientX,
             y: clientY,
             label: '窗格操作',
-            items: [
-              { id: 'focus', label: '切换到主舞台', action: () => this.selectPane(paneId) },
-              { id: 'split-right', label: '向右拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'right') },
-              { id: 'split-bottom', label: '向下拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'bottom') },
-              { separator: true },
-              { id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) },
-            ],
-          });
-          return true;
-        }
-      }
-
-      const paneCard = targetEl.closest?.('.seam-wing-card[data-pane-id], .seam-deck-back[data-pane-id], .seam-wp-sheet[data-pane-id]');
-      if (paneCard && !(paneCard.dataset.workerId && !paneCard.classList.contains('is-pane-group'))) {
-        const paneId = paneCard.dataset.paneId;
-        if (this.panes.has(paneId)) {
-          const isWorkplane = paneCard.classList.contains('seam-wp-sheet');
-          ContextMenu.open({
-            x: clientX,
-            y: clientY,
-            label: '窗格操作',
-            items: isWorkplane
-              ? [
-                  { id: 'focus', label: '聚焦窗格', action: () => { this.selectPane(paneId); this.setStageMode('cockpit'); } },
-                  { separator: true },
-                  { id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) },
-                ]
+            items: isStaged
+              ? stagedCardItems(paneId)
               : [
                   { id: 'focus', label: '切换到主舞台', action: () => this.selectPane(paneId) },
                   { id: 'split-right', label: '向右拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'right') },
@@ -6875,17 +6900,48 @@ export class SeamWindowSession {
         }
       }
 
+      const paneCard = targetEl.closest?.('.seam-wing-card[data-pane-id], .seam-deck-back[data-pane-id], .seam-wp-sheet[data-pane-id]');
+      if (paneCard && !(paneCard.dataset.workerId && !paneCard.classList.contains('is-pane-group'))) {
+        const paneId = paneCard.dataset.paneId;
+        if (this.panes.has(paneId)) {
+          const isWorkplane = paneCard.classList.contains('seam-wp-sheet');
+          const isStaged = !isWorkplane && this._isSpatialFocusMode() && containsStagePane(this.stageGroup, paneId);
+          ContextMenu.open({
+            x: clientX,
+            y: clientY,
+            label: '窗格操作',
+            items: isWorkplane
+              ? [
+                  { id: 'focus', label: '聚焦窗格', action: () => { this.selectPane(paneId); this.setStageMode('cockpit'); } },
+                  { separator: true },
+                  { id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) },
+                ]
+              : isStaged
+                ? stagedCardItems(paneId)
+                : [
+                    { id: 'focus', label: '切换到主舞台', action: () => this.selectPane(paneId) },
+                    { id: 'split-right', label: '向右拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'right') },
+                    { id: 'split-bottom', label: '向下拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'bottom') },
+                    { separator: true },
+                    { id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) },
+                  ],
+          });
+          return true;
+        }
+      }
+
       const groupCard = targetEl.closest?.('.seam-wing-card.is-pane-group[data-group-id], .seam-deck-back.is-pane-group[data-group-id]');
       if (groupCard) {
         const group = this.stageGroups.find((g) => g.id === groupCard.dataset.groupId);
         if (group) {
+          const isActiveGroup = group.id === this.activeStageGroupId;
           const memberIds = [...collectStagePaneIds(group.root)].filter((id) => this.panes.has(id));
           ContextMenu.open({
             x: clientX,
             y: clientY,
             label: '窗格组操作',
             items: [
-              { id: 'select-group', label: '打开窗格组', action: () => this.selectStageGroup(group.id) },
+              ...(isActiveGroup ? [] : [{ id: 'select-group', label: '打开窗格组', action: () => this.selectStageGroup(group.id) }]),
               { id: 'dissolve-group', label: '解散窗格组', action: () => this.dissolveStageGroup(group.id) },
               ...(memberIds.length ? [
                 { separator: true },
@@ -7296,7 +7352,7 @@ export class SeamWindowSession {
     } else if (this._isMobile()) {
       this._syncMobileViewportTransform(this.panes.get(paneId));
     } else if ((this.stageMode === 'cockpit' || this.stageMode === 'deck') && alreadyStaged) {
-      this._refreshSpatialCards();
+      if (prev !== paneId) this._refreshSpatialCards();
       if (stageGroupsChanged) this._notifyStageView({ persist: true });
     } else if (this.stageMode === 'cockpit' || this.stageMode === 'deck' || this.stageMode === 'ribbon') {
       const isCockpitOrDeckSwap = shouldSwapStage && (this.stageMode === 'cockpit' || this.stageMode === 'deck');

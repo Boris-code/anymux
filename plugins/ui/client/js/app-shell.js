@@ -666,11 +666,13 @@
       var focused = global.Blocks?.ui?.selectedContext?.();
       var currentWindowId = params.windowId
         || (focused && focused.onTerminal && focused.serverId === serverId ? focused.windowId : null);
+      var currentPaneId = params.paneId
+        || (focused && focused.onTerminal && focused.serverId === serverId && (!currentWindowId || focused.windowId === currentWindowId) ? focused.paneId : null)
+        || (currentWindowId && typeof this.recentPaneFor === 'function' ? this.recentPaneFor(serverId, currentWindowId) : null);
       var items = [];
       var ranks = { permission: 0, needs_you: 0, failed: 1, working: 2, done: 3 };
       (sessions || []).forEach(function (session) {
         (session.windows || []).forEach(function (win) {
-          if (win.id === currentWindowId) return;
           global.AgentStatus.getWindowAgentPanes(serverId, win).forEach(function (entry) {
             var info = entry.info || {};
             var status = info.status === 'needs_you' ? 'permission' : info.status;
@@ -690,7 +692,12 @@
 
       var state = this._crossWindowActivityByServer[serverId]
         || (this._crossWindowActivityByServer[serverId] = { order: [], statuses: {}, html: '', uiKey: '', frozen: false, pending: '', pendingAt: 0 });
-      var uiKey = (this._liveStripCollapsed ? '1' : '0') + ':' + (this._liveStripShowAll ? '1' : '0');
+      var uiKey = [
+        this._liveStripCollapsed ? '1' : '0',
+        this._liveStripShowAll ? '1' : '0',
+        currentWindowId || '',
+        currentPaneId || '',
+      ].join(':');
       if (state.frozen && state.html && state.uiKey === uiKey) return state.html;
       var byKey = Object.create(null);
       items.forEach(function (item) { byKey[item.key] = item; });
@@ -704,7 +711,10 @@
       });
       var now = Date.now();
       var displayOrder;
-      if (!state.order.length || rawSignature === oldSignature || urgent) {
+      if (state.frozen && state.order.length) {
+        displayOrder = state.order.filter(function (key) { return Boolean(byKey[key]); });
+        rawOrder.forEach(function (key) { if (displayOrder.indexOf(key) < 0) displayOrder.push(key); });
+      } else if (!state.order.length || rawSignature === oldSignature || urgent) {
         displayOrder = rawOrder;
         state.pending = '';
         state.pendingAt = 0;
@@ -797,7 +807,12 @@
           : ((paneTitle ? paneTitle + ' · ' : '') + item.win.name);
         var itemCls = isQuestion ? 'question'
           : (item.status === 'permission' ? 'attention' : item.status === 'done' ? 'done-unread' : item.status);
-        return '<button type="button" class="sb-live-item is-' + esc(itemCls) + '"'
+        var isCurrent = Boolean(
+          currentWindowId && item.win.id === currentWindowId
+          && (currentPaneId ? pane.id === currentPaneId : Boolean(pane.active))
+        );
+        return '<button type="button" class="sb-live-item is-' + esc(itemCls) + (isCurrent ? ' is-active' : '') + '"'
+          + (isCurrent ? ' aria-current="true"' : '')
           + navAttrs + ' data-locate="1" title="' + esc(tooltip) + '">'
           + iconHtml + '<span class="sb-live-title">' + titleHtml + '</span>'
           + (rightHtml ? '<span class="sb-live-right">' + rightHtml + '</span>' : '')
