@@ -6,7 +6,7 @@
 
 .sd-edge-trigger {
   position: absolute;
-  left: 50%;
+  left: var(--sd-trigger-left, 50%);
   bottom: 0;
   transform: translateX(-50%);
   width: 44px;
@@ -58,16 +58,27 @@
 
 .sd-drawer-backdrop {
   position: fixed;
-  top: var(--workspace-chrome-height, 44px);
+  top: var(--sd-backdrop-top, var(--workspace-chrome-height, 44px));
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 11990;
-  background: var(--ui-scrim, rgba(5, 7, 12, 0.38));
+  z-index: 11490;
+  background: transparent;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transition: opacity 150ms ease, visibility 150ms ease;
+}
+
+.sd-drawer-backdrop::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--sd-scrim-left, 0px);
+  width: var(--sd-scrim-width, 100%);
+  background: var(--ui-scrim, rgba(5, 7, 12, 0.38));
+  pointer-events: none;
 }
 
 .sd-drawer-backdrop.is-open {
@@ -85,7 +96,7 @@
   height: 340px;
   min-height: 200px;
   max-height: min(68dvh, calc(100dvh - 88px));
-  z-index: 12000;
+  z-index: 11500;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -113,6 +124,27 @@
   pointer-events: auto;
 }
 
+.sd-drawer.is-positioned {
+  top: var(--sd-top, var(--workspace-chrome-height, 44px));
+  left: var(--sd-left, 50%);
+  width: var(--sd-width, min(780px, calc(100vw - 96px)));
+  max-height: var(--sd-max-height, min(68dvh, calc(100dvh - 88px)));
+  transform: translateY(-108%);
+}
+
+.sd-drawer.is-positioned.is-open {
+  transform: translateY(0);
+}
+
+.sd-drawer.is-deck-detached {
+  border-top: 1px solid color-mix(in srgb, var(--workspace-accent, #7aa2f7) 42%, var(--workspace-line-strong, var(--border, #3b4261)));
+  border-radius: var(--radius-float, 14px);
+}
+
+.sd-drawer.is-deck-detached:not(.is-open) {
+  transform: translateY(-16px) scale(0.985);
+}
+
 .sd-drawer.is-resizing {
   transition: none;
   user-select: none;
@@ -122,6 +154,16 @@
   box-shadow:
     var(--ui-shadow-lg, 0 24px 64px rgba(0, 0, 0, 0.44)),
     0 0 0 1px color-mix(in srgb, var(--workspace-accent, #7aa2f7) 36%, transparent);
+}
+
+.sd-drawer.is-workplane:not(.is-translucent) {
+  background: color-mix(in srgb, var(--workspace-panel, var(--bg-card, #24283b)) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
+}
+
+html[data-color-scheme="light"] .sd-drawer.is-workplane:not(.is-translucent) {
+  background: color-mix(in srgb, var(--workspace-panel, #ffffff) 86%, rgba(255, 255, 255, 0.3));
 }
 
 .sd-drawer.is-translucent {
@@ -139,12 +181,46 @@ html[data-backdrop-active] .sd-drawer {
   box-shadow: var(--glass-float-shadow, var(--ui-shadow-lg));
 }
 
-html[data-backdrop-active] .sd-drawer.is-translucent {
+html[data-backdrop-active] .sd-drawer.is-translucent,
+html[data-backdrop-active] .sd-drawer.is-workplane:not(.is-translucent) {
   background:
     var(--glass-float-sheen, none),
     var(--glass-float-bg, color-mix(in srgb, var(--workspace-panel) 74%, transparent));
   backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+}
+
+/* Compact density when constrained to < 540px */
+.sd-drawer.is-compact .sd-header {
+  padding: 5px 8px;
+  gap: 4px;
+}
+
+.sd-drawer.is-compact .sd-tabs {
+  gap: 2px;
+}
+
+.sd-drawer.is-compact .sd-tab {
+  padding: 4px 7px;
+  font-size: 12px;
+}
+
+.sd-drawer.is-compact .sd-sync-status[data-tone="saved"] {
+  display: none;
+}
+
+.sd-drawer.is-compact .sd-panel {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.sd-drawer.is-compact .sd-clips-layout {
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
+}
+
+.sd-drawer.is-compact .sd-col {
+  overflow: visible;
 }
 
 /* Header & Tabs */
@@ -846,11 +922,18 @@ html[data-backdrop-active] .sd-header {
   .sd-drawer-backdrop {
     top: calc(var(--mobile-viewport-top, 0px) + var(--mobile-header-height, 48px) + env(safe-area-inset-top, 0px));
   }
-  .sd-drawer {
+  .sd-drawer-backdrop::before {
+    left: 0;
+    width: 100%;
+  }
+  .sd-drawer,
+  .sd-drawer.is-positioned,
+  .sd-drawer.is-deck-detached {
     top: calc(var(--mobile-viewport-top, 0px) + var(--mobile-header-height, 48px) + env(safe-area-inset-top, 0px));
     left: 0;
     right: 0;
     width: 100%;
+    border-top: 0;
     border-left: 0;
     border-right: 0;
     border-radius: 0 0 16px 16px;
@@ -860,11 +943,17 @@ html[data-backdrop-active] .sd-header {
     );
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
-  .sd-drawer.is-open {
+  .sd-drawer.is-open,
+  .sd-drawer.is-positioned.is-open,
+  .sd-drawer.is-deck-detached.is-open {
     transform: translateY(0);
   }
   body.terminal-active .sd-drawer-backdrop,
-  body.terminal-active .sd-drawer {
+  body.terminal-active .sd-drawer,
+  body.terminal-active .sd-drawer.is-positioned,
+  body:has(.ms-app.mode-terminal) .sd-drawer-backdrop,
+  body:has(.ms-app.mode-terminal) .sd-drawer,
+  body:has(.ms-app.mode-terminal) .sd-drawer.is-positioned {
     top: calc(var(--mobile-viewport-top, 0px) + max(52px, var(--mobile-header-height, 48px)) + env(safe-area-inset-top, 0px));
   }
   .sd-btn {
@@ -895,7 +984,9 @@ html[data-backdrop-active] .sd-header {
 
 @media (prefers-reduced-transparency: reduce) {
   .sd-drawer.is-translucent,
-  html[data-backdrop-active] .sd-drawer.is-translucent {
+  .sd-drawer.is-workplane:not(.is-translucent),
+  html[data-backdrop-active] .sd-drawer.is-translucent,
+  html[data-backdrop-active] .sd-drawer.is-workplane:not(.is-translucent) {
     background: var(--workspace-panel, var(--bg-card, #24283b));
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

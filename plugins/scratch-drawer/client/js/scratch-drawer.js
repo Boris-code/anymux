@@ -267,10 +267,472 @@
     });
   }
 
+  var COMPACT_THRESHOLD = 540;
+  var COMFORT_WIDTH = 520;
+  var EXTREME_FLOOR_WIDTH = 500;
+  var DEFAULT_MAX_WIDTH = 760;
+  var WORKPLANE_MAX_WIDTH = 680;
+  var DECK_MIN_REMAINING_HEIGHT = 260;
+
+  var layoutRafId = null;
+  var layoutResizeObserver = null;
+  var layoutMutationObserver = null;
+  var layoutObservedResize = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var layoutObservedMut = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var lastLayoutSig = '';
+  var currentLayoutMetrics = {
+    top: 44,
+    bottomClearance: 24,
+    maxHeight: null,
+    stageKind: 'default',
+    tier: 0,
+    deckDetached: false,
+  };
+
   function clampDrawerHeight(rawHeight) {
     var vh = Number(global.innerHeight) || 800;
-    var maxH = Math.max(MIN_HEIGHT, Math.min(Math.round(vh * 0.68), vh - 88));
+    var defaultMaxH = Math.max(MIN_HEIGHT, Math.min(Math.round(vh * 0.68), vh - 88));
+    var maxH = Number.isFinite(currentLayoutMetrics.maxHeight)
+      ? Math.max(MIN_HEIGHT, Math.round(currentLayoutMetrics.maxHeight))
+      : defaultMaxH;
     return Math.max(MIN_HEIGHT, Math.min(maxH, Math.round(Number(rawHeight) || 340)));
+  }
+
+  function readVisibleRect(node) {
+    if (!node || !node.isConnected) return null;
+    if (node.closest && node.closest('[hidden], .is-parked, [inert]')) return null;
+    var rect = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
+    if (!rect || !(rect.width > 0 && rect.height > 0)) return null;
+    if (typeof global.getComputedStyle === 'function') {
+      try {
+        var st = global.getComputedStyle(node);
+        if (st && (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse')) {
+          return null;
+        }
+      } catch (_err) { /* ignore */ }
+    }
+    return rect;
+  }
+
+  function isMobileViewport(doc) {
+    var vw = Number(global.innerWidth) || (doc && doc.documentElement && doc.documentElement.clientWidth) || 0;
+    if (vw > 0 && vw < 768) return true;
+    if (typeof global.matchMedia === 'function') {
+      try {
+        if (global.matchMedia('(max-width: 767px)').matches) return true;
+        if (global.matchMedia('(pointer: coarse) and (max-height: 560px) and (max-width: 1023px)').matches) return true;
+      } catch (_err) { /* ignore */ }
+    }
+    return false;
+  }
+
+  function findActiveWorkbench(doc, stageEl) {
+    var scope = stageEl || doc;
+    if (!scope || typeof scope.querySelectorAll !== 'function') return null;
+    var list = scope.querySelectorAll('.wb-stage:not(.is-parked):not([hidden])');
+    for (var i = 0; i < list.length; i += 1) {
+      if (readVisibleRect(list[i])) return list[i];
+    }
+    return null;
+  }
+
+  function findRibbonColumnWidth(ribbonWrap, trackRect) {
+    if (!ribbonWrap) return Math.round(trackRect.width * 0.68);
+    var cols = ribbonWrap.querySelectorAll('.seam-ribbon-col:not(.seam-ribbon-add-col)');
+    var target = null;
+    for (var i = 0; i < cols.length; i += 1) {
+      if (cols[i].querySelector && cols[i].querySelector('.seam-pane.is-active')) {
+        target = cols[i];
+        break;
+      }
+    }
+    if (!target && cols.length) target = cols[0];
+    var colW = 0;
+    if (target) {
+      var rect = readVisibleRect(target);
+      colW = Number(target.offsetWidth) || (rect ? rect.width : 0);
+    }
+    if (!(colW > 0)) colW = Math.round(trackRect.width * 0.68);
+    return Math.min(Math.round(trackRect.width), Math.round(colW));
+  }
+
+  function computeSpatialLayout(doc) {
+    if (!doc) return { mode: 'fallback' };
+    var vw = Number(global.innerWidth) || (doc.documentElement && doc.documentElement.clientWidth) || 0;
+    var vh = Number(global.innerHeight) || (doc.documentElement && doc.documentElement.clientHeight) || 800;
+
+    if (isMobileViewport(doc)) {
+      return { mode: 'mobile', vw: vw, vh: vh };
+    }
+
+    var chromeEl = doc.querySelector('.workspace-chrome');
+    var chromeRect = readVisibleRect(chromeEl);
+    var chromeBottom = chromeRect ? Math.round(chromeRect.bottom) : 44;
+
+    var maxDock = doc.querySelector('.fp-side-maximized');
+    var maxDockRect = readVisibleRect(maxDock);
+    if (maxDockRect && vw > 0) {
+      var maxHeader = maxDock.querySelector('.fp-dock-tabs, .fp-header');
+      var maxHeaderRect = readVisibleRect(maxHeader);
+      var maxTop = maxHeaderRect ? Math.round(maxHeaderRect.bottom) : chromeBottom;
+      var maxW = Math.min(DEFAULT_MAX_WIDTH, Math.max(300, Math.round(vw - 48)));
+      var maxLeft = Math.round((vw - maxW) / 2);
+      var maxDockH = Math.max(MIN_HEIGHT, Math.min(Math.round(vh * 0.68), vh - maxTop - 24));
+      return {
+        mode: 'desktop',
+        stageKind: 'maximized',
+        tier: 3,
+        left: maxLeft,
+        width: maxW,
+        top: maxTop,
+        maxHeight: maxDockH,
+        bottomClearance: 24,
+        compact: maxW < COMPACT_THRESHOLD,
+        deckDetached: false,
+        workplane: false,
+        backdropTop: maxTop,
+        scrimLeft: 0,
+        scrimWidth: vw,
+        triggerLeft: null,
+      };
+    }
+
+    var stageEl = doc.querySelector('.ms-content');
+    var stageRect = readVisibleRect(stageEl);
+    if (!stageRect || !(vw > 0)) {
+      return { mode: 'fallback' };
+    }
+
+    var appRoot = doc.querySelector('.ms-app');
+    var isTerminalView = !appRoot || appRoot.classList.contains('mode-terminal');
+    var focusRect = stageRect;
+    var stageKind = isTerminalView ? 'tile' : 'page';
+    var prefMax = DEFAULT_MAX_WIDTH;
+    var padFocus = isTerminalView ? 24 : 32;
+    var bottomClearance = 24;
+    var drawerTop = chromeBottom;
+    var deckDetached = false;
+    var workplane = false;
+
+    if (isTerminalView) {
+      var wbRoot = findActiveWorkbench(doc, stageEl);
+      if (wbRoot) {
+        var wpEl = wbRoot.querySelector('.seam-workplane-viewport');
+        var wpRect = readVisibleRect(wpEl);
+        var cockpitEl = !wpRect ? wbRoot.querySelector('.seam-cockpit-stage') : null;
+        var cockpitRect = !wpRect ? readVisibleRect(cockpitEl) : null;
+        var deckEl = (!wpRect && !cockpitRect) ? wbRoot.querySelector('.seam-deck-stage') : null;
+        var deckRect = (!wpRect && !cockpitRect) ? readVisibleRect(deckEl) : null;
+        var ribbonWrap = (!wpRect && !cockpitRect && !deckRect) ? wbRoot.querySelector('.seam-ribbon-wrap') : null;
+        var ribbonTrack = ribbonWrap ? ribbonWrap.querySelector('.seam-ribbon-track') : null;
+        var ribbonTrackRect = readVisibleRect(ribbonTrack);
+
+        if (wpRect) {
+          stageKind = 'workplane';
+          workplane = true;
+          focusRect = wpRect;
+          prefMax = WORKPLANE_MAX_WIDTH;
+          padFocus = 56;
+          var zoomRect = readVisibleRect(wpEl.querySelector('.seam-wp-zoom-controls'));
+          bottomClearance = zoomRect ? Math.round(zoomRect.height + 24) : 54;
+        } else if (cockpitRect) {
+          stageKind = 'cockpit';
+          focusRect = cockpitRect;
+          padFocus = 24;
+        } else if (deckRect) {
+          stageKind = 'deck';
+          focusRect = deckRect;
+          padFocus = 24;
+          var hasBackCards = Boolean(deckEl.querySelector('.seam-deck-back'));
+          var deckFrontRect = readVisibleRect(deckEl.querySelector('.seam-deck-front'));
+          if (hasBackCards && state.prefs.pinned && deckFrontRect) {
+            var frontTop = Math.round(deckFrontRect.top);
+            if (frontTop > chromeBottom + 12 && (vh - frontTop) >= DECK_MIN_REMAINING_HEIGHT) {
+              drawerTop = frontTop;
+              deckDetached = true;
+            }
+          }
+        } else if (ribbonTrackRect) {
+          stageKind = 'ribbon';
+          var colW = findRibbonColumnWidth(ribbonWrap, ribbonTrackRect);
+          var trackCenterX = ribbonTrackRect.left + ribbonTrackRect.width / 2;
+          focusRect = {
+            left: trackCenterX - colW / 2,
+            width: colW,
+            right: trackCenterX + colW / 2,
+            top: ribbonTrackRect.top,
+            bottom: ribbonTrackRect.bottom,
+            height: ribbonTrackRect.height,
+          };
+          var miniRect = readVisibleRect(ribbonWrap.querySelector('.seam-ribbon-minimap'));
+          bottomClearance = miniRect ? Math.round(miniRect.height + 20) : 48;
+        }
+      }
+    }
+
+    var focusCap = Math.max(0, Math.round(focusRect.width - padFocus));
+    var stageCap = Math.max(0, Math.round(stageRect.width - 24));
+    var drawerW;
+    var drawerLeft;
+    var tier;
+
+    if (focusCap >= COMFORT_WIDTH) {
+      tier = 1;
+      drawerW = Math.min(prefMax, focusCap);
+      drawerLeft = Math.round(focusRect.left + (focusRect.width - drawerW) / 2);
+    } else if (stageCap >= COMFORT_WIDTH) {
+      tier = 2;
+      drawerW = Math.min(COMFORT_WIDTH, stageCap);
+      var idealT2 = Math.round(focusRect.left + (focusRect.width - drawerW) / 2);
+      var minT2 = Math.round(stageRect.left + 12);
+      var maxT2 = Math.round(stageRect.left + stageRect.width - drawerW - 12);
+      drawerLeft = Math.max(minT2, Math.min(maxT2, idealT2));
+    } else {
+      tier = 3;
+      drawerW = Math.min(EXTREME_FLOOR_WIDTH, Math.max(280, Math.round(vw - 32)));
+      var idealT3 = Math.round(stageRect.left + (stageRect.width - drawerW) / 2);
+      drawerLeft = Math.max(16, Math.min(Math.round(vw - drawerW - 16), idealT3));
+    }
+
+    var maxH = Math.max(MIN_HEIGHT, Math.min(Math.round(vh * 0.68), Math.round(vh - drawerTop - bottomClearance)));
+
+    var triggerLeft = null;
+    if (chromeRect && chromeRect.width > 0) {
+      var drawerCenterX = drawerLeft + drawerW / 2;
+      var topbarEl = chromeEl.querySelector('.ms-topbar');
+      var topbarRect = readVisibleRect(topbarEl);
+      var minX = topbarRect ? (topbarRect.left - chromeRect.left + 32) : 32;
+      var maxX = topbarRect ? (topbarRect.right - chromeRect.left - 32) : (chromeRect.width - 32);
+      var actionsEl = doc.getElementById('ms-top-actions');
+      var actionsRect = readVisibleRect(actionsEl);
+      if (actionsRect && actionsRect.left > chromeRect.left + minX + 40) {
+        maxX = Math.min(maxX, actionsRect.left - chromeRect.left - 28);
+      }
+      if (maxX >= minX) {
+        triggerLeft = Math.round(Math.max(minX, Math.min(maxX, drawerCenterX - chromeRect.left)));
+      }
+    }
+
+    var scrimLeft = tier === 3 ? 0 : Math.round(stageRect.left);
+    var scrimWidth = tier === 3 ? vw : Math.round(stageRect.width);
+
+    return {
+      mode: 'desktop',
+      stageKind: stageKind,
+      tier: tier,
+      left: drawerLeft,
+      width: drawerW,
+      top: drawerTop,
+      maxHeight: maxH,
+      bottomClearance: bottomClearance,
+      compact: drawerW < COMPACT_THRESHOLD,
+      deckDetached: deckDetached,
+      workplane: workplane,
+      backdropTop: chromeBottom,
+      scrimLeft: scrimLeft,
+      scrimWidth: scrimWidth,
+      triggerLeft: triggerLeft,
+    };
+  }
+
+  function observeLayoutNode(node, kind, options) {
+    if (!node || node.nodeType !== 1) return;
+    if (kind === 'resize' && layoutResizeObserver) {
+      if (layoutObservedResize && layoutObservedResize.has(node)) return;
+      if (layoutObservedResize) layoutObservedResize.add(node);
+      try { layoutResizeObserver.observe(node); } catch (_err) { /* ignore */ }
+    } else if (kind === 'mutation' && layoutMutationObserver) {
+      if (layoutObservedMut && layoutObservedMut.has(node)) return;
+      if (layoutObservedMut) layoutObservedMut.add(node);
+      try { layoutMutationObserver.observe(node, options); } catch (_err) { /* ignore */ }
+    }
+  }
+
+  function refreshLayoutObserverTargets(doc) {
+    if (!doc) return;
+    observeLayoutNode(doc.documentElement, 'mutation', { attributes: true, attributeFilter: ['style', 'class'] });
+    observeLayoutNode(doc.body, 'mutation', { childList: true, attributes: true, attributeFilter: ['class', 'style'] });
+    var appRoot = doc.querySelector('.ms-app');
+    if (appRoot) {
+      observeLayoutNode(appRoot, 'mutation', { attributes: true, attributeFilter: ['class', 'style'] });
+    }
+    var chromeEl = doc.querySelector('.workspace-chrome');
+    if (chromeEl) observeLayoutNode(chromeEl, 'resize');
+    var stageEl = doc.querySelector('.ms-content');
+    if (stageEl) {
+      observeLayoutNode(stageEl, 'resize');
+      observeLayoutNode(stageEl, 'mutation', { childList: true });
+    }
+    var dockEl = doc.querySelector('.fp-dock');
+    if (dockEl) {
+      observeLayoutNode(dockEl, 'resize');
+      observeLayoutNode(dockEl, 'mutation', { attributes: true, attributeFilter: ['class', 'style'] });
+    }
+    var wbRoot = findActiveWorkbench(doc, stageEl);
+    if (wbRoot) {
+      observeLayoutNode(wbRoot, 'resize');
+      observeLayoutNode(wbRoot, 'mutation', { childList: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+      var treeHost = wbRoot.querySelector('.seam-tree-host');
+      if (treeHost) {
+        observeLayoutNode(treeHost, 'resize');
+        observeLayoutNode(treeHost, 'mutation', { childList: true });
+      }
+      var cockpitLayout = wbRoot.querySelector('.seam-cockpit-layout, .seam-edge-stage');
+      if (cockpitLayout) {
+        observeLayoutNode(cockpitLayout, 'resize');
+        observeLayoutNode(cockpitLayout, 'mutation', { childList: true, attributes: true, attributeFilter: ['class', 'style'] });
+      }
+      var stageNode = wbRoot.querySelector('.seam-cockpit-stage, .seam-deck-stage, .seam-ribbon-wrap, .seam-workplane-viewport');
+      if (stageNode) {
+        observeLayoutNode(stageNode, 'resize');
+        observeLayoutNode(stageNode, 'mutation', { childList: true, attributes: true, attributeFilter: ['class', 'style'] });
+      }
+      var ribbonTrack = wbRoot.querySelector('.seam-ribbon-track');
+      if (ribbonTrack) {
+        observeLayoutNode(ribbonTrack, 'resize');
+        observeLayoutNode(ribbonTrack, 'mutation', { childList: true });
+      }
+      var ribbonCol = wbRoot.querySelector('.seam-ribbon-col:not(.seam-ribbon-add-col)');
+      if (ribbonCol) {
+        observeLayoutNode(ribbonCol, 'resize');
+        observeLayoutNode(ribbonCol, 'mutation', { attributes: true, attributeFilter: ['style', 'class'] });
+      }
+      var deckFront = wbRoot.querySelector('.seam-deck-front');
+      if (deckFront) {
+        observeLayoutNode(deckFront, 'mutation', { attributes: true, attributeFilter: ['style', 'class'] });
+      }
+    }
+  }
+
+  function syncDrawerLayout() {
+    var doc = global.document;
+    if (!doc || !drawerEl) return null;
+    refreshLayoutObserverTargets(doc);
+    var layout = computeSpatialLayout(doc);
+
+    if (layout.mode !== 'desktop') {
+      currentLayoutMetrics = {
+        top: 44,
+        bottomClearance: 24,
+        maxHeight: null,
+        stageKind: layout.mode,
+        tier: 0,
+        deckDetached: false,
+      };
+      var resetSig = layout.mode;
+      if (resetSig !== lastLayoutSig) {
+        lastLayoutSig = resetSig;
+        drawerEl.classList.remove('is-positioned', 'is-compact', 'is-deck-detached', 'is-workplane');
+        drawerEl.style.removeProperty('--sd-left');
+        drawerEl.style.removeProperty('--sd-width');
+        drawerEl.style.removeProperty('--sd-top');
+        drawerEl.style.removeProperty('--sd-max-height');
+        delete drawerEl.dataset.sdStageKind;
+        delete drawerEl.dataset.sdTier;
+        if (backdropEl) {
+          backdropEl.style.removeProperty('--sd-backdrop-top');
+          backdropEl.style.removeProperty('--sd-scrim-left');
+          backdropEl.style.removeProperty('--sd-scrim-width');
+        }
+        if (edgeTriggerEl) {
+          edgeTriggerEl.style.removeProperty('--sd-trigger-left');
+        }
+      }
+      return layout;
+    }
+
+    currentLayoutMetrics = {
+      top: layout.top,
+      bottomClearance: layout.bottomClearance,
+      maxHeight: layout.maxHeight,
+      stageKind: layout.stageKind,
+      tier: layout.tier,
+      deckDetached: layout.deckDetached,
+    };
+
+    var sig = [
+      layout.stageKind,
+      layout.tier,
+      layout.left,
+      layout.width,
+      layout.top,
+      layout.maxHeight,
+      layout.compact ? 1 : 0,
+      layout.deckDetached ? 1 : 0,
+      layout.workplane ? 1 : 0,
+      layout.backdropTop,
+      layout.scrimLeft,
+      layout.scrimWidth,
+      layout.triggerLeft == null ? 'n' : layout.triggerLeft,
+    ].join('|');
+
+    if (sig !== lastLayoutSig) {
+      lastLayoutSig = sig;
+      drawerEl.classList.add('is-positioned');
+      drawerEl.classList.toggle('is-compact', Boolean(layout.compact));
+      drawerEl.classList.toggle('is-deck-detached', Boolean(layout.deckDetached));
+      drawerEl.classList.toggle('is-workplane', Boolean(layout.workplane));
+      drawerEl.dataset.sdStageKind = layout.stageKind;
+      drawerEl.dataset.sdTier = String(layout.tier);
+      drawerEl.style.setProperty('--sd-left', layout.left + 'px');
+      drawerEl.style.setProperty('--sd-width', layout.width + 'px');
+      drawerEl.style.setProperty('--sd-top', layout.top + 'px');
+      drawerEl.style.setProperty('--sd-max-height', layout.maxHeight + 'px');
+
+      if (backdropEl) {
+        backdropEl.style.setProperty('--sd-backdrop-top', layout.backdropTop + 'px');
+        backdropEl.style.setProperty('--sd-scrim-left', layout.scrimLeft + 'px');
+        backdropEl.style.setProperty('--sd-scrim-width', layout.scrimWidth + 'px');
+      }
+
+      if (edgeTriggerEl) {
+        if (layout.triggerLeft !== null) {
+          edgeTriggerEl.style.setProperty('--sd-trigger-left', layout.triggerLeft + 'px');
+        } else {
+          edgeTriggerEl.style.removeProperty('--sd-trigger-left');
+        }
+      }
+
+      if (isOpenFlag) {
+        var nextH = clampDrawerHeight(state.prefs.height || 340);
+        if (state.prefs.activeTab === 'shell' && nextH < SHELL_MIN_HEIGHT) {
+          nextH = clampDrawerHeight(SHELL_MIN_HEIGHT);
+        }
+        drawerEl.style.height = nextH + 'px';
+        if (state.prefs.activeTab === 'shell') {
+          fitShellTerminal();
+        }
+      }
+    }
+    return layout;
+  }
+
+  function scheduleLayoutSync() {
+    if (!drawerEl) return;
+    if (layoutRafId != null) return;
+    if (typeof global.requestAnimationFrame === 'function') {
+      layoutRafId = global.requestAnimationFrame(function () {
+        layoutRafId = null;
+        syncDrawerLayout();
+      });
+    } else {
+      syncDrawerLayout();
+    }
+  }
+
+  function bindLayoutObservers(doc) {
+    if (!doc) return;
+    if (!layoutResizeObserver && typeof global.ResizeObserver === 'function') {
+      layoutResizeObserver = new global.ResizeObserver(function () {
+        scheduleLayoutSync();
+      });
+    }
+    if (!layoutMutationObserver && typeof global.MutationObserver === 'function') {
+      layoutMutationObserver = new global.MutationObserver(function () {
+        scheduleLayoutSync();
+      });
+    }
+    refreshLayoutObserverTargets(doc);
   }
 
   // --- Controller State ------------------------------------------------------
@@ -281,6 +743,7 @@
   var hasServerState = false;
   var explicitTab = false;
   var explicitScope = false;
+  var autoGlobalFromNonTerminal = false;
   var loadPromise = null;
   var flushChain = Promise.resolve();
   var syncStatus = hasPendingOutbox(outbox) ? 'offline' : 'saved';
@@ -1073,6 +1536,7 @@
   function setScope(scope) {
     if (!VALID_SCOPES.has(scope)) return;
     explicitScope = true;
+    autoGlobalFromNonTerminal = false;
     if (state.prefs.scope !== scope) {
       commitPatch({ prefs: { scope: scope } });
     } else {
@@ -2051,6 +2515,8 @@
       }
     });
 
+    syncDrawerLayout();
+
     var h = clampDrawerHeight(state.prefs.height || 340);
     if (activeTab === 'shell' && h < SHELL_MIN_HEIGHT) {
       h = clampDrawerHeight(SHELL_MIN_HEIGHT);
@@ -2097,7 +2563,7 @@
   function closeMobileFabDrawerIfOpen() {
     var doc = global.document;
     if (!doc) return;
-    var openFabClose = doc.querySelector('.fab-drawer-mount.open .fab-drawer-close');
+    var openFabClose = doc.querySelector('.fab-drawer-mount.open .fab-drawer-close, .fab-drawer.open .fab-drawer-close');
     if (openFabClose && typeof openFabClose.click === 'function') {
       openFabClose.click();
     }
@@ -2132,6 +2598,18 @@
     if (opts.scope && VALID_SCOPES.has(opts.scope)) {
       state.prefs.scope = opts.scope;
       explicitScope = true;
+      autoGlobalFromNonTerminal = false;
+    } else {
+      var openCtx = resolveSyncContext();
+      var appEl = global.document && global.document.querySelector('.ms-app');
+      var isNonTerminalPage = Boolean(appEl && (appEl.classList.contains('mode-status') || appEl.classList.contains('mode-settings')));
+      if (!explicitScope && state.prefs.scope === 'window' && !openCtx.windowId && isNonTerminalPage) {
+        state.prefs.scope = 'global';
+        autoGlobalFromNonTerminal = true;
+      } else if (autoGlobalFromNonTerminal && openCtx.windowId && !isNonTerminalPage) {
+        state.prefs.scope = 'window';
+        autoGlobalFromNonTerminal = false;
+      }
     }
     pendingFocusShell = opts.focusInput !== false;
     isOpenFlag = true;
@@ -2167,9 +2645,13 @@
       shellWs.send(JSON.stringify({ type: 'visibility', visible: false }));
     }
     if (opts.restoreFocus !== false && previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
-      try { previousFocus.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+      var hiddenOrigin = previousFocus.closest && previousFocus.closest('[hidden], .is-parked, [inert]');
+      if (!hiddenOrigin) {
+        try { previousFocus.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+      }
     }
     previousFocus = null;
+    scheduleLayoutSync();
   }
 
   function toggle(tab) {
@@ -2380,7 +2862,7 @@
     dictSettingsBtn.dataset.sdAction = 'dict-settings';
     dictSettingsBtn.addEventListener('click', function () {
       if (global.ScratchDrawerSettings && typeof global.ScratchDrawerSettings.open === 'function') {
-        if (!state.prefs.pinned) close({ restoreFocus: false });
+        close({ restoreFocus: false });
         global.ScratchDrawerSettings.open();
       }
     });
@@ -2713,7 +3195,6 @@
     '.modal-overlay',
     '.ms-modal-backdrop:not([hidden])',
     '.fp-overlay:not(.fp-dock):not(.fp-side):not(.fp-restoring)',
-    '.fp-side-maximized',
     '.fp-mermaid-dialog',
     '.fp-svg-dialog',
     '.fp-menu',
@@ -2781,14 +3262,18 @@
       });
       global.addEventListener('terminal-views-changed', function () {
         handleRuntimeContextChange(false);
+        scheduleLayoutSync();
       });
       global.addEventListener('terminal-context-changed', function () {
         handleRuntimeContextChange(false);
+        scheduleLayoutSync();
       });
       global.addEventListener('hashchange', function () {
         handleRuntimeContextChange(false);
+        scheduleLayoutSync();
       });
       global.addEventListener('resize', function () {
+        syncDrawerLayout();
         if (!drawerEl || !isOpenFlag) return;
         var h = clampDrawerHeight(state.prefs.height || 340);
         if (state.prefs.activeTab === 'shell' && h < SHELL_MIN_HEIGHT) {
@@ -2803,6 +3288,7 @@
     if (global.Store && typeof global.Store.subscribe === 'function') {
       global.Store.subscribe(function () {
         handleRuntimeContextChange(false);
+        scheduleLayoutSync();
       });
     }
   }
@@ -2865,6 +3351,7 @@
     buildDrawerDom(global.document);
     ensureChromeTriggers(global.document);
     bindGlobalListeners(global.document);
+    bindLayoutObservers(global.document);
     renderFromState();
     syncOpenClasses();
   }
@@ -2892,6 +3379,7 @@
     isOpen: function () { return isOpenFlag; },
     openLookup: openLookup,
     runCommand: runCommand,
+    syncLayout: syncDrawerLayout,
     handleStatusEvent: handleStatusEvent,
     onStatusReconnect: onStatusReconnect,
   };

@@ -469,11 +469,16 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
       if (i > 0) expect(indices[i]).toBeGreaterThan(indices[i - 1]);
     }
 
-    // Geometry & non-interference CSS checks
+    // Geometry & non-interference CSS checks (z-index sits above maximized dock 10000 and below #lp-view-popover 12000)
     expect(css).toContain('top: var(--workspace-chrome-height, 44px)');
-    expect(css).toContain('z-index: 12000');
-    expect(css).toContain('z-index: 11990');
+    expect(css).toContain('z-index: 11500');
+    expect(css).toContain('z-index: 11490');
     expect(css).toContain('width: min(780px, calc(100vw - 96px))');
+    expect(css).toContain('.sd-drawer.is-positioned');
+    expect(css).toContain('.sd-drawer.is-deck-detached');
+    expect(css).toContain('.sd-drawer.is-workplane');
+    expect(css).toContain('.sd-drawer.is-compact');
+    expect(css).toContain('body:has(.ms-app.mode-terminal)');
     expect(css).toContain('prefers-reduced-motion: reduce');
     expect(css).toContain('--mobile-viewport-height');
 
@@ -1484,11 +1489,6 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
       },
       () => {
         const el = ctx.doc.createElement('div');
-        el.className = 'fp-dock fp-side-maximized';
-        return el;
-      },
-      () => {
-        const el = ctx.doc.createElement('div');
         el.className = 'fp-menu';
         return el;
       },
@@ -1585,5 +1585,300 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
     ctx.win.CommandPalette = { isOpen: () => false };
     ctx.doc.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(ctx.drawer.isOpen()).toBe(false);
+
+    // Drawer (z:11500) floats ABOVE .fp-side-maximized (z:10000):
+    // unpinned Esc closes the drawer first; pinned drawer with focus outside lets Esc reach maximized dock.
+    const maxDock = ctx.doc.createElement('div');
+    maxDock.className = 'fp-overlay fp-side fp-dock fp-side-maximized';
+    const dockBtn = ctx.doc.createElement('button');
+    dockBtn.type = 'button';
+    maxDock.appendChild(dockBtn);
+    ctx.doc.body.appendChild(maxDock);
+
+    await ctx.drawer.open('scratchpad');
+    ctx.doc.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(ctx.drawer.isOpen()).toBe(false);
+
+    await ctx.drawer.open('scratchpad');
+    ctx.doc.querySelector('[data-sd-action="pin"]').click();
+    await new Promise((r) => setTimeout(r, 0));
+    dockBtn.focus();
+    let dockEscBubble = false;
+    const onDockEsc = (e) => { if (e.key === 'Escape') dockEscBubble = true; };
+    ctx.doc.addEventListener('keydown', onDockEsc);
+    dockBtn.dispatchEvent(new ctx.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    ctx.doc.removeEventListener('keydown', onDockEsc);
+    expect(ctx.drawer.isOpen()).toBe(true);
+    expect(dockEscBubble).toBe(true);
+    maxDock.remove();
+  });
+
+  it('anchors drawer & 3px hairline across tile, cockpit (right/left/4-column squeeze), deck, ribbon, workplane, maximized dock, settings, and mobile', async () => {
+    const mockRect = (el, left, top, width, height) => {
+      el.getBoundingClientRect = () => ({
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        x: left,
+        y: top,
+      });
+    };
+
+    const ctx = setupDrawer({
+      initialState: {
+        prefs: { activeTab: 'scratchpad', scope: 'window', height: 340, translucent: false, pinned: false, followCwd: true },
+      },
+      storeState: {
+        activeServerId: 'local',
+        activeView: 'terminal',
+        activeSession: 'main',
+        activeWindow: '@1',
+      },
+    });
+    const { win, doc, drawer } = ctx;
+    Object.defineProperty(win, 'innerWidth', { value: 1440, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 860, configurable: true });
+
+    const app = doc.createElement('div');
+    app.className = 'ms-app mode-terminal';
+    const chrome = doc.querySelector('.workspace-chrome');
+    const topbar = doc.createElement('div');
+    topbar.className = 'ms-topbar';
+    const topActions = doc.getElementById('ms-top-actions');
+    chrome.appendChild(topbar);
+    topbar.appendChild(topActions);
+
+    const msContent = doc.createElement('div');
+    msContent.className = 'ms-content';
+    app.appendChild(msContent);
+    doc.body.insertBefore(app, doc.body.firstChild);
+
+    // Add a parked cockpit stage to verify parked windows are strictly ignored!
+    const parkedWb = doc.createElement('section');
+    parkedWb.className = 'wb-stage is-parked';
+    parkedWb.hidden = true;
+    const parkedCockpit = doc.createElement('div');
+    parkedCockpit.className = 'seam-cockpit-stage';
+    mockRect(parkedWb, 272, 44, 708, 816);
+    mockRect(parkedCockpit, 280, 52, 480, 800);
+    parkedWb.appendChild(parkedCockpit);
+    msContent.appendChild(parkedWb);
+
+    const activeWb = doc.createElement('section');
+    activeWb.className = 'wb-stage';
+    const treeHost = doc.createElement('div');
+    treeHost.className = 'seam-tree-host';
+    activeWb.appendChild(treeHost);
+    msContent.appendChild(activeWb);
+
+    // 1. Tile mode with Left Sidebar (272) + Right Dock (460) -> .ms-content = [272..980] (708px)
+    mockRect(chrome, 0, 0, 980, 44);
+    mockRect(topbar, 272, 0, 708, 44);
+    mockRect(topActions, 850, 0, 120, 44);
+    mockRect(msContent, 272, 44, 708, 816);
+    mockRect(activeWb, 272, 44, 708, 816);
+    const activeTilePane = doc.createElement('div');
+    activeTilePane.className = 'seam-pane is-active';
+    mockRect(activeTilePane, 280, 52, 320, 400);
+    treeHost.appendChild(activeTilePane);
+
+    await drawer.open('scratchpad');
+    const drawerEl = doc.querySelector('.sd-drawer');
+    const backdropEl = doc.querySelector('.sd-drawer-backdrop');
+    const triggerEl = doc.querySelector('.sd-edge-trigger');
+
+    // Tile ignores parked cockpit and individual active tile pane -> centers in .ms-content (708 - 24 = 684)
+    expect(drawerEl.classList.contains('is-positioned')).toBe(true);
+    expect(drawerEl.dataset.sdStageKind).toBe('tile');
+    expect(drawerEl.dataset.sdTier).toBe('1');
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('684px');
+    expect(drawerEl.style.getPropertyValue('--sd-left')).toBe('284px');
+    expect(backdropEl.style.getPropertyValue('--sd-scrim-left')).toBe('272px');
+    expect(backdropEl.style.getPropertyValue('--sd-scrim-width')).toBe('708px');
+    expect(triggerEl.style.getPropertyValue('--sd-trigger-left')).toBe('626px');
+
+    // 2. Cockpit (right wing, right dock closed): .ms-content = [272..1440] (1168px), .seam-cockpit-stage = [280..1176] (896px)
+    mockRect(chrome, 0, 0, 1440, 44);
+    mockRect(topbar, 272, 0, 1168, 44);
+    mockRect(topActions, 1300, 0, 128, 44);
+    mockRect(msContent, 272, 44, 1168, 816);
+    mockRect(activeWb, 272, 44, 1168, 816);
+    treeHost.replaceChildren();
+    const cockpitLayout = doc.createElement('div');
+    cockpitLayout.className = 'seam-cockpit-layout';
+    const cockpitStage = doc.createElement('div');
+    cockpitStage.className = 'seam-cockpit-stage';
+    mockRect(cockpitStage, 280, 52, 896, 800);
+    cockpitLayout.appendChild(cockpitStage);
+    treeHost.appendChild(cockpitLayout);
+
+    drawer.syncLayout();
+    expect(drawerEl.dataset.sdStageKind).toBe('cockpit');
+    expect(drawerEl.dataset.sdTier).toBe('1');
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('760px');
+    expect(drawerEl.style.getPropertyValue('--sd-left')).toBe('348px'); // centered inside [280..1176], right wing [1180..1432] untouched!
+    expect(triggerEl.style.getPropertyValue('--sd-trigger-left')).toBe('728px'); // coaxial with cockpit stage center
+
+    // 2b. Cockpit (left wing): .seam-cockpit-stage shifts right [540..1432] -> drawer shifts right & hairline avoids #ms-top-actions
+    cockpitLayout.classList.add('wing-left');
+    mockRect(cockpitStage, 540, 52, 892, 800);
+    mockRect(topActions, 1000, 0, 420, 44); // wide right actions box to test hairline clamp
+    drawer.syncLayout();
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('760px');
+    expect(drawerEl.style.getPropertyValue('--sd-left')).toBe('606px');
+    expect(parseInt(triggerEl.style.getPropertyValue('--sd-trigger-left'), 10)).toBeLessThanOrEqual(972);
+    cockpitLayout.classList.remove('wing-left');
+
+    // 3. Cockpit 4-column squeeze -> Tier 2 (borrows cockpit wing, strictly protects outer left sidebar & right dock!)
+    mockRect(chrome, 0, 0, 1020, 44);
+    mockRect(topbar, 272, 0, 748, 44);
+    mockRect(topActions, 900, 0, 110, 44);
+    mockRect(msContent, 272, 44, 748, 816);
+    mockRect(activeWb, 272, 44, 748, 816);
+    mockRect(cockpitStage, 280, 52, 496, 800); // focusCap = 472 < 520, stageCap = 724 >= 520 -> Tier 2!
+    drawer.syncLayout();
+    expect(drawerEl.dataset.sdStageKind).toBe('cockpit');
+    expect(drawerEl.dataset.sdTier).toBe('2');
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('520px');
+    expect(drawerEl.classList.contains('is-compact')).toBe(true);
+    const t2Left = parseInt(drawerEl.style.getPropertyValue('--sd-left'), 10);
+    expect(t2Left).toBeGreaterThanOrEqual(284); // strictly inside .ms-content left (272 + 12)
+    expect(t2Left + 520).toBeLessThanOrEqual(1008); // strictly inside .ms-content right (1020 - 12)
+
+    // 4. Extreme squeeze (.ms-content < 520) -> Tier 3 floor (500px, full-width scrim)
+    mockRect(msContent, 272, 44, 420, 816);
+    mockRect(activeWb, 272, 44, 420, 816);
+    mockRect(cockpitStage, 280, 52, 404, 800);
+    drawer.syncLayout();
+    expect(drawerEl.dataset.sdTier).toBe('3');
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('500px');
+    expect(drawerEl.classList.contains('is-compact')).toBe(true);
+    expect(backdropEl.style.getPropertyValue('--sd-scrim-left')).toBe('0px');
+    expect(backdropEl.style.getPropertyValue('--sd-scrim-width')).toBe('1440px');
+
+    // 5. Deck view: unpinned drops from topbar (44px); pinned snaps cleanly to .seam-deck-front top (194px)
+    mockRect(chrome, 0, 0, 1440, 44);
+    mockRect(topbar, 272, 0, 1168, 44);
+    mockRect(msContent, 272, 44, 1168, 816);
+    mockRect(activeWb, 272, 44, 1168, 816);
+    treeHost.replaceChildren();
+    const deckStage = doc.createElement('div');
+    deckStage.className = 'seam-deck-stage';
+    const deckBack = doc.createElement('div');
+    deckBack.className = 'seam-deck-back';
+    const deckFront = doc.createElement('div');
+    deckFront.className = 'seam-deck-front';
+    mockRect(deckStage, 280, 52, 1152, 800);
+    mockRect(deckFront, 280, 194, 1152, 658);
+    deckStage.append(deckBack, deckFront);
+    treeHost.appendChild(deckStage);
+
+    drawer.syncLayout();
+    expect(drawerEl.dataset.sdStageKind).toBe('deck');
+    expect(drawerEl.classList.contains('is-deck-detached')).toBe(false);
+    expect(drawerEl.style.getPropertyValue('--sd-top')).toBe('44px');
+
+    doc.querySelector('[data-sd-action="pin"]').click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(drawerEl.classList.contains('is-deck-detached')).toBe(true);
+    expect(drawerEl.style.getPropertyValue('--sd-top')).toBe('194px');
+
+    // Deck pinned with too little vertical height left (< 260px) falls back to topbar
+    mockRect(deckFront, 280, 640, 1152, 212);
+    drawer.syncLayout();
+    expect(drawerEl.classList.contains('is-deck-detached')).toBe(false);
+    expect(drawerEl.style.getPropertyValue('--sd-top')).toBe('44px');
+
+    // 6. Ribbon view (68% active column + bottom minimap)
+    treeHost.replaceChildren();
+    const ribbonWrap = doc.createElement('div');
+    ribbonWrap.className = 'seam-ribbon-wrap';
+    const ribbonTrack = doc.createElement('div');
+    ribbonTrack.className = 'seam-ribbon-track';
+    const ribbonCol = doc.createElement('div');
+    ribbonCol.className = 'seam-ribbon-col';
+    const ribbonPane = doc.createElement('div');
+    ribbonPane.className = 'seam-pane is-active';
+    ribbonCol.appendChild(ribbonPane);
+    const ribbonMini = doc.createElement('div');
+    ribbonMini.className = 'seam-ribbon-minimap';
+    mockRect(ribbonWrap, 280, 52, 1152, 800);
+    mockRect(ribbonTrack, 280, 52, 1152, 760);
+    mockRect(ribbonCol, 536, 52, 640, 760);
+    mockRect(ribbonMini, 656, 820, 400, 32);
+    ribbonTrack.appendChild(ribbonCol);
+    ribbonWrap.append(ribbonTrack, ribbonMini);
+    treeHost.appendChild(ribbonWrap);
+
+    drawer.syncLayout();
+    expect(drawerEl.dataset.sdStageKind).toBe('ribbon');
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('616px'); // 640 - 24
+    expect(drawerEl.style.getPropertyValue('--sd-left')).toBe('548px'); // centered on track center 856
+
+    // 7. Workplane view (max 680px, subtle translucency class, zoom controls clearance)
+    treeHost.replaceChildren();
+    const wp = doc.createElement('div');
+    wp.className = 'seam-workplane-viewport';
+    const wpZoom = doc.createElement('div');
+    wpZoom.className = 'seam-wp-zoom-controls';
+    mockRect(wp, 272, 44, 1168, 816);
+    mockRect(wpZoom, 1240, 816, 180, 32);
+    wp.appendChild(wpZoom);
+    treeHost.appendChild(wp);
+
+    drawer.syncLayout();
+    expect(drawerEl.dataset.sdStageKind).toBe('workplane');
+    expect(drawerEl.classList.contains('is-workplane')).toBe(true);
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('680px');
+
+    // 8. Maximized right dock (.fp-side-maximized) -> Tier 3 viewport centered below maximized header
+    const maxDock = doc.createElement('div');
+    maxDock.className = 'fp-overlay fp-side fp-dock fp-side-maximized';
+    const maxHeader = doc.createElement('div');
+    maxHeader.className = 'fp-dock-tabs';
+    mockRect(maxDock, 0, 0, 1440, 860);
+    mockRect(maxHeader, 0, 0, 1440, 40);
+    maxDock.appendChild(maxHeader);
+    doc.body.appendChild(maxDock);
+
+    drawer.syncLayout();
+    expect(drawerEl.dataset.sdStageKind).toBe('maximized');
+    expect(drawerEl.dataset.sdTier).toBe('3');
+    expect(drawerEl.style.getPropertyValue('--sd-width')).toBe('760px');
+    expect(drawerEl.style.getPropertyValue('--sd-left')).toBe('340px');
+    expect(drawerEl.style.getPropertyValue('--sd-top')).toBe('40px');
+    maxDock.remove();
+
+    // 9. Pinned drawer clicking「词典设置 →」ALWAYS closes so settings form is never occluded
+    let settingsOpened = 0;
+    win.ScratchDrawerSettings = { open: () => { settingsOpened += 1; } };
+    expect(drawerEl.classList.contains('is-pinned')).toBe(true);
+    doc.querySelector('[data-sd-action="dict-settings"]').click();
+    expect(settingsOpened).toBe(1);
+    expect(drawer.isOpen()).toBe(false);
+
+    // 10. Settings view without active terminal window defaults Scratchpad to global scope,
+    //     and returning to terminal restores window scope automatically
+    app.className = 'ms-app mode-settings';
+    win.Store.setRoute({ name: 'settings', params: {} });
+    await drawer.open('scratchpad');
+    expect(drawerEl.dataset.sdStageKind).toBe('page');
+    expect(doc.querySelector('[data-sd-scope="global"]').classList.contains('is-active')).toBe(true);
+    expect(doc.querySelector('.sd-note-textarea').disabled).toBe(false);
+
+    drawer.close({ restoreFocus: false });
+    app.className = 'ms-app mode-terminal';
+    win.Store.setRoute({ name: 'terminal', params: { serverId: 'local', session: 'main', window: '@1' } });
+    await drawer.open('scratchpad');
+    expect(doc.querySelector('[data-sd-scope="window"]').classList.contains('is-active')).toBe(true);
+
+    // 11. Mobile viewport resets desktop positioning classes & vars
+    Object.defineProperty(win, 'innerWidth', { value: 390, configurable: true });
+    drawer.syncLayout();
+    expect(drawerEl.classList.contains('is-positioned')).toBe(false);
+    expect(drawerEl.style.getPropertyValue('--sd-left')).toBe('');
   });
 });
