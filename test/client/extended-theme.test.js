@@ -715,14 +715,20 @@ describe('native window transparency', () => {
     const workspaceCss = readFileSync('plugins/ui/client/css/workspace.css', 'utf8');
 
     expect(workbenchCss).toContain('.seam-wing-card.is-active');
+    expect(workbenchCss).toContain('.seam-wing-card.is-active .seam-wing-num');
+    expect(workbenchCss).toContain('.seam-wing-card.is-pane-group.is-active .seam-group-count');
     expect(workbenchCss).toContain('.seam-group-member-row.is-active');
     expect(workbenchCss).toContain('.seam-edge-seg.is-active');
     expect(workbenchCss).toMatch(/html\[data-backdrop-active\]\s*:is\([^)]*\.seam-wing-card\.is-active[^)]*\)::after/);
     expect(workbenchCss).toContain('html[data-backdrop-active] .seam-wing-card.is-active');
+    expect(workbenchCss).toContain('html[data-backdrop-active][data-color-scheme="light"] .seam-group-member-row.is-active');
     expect(workbenchCss).not.toMatch(/\.seam-wing-card\.is-active[^{]*\{[^}]*transform\s*:/);
 
     expect(workspaceCss).toContain('.sb-live-item.is-active');
+    expect(workspaceCss).toContain('.sb-live-item.is-active .sb-live-right::before');
     expect(workspaceCss).toContain('html[data-backdrop-active] .sb-live-item.is-active');
+    expect(workspaceCss).toContain('html[data-backdrop-active][data-color-scheme="light"] .sb-live-item.is-active');
+    expect(workspaceCss).not.toContain('inset 2px 0 0');
   });
 });
 
