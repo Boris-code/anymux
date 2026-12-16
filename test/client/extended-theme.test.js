@@ -730,6 +730,13 @@ describe('native window transparency', () => {
     expect(workspaceCss).toContain('html[data-backdrop-active][data-color-scheme="light"] .sb-live-item.is-active');
     expect(workspaceCss).not.toContain('inset 2px 0 0');
   });
+
+  it('keeps cockpit wing cards non-shrinking so glass overflow:hidden never clips bottom metadata vertically', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    expect(workbenchCss).toMatch(/\.seam-wing-group\s*\{[^}]*flex:\s*none/);
+    expect(workbenchCss).toMatch(/\.seam-wing-group-wrap\s*\{[^}]*flex:\s*none/);
+    expect(workbenchCss).toMatch(/\.seam-wing-card\s*\{[^}]*flex:\s*none/);
+  });
 });
 
 describe('wallpapers, glass engine, auto scheme, custom themes & typography', () => {

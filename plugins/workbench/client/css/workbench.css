@@ -1501,7 +1501,7 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 .seam-cockpit-layout.wing-left .seam-cockpit-wing,
 .seam-cockpit-wing.wing-side-left { padding: 2px 0 10px 4px; }
 
-.seam-wing-group { display: flex; flex-direction: column; gap: 8px; transform-style: preserve-3d; }
+.seam-wing-group { flex: none; display: flex; flex-direction: column; gap: 8px; transform-style: preserve-3d; }
 .seam-wing-gap-rule {
   height: 1px;
   margin: 6px 0;
@@ -1519,6 +1519,7 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 
 .seam-wing-group-wrap {
   position: relative;
+  flex: none;
   transform-origin: right center;
   transform: rotateY(-8deg);
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1560,7 +1561,7 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 .seam-edge-drawer .seam-wing-group-wrap { transform: none !important; }
 
 .seam-wing-card {
-  position: relative; text-align: left; font: inherit; color: var(--workspace-text, var(--text-primary));
+  position: relative; flex: none; text-align: left; font: inherit; color: var(--workspace-text, var(--text-primary));
   border-radius: 10px; border: 1px solid var(--workspace-line-strong, var(--border));
   padding: 9px 11px 9px 14px; cursor: pointer; transform-origin: right center;
   transform: rotateY(-8deg);

@@ -366,7 +366,7 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .tree-dots-svg { width:14px; height:14px; display:block; fill:currentColor; }
 .ms-app .tree { grid-template-columns:minmax(0,1fr); min-width:0; gap:13px; }
 .ms-app .tree-session-group,.ms-app .tree-session-group.active { display:flex; flex-direction:column; gap:2px; min-width:0; padding:0; border:0; background:none; box-shadow:none; }
-.ms-app .tree-session-row,.ms-app .tree-session-row.active { position:relative; min-width:0; min-height:22px; height:22px; padding:0; gap:0; background:none; border:0; }
+.ms-app .tree-session-row,.ms-app .tree-session-row.active { position:relative; min-width:0; min-height:22px; height:auto; padding:0; gap:0; background:none; border:0; }
 .ms-app .tree-session-row>.tree-item,.ms-app .tree-session-row.active>.tree-item {
   flex:1 1 auto; width:100%; min-width:0; height:22px; min-height:22px; padding:0 7px; border-radius:5px;
   display:flex; align-items:center; gap:6px;
@@ -517,10 +517,11 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .sb-live-more:hover,.sb-live-more:focus-visible { background:var(--workspace-hover); color:var(--workspace-text); }
 .ms-app .tree-item:hover { background:var(--workspace-hover); }
 .ms-app .tree-row-actions {
-  position:absolute; right:3px; top:50%; transform:translateY(-50%);
+  position:absolute; right:3px; top:0; height:28px;
   display:inline-flex; align-items:center; gap:1px;
   opacity:0; pointer-events:none; transition:opacity 120ms ease;
 }
+.ms-app .tree-session-row > .tree-row-actions { height:22px; }
 .ms-app .tree-session-row .tree-create-window,
 .ms-app .tree-menu-button,
 .ms-app .tree-create-window {
@@ -530,13 +531,20 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 }
 .ms-app .tree-menu-button:hover,.ms-app .tree-menu-button:focus-visible,
 .ms-app .tree-create-window:hover,.ms-app .tree-create-window:focus-visible { background:var(--workspace-hover); color:var(--workspace-text); }
-.ms-app :is(.tree-session-row,.tree-window-row):is(:hover,:focus-within,:has([aria-expanded="true"])) .tree-row-actions {
+.ms-app :is(.tree-session-row,.tree-window-row):is(:hover,:focus-within):not(:has(> .preview-window-notice:is(:hover,:focus-within))) .tree-row-actions,
+.ms-app :is(.tree-session-row,.tree-window-row):has([aria-expanded="true"]) .tree-row-actions {
   opacity:1; pointer-events:auto;
 }
-.ms-app .tree-session-row:is(:hover,:focus-within,:has([aria-expanded="true"])) .tree-session-right,
-.ms-app .tree-window-row:is(:hover,:focus-within,:has([aria-expanded="true"])) .sb-win-right,
-.ms-app .tree-window-row:is(:hover,:focus-within,:has([aria-expanded="true"])) .sb-active-dot {
+.ms-app .tree-session-row:is(:hover,:focus-within):not(:has(> .preview-window-notice:is(:hover,:focus-within))) .tree-session-right,
+.ms-app .tree-session-row:has([aria-expanded="true"]) .tree-session-right,
+.ms-app .tree-window-row:is(:hover,:focus-within):not(:has(> .preview-window-notice:is(:hover,:focus-within))) .sb-win-right,
+.ms-app .tree-window-row:has([aria-expanded="true"]) .sb-win-right,
+.ms-app .tree-window-row:is(:hover,:focus-within):not(:has(> .preview-window-notice:is(:hover,:focus-within))) .sb-active-dot,
+.ms-app .tree-window-row:has([aria-expanded="true"]) .sb-active-dot {
   opacity:0;
+}
+.ms-app :is(.tree-session-row,.tree-window-row) > .preview-window-notice {
+  flex:0 0 100%; width:100%; margin:4px 0 2px; padding:2px 6px 2px 8px; border-radius:7px;
 }
 .ms-app.mode-terminal:not(.sidebar-collapsed) .ms-sidebar {
   grid-template-columns:minmax(0,1fr);

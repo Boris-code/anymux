@@ -1711,6 +1711,24 @@ describe('native titlebar drag regions', () => {
     expect(css).toMatch(/\.ms-app\s+\.tree-row-actions\s*\{[^}]*position:\s*absolute/);
   });
 
+  it('allows wrapped .preview-window-notice rows to expand cleanly and keeps row actions anchored to the primary line', () => {
+    const css = readFileSync(new URL('../../plugins/ui/client/css/workspace.css', import.meta.url), 'utf8');
+    const sessionRowRule = css.match(/\.ms-app\s+\.tree-session-row,\s*\.ms-app\s+\.tree-session-row\.active\s*\{[^}]*\}/)?.[0] || '';
+    expect(sessionRowRule).toContain('height:auto;');
+    expect(sessionRowRule).not.toMatch(/;\s*height:\s*22px\b/);
+
+    const actionsRule = css.match(/\.ms-app\s+\.tree-row-actions\s*\{[^}]*\}/)?.[0] || '';
+    expect(actionsRule).toContain('top:0;');
+    expect(actionsRule).toContain('height:28px;');
+    expect(actionsRule).not.toContain('top:50%');
+    expect(css).toContain('.ms-app .tree-session-row > .tree-row-actions { height:22px; }');
+
+    expect(css).toContain(':not(:has(> .preview-window-notice:is(:hover,:focus-within))) .tree-row-actions');
+    const noticeRule = css.match(/\.ms-app\s+:is\(\.tree-session-row,\s*\.tree-window-row\)\s*>\s*\.preview-window-notice\s*\{[^}]*\}/)?.[0] || '';
+    expect(noticeRule).toContain('flex:0 0 100%;');
+    expect(noticeRule).toContain('margin:4px 0 2px;');
+  });
+
   it('scopes sidebar .server-switcher layout rules under .ms-sidebar and keeps topbar .crumb-host compact', () => {
     const workspaceCss = readFileSync(new URL('../../plugins/ui/client/css/workspace.css', import.meta.url), 'utf8');
     const styleCss = readFileSync(new URL('../../plugins/ui/client/css/style.css', import.meta.url), 'utf8');
