@@ -2,7 +2,6 @@
 
 import { buildPaneCardModel, cleanTerminalLines } from './stage-card-model.js';
 import { computeDropZone } from './stage-group.js';
-import { SPRING_PRESETS, springEasing, getMotionRuntime } from './terminal/motion.js';
 
 export const STAGE_MODES = [
   ['tile', '平铺', '1'],
@@ -163,7 +162,6 @@ export function flushStageGhosts(root) {
 
 export function flushActiveFlipAnimations(root) {
   if (!root) return;
-  root._activeFlipMotionRelease?.();
   root.classList?.remove('is-stage-transitioning');
   root.querySelectorAll?.('[data-flip-id], .seam-split.is-stage-entering').forEach((el) => {
     el.getAnimations?.().forEach((a) => {
@@ -266,11 +264,7 @@ function clampVal(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
-export const STAGE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
-
-function stageEasing(durationMs, preset = 'stage', win = null) {
-  return springEasing(preset, durationMs, win || (typeof window !== 'undefined' ? window : globalThis));
-}
+const STAGE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
 
 function resolveStageRoleVector(root, stageEl, prev, next, { nativeMode = false } = {}) {
   const isDeckStage = Boolean(stageEl?.classList?.contains('seam-deck-front'));
@@ -387,9 +381,9 @@ export function computeNativeStageTransition(root, beforeMap, { reducedMotion = 
     });
   }
 
-  const outVec = outgoingGhost ? resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode: true }) : null;
   const outgoing = [];
   if (outgoingGhost && nextStageIds.size > 0) {
+    const outVec = resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode: true });
     for (const paneId of outgoingGhost.stagePaneIds) {
       if (nextStageIds.has(paneId)) continue;
       const paneInfo = outgoingGhost.stagePaneRects?.get?.(paneId);
@@ -410,12 +404,6 @@ export function computeNativeStageTransition(root, beforeMap, { reducedMotion = 
   if (!incoming.length && !outgoing.length) return null;
   return {
     durationMs: 340,
-    exitDurationMs: outVec ? outVec.duration : 300,
-    spring: {
-      mass: SPRING_PRESETS.stage.mass,
-      stiffness: SPRING_PRESETS.stage.stiffness,
-      damping: SPRING_PRESETS.stage.damping,
-    },
     stageClip: { x: stageRect.left, y: stageRect.top, width: stageRect.width, height: stageRect.height },
     incoming,
     outgoing,
@@ -431,27 +419,12 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
   const flipGen = (root._flipGen = (root._flipGen || 0) + 1);
   flushStageGhosts(root);
   if (!beforeMap || !beforeMap.size || reducedMotion) {
-    root._activeFlipMotionRelease?.();
     root.classList?.remove('is-stage-transitioning');
     onOutgoingDone?.();
     onDone?.();
     return;
   }
-  const prevRelease = root._activeFlipMotionRelease;
   const win = root.ownerDocument?.defaultView;
-  const motion = getMotionRuntime(win);
-  let motionToken = motion.phase.beginMotion('transition', { source: 'stage-flip', durationMs: 340 });
-  const releaseMotion = () => {
-    if (motionToken == null) return;
-    const token = motionToken;
-    motionToken = null;
-    if (root._activeFlipMotionRelease === releaseMotion) {
-      root._activeFlipMotionRelease = null;
-    }
-    motion.phase.endMotion(token);
-  };
-  root._activeFlipMotionRelease = releaseMotion;
-  prevRelease?.();
   const skipNativeDom = nativeMode && !nativeTransitions;
   let pendingAnims = 0;
   let doneCalled = false;
@@ -460,7 +433,6 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
     pendingAnims -= 1;
     if (pendingAnims <= 0 && !doneCalled) {
       doneCalled = true;
-      releaseMotion();
       if (root._flipGen === flipGen) {
         root.classList?.remove('is-stage-transitioning');
         onDone?.();
@@ -537,7 +509,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
         { opacity: outVec.opacity, transform: endTransform },
       ];
       if (typeof ghostEl.animate === 'function') {
-        const anim = ghostEl.animate(keyframes, { duration: outVec.duration, easing: stageEasing(outVec.duration, 'stage', win), fill: 'forwards' });
+        const anim = ghostEl.animate(keyframes, { duration: outVec.duration, easing: STAGE_EASING, fill: 'forwards' });
         trackAnim(anim, cleanupGhost);
       } else {
         cleanupGhost();
@@ -566,7 +538,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
               { opacity: vec.opacity, transform: startT },
               { opacity: 1, transform: 'translate3d(0px, 0px, 0) scale(1)' },
             ],
-            { duration: vec.duration, easing: stageEasing(vec.duration, 'stage', win) },
+            { duration: vec.duration, easing: STAGE_EASING },
           );
           trackAnim(anim, () => {
             stageSplit.classList.remove('is-stage-entering');
@@ -635,7 +607,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
             { opacity: vec.opacity, transform: startTransform },
             { opacity: 1, transform: endTransform },
           ],
-          { duration: vec.duration, easing: stageEasing(vec.duration, 'stage', win) },
+          { duration: vec.duration, easing: STAGE_EASING },
         );
         trackAnim(anim, () => {
           el.classList.remove('is-stage-entering');
@@ -649,7 +621,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
           { opacity: 0, transform: (hasEndT ? computedT + ' ' : '') + 'scale(0.95) translateY(10px)' },
           { opacity: 1, transform: hasEndT ? computedT : 'none' },
         ],
-        { duration: 180, easing: stageEasing(180, 'snappy', win) },
+        { duration: 180, easing: STAGE_EASING },
       );
       trackAnim(anim);
       continue;
@@ -674,7 +646,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
             { opacity: vec.opacity, transform: startTransform },
             { opacity: 1, transform: endTransform },
           ],
-          { duration: vec.duration, easing: stageEasing(vec.duration, 'stage', win) },
+          { duration: vec.duration, easing: STAGE_EASING },
         );
         trackAnim(anim, () => {
           el.classList.remove('is-stage-entering');
@@ -689,7 +661,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
             { opacity: 0.5, transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)` },
             { opacity: 1, transform: hasEndT ? computedT : 'none' },
           ],
-          { duration: 220, easing: stageEasing(220, 'snappy', win) },
+          { duration: 220, easing: STAGE_EASING },
         );
         trackAnim(anim);
       } else if (role === 'deck-back') {
@@ -699,7 +671,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
             { opacity: 0.28, transform: `translate3d(0px, ${ty.toFixed(1)}px, 0) scale(1.06)` },
             { opacity: 1, transform: hasEndT ? computedT : 'none' },
           ],
-          { duration: 220, easing: stageEasing(220, 'snappy', win) },
+          { duration: 220, easing: STAGE_EASING },
         );
         trackAnim(anim);
       } else {
@@ -711,7 +683,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
             { opacity: 0.5, transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${startScale})` },
             { opacity: 1, transform: hasEndT ? computedT : 'none' },
           ],
-          { duration: 220, easing: stageEasing(220, 'snappy', win) },
+          { duration: 220, easing: STAGE_EASING },
         );
         trackAnim(anim);
       }
@@ -745,7 +717,7 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
       ];
     }
 
-    const anim = el.animate(keyframes, { duration: 220, easing: stageEasing(220, role === 'main' || role === 'stage' ? 'stage' : 'snappy', win) });
+    const anim = el.animate(keyframes, { duration: 220, easing: STAGE_EASING });
     trackAnim(anim, () => {
       if (isPromoted) {
         el.style.zIndex = prevZ;
@@ -758,7 +730,6 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
     root.classList?.add('is-stage-transitioning');
   } else if (!doneCalled) {
     doneCalled = true;
-    releaseMotion();
     root.classList?.remove('is-stage-transitioning');
     if (root._flipGen === flipGen) onDone?.();
   }
@@ -822,11 +793,8 @@ function getFocusedAddButton(root) {
 }
 
 function restoreAddButtonFocus(root, button) {
-  if (!button) return;
-  if (!button.isConnected) {
+  if (button && !button.isConnected) {
     root.querySelector('.' + button.classList[0])?.focus({ preventScroll: true });
-  } else if (root.ownerDocument?.activeElement !== button) {
-    button.focus({ preventScroll: true });
   }
 }
 
@@ -897,14 +865,7 @@ function captureWingFocus(view) {
 }
 
 function restoreWingFocus(view, snapshot) {
-  if (!snapshot) return false;
-  if (snapshot.el?.isConnected) {
-    if (snapshot.el.ownerDocument?.activeElement !== snapshot.el) {
-      snapshot.el.focus?.({ preventScroll: true });
-      return true;
-    }
-    return false;
-  }
+  if (!snapshot || snapshot.el?.isConnected) return false;
   const { layout, stage } = view;
   const isFocusableTarget = (el) => Boolean(el && !(stage && stage.contains(el)) && !el.closest?.('[inert]'));
   if (snapshot.kind === 'add-pane') {
@@ -1616,331 +1577,61 @@ function resolveWingItems(options, team) {
   }));
 }
 
-const containerActionRefs = new WeakMap();
-
-function syncContainerActionRefs(container, options) {
-  let refs = containerActionRefs.get(container);
-  if (!refs) {
-    refs = {};
-    containerActionRefs.set(container, refs);
-  }
-  Object.assign(refs, {
-    onSelect: options.onSelect,
-    onSelectGroup: options.onSelectGroup,
-    onSelectGroupMember: options.onSelectGroupMember,
-    onDissolveGroup: options.onDissolveGroup,
-    onSplitIn: options.onSplitIn,
-    onOpenUrl: options.onOpenUrl,
-    onClosePane: options.onClosePane,
-    onAddPane: options.onAddPane,
-    onTeamAction: options.onTeamAction,
-  });
-  return refs;
-}
-
-function reconcileKeyedChildren(container, specs, { anchor = null, matchUnmanaged = null } = {}) {
-  const existingByKey = new Map();
-  for (const child of Array.from(container.children)) {
-    if (matchUnmanaged && !matchUnmanaged(child)) continue;
-    if (child._reconcileKey && !existingByKey.has(child._reconcileKey)) {
-      existingByKey.set(child._reconcileKey, child);
-    } else {
-      child.remove();
-    }
-  }
-
-  const desiredNodes = [];
-  const keptKeys = new Set();
-  for (const spec of specs) {
-    const existing = existingByKey.get(spec.key);
-    if (existing && existing._reconcileSig === spec.sig) {
-      keptKeys.add(spec.key);
-      spec.update?.(existing);
-      desiredNodes.push(existing);
-    } else {
-      const node = spec.create();
-      node._reconcileKey = spec.key;
-      node._reconcileSig = spec.sig;
-      spec.update?.(node);
-      desiredNodes.push(node);
-    }
-  }
-
-  for (const [key, el] of existingByKey) {
-    if (!keptKeys.has(key)) el.remove();
-  }
-
-  let cursor = anchor;
-  for (let i = desiredNodes.length - 1; i >= 0; i -= 1) {
-    const node = desiredNodes[i];
-    if (node.parentNode !== container || node.nextSibling !== cursor) {
-      container.insertBefore(node, cursor);
-    }
-    cursor = node;
-  }
-}
-
-function wingPaneCardSig(entry, model, status, {
-  hasSelect, hasSplitIn, hasOpenUrl, hasClosePane, enableDrag, isActive,
-}) {
-  const telemetryAt = model.updatedAt || model.startedAt;
-  const showTime = Boolean(telemetryAt && ['working', 'needs_you', 'done'].includes(status));
-  return JSON.stringify([
-    'pane',
-    entry.paneId,
-    status,
-    Boolean(isActive),
-    Boolean(enableDrag),
-    Boolean(hasSelect),
-    Boolean(hasSplitIn),
-    Boolean(hasOpenUrl),
-    Boolean(hasClosePane),
-    model.index,
-    model.title,
-    Boolean(model.compact),
-    Boolean(model.unread),
-    Boolean(model.staleDone),
-    model.iconSvg || '',
-    model.openUrl || '',
-    model.metaItems || [],
-    telemetryAt || 0,
-    showTime ? stageRelativeTime(telemetryAt) : '',
-    model.contextLevel || '',
-    Number.isFinite(model.contextPct) ? Math.round(model.contextPct) : null,
-    model.actionVerb || '',
-    model.primaryText || '',
-    model.primaryTone || '',
-    Number.isFinite(model.progress) ? model.progress : null,
-  ]);
-}
-
-function wingGroupCardSig(gm, {
-  hasSelect, hasSelectGroup, hasSelectGroupMember, hasDissolveGroup,
-  hasSplitIn, hasClosePane, hasTeamAction, enableDrag, isActive, activePaneId,
-}) {
-  return JSON.stringify([
-    'group',
-    gm.groupId,
-    gm.title,
-    gm.status,
-    Boolean(gm.isImplicit),
-    Boolean(gm.canDissolve),
-    Boolean(gm.hasTeam),
-    Boolean(gm.hasNeedsYou),
-    Boolean(gm.hasBackgroundSubagents),
-    gm.memberCount,
-    gm.overflowCount,
-    gm.primaryPaneId || '',
-    Boolean(isActive),
-    activePaneId || '',
-    Boolean(enableDrag),
-    Boolean(hasSelect),
-    Boolean(hasSelectGroup),
-    Boolean(hasSelectGroupMember),
-    Boolean(hasDissolveGroup),
-    Boolean(hasSplitIn),
-    Boolean(hasClosePane),
-    Boolean(hasTeamAction),
-    collectGroupMemberPaneIds(gm),
-    (gm.minimapRects || []).map((r) => [r.x, r.y, r.width, r.height, r.status]),
-    (gm.visibleMembers || []).map((m) => [
-      m.key, m.kind, m.paneId || '', m.title, m.status, m.excerpt || '',
-      Boolean(m.isSubagent), Boolean(m.unparented), m.openUrl || '',
-      Boolean(m.needsAttention), m.worker?.id || '',
-      m.matchedGate?.id || '', m.matchedGate?.options || null,
-    ]),
-  ]);
-}
-
-function teamWorkerCardSig(doc, worker, gates, targetPaneId, hasTeamAction) {
-  const status = teamWorkerStatus(doc, worker);
-  const matchedGate = findWorkerGate(worker, gates);
-  return JSON.stringify([
-    'worker',
-    worker.id,
-    worker.name || '',
-    worker.pane_id || '',
-    worker.worktree_path || '',
-    worker.branch || '',
-    worker.place_mode || '',
-    status,
-    targetPaneId || '',
-    Boolean(hasTeamAction),
-    workerSummary(worker, matchedGate),
-    matchedGate ? [matchedGate.id || '', matchedGate.status || '', matchedGate.question || '', matchedGate.options || null] : null,
-  ]);
-}
-
-function buildWingItemSpecs(items, options, refs) {
-  const {
-    doc, getStatus, getCardModel, onSelect, onSelectGroup, onSelectGroupMember,
-    onDissolveGroup, onSplitIn, onOpenUrl, onClosePane, onDropOnStage, onTeamAction,
-  } = options;
-  const specs = [];
-  const seenKeys = new Set();
-  const uniqueKey = (base) => {
-    let key = base;
-    let n = 1;
-    while (seenKeys.has(key)) {
-      key = `${base}#${n}`;
-      n += 1;
-    }
-    seenKeys.add(key);
-    return key;
-  };
-  const boundSelect = onSelect ? (id) => refs.onSelect?.(id) : null;
-  const boundSelectGroup = onSelectGroup ? (gid) => refs.onSelectGroup?.(gid) : null;
-  const boundSelectGroupMember = onSelectGroupMember ? (gid, m) => refs.onSelectGroupMember?.(gid, m) : null;
-  const boundSplitIn = onSplitIn ? (id, dir) => refs.onSplitIn?.(id, dir) : null;
-  const boundOpenUrl = onOpenUrl ? (url) => refs.onOpenUrl?.(url) : null;
-  const boundClosePane = onClosePane ? (id) => refs.onClosePane?.(id) : null;
-  const boundTeamAction = onTeamAction ? (action, payload) => refs.onTeamAction?.(action, payload) : null;
-
-  for (const item of items) {
+function renderWingItems(container, items, options) {
+  const { doc, getStatus, getCardModel, onSelect, onSelectGroup, onSelectGroupMember, onDissolveGroup, onSplitIn, onOpenUrl, onClosePane, onDropOnStage, onTeamAction } = options;
+  items.forEach((item) => {
     const isActive = Boolean(item.isActive);
-    const enableDrag = Boolean(onDropOnStage) && !isActive;
     if (item.kind === 'group' && item.groupModel) {
-      const gm = item.groupModel;
-      const canDissolve = item.canDissolveActive !== false && Boolean(onDissolveGroup);
-      const boundDissolve = canDissolve ? (gid) => refs.onDissolveGroup?.(gid) : null;
-      const activePaneId = item.activePaneId || null;
-      specs.push({
-        key: uniqueKey('group:' + gm.groupId),
-        sig: wingGroupCardSig(gm, {
-          hasSelect: Boolean(onSelect),
-          hasSelectGroup: Boolean(onSelectGroup),
-          hasSelectGroupMember: Boolean(onSelectGroupMember),
-          hasDissolveGroup: canDissolve,
-          hasSplitIn: Boolean(onSplitIn),
-          hasClosePane: Boolean(onClosePane),
-          hasTeamAction: Boolean(onTeamAction),
-          enableDrag,
-          isActive,
-          activePaneId,
-        }),
-        create: () => createGroupWingCard(doc, gm, {
-          onSelect: boundSelect,
-          onSelectGroup: boundSelectGroup,
-          onSelectGroupMember: boundSelectGroupMember,
-          onDissolveGroup: boundDissolve,
-          onSplitIn: boundSplitIn,
-          onClosePane: boundClosePane,
-          onTeamAction: boundTeamAction,
-          enableDrag,
-          isActive,
-          activePaneId,
-        }),
-      });
-      continue;
+      container.append(createGroupWingCard(doc, item.groupModel, {
+        onSelect,
+        onSelectGroup,
+        onSelectGroupMember,
+        onDissolveGroup: item.canDissolveActive === false ? null : onDissolveGroup,
+        onSplitIn,
+        onClosePane,
+        onTeamAction,
+        enableDrag: Boolean(onDropOnStage) && !isActive,
+        isActive,
+        activePaneId: item.activePaneId || null,
+      }));
+      return;
     }
     const entry = item.entry || item;
-    const statusArg = getStatus?.(entry);
-    const cardModel = item.cardModel || getCardModel?.(entry) || buildPaneCardModel(entry, { status: statusArg });
-    const status = statusArg ?? cardModel.status;
-    specs.push({
-      key: uniqueKey('pane:' + entry.paneId),
-      sig: wingPaneCardSig(entry, cardModel, status, {
-        hasSelect: Boolean(onSelect),
-        hasSplitIn: Boolean(onSplitIn),
-        hasOpenUrl: Boolean(onOpenUrl),
-        hasClosePane: Boolean(onClosePane),
-        enableDrag,
-        isActive,
-      }),
-      create: () => createWingCard(doc, entry, {
-        status,
-        cardModel,
-        onSelect: boundSelect,
-        onSplitIn: boundSplitIn,
-        onOpenUrl: boundOpenUrl,
-        onClosePane: boundClosePane,
-        enableDrag,
-        isActive,
-      }),
-    });
-  }
-  return specs;
-}
-
-function renderWingItems(container, items, options) {
-  const refs = syncContainerActionRefs(container, options);
-  const specs = buildWingItemSpecs(items, options, refs);
-  reconcileKeyedChildren(container, specs);
+    container.append(createWingCard(doc, entry, {
+      status: getStatus?.(entry),
+      cardModel: item.cardModel || getCardModel?.(entry),
+      onSelect,
+      onSplitIn,
+      onOpenUrl,
+      onClosePane,
+      enableDrag: Boolean(onDropOnStage) && !isActive,
+      isActive,
+    }));
+  });
 }
 
 function appendWingContents(wing, items, { workers, gates, onTeamAction }, options) {
   const { doc, activeEntry, onAddPane } = options;
-  const fullOptions = { ...options, onTeamAction };
-  const refs = syncContainerActionRefs(wing, fullOptions);
-  const itemSpecs = buildWingItemSpecs(items, fullOptions, refs);
-  const addSlotSpec = onAddPane
-    ? {
-        key: 'add-slot',
-        sig: 'seam-wing-add-slot|standalone',
-        create: () => createAddPaneButton(doc, 'seam-wing-add-slot', 'standalone', (detail) => refs.onAddPane?.(detail)),
-      }
-    : null;
+  let paneGroup = wing;
+  if (workers.length) {
+    const teamGroup = doc.createElement('div');
+    teamGroup.className = 'seam-wing-group is-team-group';
+    workers.forEach((worker) => teamGroup.append(createTeamWingCard(doc, worker, {
+      gates, onTeamAction, targetPaneId: activeEntry.paneId,
+    })));
+    wing.append(teamGroup);
 
-  if (!workers.length) {
-    reconcileKeyedChildren(wing, addSlotSpec ? [...itemSpecs, addSlotSpec] : itemSpecs);
-    return;
+    if (items.length) {
+      const rule = doc.createElement('div');
+      rule.className = 'seam-wing-gap-rule';
+      rule.setAttribute('aria-hidden', 'true');
+      paneGroup = doc.createElement('div');
+      paneGroup.className = 'seam-wing-group is-pane-group';
+      wing.append(rule, paneGroup);
+    }
   }
-
-  const seenWorkers = new Set();
-  const workerSpecs = workers.map((worker, idx) => {
-    let key = 'worker:' + worker.id;
-    if (seenWorkers.has(key)) key = `${key}#${idx}`;
-    seenWorkers.add(key);
-    return {
-      key,
-      sig: teamWorkerCardSig(doc, worker, gates, activeEntry.paneId, Boolean(onTeamAction)),
-      create: () => createTeamWingCard(doc, worker, {
-        gates,
-        onTeamAction: onTeamAction ? (action, payload) => refs.onTeamAction?.(action, payload) : null,
-        targetPaneId: activeEntry.paneId,
-      }),
-    };
-  });
-
-  const topSpecs = [
-    {
-      key: 'team-group',
-      sig: 'team-group',
-      create: () => {
-        const teamGroup = doc.createElement('div');
-        teamGroup.className = 'seam-wing-group is-team-group';
-        return teamGroup;
-      },
-      update: (teamGroup) => reconcileKeyedChildren(teamGroup, workerSpecs),
-    },
-  ];
-
-  if (items.length) {
-    topSpecs.push({
-      key: 'gap-rule',
-      sig: 'gap-rule',
-      create: () => {
-        const rule = doc.createElement('div');
-        rule.className = 'seam-wing-gap-rule';
-        rule.setAttribute('aria-hidden', 'true');
-        return rule;
-      },
-    });
-    topSpecs.push({
-      key: 'pane-group',
-      sig: 'pane-group',
-      create: () => {
-        const paneGroup = doc.createElement('div');
-        paneGroup.className = 'seam-wing-group is-pane-group';
-        return paneGroup;
-      },
-      update: (paneGroup) => reconcileKeyedChildren(paneGroup, addSlotSpec ? [...itemSpecs, addSlotSpec] : itemSpecs),
-    });
-  } else if (addSlotSpec) {
-    topSpecs.push(addSlotSpec);
-  }
-
-  reconcileKeyedChildren(wing, topSpecs);
+  renderWingItems(paneGroup, items, { ...options, onTeamAction });
+  if (onAddPane) paneGroup.append(createAddPaneButton(doc, 'seam-wing-add-slot', 'standalone', onAddPane));
 }
 
 const cockpitViews = new WeakMap();
@@ -2160,6 +1851,7 @@ function updateEdgeControls(view, items, team) {
   });
   if (onAddPane) strip.append(createAddPaneButton(doc, 'seam-edge-add', 'standalone', onAddPane));
   const prevDrawerScrollTop = drawer.scrollTop || 0;
+  drawer.replaceChildren();
   appendWingContents(drawer, items, team, view.options);
   if (prevDrawerScrollTop > 0) drawer.scrollTop = prevDrawerScrollTop;
 }
@@ -2225,7 +1917,7 @@ function animateWingCards({ wing, before, hadWing, hovered }, opts = {}) {
       el.animate([
         { opacity: 0, transform: `translateY(6px)${suffix}`, transformOrigin: origin },
         { opacity: 1, transform: endT, transformOrigin: origin },
-      ], { duration: 180, delay: index * 18, easing: stageEasing(180, 'snappy', win) });
+      ], { duration: 180, delay: index * 18, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
     });
     return;
   }
@@ -2259,7 +1951,7 @@ function animateWingCards({ wing, before, hadWing, hovered }, opts = {}) {
     el.animate([
       { transform: `translateY(${delta.toFixed(1)}px)${suffix}`, transformOrigin: origin },
       { transform: endT, transformOrigin: origin },
-    ], { duration: 200, easing: stageEasing(200, 'snappy', win) });
+    ], { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
   }
 }
 
@@ -2326,6 +2018,7 @@ export function refreshWingContainer(host, opts = {}) {
     const prevScrollTop = wing.scrollTop || 0;
     const previousCards = _skipWingFlip ? null : captureWingCards(wing);
     wing.className = 'seam-cockpit-wing' + classNames;
+    wing.replaceChildren();
     return { wing, before: previousCards, hadWing, prevScrollTop };
   };
   const leftCount = both ? Math.ceil(items.length / 2) : 0;
@@ -2381,64 +2074,6 @@ export function renderDeckView(options) {
   refreshDeckBackCards(host);
 }
 
-function deckBackGroupSig(gm, {
-  hasSelect, hasSelectGroup, hasDissolveGroup, hasSplitIn, hasClosePane, hasDropOnStage, hasTeamAction,
-}) {
-  const attn = gm.primaryAttentionMember;
-  return JSON.stringify([
-    'deck-group',
-    gm.groupId,
-    gm.title,
-    gm.status,
-    Boolean(gm.isImplicit),
-    Boolean(gm.canDissolve),
-    Boolean(gm.hasTeam),
-    Boolean(gm.hasNeedsYou),
-    Boolean(gm.hasBackgroundSubagents),
-    gm.memberCount,
-    gm.primaryPaneId || '',
-    gm.spineSnippet || '',
-    Boolean(hasSelect),
-    Boolean(hasSelectGroup),
-    Boolean(hasDissolveGroup),
-    Boolean(hasSplitIn),
-    Boolean(hasClosePane),
-    Boolean(hasDropOnStage),
-    Boolean(hasTeamAction),
-    collectGroupMemberPaneIds(gm),
-    (gm.minimapRects || []).map((r) => [r.x, r.y, r.width, r.height, r.status]),
-    attn?.worker ? [
-      attn.worker.id, attn.status,
-      attn.matchedGate ? [attn.matchedGate.id || '', attn.matchedGate.options || null] : null,
-    ] : null,
-  ]);
-}
-
-function deckBackItemSig({
-  entry, worker, gate, model, status, needsAttention, label, summary, snippet, targetPaneId,
-  hasSelect, hasSplitIn, hasOpenUrl, hasClosePane, hasDropOnStage, hasTeamAction,
-}) {
-  return JSON.stringify([
-    'deck-item',
-    worker ? 'w:' + worker.id : 'p:' + (entry?.paneId || ''),
-    worker?.pane_id || entry?.paneId || '',
-    status,
-    Boolean(needsAttention),
-    label,
-    summary,
-    snippet,
-    model ? [model.index, model.iconSvg || '', Boolean(model.unread), model.openUrl || '', model.actionVerb || ''] : null,
-    worker ? [worker.place_mode || '', worker.worktree_path || '', worker.branch || '', targetPaneId || ''] : null,
-    gate ? [gate.id || '', gate.options || null] : null,
-    Boolean(hasSelect),
-    Boolean(hasSplitIn),
-    Boolean(hasOpenUrl),
-    Boolean(hasClosePane),
-    Boolean(hasDropOnStage),
-    Boolean(hasTeamAction),
-  ]);
-}
-
 export function refreshDeckBackCards(host, opts = {}) {
   const view = deckViews.get(host);
   if (!view || view.stage.parentNode !== host) return false;
@@ -2462,15 +2097,6 @@ export function refreshDeckBackCards(host, opts = {}) {
     onDropOnStage,
   } = view.options;
   const team = resolveCardTeam(view.options);
-  const refs = syncContainerActionRefs(stage, { ...view.options, onTeamAction: team.onTeamAction });
-  const boundSelect = onSelect ? (id) => refs.onSelect?.(id) : null;
-  const boundSelectGroup = onSelectGroup ? (gid) => refs.onSelectGroup?.(gid) : null;
-  const boundDissolveGroup = onDissolveGroup ? (gid) => refs.onDissolveGroup?.(gid) : null;
-  const boundSplitIn = onSplitIn ? (id, dir) => refs.onSplitIn?.(id, dir) : null;
-  const boundOpenUrl = onOpenUrl ? (url) => refs.onOpenUrl?.(url) : null;
-  const boundClosePane = onClosePane ? (id) => refs.onClosePane?.(id) : null;
-  const boundTeamAction = team.onTeamAction ? (action, payload) => refs.onTeamAction?.(action, payload) : null;
-
   const paneEntries = new Map((bgEntries || []).map((entry) => [entry.paneId, entry]));
   const items = resolveWingItems(view.options, team);
   const visibleBack = [
@@ -2481,133 +2107,93 @@ export function refreshDeckBackCards(host, opts = {}) {
   const stepY = narrow ? 34 : 38;
   const stepX = narrow ? 12 : 18;
   const capOffset = onAddPane ? 28 : 0;
-
-  const specs = [];
-  if (onAddPane) {
-    specs.push({
-      key: 'deck-add-cap',
-      sig: 'seam-deck-add-cap|standalone',
-      create: () => createAddPaneButton(doc, 'seam-deck-add-cap', 'standalone', (detail) => refs.onAddPane?.(detail)),
-    });
-  }
-
-  const seenKeys = new Set();
-  const uniqueKey = (base) => {
-    let key = base;
-    let n = 1;
-    while (seenKeys.has(key)) {
-      key = `${base}#${n}`;
-      n += 1;
-    }
-    seenKeys.add(key);
-    return key;
-  };
+  const cards = doc.createDocumentFragment();
+  if (onAddPane) cards.append(createAddPaneButton(doc, 'seam-deck-add-cap', 'standalone', onAddPane));
 
   visibleBack.forEach((backItem, i) => {
     const depth = visibleBack.length - i;
-    const applySlotGeometry = (card) => {
-      Object.assign(card.style, {
-        top: (capOffset + i * stepY) + 'px',
-        left: (depth * stepX) + 'px',
-        right: (depth * stepX) + 'px',
-        bottom: (depth * 8) + 'px',
-        zIndex: String(i + 1),
-      });
-      card.style.setProperty('--deck-depth', String(depth));
-    };
+    const card = doc.createElement('div');
+    Object.assign(card.style, {
+      top: (capOffset + i * stepY) + 'px',
+      left: (depth * stepX) + 'px',
+      right: (depth * stepX) + 'px',
+      bottom: (depth * 8) + 'px',
+      zIndex: String(i + 1),
+    });
+    card.style.setProperty('--deck-depth', String(depth));
 
     if (backItem.kind === 'group' && backItem.groupModel) {
       const gm = backItem.groupModel;
       const attnMember = gm.primaryAttentionMember;
-      specs.push({
-        key: uniqueKey('group:' + gm.groupId),
-        sig: deckBackGroupSig(gm, {
-          hasSelect: Boolean(onSelect),
-          hasSelectGroup: Boolean(onSelectGroup),
-          hasDissolveGroup: Boolean(onDissolveGroup),
-          hasSplitIn: Boolean(onSplitIn),
-          hasClosePane: Boolean(onClosePane),
-          hasDropOnStage: Boolean(onDropOnStage),
-          hasTeamAction: Boolean(team.onTeamAction),
-        }),
-        update: applySlotGeometry,
-        create: () => {
-          const card = doc.createElement('div');
-          card.className = 'seam-deck-back is-pane-group'
-            + (gm.isImplicit ? ' is-implicit-group' : '')
-            + (gm.hasTeam ? ' is-team' : '')
-            + (gm.hasNeedsYou ? ' is-needs-you' : '');
-          card.dataset.groupId = gm.groupId;
-          card.dataset.status = gm.status;
-          card.dataset.flipId = gm.isImplicit && gm.primaryPaneId
-            ? ('seam-pane-' + gm.primaryPaneId)
-            : ('seam-group-' + gm.groupId);
-          card.dataset.flipRole = 'deck-back';
-          if (gm.isImplicit && gm.primaryPaneId) {
-            card.dataset.paneId = gm.primaryPaneId;
-            if (onDropOnStage) {
-              enablePaneDrag(card, gm.primaryPaneId, {
-                onMicroClick: (p) => {
-                  if (boundSplitIn && p.altKey) boundSplitIn(gm.primaryPaneId, 'right');
-                  else if (boundSplitIn && p.shiftKey) boundSplitIn(gm.primaryPaneId, 'bottom');
-                  else if (typeof refs.onSelectGroup === 'function') refs.onSelectGroup(gm.groupId);
-                  else boundSelect?.(gm.primaryPaneId);
-                },
-              });
-            }
-          }
-          card.setAttribute('aria-label', gm.title);
-          bindGroupCardSelection(card, gm, {
-            onSelectGroup: boundSelectGroup,
-            onSelect: boundSelect,
-            onSplitIn: gm.isImplicit ? boundSplitIn : null,
+      card.className = 'seam-deck-back is-pane-group'
+        + (gm.isImplicit ? ' is-implicit-group' : '')
+        + (gm.hasTeam ? ' is-team' : '')
+        + (gm.hasNeedsYou ? ' is-needs-you' : '');
+      card.dataset.groupId = gm.groupId;
+      card.dataset.status = gm.status;
+      card.dataset.flipId = gm.isImplicit && gm.primaryPaneId
+        ? ('seam-pane-' + gm.primaryPaneId)
+        : ('seam-group-' + gm.groupId);
+      card.dataset.flipRole = 'deck-back';
+      if (gm.isImplicit && gm.primaryPaneId) {
+        card.dataset.paneId = gm.primaryPaneId;
+        if (onDropOnStage) {
+          enablePaneDrag(card, gm.primaryPaneId, {
+            onMicroClick: (p) => {
+              if (onSplitIn && p.altKey) onSplitIn(gm.primaryPaneId, 'right');
+              else if (onSplitIn && p.shiftKey) onSplitIn(gm.primaryPaneId, 'bottom');
+              else if (typeof onSelectGroup === 'function') onSelectGroup(gm.groupId);
+              else onSelect?.(gm.primaryPaneId);
+            },
           });
+        }
+      }
+      card.setAttribute('aria-label', gm.title);
+      bindGroupCardSelection(card, gm, { onSelectGroup, onSelect, onSplitIn: gm.isImplicit ? onSplitIn : null });
 
-          const row = doc.createElement('div');
-          row.className = 'seam-deck-spine';
-          const title = doc.createElement('strong');
-          title.textContent = gm.title;
-          const tail = doc.createElement('span');
-          tail.className = 'seam-deck-tail';
-          tail.textContent = gm.spineSnippet;
-          const count = doc.createElement('span');
-          count.className = 'seam-group-count';
-          count.textContent = String(gm.memberCount);
-          row.append(createGroupMinimapSvg(doc, gm), title, tail, count);
-          const groupPaneIds = collectGroupMemberPaneIds(gm);
-          if (groupPaneIds.length > 0) {
-            row.append(createPerfChip(doc, null, { groupIds: groupPaneIds.join(','), clickable: false }));
-          }
-          if (gm.canDissolve && boundDissolveGroup) {
-            const splits = doc.createElement('span');
-            splits.className = 'seam-wing-splits';
-            splits.append(createStageAction(doc, 'dissolve', '解散窗格组', STAGE_ACTION_ICONS.dissolve,
-              () => boundDissolveGroup(gm.groupId), ' is-dissolve'));
-            row.append(splits);
-          } else if (gm.isImplicit && gm.primaryPaneId && (boundSplitIn || boundClosePane)) {
-            row.append(createSplitActions(
-              doc,
-              boundSplitIn ? (direction) => boundSplitIn(gm.primaryPaneId, direction) : null,
-              null,
-              boundClosePane ? () => boundClosePane(gm.primaryPaneId) : null,
-            ));
-          }
+      const row = doc.createElement('div');
+      row.className = 'seam-deck-spine';
+      const title = doc.createElement('strong');
+      title.textContent = gm.title;
+      const tail = doc.createElement('span');
+      tail.className = 'seam-deck-tail';
+      tail.textContent = gm.spineSnippet;
+      const count = doc.createElement('span');
+      count.className = 'seam-group-count';
+      count.textContent = String(gm.memberCount);
+      row.append(createGroupMinimapSvg(doc, gm), title, tail, count);
+      const groupPaneIds = collectGroupMemberPaneIds(gm);
+      if (groupPaneIds.length > 0) {
+        row.append(createPerfChip(doc, null, { groupIds: groupPaneIds.join(','), clickable: false }));
+      }
+      if (gm.canDissolve && onDissolveGroup) {
+        const splits = doc.createElement('span');
+        splits.className = 'seam-wing-splits';
+        splits.append(createStageAction(doc, 'dissolve', '解散窗格组', STAGE_ACTION_ICONS.dissolve,
+          () => onDissolveGroup(gm.groupId), ' is-dissolve'));
+        row.append(splits);
+      } else if (gm.isImplicit && gm.primaryPaneId && (onSplitIn || onClosePane)) {
+        row.append(createSplitActions(
+          doc,
+          onSplitIn ? (direction) => onSplitIn(gm.primaryPaneId, direction) : null,
+          null,
+          onClosePane ? () => onClosePane(gm.primaryPaneId) : null,
+        ));
+      }
 
-          const body = doc.createElement('div');
-          body.className = 'seam-deck-body';
-          if (gm.spineSnippet) {
-            const text = doc.createElement('span');
-            text.className = 'seam-deck-summary';
-            text.textContent = gm.spineSnippet;
-            body.append(text);
-          }
-          if (attnMember?.worker) {
-            appendWorkerActions(doc, body, attnMember.worker, attnMember.matchedGate, attnMember.status, boundTeamAction);
-          }
-          card.append(row, body);
-          return card;
-        },
-      });
+      const body = doc.createElement('div');
+      body.className = 'seam-deck-body';
+      if (gm.spineSnippet) {
+        const text = doc.createElement('span');
+        text.className = 'seam-deck-summary';
+        text.textContent = gm.spineSnippet;
+        body.append(text);
+      }
+      if (attnMember?.worker) {
+        appendWorkerActions(doc, body, attnMember.worker, attnMember.matchedGate, attnMember.status, team.onTeamAction);
+      }
+      card.append(row, body);
+      cards.append(card);
       return;
     }
 
@@ -2621,106 +2207,80 @@ export function refreshDeckBackCards(host, opts = {}) {
     const label = worker ? worker.name || worker.id : model.title;
     const summary = (worker && workerSummary(worker, gate)) || model?.primaryText || '';
     const snippet = worker ? summary.replace(/\s+/g, ' ') || shortWorktreeBadge(worker.worktree_path) : model.spineSnippet;
+    card.className = 'seam-deck-back' + (needsAttention ? ' is-needs-you' : '')
+      + (!worker && status === 'done' ? (model?.unread ? ' is-unread' : ' is-read') : '');
+    card.dataset.status = needsAttention ? 'needs_you' : status;
+    if (worker) card.dataset.workerId = worker.id;
+    if (paneId) {
+      card.dataset.paneId = paneId;
+      card.dataset.flipId = 'seam-pane-' + paneId;
+      card.dataset.flipRole = 'deck-back';
+      card.setAttribute('aria-label', label);
+      bindPaneCardSelection(card, paneId, onSelect, worker ? null : onSplitIn);
+      if (!worker && onDropOnStage) {
+        enablePaneDrag(card, paneId, {
+          onMicroClick: (p) => {
+            if (onSplitIn && p.altKey) onSplitIn(paneId, 'right');
+            else if (onSplitIn && p.shiftKey) onSplitIn(paneId, 'bottom');
+            else onSelect?.(paneId);
+          },
+        });
+      }
+    }
 
-    specs.push({
-      key: uniqueKey(worker ? ('worker:' + worker.id) : ('pane:' + entry?.paneId)),
-      sig: deckBackItemSig({
-        entry,
-        worker,
-        gate,
-        model,
-        status,
-        needsAttention,
-        label,
-        summary,
-        snippet,
-        targetPaneId: activeEntry.paneId,
-        hasSelect: Boolean(onSelect),
-        hasSplitIn: Boolean(onSplitIn),
-        hasOpenUrl: Boolean(onOpenUrl),
-        hasClosePane: Boolean(onClosePane),
-        hasDropOnStage: Boolean(onDropOnStage),
-        hasTeamAction: Boolean(team.onTeamAction),
-      }),
-      update: applySlotGeometry,
-      create: () => {
-        const card = doc.createElement('div');
-        card.className = 'seam-deck-back' + (needsAttention ? ' is-needs-you' : '')
-          + (!worker && status === 'done' ? (model?.unread ? ' is-unread' : ' is-read') : '');
-        card.dataset.status = needsAttention ? 'needs_you' : status;
-        if (worker) card.dataset.workerId = worker.id;
-        if (paneId) {
-          card.dataset.paneId = paneId;
-          card.dataset.flipId = 'seam-pane-' + paneId;
-          card.dataset.flipRole = 'deck-back';
-          card.setAttribute('aria-label', label);
-          bindPaneCardSelection(card, paneId, boundSelect, worker ? null : boundSplitIn);
-          if (!worker && onDropOnStage) {
-            enablePaneDrag(card, paneId, {
-              onMicroClick: (p) => {
-                if (boundSplitIn && p.altKey) boundSplitIn(paneId, 'right');
-                else if (boundSplitIn && p.shiftKey) boundSplitIn(paneId, 'bottom');
-                else boundSelect?.(paneId);
-              },
-            });
-          }
-        }
+    const row = doc.createElement('div');
+    row.className = 'seam-deck-spine';
+    const title = doc.createElement('strong');
+    title.textContent = model ? '#' + (model.index + 1) + ' ' + label : label;
+    const tail = doc.createElement('span');
+    tail.className = 'seam-deck-tail';
+    tail.textContent = snippet;
+    row.append(createStatusDot(doc, card.dataset.status), createPaneIcon(doc, model?.iconSvg), title, tail);
+    if (paneId) {
+      row.append(createPerfChip(doc, paneId));
+    }
+    if (model?.openUrl && onOpenUrl) {
+      row.append(createStageAction(doc, 'open-url', '打开链接', STAGE_ACTION_ICONS.externalUrl,
+        () => onOpenUrl(model.openUrl), ' seam-wing-url-btn'));
+    }
+    if (worker) {
+      row.append(createTeamSplitActions(doc, worker, activeEntry.paneId, team.onTeamAction));
+    } else if (paneId && (onSplitIn || onClosePane)) {
+      row.append(createSplitActions(
+        doc,
+        onSplitIn ? (direction) => onSplitIn(paneId, direction) : null,
+        null,
+        onClosePane ? () => onClosePane(paneId) : null,
+      ));
+    }
 
-        const row = doc.createElement('div');
-        row.className = 'seam-deck-spine';
-        const title = doc.createElement('strong');
-        title.textContent = model ? '#' + (model.index + 1) + ' ' + label : label;
-        const tail = doc.createElement('span');
-        tail.className = 'seam-deck-tail';
-        tail.textContent = snippet;
-        row.append(createStatusDot(doc, card.dataset.status), createPaneIcon(doc, model?.iconSvg), title, tail);
-        if (paneId) {
-          row.append(createPerfChip(doc, paneId));
-        }
-        if (model?.openUrl && boundOpenUrl) {
-          row.append(createStageAction(doc, 'open-url', '打开链接', STAGE_ACTION_ICONS.externalUrl,
-            () => boundOpenUrl(model.openUrl), ' seam-wing-url-btn'));
-        }
-        if (worker) {
-          row.append(createTeamSplitActions(doc, worker, activeEntry.paneId, boundTeamAction));
-        } else if (paneId && (boundSplitIn || boundClosePane)) {
-          row.append(createSplitActions(
-            doc,
-            boundSplitIn ? (direction) => boundSplitIn(paneId, direction) : null,
-            null,
-            boundClosePane ? () => boundClosePane(paneId) : null,
-          ));
-        }
-
-        const body = doc.createElement('div');
-        body.className = 'seam-deck-body';
-        if (model?.actionVerb) {
-          const verb = doc.createElement('span');
-          verb.className = 'seam-wing-verb';
-          verb.textContent = model.actionVerb;
-          body.append(verb);
-        }
-        if (summary) {
-          const text = doc.createElement('span');
-          text.className = 'seam-deck-summary';
-          text.textContent = summary;
-          body.append(text);
-        }
-        if (worker) appendWorkerActions(doc, body, worker, gate, status, boundTeamAction);
-        card.append(row, body);
-        return card;
-      },
-    });
+    const body = doc.createElement('div');
+    body.className = 'seam-deck-body';
+    if (model?.actionVerb) {
+      const verb = doc.createElement('span');
+      verb.className = 'seam-wing-verb';
+      verb.textContent = model.actionVerb;
+      body.append(verb);
+    }
+    if (summary) {
+      const text = doc.createElement('span');
+      text.className = 'seam-deck-summary';
+      text.textContent = summary;
+      body.append(text);
+    }
+    if (worker) appendWorkerActions(doc, body, worker, gate, status, team.onTeamAction);
+    card.append(row, body);
+    cards.append(card);
   });
 
+  Array.from(stage.children).forEach((child) => {
+    if (child.matches('.seam-deck-back, .seam-deck-add-cap')) child.remove();
+  });
   if (!visibleBack.length && view.hovered) {
     view.hovered = false;
     view.options.onHoverFreezeChange?.(false);
   }
-  reconcileKeyedChildren(stage, specs, {
-    anchor: front,
-    matchUnmanaged: (child) => Boolean(child._reconcileKey) || child.matches?.('.seam-deck-back, .seam-deck-add-cap'),
-  });
+  stage.insertBefore(cards, front);
   stage.style.setProperty('--seam-deck-step', stepY + 'px');
   front.style.top = (capOffset + visibleBack.length * stepY) + 'px';
   restoreAddButtonFocus(stage, focusedAdd);

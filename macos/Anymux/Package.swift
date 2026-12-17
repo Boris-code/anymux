@@ -12,7 +12,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/OskarGroth/MaterialView.git", from: "1.0.0"),
-        .package(path: "Vendor/SwiftTerm"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.20.0"),
     ],
     targets: [
         .executableTarget(

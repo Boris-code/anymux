@@ -1,5 +1,4 @@
 import { newId } from '../model.js';
-import { getOverlayRegistry } from './overlay-registry.js';
 
 const receivers = new WeakMap();
 
@@ -57,11 +56,10 @@ export function createNativeTerminalSocket(global, url, onNativeEvent) {
 
 const MODALS = '[aria-modal="true"], dialog[open], .modal-overlay, .fp-overlay:not(.fp-dock), .fp-side-maximized, .blk-dialog-overlay, .blk-picker-overlay, .seam-workplane-viewport';
 const MENUS = '.seam-context-menu, .context-menu, .workspace-terminal-menu, .wb-workbench-menu[open] > .wb-command-menu, .workspace-pane-picker[open] > .workspace-pane-menu, .pane-git-popover, .rail-radar-popover:not([hidden]), .fp-menu, .fp-colfilter-pop, .notification-panel, .am-roster-popover:not([hidden]), #ms-server-popover:not([hidden]), .lp-view-popover:not([hidden]), .seam-edge-drawer.is-open, .sd-drawer.is-open:not(.is-pinned), .sd-drawer-backdrop.is-open';
-const EXTRA_OBSTRUCTIONS = [
-  '.sd-drawer.is-open', '.sd-drawer.is-transitioning', '.blk-mode-float', '.blk-mode-max', '.blk-window-menu[open] > .blk-menu', '.fp-menu-scrim',
+const OBSTRUCTIONS = [
+  MENUS, '.sd-drawer.is-open', '.blk-mode-float', '.blk-mode-max', '.blk-window-menu[open] > .blk-menu', '.fp-menu-scrim',
   '.seam-takeover-card', '.seam-takeover-chip', '.seam-chromeless-bar', '.seam-junction', '.wb-window-message', '.pane-rename-input', '.wb-history-pill',
 ].join(', ');
-const ALL_OVERLAYS = [MODALS, MENUS, EXTRA_OBSTRUCTIONS].join(', ');
 
 export function isNativeTerminalTransient(target) {
   return Boolean(target?.closest?.(MODALS + ', ' + MENUS));
@@ -97,42 +95,12 @@ export function readNativeTerminalGeometry(global, stage, panes, inputAllowed, {
   const full = { x: 0, y: 0, ...viewport };
   const stageBox = visible && visibleBox(global, stage);
   const stageClip = stageBox && intersection(stageBox, full);
-  let obscured = false;
-  let menuOpen = false;
-  const obstructions = [];
-  if (stageClip) {
-    const candidates = new Set();
-    const registeredKinds = new Map();
-    const registry = getOverlayRegistry?.(global);
-    if (registry && typeof registry.list === 'function') {
-      for (const kind of ['modal', 'menu', 'obstruction']) {
-        for (const entry of registry.list(kind)) {
-          const el = entry?.element || entry?.node || (entry?.nodeType === 1 ? entry : null);
-          if (!el) continue;
-          candidates.add(el);
-          if (!registeredKinds.has(el)) registeredKinds.set(el, entry?.kind || kind);
-        }
-      }
-    }
-    for (const el of doc.querySelectorAll(ALL_OVERLAYS)) {
-      candidates.add(el);
-    }
-    for (const el of candidates) {
-      const box = visibleBox(global, el);
-      if (!box) continue;
-      const kind = registeredKinds.get(el);
-      const isModal = kind === 'modal' || Boolean(el.matches?.(MODALS));
-      const isMenu = kind === 'menu' || Boolean(el.matches?.(MENUS));
-      const isObstruction = kind === 'obstruction' || isMenu || Boolean(el.matches?.(EXTRA_OBSTRUCTIONS));
-      if (isModal) obscured = true;
-      if (isMenu) menuOpen = true;
-      if (!obscured && isObstruction && intersection(box, stageClip)) {
-        obstructions.push(box);
-      }
-    }
-  }
-  const activeObstructions = obscured ? [] : obstructions;
-  const blocked = obscured || dragging || !stageClip || menuOpen;
+  const obscured = Boolean(stageClip && [...doc.querySelectorAll(MODALS)].some((element) => visibleBox(global, element)));
+  const menuOpen = stageClip && [...doc.querySelectorAll(MENUS)].some((element) => visibleBox(global, element));
+  const blocked = obscured || dragging || !stageClip || Boolean(menuOpen);
+  const obstructions = stageClip && !obscured ? [...doc.querySelectorAll(OBSTRUCTIONS)]
+    .map((element) => visibleBox(global, element))
+    .filter((rect) => rect && intersection(rect, stageClip)) : [];
   return {
     viewport,
     blocked,
@@ -140,7 +108,7 @@ export function readNativeTerminalGeometry(global, stage, panes, inputAllowed, {
     panes: [...panes.values()].filter((pane) => pane.nativePlaceholder).map((pane) => {
       const box = stageClip && visibleBox(global, pane.nativePlaceholder);
       const clip = box && intersection(box, stageClip);
-      const occlusions = clip ? activeObstructions.map((rect) => intersection(rect, clip)).filter(Boolean) : [];
+      const occlusions = clip ? obstructions.map((rect) => intersection(rect, clip)).filter(Boolean) : [];
       return {
         paneId: pane.paneId,
         ...(box || { x: 0, y: 0, width: 0, height: 0 }),

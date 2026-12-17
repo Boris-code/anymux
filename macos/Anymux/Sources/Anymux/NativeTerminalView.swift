@@ -11,57 +11,12 @@ protocol NativeTerminalSurfaceProtocol: AnyObject {
     func pasteText(_ text: String, forceBracketedPaste: Bool)
 }
 
-/// Lightweight layer-backed snapshot view that keeps CGImage upright inside flipped AppKit hierarchies.
-@MainActor
-final class NativeTerminalSnapshotView: NSView {
-    var cgImage: CGImage? {
-        didSet {
-            wantsLayer = true
-            needsDisplay = true
-            applyLayerContents()
-        }
-    }
-
-    var backingScale: CGFloat = 2 {
-        didSet { applyLayerContents() }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        applyLayerContents()
-    }
-
-    private func applyLayerContents() {
-        guard let layer else { return }
-        layer.contents = cgImage
-        layer.contentsScale = max(1, backingScale)
-        layer.contentsGravity = .resize
-    }
-}
-
 /// A clipped AppKit surface sits above its WebKit placeholder. Tmux still owns
 /// the terminal grid, so resizing the placeholder never reflows the VT buffer.
 @MainActor
 final class NativeTerminalViewport: NSView {
-    private final class FlippedClipView: NSView {
-        override var isFlipped: Bool { true }
-    }
-
     let surface = NativeTerminalSurface(frame: .zero)
-    private let contentClipView = FlippedClipView()
     private let clipping = CAShapeLayer()
-    private var snapshotView: NativeTerminalSnapshotView?
-    private var snapshotLayer: CALayer? { snapshotView?.layer }
-    var isSnapshotFrozen: Bool { snapshotLayer != nil }
     private var lastVisibleAreas: [CGRect]?
     private var lastMaskBounds: CGRect = .zero
     private var hitAreas: [CGRect] = []
@@ -72,53 +27,17 @@ final class NativeTerminalViewport: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = true
-        contentClipView.wantsLayer = true
-        contentClipView.layer?.masksToBounds = true
-        contentClipView.autoresizingMask = []
-        contentClipView.frame = bounds
-        addSubview(contentClipView)
-        contentClipView.addSubview(surface.nativeView)
+        addSubview(surface.nativeView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func snapshotFrame() -> CGRect {
-        let size = surface.nativeView.frame.size
-        return CGRect(origin: .zero, size: size.width > 0 && size.height > 0 ? size : bounds.size)
-    }
-
-    override func layout() {
-        super.layout()
-        if let areas = lastVisibleAreas, areas.count == 1 {
-            let rect = areas[0]
-            contentClipView.frame = rect
-            contentClipView.bounds = CGRect(origin: rect.origin, size: rect.size)
-        } else {
-            contentClipView.frame = bounds
-            contentClipView.bounds = bounds
-        }
-        snapshotView?.frame = snapshotFrame()
-    }
-
-    func setFrozenSnapshot(_ image: CGImage?, backingScale: CGFloat) {
-        if let image {
-            let view = snapshotView ?? {
-                let created = NativeTerminalSnapshotView(frame: snapshotFrame())
-                contentClipView.addSubview(created, positioned: .above, relativeTo: surface.nativeView)
-                snapshotView = created
-                return created
-            }()
-            view.frame = snapshotFrame()
-            view.backingScale = backingScale
-            view.cgImage = image
-            surface.nativeView.isHidden = true
-            surface.metalPresentsWithTransaction = true
-        } else {
-            snapshotView?.removeFromSuperview()
-            snapshotView = nil
-            surface.nativeView.isHidden = false
-            surface.metalPresentsWithTransaction = false
-        }
+    private func isFullBounds(_ areas: [CGRect], bounds: CGRect) -> Bool {
+        areas.count == 1 && !bounds.isEmpty
+            && abs(areas[0].minX - bounds.minX) <= 0.5
+            && abs(areas[0].minY - bounds.minY) <= 0.5
+            && abs(areas[0].maxX - bounds.maxX) <= 0.5
+            && abs(areas[0].maxY - bounds.maxY) <= 0.5
     }
 
     func setVisibleAreas(_ areas: [CGRect]) {
@@ -128,18 +47,9 @@ final class NativeTerminalViewport: NSView {
         hitAreas = areas
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if areas.isEmpty {
+        if isFullBounds(areas, bounds: bounds) {
             layer?.mask = nil
-            contentClipView.frame = bounds
-            contentClipView.bounds = bounds
-        } else if areas.count == 1 {
-            layer?.mask = nil
-            let rect = areas[0]
-            contentClipView.frame = rect
-            contentClipView.bounds = CGRect(origin: rect.origin, size: rect.size)
         } else {
-            contentClipView.frame = bounds
-            contentClipView.bounds = bounds
             let path = CGMutablePath()
             for rect in areas { path.addRect(rect) }
             clipping.frame = bounds

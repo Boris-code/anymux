@@ -65,8 +65,6 @@ import {
   nativeTerminalTransitionsAvailable,
   readNativeTerminalGeometry,
 } from './terminal/native-bridge.js';
-import { SPRING_PRESETS, getMotionRuntime } from './terminal/motion.js';
-import { getOverlayRegistry } from './terminal/overlay-registry.js';
 import {
   applyDomBlockFills,
   createWebglRecoveryPolicy,
@@ -130,7 +128,6 @@ import {
 
 const FONT_FAMILY = "'Anymux Mono', 'Maple Mono NF CN', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Symbols Nerd Font Mono', ui-monospace, 'SFMono-Regular', 'Menlo', monospace";
 const MAX_WEBGL_PANES = 6;
-const MAX_FRAME_WRITE_BYTES = 128 * 1024;
 const MAX_RENDER_BACKLOG = 16 * 1024 * 1024;
 const INPUT_CHUNK_BYTES = 32768;
 const CHROMELESS_ENABLED = false;
@@ -973,13 +970,6 @@ export class SeamWindowSession {
     this._windowSlideAnim = null;
     this._windowSlideGen = 0;
     this._lastObservedHostSize = { width: 0, height: 0 };
-    this._nativeGeoKey = this.target?.clientId || newId('geo');
-    this._nativeAppearanceSig = null;
-    this._nativeAppearanceRev = 0;
-    this._nativeDrawerTransitioning = false;
-    this._nativeDrawerPumpHandle = null;
-    this._nativeDrawerPumpTimer = null;
-    this._flipSnapshotSafetyTimer = null;
 
     const doc = global.document;
     const mobile = !!global.MobileUI?.isMobile();
@@ -1181,45 +1171,16 @@ export class SeamWindowSession {
     });
     if (typeof global.webkit?.messageHandlers?.anymuxNativeTerminal?.postMessage === 'function') {
       const updateGeometry = () => this._scheduleNativeGeometry();
-      const handleScroll = (event) => {
-        const target = event?.target;
-        if (target !== doc && target !== doc.documentElement && target !== doc.body && !target?.contains?.(this.viewport)) {
-          return;
-        }
-        updateGeometry();
-      };
-      const handleAnimationOrTransitionEnd = (event) => {
-        const target = event?.target;
-        if (
-          target?.closest?.('.seam-pane, .xterm, .ms-sidebar')
-          && !isNativeTerminalTransient(target)
-          && !target?.classList?.contains('ms-sidebar')
-        ) {
-          return;
-        }
-        updateGeometry();
-      };
       const handleWebFocus = (event) => {
         if (!isNativeTerminalTransient(event.target)) this.nativeKeyboardPane = null;
         updateGeometry();
       };
-      this._listen(doc, 'scroll', handleScroll, true);
+      this._listen(doc, 'scroll', updateGeometry, true);
       this._listen(doc, 'focusin', handleWebFocus);
       this._listen(doc, 'fullscreenchange', updateGeometry);
-      this._listen(doc, 'transitionend', handleAnimationOrTransitionEnd);
-      this._listen(doc, 'animationend', handleAnimationOrTransitionEnd);
+      this._listen(doc, 'transitionend', updateGeometry);
+      this._listen(doc, 'animationend', updateGeometry);
       this._listen(doc, 'toggle', updateGeometry, true);
-      const overlaySub = getOverlayRegistry(global)?.subscribe?.(() => this._scheduleNativeGeometry());
-      if (typeof overlaySub === 'function') this.cleanups.push(overlaySub);
-      this._listen(global, 'anymux-drawer-transition', (event) => {
-        if (!this.nativeTerminal || this.disposed) return;
-        const detail = event?.detail || {};
-        if (detail.done) {
-          this._stopNativeDrawerTransitionPump(true);
-          return;
-        }
-        this._startNativeDrawerTransitionPump(detail.durationMs || 220);
-      });
       this._nativeObservedNodes = new WeakSet();
       if (global.MutationObserver) {
         this.nativeGeometryObserver = new global.MutationObserver((mutations) => this._handleNativeGeometryMutations(mutations));
@@ -1388,12 +1349,10 @@ export class SeamWindowSession {
       pane.historyLoading = false;
       pane.historyRequestedLines = 0;
       pane.nativeScroll = null;
-      this._cancelPaneLiveWrite(pane);
     }
     this._setStatus('connecting', this.attempt ? '正在重新连接' : '正在连接');
 
     this.nativeGeometrySignature = null;
-    this._nativeAppearanceSig = null;
     this.nativeFailure = null;
     const url = this._url();
     const ws = this.nativeTerminal
@@ -1404,9 +1363,7 @@ export class SeamWindowSession {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     this.connectTimer = this.global.setTimeout(() => { if (current()) this._drop(true, '连接超时'); }, 20_000);
-    ws.onopen = () => {
-      if (current()) this._nativeAppearanceSig = null;
-    };
+    ws.onopen = () => {};
     ws.onmessage = (event) => {
       if (!current()) return;
       try {
@@ -1464,7 +1421,6 @@ export class SeamWindowSession {
     this.nativeCellMetrics = null;
     this.nativeFocusRequest = null;
     this.nativeKeyboardPane = null;
-    this._nativeAppearanceSig = null;
     this._disconnect();
     this._observeNativeGeometry();
     if (!nativeTerminal && !this.fontReady) this._prepareFonts();
@@ -1568,75 +1524,12 @@ export class SeamWindowSession {
     }
   }
 
-  _nativeBridgeKey() {
-    return 'native-geometry:' + this._nativeGeoKey;
-  }
-
-  _cancelNativeGeometry() {
-    if (this.nativeGeometryTimer == null) return;
-    const timer = this.nativeGeometryTimer;
-    this.nativeGeometryTimer = null;
-    if (timer && typeof timer === 'object' && timer.viaScheduler) {
-      getMotionRuntime(this.global)?.scheduler?.cancel?.(this._nativeBridgeKey());
-      return;
-    }
-    if (typeof this.global.cancelAnimationFrame === 'function') this.global.cancelAnimationFrame(timer);
-    else this.global.clearTimeout(timer);
-  }
-
-  _stopNativeDrawerTransitionPump(syncFinal = false) {
-    if (this._nativeDrawerPumpHandle != null) {
-      if (typeof this.global.cancelAnimationFrame === 'function') this.global.cancelAnimationFrame(this._nativeDrawerPumpHandle);
-      else this.global.clearTimeout(this._nativeDrawerPumpHandle);
-      this._nativeDrawerPumpHandle = null;
-    }
-    if (this._nativeDrawerPumpTimer != null) {
-      this.global.clearTimeout(this._nativeDrawerPumpTimer);
-      this._nativeDrawerPumpTimer = null;
-    }
-    const wasTransitioning = this._nativeDrawerTransitioning;
-    this._nativeDrawerTransitioning = false;
-    if (syncFinal && wasTransitioning && this.nativeTerminal && !this.disposed && !this.parked && this.visible) {
-      this._scheduleNativeGeometry();
-    }
-  }
-
-  _startNativeDrawerTransitionPump(durationMs = 220) {
-    this._stopNativeDrawerTransitionPump(false);
-    if (!this.nativeTerminal || this.disposed) return;
-    this._nativeDrawerTransitioning = true;
-    this._scheduleNativeGeometry();
-    const pump = () => {
-      this._nativeDrawerPumpHandle = null;
-      if (!this._nativeDrawerTransitioning || !this.nativeTerminal || this.disposed) return;
-      this._scheduleNativeGeometry();
-      if (!this._nativeDrawerTransitioning) return;
-      this._nativeDrawerPumpHandle = typeof this.global.requestAnimationFrame === 'function'
-        ? this.global.requestAnimationFrame(pump)
-        : this.global.setTimeout(pump, 16);
-    };
-    this._nativeDrawerPumpHandle = typeof this.global.requestAnimationFrame === 'function'
-      ? this.global.requestAnimationFrame(pump)
-      : this.global.setTimeout(pump, 16);
-    const timeoutMs = Math.max(260, Number(durationMs) + 40);
-    this._nativeDrawerPumpTimer = this.global.setTimeout(() => {
-      this._nativeDrawerPumpTimer = null;
-      this._stopNativeDrawerTransitionPump(true);
-    }, timeoutMs);
-  }
-
   _scheduleNativeGeometry() {
     if (!this.nativeTerminal || !this.ws?.native || this.disposed || this.parked || !this.visible || this.nativeGeometryTimer != null) return;
     const update = () => {
       this.nativeGeometryTimer = null;
       this._syncNativeGeometry();
     };
-    const scheduler = getMotionRuntime(this.global)?.scheduler;
-    if (typeof scheduler?.bridge === 'function') {
-      this.nativeGeometryTimer = { viaScheduler: true };
-      scheduler.bridge(this._nativeBridgeKey(), update);
-      return;
-    }
     this.nativeGeometryTimer = typeof this.global.requestAnimationFrame === 'function'
       ? this.global.requestAnimationFrame(update) : this.global.setTimeout(update, 0);
   }
@@ -1711,8 +1604,6 @@ export class SeamWindowSession {
     return {
       transition: {
         durationMs: kind === 'exit' ? 260 : 220,
-        exitDurationMs: 260,
-        spring: { ...(SPRING_PRESETS?.drawer || { stiffness: 360, damping: 34, mass: 1 }) },
         stageClip,
         incoming,
         outgoing,
@@ -1753,13 +1644,12 @@ export class SeamWindowSession {
       cleanup();
       return;
     }
-    const easing = getMotionRuntime(this.global)?.springEasing?.('drawer', durationMs) || 'cubic-bezier(0.32, 0.72, 0, 1)';
     const anim = this.treeHost.animate(
       [
         { opacity: 0.18, transformOrigin: 'center center', transform: `translate3d(0px, ${(dir * 20).toFixed(1)}px, 0) scale(0.985)` },
         { opacity: 1, transformOrigin: 'center center', transform: 'translate3d(0px, 0px, 0) scale(1)' },
       ],
-      { duration: durationMs, easing },
+      { duration: durationMs, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' },
     );
     this._windowSlideAnim = anim;
     let settled = false;
@@ -1794,7 +1684,6 @@ export class SeamWindowSession {
 
   _syncNativeGeometry({ transition = null, forceExitPark = false } = {}) {
     if (!this.nativeTerminal || !this.ws?.native || this.disposed) return;
-    this._cancelNativeGeometry();
     const geometry = readNativeTerminalGeometry(
       this.global,
       this.viewport,
@@ -1831,41 +1720,29 @@ export class SeamWindowSession {
     const { Theme } = this.global;
     const colorScheme = Theme?.getColorScheme?.() || 'dark';
     const allowTransparency = Boolean(Theme?.isBackdropActive?.() || (Theme?.getTransparency?.() || 0) > 0);
-    const theme = {
-      ...(Theme?.getOpaqueTerminalTheme?.() || Theme?.getTerminalTheme?.()),
-      colorScheme,
-      allowTransparency,
-      // The panel backdrop already carries the configured tint.
-      backgroundOpacity: allowTransparency ? 0 : 1,
-      allowUpload: this.global.PanelSlots?.hasPlugin?.('upload', this.target.serverId) ?? true,
-      minimumContrastRatio: resolveMinimumContrastRatio(colorScheme),
-    };
-    const typography = {
-      fontFamily: FONT_FAMILY,
-      fontSize: this.fontSize,
-      lineHeight: this.lineHeight,
-      cursorStyle: this.cursorStyle,
-      cursorBlink: this.cursorBlink,
-    };
-    const appearanceSig = JSON.stringify({ theme, typography });
-    if (appearanceSig !== this._nativeAppearanceSig) {
-      this._nativeAppearanceSig = appearanceSig;
-      this._nativeAppearanceRev = (this._nativeAppearanceRev || 0) + 1;
-      this.ws.native('appearance', {
-        revision: this._nativeAppearanceRev,
-        theme,
-        typography,
-      });
-    }
     const args = {
       viewport: effectiveGeometry.viewport,
       blocked: effectiveGeometry.blocked,
       obscured: effectiveGeometry.obscured,
       panes: effectiveGeometry.panes,
       focusedPaneId: this.activePaneId,
-      appearanceRev: this._nativeAppearanceRev,
-      ...(this._nativeDrawerTransitioning ? { drawerTransition: true } : {}),
+      theme: {
+        ...(Theme?.getOpaqueTerminalTheme?.() || Theme?.getTerminalTheme?.()),
+        colorScheme,
+        allowTransparency,
+        // The panel backdrop already carries the configured tint.
+        backgroundOpacity: allowTransparency ? 0 : 1,
+        allowUpload: this.global.PanelSlots?.hasPlugin?.('upload', this.target.serverId) ?? true,
+        minimumContrastRatio: resolveMinimumContrastRatio(colorScheme),
+      },
+      typography: { fontFamily: FONT_FAMILY, fontSize: this.fontSize, lineHeight: this.lineHeight, cursorStyle: this.cursorStyle, cursorBlink: this.cursorBlink },
     };
+    const appearanceSig = JSON.stringify({ theme: args.theme, typography: args.typography });
+    if (appearanceSig !== this._nativeAppearanceSig) {
+      this._nativeAppearanceSig = appearanceSig;
+      this._nativeAppearanceRev = (this._nativeAppearanceRev || 0) + 1;
+    }
+    args.appearanceRev = this._nativeAppearanceRev;
     const signature = JSON.stringify(args);
     if (effectiveTransition || signature !== this.nativeGeometrySignature) {
       this.nativeGeometrySignature = signature;
@@ -2398,46 +2275,6 @@ export class SeamWindowSession {
     this._scheduleViewportDemand();
   }
 
-  _isFlipOrMotionActive() {
-    const motion = getMotionRuntime(this.global);
-    return this._spatialFlipUntil > Date.now() || Boolean(motion?.phase?.isAnimating?.());
-  }
-
-  _hasDeferredFlipSnapshots() {
-    for (const entry of this.panes.values()) {
-      if (entry._flipDeferredSnapshot) return true;
-    }
-    return false;
-  }
-
-  _clearFlipSnapshotSafetyTimer() {
-    if (this._flipSnapshotSafetyTimer != null) {
-      this.global.clearTimeout(this._flipSnapshotSafetyTimer);
-      this._flipSnapshotSafetyTimer = null;
-    }
-  }
-
-  _scheduleDeferredFlipSnapshotFlush() {
-    const settleKey = 'flip-snapshots:' + this._nativeGeoKey;
-    const motion = getMotionRuntime(this.global);
-    motion?.phase?.onSettle?.(settleKey, () => {
-      if (this.disposed || this._spatialFlipUntil > Date.now()) return;
-      this._clearFlipSnapshotSafetyTimer();
-      this._flushDeferredFlipSnapshots();
-    });
-    this._clearFlipSnapshotSafetyTimer();
-    const waitMs = Math.max(0, this._spatialFlipUntil - Date.now()) + 120;
-    this._flipSnapshotSafetyTimer = this.global.setTimeout(() => {
-      this._flipSnapshotSafetyTimer = null;
-      if (this.disposed || !this._hasDeferredFlipSnapshots()) return;
-      if (this._isFlipOrMotionActive()) {
-        this._scheduleDeferredFlipSnapshotFlush();
-        return;
-      }
-      this._flushDeferredFlipSnapshots();
-    }, waitMs);
-  }
-
   _clearDeferredFlipSnapshot(entry) {
     if (!entry) return;
     entry._flipDeferredSnapshot = null;
@@ -2461,14 +2298,13 @@ export class SeamWindowSession {
       }
     } else if (entry.hydrated) {
       for (const chunk of queuedOutputs) {
+        this._observeLivePaneOutput(entry, chunk);
         this._queueLiveWrite(entry, chunk, epoch);
       }
     }
   }
 
   _flushDeferredFlipSnapshots() {
-    this._clearFlipSnapshotSafetyTimer();
-    getMotionRuntime(this.global)?.phase?.cancelSettle?.('flip-snapshots:' + this._nativeGeoKey);
     for (const entry of this.panes.values()) {
       this._flushDeferredFlipSnapshot(entry);
     }
@@ -2481,7 +2317,7 @@ export class SeamWindowSession {
       this._ensurePaneRenderer(entry, entry.meta);
     }
     if (entry.isRich) return;
-    if (entry._flipDeferredSnapshot && !this._isFlipOrMotionActive()) {
+    if (entry._flipDeferredSnapshot && !(this._spatialFlipUntil > Date.now())) {
       this._flushDeferredFlipSnapshot(entry);
     }
     if (frame.kind === 'output') {
@@ -2509,6 +2345,7 @@ export class SeamWindowSession {
         return;
       }
       if (entry.hydrated) {
+        this._observeLivePaneOutput(entry, frame.data);
         this._queueLiveWrite(entry, frame.data, epoch);
       }
       return;
@@ -2568,15 +2405,16 @@ export class SeamWindowSession {
       return;
     }
 
-    if (this._isFlipOrMotionActive()
+    if (this._spatialFlipUntil > Date.now()
       && entry.everHydrated
-      && !entry.restoring) {
+      && !entry.restoring
+      && entry.term.cols === frame.cols
+      && entry.term.rows === frame.rows) {
       entry._flipDeferredSnapshot = { frame, epoch };
       entry._flipDeferredOutputs = [];
       entry._flipDeferredOutputBytes = 0;
       entry.lastSeq = frame.seq;
       this._applySnapshotHistory(entry, frame.historyLines, frame.historyTotal);
-      this._scheduleDeferredFlipSnapshotFlush();
       return;
     }
 
@@ -2602,7 +2440,6 @@ export class SeamWindowSession {
     entry.restoring = true;
     entry.pendingWrites = [];
     entry.pendingBytes = 0;
-    this._cancelPaneLiveWrite(entry);
     entry.liveChunks = [];
     entry.liveBytes = 0;
     const snapEpoch = (entry.snapshotEpoch = (entry.snapshotEpoch || 0) + 1);
@@ -2630,6 +2467,7 @@ export class SeamWindowSession {
       const queued = entry.pendingWrites.splice(0);
       entry.pendingBytes = 0;
       for (const chunk of queued) {
+        this._observeLivePaneOutput(entry, chunk);
         this._queueLiveWrite(entry, chunk, epoch);
       }
       if (restoreAnchor) {
@@ -2718,112 +2556,6 @@ export class SeamWindowSession {
     this._pendingAcks.clear();
   }
 
-  _resumeHeldLiveWrites() {
-    if (this.disposed || this._isFlipOrMotionActive()) return;
-    for (const entry of this.panes.values()) {
-      if (!entry._liveMotionHeld) continue;
-      entry._liveMotionHeld = false;
-      if (entry._liveMotionTimer != null) {
-        this.global.clearTimeout(entry._liveMotionTimer);
-        entry._liveMotionTimer = null;
-      }
-      if (!entry.restoring && entry.hydrated && entry.liveChunks.length) {
-        this._scheduleLiveWriteFlush(entry);
-      }
-    }
-  }
-
-  _cancelPaneLiveWrite(entry) {
-    if (!entry) return;
-    entry.flushScheduled = false;
-    entry._liveMotionHeld = false;
-    if (entry._liveMotionTimer != null) {
-      this.global.clearTimeout(entry._liveMotionTimer);
-      entry._liveMotionTimer = null;
-    }
-    const motion = getMotionRuntime(this.global);
-    motion?.scheduler?.cancel?.('live-write:' + entry.paneId);
-    motion?.phase?.cancelSettle?.('live-write:' + entry.paneId);
-  }
-
-  _scheduleLiveWriteFlush(entry) {
-    if (entry.flushScheduled || this.disposed || !entry.liveChunks.length) return;
-    const epoch = entry._liveEpoch;
-    const motion = getMotionRuntime(this.global);
-    if (entry.everHydrated && this._isFlipOrMotionActive()) {
-      if (entry._liveMotionHeld) return;
-      entry._liveMotionHeld = true;
-      const resume = () => {
-        if (!entry._liveMotionHeld) return;
-        entry._liveMotionHeld = false;
-        if (entry._liveMotionTimer != null) {
-          this.global.clearTimeout(entry._liveMotionTimer);
-          entry._liveMotionTimer = null;
-        }
-        if (this.disposed || epoch !== this.epoch || entry.restoring || !this.panes.has(entry.paneId)) return;
-        if (entry.liveChunks.length) this._scheduleLiveWriteFlush(entry);
-      };
-      motion?.phase?.onSettle?.('live-write:' + entry.paneId, resume);
-      const safetyMs = Math.max(40, (this._spatialFlipUntil > Date.now() ? (this._spatialFlipUntil - Date.now()) : 260) + 120);
-      entry._liveMotionTimer = this.global.setTimeout(() => {
-        entry._liveMotionTimer = null;
-        if (this.disposed) return;
-        if (entry.everHydrated && this._isFlipOrMotionActive()) {
-          entry._liveMotionHeld = false;
-          this._scheduleLiveWriteFlush(entry);
-          return;
-        }
-        resume();
-      }, safetyMs);
-      return;
-    }
-    entry.flushScheduled = true;
-    const flush = () => {
-      entry.flushScheduled = false;
-      if (this.disposed || epoch !== this.epoch || entry.restoring || !this.panes.has(entry.paneId)) return;
-      if (!entry.liveChunks.length) return;
-      if (entry.everHydrated && this._isFlipOrMotionActive()) {
-        this._scheduleLiveWriteFlush(entry);
-        return;
-      }
-      let batchBytes = 0;
-      let count = 0;
-      while (count < entry.liveChunks.length) {
-        const nextLen = entry.liveChunks[count].byteLength;
-        if (count > 0 && batchBytes + nextLen > MAX_FRAME_WRITE_BYTES) break;
-        batchBytes += nextLen;
-        count += 1;
-      }
-      const chunks = entry.liveChunks.splice(0, count);
-      entry.liveBytes = Math.max(0, entry.liveBytes - batchBytes);
-      let payload;
-      if (chunks.length === 1) {
-        payload = chunks[0];
-      } else {
-        payload = new Uint8Array(batchBytes);
-        let offset = 0;
-        for (const chunk of chunks) {
-          payload.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-      }
-      this._observeLivePaneOutput(entry, payload);
-      entry.term.write(payload, () => {
-        if (!this.disposed && epoch === this.epoch) this._ackOutput(entry.paneId, batchBytes);
-      });
-      if (entry.liveChunks.length > 0) {
-        this._scheduleLiveWriteFlush(entry);
-      }
-    };
-    if (typeof motion?.scheduler?.mutate === 'function') {
-      motion.scheduler.mutate('live-write:' + entry.paneId, flush);
-    } else if (typeof this.global.requestAnimationFrame === 'function') {
-      this.global.requestAnimationFrame(flush);
-    } else {
-      this.global.setTimeout(flush, 16);
-    }
-  }
-
   _queueLiveWrite(entry, bytes, epoch) {
     if (!bytes?.byteLength) return;
     entry.liveBytes += bytes.byteLength;
@@ -2832,8 +2564,36 @@ export class SeamWindowSession {
       return;
     }
     entry.liveChunks.push(bytes);
-    entry._liveEpoch = epoch;
-    this._scheduleLiveWriteFlush(entry);
+    if (entry.flushScheduled) return;
+    entry.flushScheduled = true;
+    const schedule = typeof this.global.queueMicrotask === 'function'
+      ? (fn) => this.global.queueMicrotask(fn)
+      : (fn) => Promise.resolve().then(fn);
+    schedule(() => {
+      entry.flushScheduled = false;
+      if (this.disposed || epoch !== this.epoch || entry.restoring || !this.panes.has(entry.paneId)) return;
+      if (!entry.liveChunks.length) return;
+      const chunks = entry.liveChunks.splice(0);
+      entry.liveBytes = 0;
+      if (chunks.length === 1) {
+        const len = chunks[0].byteLength;
+        entry.term.write(chunks[0], () => {
+          if (!this.disposed && epoch === this.epoch) this._ackOutput(entry.paneId, len);
+        });
+      } else {
+        let total = 0;
+        for (const chunk of chunks) total += chunk.byteLength;
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        entry.term.write(merged, () => {
+          if (!this.disposed && epoch === this.epoch) this._ackOutput(entry.paneId, total);
+        });
+      }
+    });
   }
 
   _reportPaneFocus({ deferSnapshot = false } = {}) {
@@ -2994,7 +2754,6 @@ export class SeamWindowSession {
 
   _teardownPaneRenderer(entry) {
     this._clearHoverTimer(entry);
-    this._cancelPaneLiveWrite(entry);
     entry.inputBatchActive = false;
     entry.inputBatchBuf = '';
     entry.pointerType = null;
@@ -3114,33 +2873,14 @@ export class SeamWindowSession {
         entry._pendingOutput = [];
         entry._pendingOutputBytes = 0;
         this._applySnapshotFrame(entry, pending.frame, pending.epoch);
-        const immediateOut = [];
         for (const chunk of pendingOut) {
           if (entry.restoring) {
             entry.pendingBytes += chunk.byteLength;
             entry.pendingWrites.push(chunk);
-          } else if (entry.hydrated && chunk?.byteLength) {
-            immediateOut.push(chunk);
+          } else if (entry.hydrated) {
+            this._observeLivePaneOutput(entry, chunk);
+            this._queueLiveWrite(entry, chunk, pending.epoch);
           }
-        }
-        if (immediateOut.length) {
-          let total = 0;
-          for (const chunk of immediateOut) total += chunk.byteLength;
-          let payload;
-          if (immediateOut.length === 1) {
-            payload = immediateOut[0];
-          } else {
-            payload = new Uint8Array(total);
-            let offset = 0;
-            for (const chunk of immediateOut) {
-              payload.set(chunk, offset);
-              offset += chunk.byteLength;
-            }
-          }
-          this._observeLivePaneOutput(entry, payload);
-          entry.term.write(payload, () => {
-            if (!this.disposed && pending.epoch === this.epoch) this._ackOutput(entry.paneId, total);
-          });
         }
       } else {
         const useZoomedGrid = this._isSpatialFocusMode()
@@ -3692,7 +3432,7 @@ export class SeamWindowSession {
     }
     this._installTouchSelection(entry);
 
-    if ((entry.paneId === this.activePaneId || this.panes.size <= 1) && !this._isFlipOrMotionActive()) {
+    if ((entry.paneId === this.activePaneId || this.panes.size <= 1) && !(this._spatialFlipUntil > Date.now())) {
       this._attachWebglAddon(entry);
     } else {
       this._scheduleWebglAddons();
@@ -3727,74 +3467,20 @@ export class SeamWindowSession {
     this._disposePaneWebglImmediate(entry);
   }
 
-  _prioritizedWebglPanes() {
-    const stageIds = new Set(this._stagePaneIds());
-    const candidates = [];
+  _connectedTerminalPaneCount() {
+    let count = 0;
     for (const pane of this.panes.values()) {
-      if (!pane.isRich && pane.term && pane.body?.isConnected && !(pane.el?.isConnected && pane.el.closest?.('.seam-stage-ghost'))) {
-        candidates.push(pane);
-      }
+      if (!pane.isRich && pane.body?.isConnected && !(pane.el?.isConnected && pane.el.closest?.('.seam-stage-ghost'))) count += 1;
     }
-    candidates.sort((a, b) => {
-      const aActive = a.paneId === this.activePaneId ? 1 : 0;
-      const bActive = b.paneId === this.activePaneId ? 1 : 0;
-      if (aActive !== bActive) return bActive - aActive;
-      const aStage = stageIds.has(a.paneId) ? 1 : 0;
-      const bStage = stageIds.has(b.paneId) ? 1 : 0;
-      if (aStage !== bStage) return bStage - aStage;
-      const aTime = a._lastFocusedAt || this._paneLastFocusedAt.get(a.paneId) || 0;
-      const bTime = b._lastFocusedAt || this._paneLastFocusedAt.get(b.paneId) || 0;
-      return bTime - aTime;
-    });
-    return candidates.slice(0, MAX_WEBGL_PANES);
+    return count;
   }
 
   _attachWebglAddon(entry) {
-    if (this.disposed || this.parked || !this.global.WebglAddon || !entry?.term || !entry?.body?.isConnected || entry.isRich || entry.webglAddon) {
-      return;
-    }
-    if (this._isFlipOrMotionActive()) {
-      this._scheduleWebglAddons();
-      return;
-    }
-    const prioritized = this._prioritizedWebglPanes();
-    const topSet = new Set(prioritized);
-    if (!topSet.has(entry)) {
+    if (this.disposed || this.parked || !this.global.WebglAddon || !entry?.term || !entry?.body?.isConnected || this._connectedTerminalPaneCount() > MAX_WEBGL_PANES || entry.isRich || entry.webglAddon) {
       return;
     }
     if (entry.webglRecovery && !entry.webglRecovery.canRetry()) {
       return;
-    }
-    const activeWebgl = [...this.panes.values()].filter((p) => p.webglAddon);
-    if (activeWebgl.length >= MAX_WEBGL_PANES) {
-      const stageIds = new Set(this._stagePaneIds());
-      activeWebgl.sort((a, b) => {
-        const aInTop = topSet.has(a) ? 1 : 0;
-        const bInTop = topSet.has(b) ? 1 : 0;
-        if (aInTop !== bInTop) return aInTop - bInTop;
-        const aActive = a.paneId === this.activePaneId ? 1 : 0;
-        const bActive = b.paneId === this.activePaneId ? 1 : 0;
-        if (aActive !== bActive) return aActive - bActive;
-        const aStage = stageIds.has(a.paneId) ? 1 : 0;
-        const bStage = stageIds.has(b.paneId) ? 1 : 0;
-        if (aStage !== bStage) return aStage - bStage;
-        const aTime = a._lastFocusedAt || this._paneLastFocusedAt.get(a.paneId) || 0;
-        const bTime = b._lastFocusedAt || this._paneLastFocusedAt.get(b.paneId) || 0;
-        return aTime - bTime;
-      });
-      while (activeWebgl.length >= MAX_WEBGL_PANES) {
-        const victim = activeWebgl.shift();
-        if (!victim || victim === entry) break;
-        const vAddon = victim.webglAddon;
-        victim.webglAddon = null;
-        if (victim._retainedWebglKey) {
-          this._webglRetentionRegistry.take(victim._retainedWebglKey);
-          victim._retainedWebglKey = null;
-        }
-        try { vAddon?.dispose?.(); } catch { /* ignore */ }
-        if (victim.term?.element) applyDomBlockFills(victim.term.element);
-        if (victim.body?.isConnected) victim.term?.refresh?.(0, Math.max(0, (victim.term.rows || 1) - 1));
-      }
     }
     try {
       const addon = new this.global.WebglAddon.WebglAddon();
@@ -3829,11 +3515,9 @@ export class SeamWindowSession {
   }
 
   _cancelWebglAttach() {
-    if (this._webglAttachHandle != null) {
-      this.global.clearTimeout(this._webglAttachHandle);
-      this._webglAttachHandle = null;
-    }
-    getMotionRuntime(this.global)?.phase?.cancelSettle?.('webgl-attach:' + this._nativeGeoKey);
+    if (this._webglAttachHandle == null) return;
+    this.global.clearTimeout(this._webglAttachHandle);
+    this._webglAttachHandle = null;
   }
 
   _releaseWebglAddons() {
@@ -3931,31 +3615,27 @@ export class SeamWindowSession {
   }
 
   _scheduleWebglAddons({ forceReschedule = false } = {}) {
-    if (this.disposed || this.parked || !this.global.WebglAddon) return;
+    if (this.disposed || this.parked || !this.global.WebglAddon || this._connectedTerminalPaneCount() > MAX_WEBGL_PANES) return;
     if (this._webglAttachHandle != null) {
       if (!forceReschedule) return;
-      this._cancelWebglAttach();
+      this.global.clearTimeout(this._webglAttachHandle);
+      this._webglAttachHandle = null;
     }
-    const motion = getMotionRuntime(this.global);
     const remainingFlipMs = this._spatialFlipUntil > 0 ? (this._spatialFlipUntil - Date.now()) : 0;
-    const delayMs = remainingFlipMs > 0
-      ? Math.max(16, remainingFlipMs + 16)
-      : (motion?.phase?.isAnimating?.() ? 260 : 0);
-    const runAttach = () => {
-      this._cancelWebglAttach();
-      if (this.disposed || this.parked || !this.visible || !this.global.WebglAddon) return;
-      if (this._isFlipOrMotionActive()) {
+    const delayMs = remainingFlipMs > 0 ? Math.max(16, remainingFlipMs + 16) : 0;
+    this._webglAttachHandle = this.global.setTimeout(() => {
+      this._webglAttachHandle = null;
+      if (this.disposed || this.parked || !this.visible || !this.global.WebglAddon || this._connectedTerminalPaneCount() > MAX_WEBGL_PANES) return;
+      if (this._spatialFlipUntil > Date.now()) {
         this._scheduleWebglAddons();
         return;
       }
-      for (const pane of this._prioritizedWebglPanes()) {
-        this._attachWebglAddon(pane);
+      const active = this.activePaneId && this.panes.get(this.activePaneId);
+      if (active && active.body?.isConnected) this._attachWebglAddon(active);
+      for (const pane of this.panes.values()) {
+        if (pane !== active && pane.body?.isConnected) this._attachWebglAddon(pane);
       }
-    };
-    if (this._isFlipOrMotionActive()) {
-      motion?.phase?.onSettle?.('webgl-attach:' + this._nativeGeoKey, runAttach);
-    }
-    this._webglAttachHandle = this.global.setTimeout(runAttach, delayMs);
+    }, delayMs);
   }
 
   _attachPaneLinkProvider(entry) {
@@ -4184,18 +3864,10 @@ export class SeamWindowSession {
   }
 
   _syncActivePaneState() {
-    let activeEntry = null;
     for (const entry of this.panes.values()) {
       const isActive = entry.paneId === this.activePaneId;
-      if (isActive) activeEntry = entry;
       entry.el.classList.toggle('is-active', isActive);
       this._syncPaneStageButtons(entry);
-    }
-    if (activeEntry) {
-      activeEntry._lastFocusedAt = Date.now();
-      if (this.global.WebglAddon && !this.nativeTerminal && !activeEntry.isRich && activeEntry.body?.isConnected && !activeEntry.webglAddon) {
-        this._scheduleWebglAddons();
-      }
     }
     this._syncChromelessState();
   }
@@ -4533,8 +4205,6 @@ export class SeamWindowSession {
       ? Number(stamp)
       : (this._focusClock = Math.max(Date.now(), (this._focusClock || 0) + 1));
     this._paneLastFocusedAt.set(paneId, nextStamp);
-    const entry = this.panes.get(paneId);
-    if (entry) entry._lastFocusedAt = nextStamp;
     return nextStamp;
   }
 
@@ -6463,12 +6133,11 @@ export class SeamWindowSession {
                 if (this.disposed || this._spatialFlipGen !== flipGen) return;
                 this._spatialFlipUntil = 0;
                 this._flushDeferredFlipSnapshots();
-                this._resumeHeldLiveWrites();
                 if (this._webglAttachHandle != null) {
                   if (flipSync) {
                     this._cancelWebglAttach();
                     const active = this.activePaneId && this.panes.get(this.activePaneId);
-                    if (active && active.body?.isConnected && !this._isFlipOrMotionActive()) this._attachWebglAddon(active);
+                    if (active && active.body?.isConnected) this._attachWebglAddon(active);
                     this._scheduleWebglAddons();
                   } else {
                     this._scheduleWebglAddons({ forceReschedule: true });
@@ -8236,50 +7905,26 @@ export class SeamWindowSession {
   _setMobileSwipePreview(entry, totalDx) {
     if (!entry?.el?.style) return;
     const visualDx = Math.max(-72, Math.min(72, totalDx * 0.38));
-    entry._pendingSwipeVisualDx = visualDx;
-    const apply = () => {
-      entry._swipePreviewPending = false;
-      if (this.disposed || entry._pendingSwipeVisualDx == null || !entry?.el?.style) return;
-      const dx = entry._pendingSwipeVisualDx;
-      entry.el.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0)`;
-      entry.el.style.opacity = String(Math.max(0.86, 1 - Math.abs(dx) / 500));
-    };
-    if (entry._swipePreviewPending) return;
-    entry._swipePreviewPending = true;
-    const mutate = getMotionRuntime(this.global)?.scheduler?.mutate;
-    if (typeof mutate === 'function') {
-      mutate('mobile-swipe:' + this._nativeGeoKey, apply);
-    } else {
-      apply();
-    }
+    entry.el.style.transform = `translate3d(${visualDx.toFixed(1)}px, 0, 0)`;
+    entry.el.style.opacity = String(Math.max(0.86, 1 - Math.abs(visualDx) / 500));
   }
 
   _clearMobileSwipePreview(entry, { springBack = false } = {}) {
-    const pendingDx = entry?._pendingSwipeVisualDx;
-    const wasPending = Boolean(entry?._swipePreviewPending);
-    if (entry) {
-      entry._swipePreviewPending = false;
-      entry._pendingSwipeVisualDx = null;
-    }
-    getMotionRuntime(this.global)?.scheduler?.cancel?.('mobile-swipe:' + this._nativeGeoKey);
-    const prevTransform = entry?.el?.style?.transform
-      || (wasPending && pendingDx != null ? `translate3d(${pendingDx.toFixed(1)}px, 0, 0)` : '');
-    const prevOpacity = entry?.el?.style?.opacity
-      || (wasPending && pendingDx != null ? String(Math.max(0.86, 1 - Math.abs(pendingDx) / 500)) : '');
+    const prevTransform = entry?.el?.style?.transform || '';
+    const prevOpacity = entry?.el?.style?.opacity || '';
     if (entry?.el?.style) {
       entry.el.style.transform = '';
       entry.el.style.opacity = '';
     }
     const reducedMotion = Boolean(this.global.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     if (springBack && prevTransform && !reducedMotion && typeof entry?.el?.animate === 'function') {
-      const easing = getMotionRuntime(this.global)?.springEasing?.('snappy', 160) || 'cubic-bezier(0.22, 1, 0.36, 1)';
       try {
         entry.el.animate(
           [
             { transform: prevTransform, opacity: prevOpacity ? Number(prevOpacity) : 1 },
             { transform: 'translate3d(0px, 0, 0)', opacity: 1 },
           ],
-          { duration: 160, easing },
+          { duration: 160, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
         );
       } catch { /* animation optional in jsdom */ }
     }
@@ -8934,8 +8579,11 @@ export class SeamWindowSession {
     this.nativeFocusRequest = null;
     this.nativeKeyboardPane = null;
     if (next) {
-      this._cancelNativeGeometry();
-      this._stopNativeDrawerTransitionPump(false);
+      if (this.nativeGeometryTimer != null) {
+        if (typeof this.global.cancelAnimationFrame === 'function') this.global.cancelAnimationFrame(this.nativeGeometryTimer);
+        else this.global.clearTimeout(this.nativeGeometryTimer);
+        this.nativeGeometryTimer = null;
+      }
       if (this._windowSlideAnim && typeof this._windowSlideAnim.cancel === 'function') {
         this._windowSlideAnim.cancel();
         this._windowSlideAnim = null;
@@ -8949,7 +8597,6 @@ export class SeamWindowSession {
       this._syncNativeGeometry(exitSpec ? { transition: exitSpec.transition, forceExitPark: true } : undefined);
       this._captureParkedScroll();
       this._flushDeferredFlipSnapshots();
-      this._resumeHeldLiveWrites();
       this._cancelResizeTimer();
       this._cancelStageLayoutTimer();
       this._cancelViewportDemandTimer();
@@ -9034,9 +8681,7 @@ export class SeamWindowSession {
     this._observeNativeGeometry();
     this._syncNativeGeometry();
     if (!visible) {
-      this._stopNativeDrawerTransitionPump(false);
       this._flushDeferredFlipSnapshots();
-      this._resumeHeldLiveWrites();
       this._cancelStableFit();
     }
     if (this.ws?.readyState === 1) {
@@ -9358,21 +9003,9 @@ export class SeamWindowSession {
     scrollBottomBtn.textContent = '↓ 底部';
     scrollBottomBtn.hidden = true;
 
-    let cachedScreenRect = null;
-    const readScreenRect = () => {
-      if (cachedScreenRect) return cachedScreenRect;
+    const position = (touch) => {
       const screen = term.element?.querySelector?.('.xterm-screen') || term.element;
       const rect = screen?.getBoundingClientRect?.();
-      if (rect?.width && rect?.height) cachedScreenRect = rect;
-      return rect || null;
-    };
-    const clearCachedScreenRect = () => { cachedScreenRect = null; };
-    const onResizeScreenRect = () => clearCachedScreenRect();
-    this.global.addEventListener?.('resize', onResizeScreenRect);
-    entry.cleanups.push(() => this.global.removeEventListener?.('resize', onResizeScreenRect));
-
-    const position = (touch) => {
-      const rect = readScreenRect();
       if (!rect?.width || !rect?.height) return null;
       return {
         col: Math.max(0, Math.min(term.cols - 1, Math.floor((touch.clientX - rect.left) * term.cols / rect.width))),
@@ -9415,7 +9048,8 @@ export class SeamWindowSession {
 
     const applyScrollLines = (lines, clientX, clientY) => {
       if (!lines || this.disposed) return;
-      const screenRect = readScreenRect();
+      const screen = term.element?.querySelector?.('.xterm-screen') || term.element;
+      const screenRect = screen?.getBoundingClientRect?.();
       const pt = position({ clientX, clientY });
       const cellForScroll = pt
         ? { col: pt.col, row: Math.max(0, pt.row - (term.buffer?.active?.viewportY || 0)) }
@@ -9446,7 +9080,6 @@ export class SeamWindowSession {
     const onStart = (event) => {
       if (!this._isMobile() || event.target.closest?.('.wb-sel-overlay, .wb-touch-copy, .wb-scroll-bottom, .wb-history-pill, .seam-pane-takeover')) return;
       if (event.touches.length >= 2) {
-        clearCachedScreenRect();
         hadMultiTouch = true;
         gestureBlocked = true;
         lastTap = null;
@@ -9473,8 +9106,6 @@ export class SeamWindowSession {
       }
       if (event.touches.length !== 1) return;
       clearHold();
-      clearCachedScreenRect();
-      readScreenRect();
       const wasMomentum = Boolean(stopMomentum());
       moved = false; selecting = false; scrolling = false; panning = false; swiping = false; accumPx = 0; velocity = 0;
       clearSwipePreview();
@@ -9613,7 +9244,6 @@ export class SeamWindowSession {
     const onEnd = (event) => {
       clearHold(); origin = null; lastTouch = null;
       const remainingTouches = event.touches?.length || 0;
-      try {
       const blocked = gestureBlocked || hadMultiTouch || Boolean(pinch) || panning || swiping || selecting || scrolling || moved;
       if (blocked) {
         suppressMouseUntil = Date.now() + 700;
@@ -9709,7 +9339,8 @@ export class SeamWindowSession {
           this._dismissMobileKeyboard(entry);
         }
         if (inputAllowed && tapCell) {
-          const screenRect = readScreenRect();
+          const screen = term.element?.querySelector?.('.xterm-screen') || term.element;
+          const screenRect = screen?.getBoundingClientRect?.();
           const tapSeq = encodeMobileTouchTapInput({
             term,
             trackedModes: entry.mobileModes,
@@ -9724,9 +9355,6 @@ export class SeamWindowSession {
         hadMultiTouch = false;
         gestureBlocked = false;
         moved = false;
-      }
-      } finally {
-        if (remainingTouches === 0 || event.type === 'touchcancel') clearCachedScreenRect();
       }
     };
     const onCancel = () => {
@@ -9837,13 +9465,10 @@ export class SeamWindowSession {
     this._pendingAcks.clear();
     this._lastFocusSig = null;
     this._lastViewportDemandSig = null;
-    this._clearFlipSnapshotSafetyTimer();
-    getMotionRuntime(this.global)?.phase?.cancelSettle?.('flip-snapshots:' + this._nativeGeoKey);
     for (const pane of this.panes.values()) {
       pane.snapshotAssembly = null;
       pane.historyLoading = false;
       this._clearDeferredFlipSnapshot(pane);
-      this._cancelPaneLiveWrite(pane);
     }
     if (this.ws) {
       this.ws.onopen = this.ws.onmessage = this.ws.onclose = this.ws.onerror = null;
@@ -9903,10 +9528,6 @@ export class SeamWindowSession {
     this._cancelWebglAttach();
     this._cancelStableFit();
     this._cancelWingSettleTimer();
-    this._clearFlipSnapshotSafetyTimer();
-    this._stopNativeDrawerTransitionPump(false);
-    getMotionRuntime(this.global)?.phase?.cancelSettle?.('flip-snapshots:' + this._nativeGeoKey);
-    getMotionRuntime(this.global)?.scheduler?.cancel?.('mobile-swipe:' + this._nativeGeoKey);
     this._clearWingPointerGuard({ flush: false });
     this._activeDragCleanup?.(false);
     cancelWorkplaneDrag(this.treeHost);
@@ -9931,7 +9552,10 @@ export class SeamWindowSession {
     this.resizeObserver?.disconnect();
     this.nativeGeometryObserver?.disconnect();
     this.nativeResizeObserver?.disconnect();
-    this._cancelNativeGeometry();
+    if (this.nativeGeometryTimer != null) {
+      if (typeof this.global.cancelAnimationFrame === 'function') this.global.cancelAnimationFrame(this.nativeGeometryTimer);
+      else this.global.clearTimeout(this.nativeGeometryTimer);
+    }
     for (const cleanup of this.cleanups) {
       if (typeof cleanup === 'function') cleanup();
       else cleanup?.dispose?.();

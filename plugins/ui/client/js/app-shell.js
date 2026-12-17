@@ -202,16 +202,6 @@
       return this.defaultStatusSection(serverId);
     },
 
-    scheduleRender: function () {
-      var self = this;
-      var mutate = global.AnymuxMotion && global.AnymuxMotion.scheduler && global.AnymuxMotion.scheduler.mutate;
-      if (typeof mutate === 'function') {
-        mutate('app-shell-render', function () { self.render(); });
-        return;
-      }
-      this.render();
-    },
-
     render: function () {
       var route = global.Store.getState().route || {};
       this._syncMode(route);
@@ -297,6 +287,7 @@
           return;
         }
         this._sidebarTreeDirty = false;
+        var treeHtml = this._renderTree(serverId, route);
         if (context._sidebarMode === 'terminal' && first && first.classList.contains('subnav')) {
           var switchedServer = this._lastSidebarServerId && this._lastSidebarServerId !== serverId;
           if (switchedServer) {
@@ -304,18 +295,11 @@
           }
           var nextScrollTop = switchedServer ? (this._sidebarScrollByServer[serverId] || 0) : first.scrollTop;
           this._lastSidebarServerId = serverId;
-          var snap = !switchedServer ? this._buildSidebarMetaSnapshot(serverId, route) : null;
-          if (snap && this._tryPatchSidebarInPlace(first, context, snap)) {
-            if (switchedServer) first.scrollTop = nextScrollTop;
-            return;
-          }
-          var treeHtml = this._renderTree(serverId, route, false, snap ? { activityHtml: snap.activityHtml } : null);
           if (first._lastTreeHtml !== treeHtml) {
             var previousBar = context.querySelector('.sb-active-bar');
             var previousTop = previousBar && previousBar.getBoundingClientRect
               ? previousBar.getBoundingClientRect().top : null;
             first._lastTreeHtml = treeHtml;
-            first._sidebarMetaSnapshot = snap || this._buildSidebarMetaSnapshot(serverId, route);
             first.innerHTML = treeHtml;
             first.scrollTop = nextScrollTop;
             this._animateActiveBar(previousTop, context);
@@ -329,15 +313,12 @@
           return;
         }
 
-        var initialSnap = this._buildSidebarMetaSnapshot(serverId, route);
-        var initialTreeHtml = this._renderTree(serverId, route, false, initialSnap ? { activityHtml: initialSnap.activityHtml } : null);
         this._lastSidebarServerId = serverId;
         context._sidebarMode = 'terminal';
         context._lastSidebarHtml = '';
-        context.innerHTML = '<div class="subnav">' + initialTreeHtml + '</div>';
+        context.innerHTML = '<div class="subnav">' + treeHtml + '</div>';
         if (context.firstElementChild) {
-          context.firstElementChild._lastTreeHtml = initialTreeHtml;
-          context.firstElementChild._sidebarMetaSnapshot = initialSnap;
+          context.firstElementChild._lastTreeHtml = treeHtml;
           context.firstElementChild.scrollTop = this._sidebarScrollByServer[serverId] || 0;
           if (global.AgentIcons && typeof global.AgentIcons.syncSpinnerPhases === 'function') {
             global.AgentIcons.syncSpinnerPhases(context.firstElementChild);
@@ -501,252 +482,7 @@
      * Session bubbles with their windows nested inside, matching the demo. The
      * tree is the terminal entry point, so it stays visible on every page.
      */
-    _buildSidebarMetaSnapshot: function (serverId, route) {
-      var workspace = this.workspace(serverId);
-      if (!workspace || workspace.provider === 'unavailable' || this._worktreeGrouping) return null;
-      var sessions = this._visibleSessions(workspace);
-      if (!sessions.length) return null;
-      var actions = workspace.actions || {};
-      var params = (route && route.params) || {};
-      var localViews = terminalViews().map(function (entry) {
-        return entry.renderNavigation ? entry.renderNavigation(serverId, route, workspace) : '';
-      }).join('');
-      var windowAction = terminalViews().map(function (entry) {
-        return entry.windowAction && entry.windowAction(serverId);
-      }).find(Boolean) || '';
-      var activityHtml = this._renderCrossWindowActivityStrip(serverId, sessions, params);
-      var activityKey = activityHtml
-        .replace(/\s+is-active/g, '')
-        .replace(/\s+aria-current="true"/g, '');
-      var activityActiveFlags = [];
-      var liveMatch;
-      var liveRe = /class="sb-live-item[^"]*"/g;
-      while ((liveMatch = liveRe.exec(activityHtml)) !== null) {
-        activityActiveFlags.push(liveMatch[0].indexOf(' is-active') !== -1);
-      }
-      var focused = global.Blocks && global.Blocks.ui && typeof global.Blocks.ui.selectedContext === 'function'
-        ? global.Blocks.ui.selectedContext()
-        : null;
-      var activeSessionId = params.sessionId
-        || (focused && focused.onTerminal && focused.serverId === serverId ? focused.sessionId : null);
-      var self = this;
-      var structParts = [
-        workspace.provider || '',
-        actions.createSession ? '1' : '0',
-        actions.createWindow ? '1' : '0',
-        actions.renameSession ? '1' : '0',
-        actions.closeSession ? '1' : '0',
-        actions.renameWindow ? '1' : '0',
-        actions.closeWindow ? '1' : '0',
-        windowAction,
-        localViews,
-        activityKey,
-      ];
-      var stateParts = [activityActiveFlags.map(function (f) { return f ? '1' : '0'; }).join('')];
-      var sessionSnapshots = sessions.map(function (session) {
-        var expanded = Boolean(global.Store.isSessionExpanded(serverId, session.id) || activeSessionId === session.id);
-        var isActive = activeSessionId === session.id;
-        var windows = session.windows || [];
-        var sessionRightSig = '';
-        if (!expanded) {
-          var sCounts = self._collectPaneStatusCounts(serverId, windows);
-          var sessionStatusHtml = self._renderStatusPills(sCounts);
-          if (!sessionStatusHtml) {
-            var sessionAgent = global.AgentStatus && typeof global.AgentStatus.getSession === 'function'
-              ? global.AgentStatus.getSession(serverId, session)
-              : null;
-            if (sessionAgent && sessionAgent.status && global.AgentIcons) {
-              sessionStatusHtml = global.AgentIcons.statusIcon(sessionAgent.status, sessionAgent.unread, {
-                surface: 'session',
-                updatedAt: sessionAgent.updatedAt,
-                interactiveKind: sessionAgent.interactiveKind,
-              });
-            }
-          }
-          sessionRightSig = sessionStatusHtml + '|' + windows.length;
-        }
-        var rowActionsSig = terminalViews().map(function (entry) {
-          return entry.renderSessionActions ? entry.renderSessionActions(serverId, session) : '';
-        }).join('');
-        structParts.push([session.id, session.name, expanded ? '1' : '0', String(windows.length), sessionRightSig, rowActionsSig].join('\u0002'));
-        stateParts.push(isActive ? '1' : '0');
-        var winSnapshots = expanded ? windows.map(function (win) {
-          var panes = win.panes || [];
-          var displayPane = panes.find(function (item) { return item.active; }) || panes[0];
-          var command = displayPane ? String(displayPane.command || displayPane.name || '').split(/[\\/]+/).filter(Boolean).pop() || '' : '';
-          command = command.replace(/\.exe$/i, '');
-          if (command === win.name || self._isIdleShellCommand(command)) command = '';
-          var winAgent = global.AgentStatus && typeof global.AgentStatus.getWindow === 'function'
-            ? global.AgentStatus.getWindow(serverId, win)
-            : null;
-          var counts = self._collectPaneStatusCounts(serverId, [win]);
-          var winPillsHtml = self._renderStatusPills(counts);
-          var appKind = (winAgent && winAgent.appKind)
-            || (global.AgentIcons && displayPane ? global.AgentIcons.resolveKind(displayPane.command || displayPane.name, displayPane.agentType) : '');
-          var winAppHtml = (appKind && global.AgentIcons) ? global.AgentIcons.appIcon(appKind, 'win-' + win.id) : '';
-          if (winAppHtml && global.AgentIcons && typeof global.AgentIcons.isAgentKind === 'function' && global.AgentIcons.isAgentKind(appKind)) {
-            command = '';
-          }
-          var active = params.windowId === win.id || !!(focused && focused.onTerminal && focused.serverId === serverId && focused.windowId === win.id);
-          var stateCls = winAgent && winAgent.status === 'permission'
-            ? (self._isQuestionStatus(winAgent) ? 'is-question' : 'is-attention')
-            : (winAgent && winAgent.status === 'failed'
-              ? 'is-failed'
-              : (winAgent && winAgent.status === 'done' && winAgent.unread ? 'is-done-unread' : ''));
-          var targetPane = !windowAction ? self.resolveWindowPane(serverId, win) : null;
-          structParts.push([
-            win.id,
-            String(win.index),
-            String(win.name || ''),
-            winAppHtml,
-            winPillsHtml,
-            command,
-            targetPane ? targetPane.id : '',
-          ].join('\u0003'));
-          stateParts.push([active ? '1' : '0', stateCls].join('\u0003'));
-          return {
-            id: win.id,
-            name: String(win.name || ''),
-            active: active,
-            stateCls: stateCls,
-          };
-        }) : [];
-        return {
-          id: session.id,
-          isActive: isActive,
-          expanded: expanded,
-          windows: winSnapshots,
-        };
-      });
-      return {
-        structKey: structParts.join('\u0001'),
-        stateSig: stateParts.join('\u0001'),
-        activityHtml: activityHtml,
-        activityActiveFlags: activityActiveFlags,
-        sessions: sessionSnapshots,
-      };
-    },
-
-    _tryPatchSidebarInPlace: function (first, context, snap) {
-      var prev = first._sidebarMetaSnapshot;
-      if (!prev || prev.structKey !== snap.structKey) return false;
-      if (prev.stateSig === snap.stateSig) return true;
-      var treeEl = first.querySelector('.tree');
-      if (!treeEl) return false;
-      var groupEls = Array.from(treeEl.children).filter(function (node) {
-        return node.classList && node.classList.contains('tree-session-group');
-      });
-      if (groupEls.length !== snap.sessions.length) return false;
-      var liveItems = null;
-      var activityNeedsPatch = snap.activityHtml !== prev.activityHtml;
-      if (activityNeedsPatch) {
-        liveItems = first.querySelectorAll('.sb-live-item');
-        if (liveItems.length !== snap.activityActiveFlags.length) return false;
-      }
-      var plan = [];
-      for (var i = 0; i < snap.sessions.length; i += 1) {
-        var sSnap = snap.sessions[i];
-        var groupEl = groupEls[i];
-        var sessionRowEl = Array.from(groupEl.children).find(function (node) {
-          return node.classList && node.classList.contains('tree-session-row');
-        });
-        if (!sessionRowEl || sessionRowEl.dataset.session !== sSnap.id) return false;
-        var winPlans = [];
-        if (sSnap.expanded) {
-          var listEl = Array.from(groupEl.children).find(function (node) {
-            return node.classList && node.classList.contains('tree-window-list');
-          });
-          if (!listEl) return false;
-          var rowEls = Array.from(listEl.children).filter(function (node) {
-            return node.classList && node.classList.contains('tree-window-row');
-          });
-          if (rowEls.length !== sSnap.windows.length) return false;
-          for (var j = 0; j < sSnap.windows.length; j += 1) {
-            var wSnap = sSnap.windows[j];
-            var rowEl = rowEls[j];
-            if (rowEl.dataset.window !== wSnap.id) return false;
-            var btn = Array.from(rowEl.children).find(function (node) {
-              return node.tagName === 'BUTTON' && node.classList.contains('tree-item');
-            });
-            if (!btn) return false;
-            winPlans.push({ rowEl: rowEl, btn: btn, snap: wSnap });
-          }
-        }
-        plan.push({ groupEl: groupEl, sessionRowEl: sessionRowEl, snap: sSnap, wins: winPlans });
-      }
-
-      var previousBar = context.querySelector('.sb-active-bar');
-      var previousTop = previousBar && previousBar.getBoundingClientRect
-        ? previousBar.getBoundingClientRect().top : null;
-      if (activityNeedsPatch && liveItems) {
-        for (var li = 0; li < liveItems.length; li += 1) {
-          var itemEl = liveItems[li];
-          var isCurr = snap.activityActiveFlags[li];
-          itemEl.classList.toggle('is-active', isCurr);
-          if (isCurr) itemEl.setAttribute('aria-current', 'true');
-          else itemEl.removeAttribute('aria-current');
-        }
-      }
-      var targetActiveBtn = null;
-      for (var pIdx = 0; pIdx < plan.length; pIdx += 1) {
-        var sPlan = plan[pIdx];
-        sPlan.groupEl.classList.toggle('active', sPlan.snap.isActive);
-        sPlan.sessionRowEl.classList.toggle('active', sPlan.snap.isActive);
-        for (var wIdx = 0; wIdx < sPlan.wins.length; wIdx += 1) {
-          var wPlan = sPlan.wins[wIdx];
-          var row = wPlan.rowEl;
-          var wBtn = wPlan.btn;
-          var ws = wPlan.snap;
-          if (row.dataset.entityName !== ws.name) row.dataset.entityName = ws.name;
-          wBtn.classList.toggle('active', ws.active);
-          wBtn.classList.toggle('is-question', ws.stateCls === 'is-question');
-          wBtn.classList.toggle('is-attention', ws.stateCls === 'is-attention');
-          wBtn.classList.toggle('is-failed', ws.stateCls === 'is-failed');
-          wBtn.classList.toggle('is-done-unread', ws.stateCls === 'is-done-unread');
-          if (ws.active) {
-            wBtn.setAttribute('aria-current', 'page');
-            targetActiveBtn = wBtn;
-          } else {
-            wBtn.removeAttribute('aria-current');
-          }
-          if (wBtn.title !== ws.name) wBtn.title = ws.name;
-          var nameEl = wBtn.querySelector('.tree-item-name');
-          if (nameEl && nameEl.textContent !== ws.name) nameEl.textContent = ws.name;
-          var menuBtn = row.querySelector('.tree-menu-button');
-          if (menuBtn) {
-            var wantAria = ws.name + ' 的窗口操作';
-            if (menuBtn.getAttribute('aria-label') !== wantAria) menuBtn.setAttribute('aria-label', wantAria);
-          }
-        }
-      }
-      var allBars = first.querySelectorAll('.sb-active-bar');
-      var barEl = previousBar || allBars[0] || null;
-      for (var bi = 0; bi < allBars.length; bi += 1) {
-        if (allBars[bi] !== barEl && allBars[bi].parentNode) {
-          allBars[bi].parentNode.removeChild(allBars[bi]);
-        }
-      }
-      if (targetActiveBtn) {
-        if (!barEl && global.document && global.document.createElement) {
-          barEl = global.document.createElement('span');
-          barEl.className = 'sb-active-bar sb-active-dot';
-          barEl.setAttribute('aria-hidden', 'true');
-        }
-        if (barEl && barEl.parentElement !== targetActiveBtn) {
-          var rightEl = targetActiveBtn.querySelector('.sb-win-right');
-          if (rightEl) targetActiveBtn.insertBefore(barEl, rightEl);
-          else targetActiveBtn.appendChild(barEl);
-        }
-      } else if (barEl && barEl.parentNode) {
-        barEl.parentNode.removeChild(barEl);
-      }
-      first._sidebarMetaSnapshot = snap;
-      first._lastTreeHtml = null;
-      this._animateActiveBar(previousTop, context);
-      return true;
-    },
-
-    _renderTree: function (serverId, route, mobile, opts) {
+    _renderTree: function (serverId, route, mobile) {
       var workspace = this.workspace(serverId);
       var health = this.health(serverId);
 
@@ -766,9 +502,7 @@
         return entry.renderNavigation ? entry.renderNavigation(serverId, route, workspace) : '';
       }).join('');
       var params = (route && route.params) || {};
-      var activityHtml = (opts && typeof opts.activityHtml === 'string')
-        ? opts.activityHtml
-        : this._renderCrossWindowActivityStrip(serverId, sessions, params);
+      var activityHtml = this._renderCrossWindowActivityStrip(serverId, sessions, params);
       var head = activityHtml + localViews + '<div class="tree-section-head"><span>会话</span>'
         + providerBadge(workspace)
         + (actions.createSession
@@ -2799,13 +2533,10 @@
       var nextTop = nextBar.getBoundingClientRect().top;
       var dy = previousTop - nextTop;
       if (!Number.isFinite(dy) || Math.abs(dy) < 1 || Math.abs(dy) > 600) return;
-      var easing = (global.AnymuxMotion && typeof global.AnymuxMotion.springEasing === 'function'
-        ? global.AnymuxMotion.springEasing('snappy', 180)
-        : null) || 'cubic-bezier(0.22, 1, 0.36, 1)';
       try {
         nextBar.animate(
           [{ transform: 'translateY(' + dy + 'px)' }, { transform: 'translateY(0)' }],
-          { duration: 180, easing: easing }
+          { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
         );
       } catch (_e) { /* animation optional in headless/jsdom */ }
     },
@@ -2849,56 +2580,19 @@
       if (isNative) return;
       var view = el('ms-view');
       if (!view || typeof view.animate !== 'function') return;
-      var self = this;
-      var settlePrev = this._windowSwitchSettle;
-      this._windowSwitchSettle = null;
-      if (typeof settlePrev === 'function') settlePrev();
-      if (this._windowSwitchAnim && typeof this._windowSwitchAnim.cancel === 'function') {
-        try { this._windowSwitchAnim.cancel(); } catch (_e) { /* ignore */ }
-      }
-      this._windowSwitchAnim = null;
-      var offset = dir * 14;
-      var easing = (global.AnymuxMotion && typeof global.AnymuxMotion.springEasing === 'function'
-        ? global.AnymuxMotion.springEasing('drawer', 210)
-        : null) || 'cubic-bezier(0.22, 1, 0.36, 1)';
-      var phase = global.AnymuxMotion && global.AnymuxMotion.phase;
-      var token = (phase && typeof phase.beginMotion === 'function')
-        ? phase.beginMotion('transition', { source: 'window-switch', durationMs: 210 })
-        : null;
-      var settled = false;
-      var fallbackTimer = null;
-      var settle = function () {
-        if (settled) return;
-        settled = true;
-        if (fallbackTimer != null) {
-          global.clearTimeout(fallbackTimer);
-          fallbackTimer = null;
-        }
-        if (self._windowSwitchSettle === settle) self._windowSwitchSettle = null;
-        if (token != null && phase && typeof phase.endMotion === 'function') {
-          try { phase.endMotion(token); } catch (_e) { /* ignore */ }
-        }
-      };
-      this._windowSwitchSettle = settle;
+      var offset = dir * 18;
       try {
-        var anim = view.animate(
+        if (this._windowSwitchAnim && typeof this._windowSwitchAnim.cancel === 'function') {
+          this._windowSwitchAnim.cancel();
+        }
+        this._windowSwitchAnim = view.animate(
           [
-            { opacity: 0.86, transform: 'translate3d(0, ' + offset + 'px, 0)' },
-            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+            { opacity: 0.86, transform: 'translateY(' + offset + 'px) scale(0.988)' },
+            { opacity: 1, transform: 'translateY(0) scale(1)' },
           ],
-          { duration: 210, easing: easing }
+          { duration: 210, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
         );
-        this._windowSwitchAnim = anim;
-        if (anim && typeof anim === 'object') {
-          anim.onfinish = settle;
-          anim.oncancel = settle;
-        }
-        if (token != null && typeof global.setTimeout === 'function') {
-          fallbackTimer = global.setTimeout(settle, 260);
-        }
-      } catch (_e) {
-        settle();
-      }
+      } catch (_e) { /* animation optional in headless/jsdom */ }
     },
 
     hideServerPicker: function (opts) {

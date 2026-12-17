@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import QuartzCore
 
 @main
 struct NativeTerminalBridgeTests {
@@ -83,100 +82,6 @@ struct NativeTerminalBridgeTests {
         precondition(parsed?.outgoing.first?.opacity == 0)
         precondition(NativeTerminalBridgePolicy.parseTransition(["incoming": [], "outgoing": []], scale: scale) == nil)
         precondition(NativeTerminalBridgePolicy.parseTransition(nil, scale: scale) == nil)
-
-        // exitDurationMs & spring parsing, clamping, and rejection
-        let motionTransition = NativeTerminalBridgePolicy.parseTransition([
-            "durationMs": 260,
-            "exitDurationMs": 220,
-            "spring": ["mass": 1.2, "stiffness": 420.0, "damping": 34.0],
-            "incoming": [["paneId": "%1", "dx": 10, "dy": 0]]
-        ], scale: CGSize(width: 1, height: 1))
-        precondition(motionTransition?.exitDuration == 0.22)
-        precondition(motionTransition?.spring == NativeTerminalBridgePolicy.NativeTerminalSpring(
-            mass: 1.2,
-            stiffness: 420.0,
-            damping: 34.0
-        ))
-
-        let clampedMin = NativeTerminalBridgePolicy.parseTransition([
-            "exitDurationMs": 10,
-            "spring": ["mass": 0.01, "stiffness": 2.0, "damping": 0.1],
-            "outgoing": [["paneId": "%1", "dx": -10, "dy": 0]]
-        ], scale: CGSize(width: 1, height: 1))
-        precondition(clampedMin?.exitDuration == 0.08)
-        precondition(clampedMin?.spring == NativeTerminalBridgePolicy.NativeTerminalSpring(
-            mass: 0.1,
-            stiffness: 10.0,
-            damping: 1.0
-        ))
-
-        let clampedMax = NativeTerminalBridgePolicy.parseTransition([
-            "exitDurationMs": 1200,
-            "spring": ["mass": 25.0, "stiffness": 5000.0, "damping": 500.0],
-            "incoming": [["paneId": "%1", "dx": 10, "dy": 0]]
-        ], scale: CGSize(width: 1, height: 1))
-        precondition(clampedMax?.exitDuration == 0.6)
-        precondition(clampedMax?.spring == NativeTerminalBridgePolicy.NativeTerminalSpring(
-            mass: 10.0,
-            stiffness: 2000.0,
-            damping: 200.0
-        ))
-
-        let rejectedSpring = NativeTerminalBridgePolicy.parseTransition([
-            "exitDurationMs": Double.nan,
-            "spring": ["mass": 1.0, "stiffness": 300.0],
-            "incoming": [["paneId": "%1", "dx": 10, "dy": 0]]
-        ], scale: CGSize(width: 1, height: 1))
-        precondition(rejectedSpring?.exitDuration == nil)
-        precondition(rejectedSpring?.spring == nil)
-
-        let nonFiniteSpring = NativeTerminalBridgePolicy.parseTransition([
-            "spring": ["mass": 1.0, "stiffness": Double.infinity, "damping": 20.0],
-            "incoming": [["paneId": "%1", "dx": 10, "dy": 0]]
-        ], scale: CGSize(width: 1, height: 1))
-        precondition(nonFiniteSpring?.spring == nil)
-
-        // NativeMotionTokens spring vs cubic timing
-        let fromTransform = CATransform3DMakeTranslation(16, 0, 0)
-        let toTransform = CATransform3DIdentity
-        let springSpec = NativeTerminalBridgePolicy.NativeTerminalSpring(mass: 1.5, stiffness: 360.0, damping: 28.0)
-        let springAnim = NativeMotionTokens.transformAnimation(
-            from: fromTransform,
-            to: toTransform,
-            duration: 0.3,
-            spring: springSpec
-        )
-        let springLayerAnim = springAnim as? CASpringAnimation
-        precondition(springLayerAnim != nil)
-        precondition(springLayerAnim?.keyPath == "transform")
-        precondition(springLayerAnim?.mass == 1.5)
-        precondition(springLayerAnim?.stiffness == 360.0)
-        precondition(springLayerAnim?.damping == 28.0)
-        precondition(springLayerAnim?.initialVelocity == 0)
-        precondition(springLayerAnim?.duration == 0.3)
-
-        let basicAnim = NativeMotionTokens.transformAnimation(
-            from: fromTransform,
-            to: toTransform,
-            duration: 0.26,
-            spring: nil
-        )
-        precondition(!(basicAnim is CASpringAnimation))
-        precondition(basicAnim is CABasicAnimation)
-        precondition(basicAnim.keyPath == "transform")
-        precondition(basicAnim.duration == 0.26)
-        precondition((basicAnim as? CABasicAnimation)?.timingFunction != nil)
-
-        let opacityAnim = NativeMotionTokens.opacityAnimation(from: 0.2, to: 1.0, duration: 0.18)
-        precondition(opacityAnim.keyPath == "opacity")
-        precondition(opacityAnim.duration == 0.18)
-        precondition(opacityAnim.timingFunction != nil)
-
-        let group = NativeMotionTokens.animationGroup(animations: [basicAnim, opacityAnim], duration: 0.26)
-        precondition(group.isRemovedOnCompletion)
-        precondition(group.duration == 0.26)
-        precondition(group.animations?.count == 2)
-
         print("Native workbench origin and occlusion checks passed")
     }
 }

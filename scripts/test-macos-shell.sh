@@ -39,7 +39,6 @@ BRIDGE_TEST_BINARY="$TEST_DIRECTORY/native-bridge-self-test"
 swiftc -parse-as-library \
   "$PACKAGE_DIR/Sources/Anymux/PanelEndpoint.swift" \
   "$PACKAGE_DIR/Sources/Anymux/NativeTerminalBridgePolicy.swift" \
-  "$PACKAGE_DIR/Sources/Anymux/NativeMotionTokens.swift" \
   "$PACKAGE_DIR/Tests/NativeTerminalBridgeTests.swift" \
   -o "$BRIDGE_TEST_BINARY"
 codesign --force --sign "$IDENTITY" "$BRIDGE_TEST_BINARY" >/dev/null

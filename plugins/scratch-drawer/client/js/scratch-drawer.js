@@ -748,9 +748,6 @@
   var flushChain = Promise.resolve();
   var syncStatus = hasPendingOutbox(outbox) ? 'offline' : 'saved';
   var isOpenFlag = false;
-  var lastOpenTransitionState = false;
-  var drawerTransitionTimer = null;
-  var drawerTransitionCleanup = null;
   var previousFocus = null;
   var noteSaveTimers = new Map();
   var promptSaveTimers = new Map();
@@ -2533,52 +2530,12 @@
     if (backdropEl) {
       backdropEl.classList.toggle('is-open', isOpenFlag && !state.prefs.pinned);
     }
-    syncOverlayRegistration();
 
     renderScratchpadPanel(opts);
     renderRecentWords();
     renderLookupResult();
     renderSnippets();
     renderClipRing();
-  }
-
-  function syncOverlayRegistration() {
-    var overlays = global.AnymuxOverlays;
-    if (!overlays) return;
-    if (isOpenFlag) {
-      if (drawerEl && typeof overlays.register === 'function') {
-        overlays.register(state.prefs.pinned ? 'obstruction' : 'menu', drawerEl);
-      }
-      if (backdropEl) {
-        if (!state.prefs.pinned && typeof overlays.register === 'function') {
-          overlays.register('menu', backdropEl);
-        } else if (typeof overlays.unregister === 'function') {
-          overlays.unregister(backdropEl);
-        }
-      }
-    } else if (typeof overlays.unregister === 'function') {
-      if (drawerEl) overlays.unregister(drawerEl);
-      if (backdropEl) overlays.unregister(backdropEl);
-    }
-  }
-
-  function clearDrawerTransition() {
-    if (typeof drawerTransitionCleanup === 'function') {
-      drawerTransitionCleanup();
-      drawerTransitionCleanup = null;
-    }
-    if (drawerTransitionTimer != null) {
-      global.clearTimeout(drawerTransitionTimer);
-      drawerTransitionTimer = null;
-    }
-    if (drawerEl) drawerEl.classList.remove('is-transitioning');
-  }
-
-  function dispatchDrawerTransition(detail) {
-    var CustomEv = global.CustomEvent || CustomEvent;
-    if (typeof global.dispatchEvent === 'function' && CustomEv) {
-      global.dispatchEvent(new CustomEv('anymux-drawer-transition', { detail: detail }));
-    }
   }
 
   function syncOpenClasses() {
@@ -2600,31 +2557,6 @@
     if (mobileTriggerEl) {
       mobileTriggerEl.classList.toggle('is-active', isOpenFlag);
       mobileTriggerEl.setAttribute('aria-expanded', String(isOpenFlag));
-    }
-    syncOverlayRegistration();
-    var nextOpen = Boolean(isOpenFlag);
-    if (nextOpen !== lastOpenTransitionState) {
-      lastOpenTransitionState = nextOpen;
-      clearDrawerTransition();
-      drawerEl.classList.add('is-transitioning');
-      dispatchDrawerTransition({ open: nextOpen, durationMs: 220, element: drawerEl });
-      var settled = false;
-      var finish = function () {
-        if (settled) return;
-        settled = true;
-        clearDrawerTransition();
-        dispatchDrawerTransition({ open: nextOpen, done: true, element: drawerEl });
-      };
-      var onTransitionEnd = function (event) {
-        if (!event || event.target !== drawerEl || event.propertyName !== 'transform') return;
-        finish();
-      };
-      drawerTransitionCleanup = function () {
-        settled = true;
-        drawerEl.removeEventListener('transitionend', onTransitionEnd);
-      };
-      drawerEl.addEventListener('transitionend', onTransitionEnd);
-      drawerTransitionTimer = global.setTimeout(finish, 260);
     }
   }
 
@@ -3366,14 +3298,6 @@
         drawerEl.style.height = h + 'px';
         if (state.prefs.activeTab === 'shell') {
           fitShellTerminal();
-        }
-      });
-      global.addEventListener('pagehide', function () {
-        clearDrawerTransition();
-        var overlays = global.AnymuxOverlays;
-        if (overlays && typeof overlays.unregister === 'function') {
-          if (drawerEl) overlays.unregister(drawerEl);
-          if (backdropEl) overlays.unregister(backdropEl);
         }
       });
     }
