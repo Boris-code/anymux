@@ -62,7 +62,13 @@ enum NativeTerminalBridgePolicy {
         return remaining
     }
 
-    struct NativeTerminalPaneTransition: Equatable {
+    struct NativeTerminalSpring: Equatable, Sendable {
+        let mass: Double
+        let stiffness: Double
+        let damping: Double
+    }
+
+    struct NativeTerminalPaneTransition: Equatable, Sendable {
         let paneId: String
         let dx: CGFloat
         let dy: CGFloat
@@ -72,11 +78,29 @@ enum NativeTerminalBridgePolicy {
         let pivotY: CGFloat?
     }
 
-    struct NativeTerminalStageTransition: Equatable {
+    struct NativeTerminalStageTransition: Equatable, Sendable {
         let duration: TimeInterval
+        let exitDuration: TimeInterval?
+        let spring: NativeTerminalSpring?
         let stageClip: CGRect?
         let incoming: [NativeTerminalPaneTransition]
         let outgoing: [NativeTerminalPaneTransition]
+
+        init(
+            duration: TimeInterval,
+            stageClip: CGRect?,
+            incoming: [NativeTerminalPaneTransition],
+            outgoing: [NativeTerminalPaneTransition],
+            exitDuration: TimeInterval? = nil,
+            spring: NativeTerminalSpring? = nil
+        ) {
+            self.duration = duration
+            self.exitDuration = exitDuration
+            self.spring = spring
+            self.stageClip = stageClip
+            self.incoming = incoming
+            self.outgoing = outgoing
+        }
     }
 
     static func parseTransition(_ raw: Any?, scale: CGSize) -> NativeTerminalStageTransition? {
@@ -85,6 +109,8 @@ enum NativeTerminalBridgePolicy {
               scale.width > 0, scale.height > 0 else { return nil }
         let ms = finiteDouble(dict["durationMs"]) ?? 260
         let duration = max(0.08, min(0.6, ms / 1000.0))
+        let exitDuration = finiteDouble(dict["exitDurationMs"]).map { max(0.08, min(0.6, $0 / 1000.0)) }
+        let spring = parseSpring(dict["spring"])
         let stageClip = parseScaledRect(dict["stageClip"], scale: scale)
         let incoming = parsePaneTransitions(dict["incoming"], scale: scale)
         let outgoing = parsePaneTransitions(dict["outgoing"], scale: scale)
@@ -93,7 +119,21 @@ enum NativeTerminalBridgePolicy {
             duration: duration,
             stageClip: stageClip,
             incoming: incoming,
-            outgoing: outgoing
+            outgoing: outgoing,
+            exitDuration: exitDuration,
+            spring: spring
+        )
+    }
+
+    private static func parseSpring(_ raw: Any?) -> NativeTerminalSpring? {
+        guard let dict = raw as? [String: Any],
+              let mass = finiteDouble(dict["mass"]),
+              let stiffness = finiteDouble(dict["stiffness"]),
+              let damping = finiteDouble(dict["damping"]) else { return nil }
+        return NativeTerminalSpring(
+            mass: max(0.1, min(10.0, mass)),
+            stiffness: max(10.0, min(2000.0, stiffness)),
+            damping: max(1.0, min(200.0, damping))
         )
     }
 

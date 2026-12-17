@@ -2049,9 +2049,14 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     f.close();
   });
 
-  it('uses Orca TUI wheel smoothing, batches replayed wheel input, throttles hover mousemove, and flushes live output via microtask', async () => {
+  it('uses Orca TUI wheel smoothing, batches replayed wheel input, throttles hover mousemove, and batches live output per frame via FrameScheduler', async () => {
     const f = fixture();
-    const rafSpy = vi.fn(() => 999);
+    Object.defineProperty(f.win.document, 'hidden', { configurable: true, value: false });
+    const rafQueue = [];
+    const rafSpy = vi.fn((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
     f.win.requestAnimationFrame = rafSpy;
 
     const session = new SeamWindowSession(f.win, { container: f.host, target: { ...target } });
@@ -2066,12 +2071,22 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     expect(term.options.fastScrollSensitivity).toBe(5);
     expect(term.options.fontFamily).toContain("ui-monospace, 'SFMono-Regular', 'Menlo', monospace");
 
-    // Live output flushes via microtask without waiting for requestAnimationFrame
+    // Live output coalesces per frame via FrameScheduler.mutate (rAF) instead of immediate microtask writes
     rafSpy.mockClear();
-    socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 1, text: 'fast-frame' }) });
+    rafQueue.length = 0;
+    const observeSpy = vi.spyOn(session, '_observeLivePaneOutput');
+    const writesBefore = term.writes.length;
+    socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 1, text: 'fast-' }) });
+    socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 2, text: 'frame' }) });
     await Promise.resolve();
+    expect(term.writes.length).toBe(writesBefore);
+    expect(observeSpy).not.toHaveBeenCalled();
+    expect(rafSpy).toHaveBeenCalled();
+    while (rafQueue.length) rafQueue.shift()(16);
+    expect(term.writes.length).toBe(writesBefore + 1);
     expect(new TextDecoder().decode(term.writes.at(-1))).toBe('fast-frame');
-    expect(rafSpy).not.toHaveBeenCalled();
+    expect(observeSpy).toHaveBeenCalledTimes(1);
+    observeSpy.mockRestore();
 
     // Emulate xterm's DOM wheel listener forwarding replayed DOM_DELTA_LINE events
     term.modes.mouseTrackingMode = 'sgr';
@@ -2373,13 +2388,13 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     expect(term1.options.scrollback).toBe(10000);
     expect(socket.sent.some((m) => m.type === 'pane-focus' && m.paneId === '%1')).toBe(true);
 
-    // Batched output ACK sends cumulative rendered bytes after 4ms timer
+    // Batched output ACK sends cumulative rendered bytes after rAF flush + 4ms timer
     vi.useFakeTimers();
     try {
       socket.sent.length = 0;
       socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 1, text: 'hello-ack' }) });
       await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(32);
       expect(socket.sent.some((m) => m.type === 'ack' && m.paneId === '%1' && m.bytes === 9)).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -4345,5 +4360,151 @@ describe('SeamWindowSession multi-pane workbench session', () => {
 
     session.dispose();
     f.close();
+  });
+
+  it('splits live writes at 128 KiB per frame, holds changed-size snapshots during active motion, and enforces focused-first 6-slot WebGL LRU', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const webglAddons = [];
+    f.win.WebglAddon = {
+      WebglAddon: class {
+        constructor() { this.disposed = false; webglAddons.push(this); }
+        onContextLoss() {}
+        dispose() { this.disposed = true; }
+      },
+    };
+    const session = new SeamWindowSession(f.win, { container: f.host, target: { ...target } });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      const p1 = session.panes.get('%1');
+      const term1 = p1.term;
+
+      // 1. Live write budget: 2x 80 KiB chunks split across 2 frames (<= 128 KiB per frame)
+      const bigA = new Uint8Array(80 * 1024).fill(65);
+      const bigB = new Uint8Array(80 * 1024).fill(66);
+      const writesBefore = term1.writes.length;
+      socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 1, text: new TextDecoder().decode(bigA) }) });
+      socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 2, text: new TextDecoder().decode(bigB) }) });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(term1.writes.length).toBe(writesBefore + 1);
+      expect(term1.writes.at(-1).byteLength).toBe(80 * 1024);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(term1.writes.length).toBe(writesBefore + 2);
+      expect(term1.writes.at(-1).byteLength).toBe(80 * 1024);
+
+      // 2. Active motion defers even changed-size snapshots until settle
+      const { getMotionRuntime } = await import('../../plugins/workbench/client/terminal/motion.js');
+      const motion = getMotionRuntime(f.win);
+      const token = motion.phase.beginMotion('transition', { source: 'test-flip', durationMs: 220 });
+      const snapWritesBefore = term1.writes.length;
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 3, cols: 140, rows: 42, text: 'RESIZED_DEFERRED' }) });
+      expect(p1._flipDeferredSnapshot).not.toBeNull();
+      expect(term1.writes.length).toBe(snapWritesBefore);
+      motion.phase.endMotion(token);
+      expect(p1._flipDeferredSnapshot).toBeNull();
+      expect(new TextDecoder().decode(term1.writes.at(-1))).toBe('RESIZED_DEFERRED');
+
+      // 3. Focused-first 6-slot WebGL LRU: 7 panes keeps <= 6 WebGL addons, evicting lowest priority
+      const sevenPanes = Array.from({ length: 7 }, (_, i) => ({
+        id: `%${i + 1}`,
+        index: i,
+        active: i === 0,
+        width: 20,
+        height: 36,
+        command: 'zsh',
+      }));
+      sendLayout(socket, {
+        windowCols: 140,
+        windowRows: 36,
+        zoomed: false,
+        activePaneId: '%1',
+        panes: sevenPanes,
+        tree: {
+          type: 'split',
+          dir: 'row',
+          width: 140,
+          height: 36,
+          children: sevenPanes.map((p) => ({ type: 'pane', paneId: p.id, width: p.width, height: p.height })),
+        },
+      });
+      for (let i = 3; i <= 7; i += 1) {
+        socket.onmessage({ data: encodeSnapshotBinary({ paneId: `%${i}`, seq: 1, cols: 20, rows: 36, text: `p${i}` }) });
+      }
+      await vi.advanceTimersByTimeAsync(30);
+      const activeWithWebgl = [...session.panes.values()].filter((p) => p.webglAddon);
+      expect(activeWithWebgl.length).toBeLessThanOrEqual(6);
+      expect(session.panes.get('%1').webglAddon).not.toBeNull();
+
+      // Focusing %7 ensures %7 receives WebGL while active count stays <= 6
+      session.selectPane('%7');
+      await vi.advanceTimersByTimeAsync(30);
+      const afterFocusWebgl = [...session.panes.values()].filter((p) => p.webglAddon);
+      expect(afterFocusWebgl.length).toBeLessThanOrEqual(6);
+      expect(session.panes.get('%7').webglAddon).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('splits appearance IPC from geometry IPC, scopes scroll/transition listeners, and pumps geometry during drawer transitions', async () => {
+    vi.useFakeTimers();
+    const f = nativeFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    try {
+      await session.ready;
+      const { id } = f.messages.find((m) => m.action === 'open');
+      const event = (type, props = {}) => f.win.__anymuxNativeTerminalEvent({ ...props, id, type });
+      event('open');
+      const socket = { onmessage: ({ data }) => event('message', { data }) };
+      sendLayout(socket);
+
+      f.host.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width: 1000, height: 680 });
+      session.viewport.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width: 1000, height: 680 });
+      for (const pane of session.panes.values()) {
+        pane.nativePlaceholder.getBoundingClientRect = () => ({ x: 10, y: 40, left: 10, top: 40, width: 400, height: 500 });
+      }
+
+      // Initial layout/geometry sync emits appearance once and geometry without inline theme/typography
+      session._syncNativeGeometry();
+      const appearanceMsgs = f.messages.filter((m) => m.action === 'appearance');
+      const geoMsgs = f.messages.filter((m) => m.action === 'geometry');
+      expect(appearanceMsgs).toHaveLength(1);
+      expect(appearanceMsgs[0]).toMatchObject({ revision: 1, theme: expect.any(Object), typography: expect.any(Object) });
+      expect(geoMsgs.length).toBeGreaterThanOrEqual(1);
+      expect(geoMsgs.at(-1).appearanceRev).toBe(1);
+      expect(geoMsgs.every((g) => g.theme === undefined && g.typography === undefined)).toBe(true);
+
+      // Re-syncing geometry with changed pane rect does NOT resend appearance
+      f.messages.length = 0;
+      const firstPane = session.panes.values().next().value;
+      firstPane.nativePlaceholder.getBoundingClientRect = () => ({ x: 10, y: 40, left: 10, top: 40, width: 450, height: 500 });
+      session._syncNativeGeometry();
+      expect(f.messages.filter((m) => m.action === 'appearance')).toHaveLength(0);
+      expect(f.messages.filter((m) => m.action === 'geometry')).toHaveLength(1);
+
+      // Scoped listeners ignore inner pane scroll and inner pane transitionend
+      const schedSpy = vi.spyOn(session, '_scheduleNativeGeometry');
+      schedSpy.mockClear();
+      const innerNode = session.panes.get('%1').el;
+      innerNode.dispatchEvent(new f.win.Event('scroll', { bubbles: false }));
+      innerNode.dispatchEvent(new f.win.Event('transitionend', { bubbles: true }));
+      expect(schedSpy).not.toHaveBeenCalled();
+
+      // Drawer transition pumps geometry until done: true
+      f.win.dispatchEvent(new f.win.CustomEvent('anymux-drawer-transition', { detail: { open: true, durationMs: 220 } }));
+      expect(session._nativeDrawerTransitioning).toBe(true);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(f.messages.some((m) => m.action === 'geometry' && m.drawerTransition === true)).toBe(true);
+      f.win.dispatchEvent(new f.win.CustomEvent('anymux-drawer-transition', { detail: { open: true, done: true } }));
+      expect(session._nativeDrawerTransitioning).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      session.dispose();
+      f.close();
+    }
   });
 });

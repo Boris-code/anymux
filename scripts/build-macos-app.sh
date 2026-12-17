@@ -73,7 +73,7 @@ BIN_DIR="$(swift build "${SWIFT_BUILD_FLAGS[@]}" --show-bin-path)"
 mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 cp "$BIN_DIR/Anymux" "$APP_PATH/Contents/MacOS/Anymux"
 cp -R "$BIN_DIR/SwiftTerm_SwiftTerm.bundle" "$APP_PATH/Contents/Resources/"
-cp "$PACKAGE_DIR/.build/checkouts/SwiftTerm/LICENSE" "$APP_PATH/Contents/Resources/SwiftTerm-LICENSE.txt"
+if [[ -f "$PACKAGE_DIR/Vendor/SwiftTerm/LICENSE" ]]; then cp "$PACKAGE_DIR/Vendor/SwiftTerm/LICENSE" "$APP_PATH/Contents/Resources/SwiftTerm-LICENSE.txt"; else cp "$PACKAGE_DIR/.build/checkouts/SwiftTerm/LICENSE" "$APP_PATH/Contents/Resources/SwiftTerm-LICENSE.txt"; fi
 /usr/bin/lipo "$APP_PATH/Contents/MacOS/Anymux" -verify_arch "$MACHINE"
 verify_macos_build_version "$APP_PATH/Contents/MacOS/Anymux" "$MINIMUM_MACOS" "$SDK_VERSION"
 cp "$PACKAGE_DIR/Resources/Info.plist" "$APP_PATH/Contents/Info.plist"

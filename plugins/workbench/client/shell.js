@@ -91,7 +91,8 @@ export function registerWorkbenchShell(global, api) {
     );
     syncHeader(context.serverId, context, saved);
     lastSyncedSig = syncSig;
-    global.AppShell?.render();
+    if (global.AppShell?.scheduleRender) global.AppShell.scheduleRender();
+    else global.AppShell?.render();
   }
   async function openOrCreate({ serverId, instanceId, session, win = null, paneId = null, replace = false, isCurrent = () => true }) {
     const existing = api.list?.(serverId).find(item => item.instanceId === instanceId
@@ -296,7 +297,8 @@ export function registerWorkbenchShell(global, api) {
   const changed = () => {
     const ctx = currentContext();
     if (matches(routeNow(), ctx)) syncHeader(ctx.serverId, ctx, api.get?.(ctx.viewId));
-    global.AppShell?.render();
+    if (global.AppShell?.scheduleRender) global.AppShell.scheduleRender();
+    else global.AppShell?.render();
   };
   global.addEventListener('terminal-context-changed', focus);
   global.addEventListener('workbench-pane-title-changed', titleChanged);

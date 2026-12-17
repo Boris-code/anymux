@@ -28,9 +28,19 @@ struct NativeTerminalSurfaceTests {
         precondition(fontA === fontB)
         surface.applyGrid(NativeTerminalGrid(cols: 80, rows: 24))
         viewport.setVisibleAreas([CGRect(x: 0, y: 0, width: 100, height: 100)])
+        precondition(viewport.layer?.mask == nil)
+        precondition(viewport.hitTest(CGPoint(x: 10, y: 440)) != nil)
+        precondition(viewport.hitTest(CGPoint(x: 110, y: 440)) == nil)
+        viewport.setVisibleAreas([CGRect(x: 0, y: 0, width: 200, height: 120)])
+        precondition(viewport.layer?.mask == nil)
+        viewport.setVisibleAreas([
+            CGRect(x: 0, y: 0, width: 100, height: 100),
+            CGRect(x: 120, y: 0, width: 100, height: 100),
+        ])
         precondition(viewport.layer?.mask != nil)
         precondition(viewport.hitTest(CGPoint(x: 10, y: 440)) != nil)
         precondition(viewport.hitTest(CGPoint(x: 110, y: 440)) == nil)
+        precondition(viewport.hitTest(CGPoint(x: 130, y: 440)) != nil)
         viewport.setVisibleAreas([viewport.bounds])
         precondition(viewport.layer?.mask == nil)
         precondition(viewport.hitTest(CGPoint(x: 110, y: 440)) != nil)
@@ -78,6 +88,64 @@ struct NativeTerminalSurfaceTests {
         precondition(surface.scrollPosition > 0.35 && surface.scrollPosition < 0.9)
         precondition(surface.hasRenderedSnapshot)
 
-        print("SwiftTerm Metal surface checks passed: composition, selection, OSC 8, paste, scrollback preservation and overlay hit testing")
+        // SharedMetalContext sharing & offscreen Metal snapshot orientation
+        let snapshotViewport = NativeTerminalViewport(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        parent.addSubview(snapshotViewport)
+        let snapshotSurface = snapshotViewport.surface
+        try snapshotSurface.startMetal()
+        precondition(surface.metalSharedContextIdentifier != nil)
+        precondition(surface.metalSharedContextIdentifier == snapshotSurface.metalSharedContextIdentifier)
+
+        snapshotSurface.applyAppearance(
+            theme: ["background": "#112233", "foreground": "#ffffff"],
+            typography: ["fontSize": 14, "lineHeight": 1.0],
+            revision: 1
+        )
+        snapshotSurface.applyGrid(NativeTerminalGrid(cols: 40, rows: 10))
+        snapshotSurface.render(.output(Data(("\u{1b}[?25l\u{1b}[1;1H" + String(repeating: "#", count: 40)).utf8)))
+        guard let image = snapshotSurface.captureMetalSnapshot() else {
+            fatalError("captureMetalSnapshot returned nil")
+        }
+        precondition(image.width > 0 && image.height > 0)
+        precondition(image.bitsPerPixel == 32)
+        guard let pixelData = image.dataProvider?.data as Data? else {
+            fatalError("captureMetalSnapshot image missing pixel data")
+        }
+        let bytesPerRow = image.bytesPerRow
+        let bgOffset = (image.height - 1) * bytesPerRow
+        let bgB = Int(pixelData[bgOffset])
+        let bgG = Int(pixelData[bgOffset + 1])
+        let bgR = Int(pixelData[bgOffset + 2])
+        func countNonBackgroundPixels(rows: Range<Int>) -> Int {
+            var count = 0
+            for y in rows {
+                let rowStart = y * bytesPerRow
+                for x in 0..<image.width {
+                    let offset = rowStart + x * 4
+                    let diff = max(
+                        abs(Int(pixelData[offset]) - bgB),
+                        abs(Int(pixelData[offset + 1]) - bgG),
+                        abs(Int(pixelData[offset + 2]) - bgR)
+                    )
+                    if diff > 24 { count += 1 }
+                }
+            }
+            return count
+        }
+        let topBandCount = countNonBackgroundPixels(rows: 0..<max(1, image.height / 10))
+        let bottomBandCount = countNonBackgroundPixels(rows: (image.height / 2)..<image.height)
+        precondition(topBandCount > 0)
+        precondition(bottomBandCount == 0)
+
+        snapshotViewport.setFrozenSnapshot(image, backingScale: 2)
+        precondition(snapshotViewport.isSnapshotFrozen)
+        precondition(snapshotSurface.nativeView.isHidden)
+        precondition(snapshotSurface.metalPresentsWithTransaction)
+        snapshotViewport.setFrozenSnapshot(nil, backingScale: 1)
+        precondition(!snapshotViewport.isSnapshotFrozen)
+        precondition(!snapshotSurface.nativeView.isHidden)
+        precondition(!snapshotSurface.metalPresentsWithTransaction)
+
+        print("SwiftTerm Metal surface checks passed: composition, selection, OSC 8, paste, scrollback preservation, overlay hit testing, shared context, and snapshot orientation")
     }
 }

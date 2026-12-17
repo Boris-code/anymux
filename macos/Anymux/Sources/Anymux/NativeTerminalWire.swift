@@ -1,6 +1,6 @@
 import Foundation
 
-struct NativeTerminalTarget: Equatable {
+struct NativeTerminalTarget: Equatable, Sendable {
     let request: URLRequest
     let instanceId: String
     let sessionId: String
@@ -64,7 +64,7 @@ struct NativeTerminalTarget: Equatable {
     }
 }
 
-struct NativeTerminalGrid: Equatable {
+struct NativeTerminalGrid: Equatable, Sendable {
     let cols: Int
     let rows: Int
 
@@ -73,19 +73,19 @@ struct NativeTerminalGrid: Equatable {
 
 /// Protocol 1 from lib/terminal/window-protocol.js. Snapshots fence live output
 /// and can arrive in multiple WebSocket messages, including splits within UTF-8.
-struct NativeTerminalWire {
-    enum Event: Equatable {
+struct NativeTerminalWire: Sendable {
+    enum Event: Equatable, Sendable {
         case snapshot(NativeTerminalGrid, Data)
         case output(Data)
     }
 
-    enum Error: Swift.Error {
+    enum Error: Swift.Error, Sendable {
         case malformedFrame
         case invalidIdentity
         case invalidLayout
     }
 
-    private struct Assembly {
+    private struct Assembly: Sendable {
         let sequence: UInt32
         let grid: NativeTerminalGrid
         let count: UInt32
@@ -180,14 +180,14 @@ struct NativeTerminalWire {
 
 /// Layout determines pane membership. Each terminal pane has its own snapshot
 /// fence and sequence because frames from different panes can interleave.
-struct NativeTerminalWindowWire {
-    private struct Control: Decodable {
-        struct Pane: Decodable {
+struct NativeTerminalWindowWire: Sendable {
+    private struct Control: Decodable, Sendable {
+        struct Pane: Decodable, Sendable {
             let id: String
             let kind: String?
         }
 
-        struct PaneLease: Decodable {
+        struct PaneLease: Decodable, Sendable {
             let inputAllowed: Bool
         }
 

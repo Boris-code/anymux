@@ -3,6 +3,8 @@ import {
   ACK_PENDING_MAX_BYTES,
   ACK_STREAM_INITIAL_WINDOW,
   ACK_STREAM_MAX_WINDOW,
+  ALT_SCREEN_LOOPBACK_MAX_WINDOW,
+  ALT_SCREEN_MIN_PACED_WINDOW,
   WindowFlowController,
 } from '../../lib/terminal/window-flow.js';
 
@@ -101,6 +103,35 @@ describe('WindowFlowController (Orca multiplexed ACK + pacing)', () => {
     expect(flow.pacedWindowBytes('%1')).toBeNull(); // normal buffer unaffected
 
     flow.dispose();
+  });
+
+  it('caps alt-screen pacing on loopback links (minRttMs = 0 or 1) between min and loopback max window', () => {
+    for (const rttStep of [0, 1]) {
+      let clock = 1000;
+      const flow = new WindowFlowController({
+        sendFrame: () => {},
+        onOverflow: () => {},
+        isAltScreen: paneId => paneId === '%9',
+        now: () => clock,
+      });
+
+      for (let i = 0; i < 4; i++) {
+        flow.enqueueOutput('%9', { id: `full-${i}` }, flow.panes.get('%9')?.windowBytes ?? ACK_STREAM_INITIAL_WINDOW);
+        flow.enqueueOutput('%9', { id: `q-${i}` }, 64 * 1024);
+        clock += rttStep;
+        flow.ack('%9', flow.panes.get('%9').inFlightBytes);
+        clock += rttStep;
+        flow.ack('%9', 64 * 1024);
+      }
+
+      const paced = flow.pacedWindowBytes('%9');
+      expect(paced).not.toBeNull();
+      expect(paced).toBeGreaterThanOrEqual(ALT_SCREEN_MIN_PACED_WINDOW);
+      expect(paced).toBeLessThanOrEqual(ALT_SCREEN_LOOPBACK_MAX_WINDOW);
+      expect(flow.pacedWindowBytes('%1')).toBeNull();
+
+      flow.dispose();
+    }
   });
 
   it('drains queued sibling panes immediately when removePane frees totalInFlightBytes', () => {

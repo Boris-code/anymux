@@ -3626,13 +3626,13 @@ describe('collapsed pane close actions across spatial views', () => {
       const wing = f.host.querySelector('.seam-cockpit-wing');
       expect(wing).not.toBeNull();
       let wingRebuilds = 0;
-      const origReplaceChildren = wing.replaceChildren.bind(wing);
-      wing.replaceChildren = (...nodes) => {
-        wingRebuilds += 1;
-        return origReplaceChildren(...nodes);
+      f.win.PerfTelemetry = {
+        schedulePatch: (hostEl) => {
+          if (hostEl === session.treeHost) wingRebuilds += 1;
+        },
       };
 
-      // One agent-status-changed event must batch all 5 pane updates into a single wing rebuild
+      // One agent-status-changed event must batch all 5 pane updates into a single wing refresh
       f.win.dispatchEvent(new f.win.CustomEvent('agent-status-changed'));
       expect(wingRebuilds).toBe(1);
 
@@ -4456,10 +4456,10 @@ describe('collapsed pane close actions across spatial views', () => {
       expect(wing).not.toBeNull();
       const card2Before = wing.querySelector('.seam-wing-card[data-pane-id="%2"]');
       let rebuilds = 0;
-      const origReplaceChildren = wing.replaceChildren.bind(wing);
-      wing.replaceChildren = (...nodes) => {
-        rebuilds += 1;
-        return origReplaceChildren(...nodes);
+      f.win.PerfTelemetry = {
+        schedulePatch: (hostEl) => {
+          if (hostEl === session.treeHost) rebuilds += 1;
+        },
       };
 
       // Hover wing -> passive agent-status-changed and pane-summary must NOT rebuild DOM under the pointer
@@ -4624,12 +4624,21 @@ describe('stage-view runtime performance & focus/listener hygiene', () => {
     expect(doc.activeElement).toBe(nextCard3);
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
 
-    // 2. Focused action button inside a wing card restores focus to the matching action button
+    // 2. Focused action button inside an unchanged wing card preserves exact DOM node and focus;
+    // when the card changes, focus restores to the rebuilt action button with { preventScroll: true }
     wing.scrollTop = 215;
     const prevSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
     prevSplitBtn.focus();
     focusSpy.mockClear();
 
+    refreshWingContainer(host, { bgEntries: [e2, e3, e4] });
+
+    const reusedSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
+    expect(reusedSplitBtn).toBe(prevSplitBtn);
+    expect(wing.scrollTop).toBe(215);
+    expect(doc.activeElement).toBe(reusedSplitBtn);
+
+    statusByPane = { '%2': 'done', '%3': 'needs_you', '%4': 'done' };
     refreshWingContainer(host, { bgEntries: [e2, e3, e4] });
 
     const nextSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
@@ -4638,7 +4647,7 @@ describe('stage-view runtime performance & focus/listener hygiene', () => {
     expect(doc.activeElement).toBe(nextSplitBtn);
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
 
-    // 3. Focused member row inside a group wing card restores focus and scrollTop
+    // 3. Focused member row inside a group wing card preserves node when unchanged and restores focus on update
     const groupItem = {
       kind: 'group',
       groupModel: {
@@ -4665,6 +4674,23 @@ describe('stage-view runtime performance & focus/listener hygiene', () => {
     focusSpy.mockClear();
 
     refreshWingContainer(host, { wingItems: [groupItem] });
+
+    const reusedMemberRow = wing.querySelector('.seam-wing-card[data-group-id="grp-1"] .seam-group-member-row[data-pane-id="%3"]');
+    expect(reusedMemberRow).toBe(prevMemberRow);
+    expect(wing.scrollTop).toBe(124);
+    expect(doc.activeElement).toBe(reusedMemberRow);
+
+    const updatedGroupItem = {
+      ...groupItem,
+      groupModel: {
+        ...groupItem.groupModel,
+        visibleMembers: [
+          groupItem.groupModel.visibleMembers[0],
+          { ...groupItem.groupModel.visibleMembers[1], excerpt: 'done!' },
+        ],
+      },
+    };
+    refreshWingContainer(host, { wingItems: [updatedGroupItem] });
 
     const nextMemberRow = wing.querySelector('.seam-wing-card[data-group-id="grp-1"] .seam-group-member-row[data-pane-id="%3"]');
     expect(nextMemberRow).not.toBe(prevMemberRow);
@@ -4994,6 +5020,148 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       session.dispose();
       f.close();
       vi.useRealTimers();
+    }
+  });
+
+  it('includes exitDurationMs and spring metadata in computeNativeStageTransition and preserves keyed card DOM identity across wing & deck refreshes', () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test/' });
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('host');
+
+    try {
+      const p1 = makeMockEntry(doc, '%1', 0, 'main');
+      const p2 = makeMockEntry(doc, '%2', 1, 'two');
+      const p3 = makeMockEntry(doc, '%3', 2, 'three');
+      const p4 = makeMockEntry(doc, '%4', 3, 'four');
+
+      // 1. Cockpit keyed DOM reconciliation preserves unchanged .seam-wing-card identity across add/remove/reorder
+      const onSelectA = vi.fn();
+      const onSelectB = vi.fn();
+      renderCockpitView({
+        doc,
+        host,
+        activeEntry: p1,
+        bgEntries: [p2, p3],
+        cockpitLayout: 'right',
+        getStatus: () => 'idle',
+        onSelect: onSelectA,
+      });
+
+      const wing = host.querySelector('.seam-cockpit-wing');
+      const card2Initial = wing.querySelector('.seam-wing-card[data-pane-id="%2"]');
+      const card3Initial = wing.querySelector('.seam-wing-card[data-pane-id="%3"]');
+
+      // Add %4 and reorder %3 before %2 with a fresh onSelect callback
+      refreshWingContainer(host, { bgEntries: [p3, p4, p2], onSelect: onSelectB });
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%2"]')).toBe(card2Initial);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%3"]')).toBe(card3Initial);
+      expect([...wing.querySelectorAll('.seam-wing-card')].map((el) => el.dataset.paneId)).toEqual(['%3', '%4', '%2']);
+      card2Initial.click();
+      expect(onSelectA).not.toHaveBeenCalled();
+      expect(onSelectB).toHaveBeenCalledWith('%2');
+
+      // Remove %4 -> %2 and %3 still keep exact DOM identity
+      refreshWingContainer(host, { bgEntries: [p2, p3] });
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%2"]')).toBe(card2Initial);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%3"]')).toBe(card3Initial);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%4"]')).toBeNull();
+
+      // 2. Deck keyed DOM reconciliation preserves unchanged .seam-deck-back identity and updates stacked geometry
+      renderDeckView({ doc, host, activeEntry: p1, bgEntries: [p2, p3], viewportWidth: 900, getStatus: () => 'idle' });
+      const back2Initial = host.querySelector('.seam-deck-back[data-pane-id="%2"]');
+      const back3Initial = host.querySelector('.seam-deck-back[data-pane-id="%3"]');
+      expect(back2Initial.style.top).toBe('38px');
+      expect(back3Initial.style.top).toBe('0px');
+
+      // Reorder %2 and %3 -> exact same nodes, updated top/zIndex geometry
+      refreshDeckBackCards(host, { bgEntries: [p3, p2] });
+      expect(host.querySelector('.seam-deck-back[data-pane-id="%2"]')).toBe(back2Initial);
+      expect(host.querySelector('.seam-deck-back[data-pane-id="%3"]')).toBe(back3Initial);
+      expect(back2Initial.style.top).toBe('0px');
+      expect(back3Initial.style.top).toBe('38px');
+
+      // Add %4 -> existing %2 and %3 keep identity while %4 mounts cleanly
+      refreshDeckBackCards(host, { bgEntries: [p2, p3, p4] });
+      expect(host.querySelector('.seam-deck-back[data-pane-id="%2"]')).toBe(back2Initial);
+      expect(host.querySelector('.seam-deck-back[data-pane-id="%3"]')).toBe(back3Initial);
+
+      // 3. computeNativeStageTransition includes exitDurationMs and spring contract
+      const stageEl = host.querySelector('.seam-deck-front');
+      stageEl.getBoundingClientRect = () => ({ left: 10, top: 40, width: 700, height: 500 });
+      p1.el.getBoundingClientRect = () => ({ left: 10, top: 40, width: 700, height: 500 });
+      back2Initial.getBoundingClientRect = () => ({ left: 28, top: 16, width: 664, height: 480 });
+      const before = captureFlipRects(host);
+      const ghost = captureOutgoingStageGhost(host, { nativeMode: true, nativeTransitions: true });
+      renderDeckView({ doc, host, activeEntry: p2, bgEntries: [p1, p3, p4], viewportWidth: 900, getStatus: () => 'idle' });
+      p2.el.getBoundingClientRect = () => ({ left: 10, top: 40, width: 700, height: 500 });
+
+      const nativeDeck = computeNativeStageTransition(host, before, { nativeTransitions: true, outgoingGhost: ghost });
+      expect(nativeDeck).toMatchObject({
+        durationMs: 340,
+        exitDurationMs: 300,
+        spring: { mass: 1, stiffness: 340, damping: 32 },
+      });
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('tracks playFlip transitions in motion.phase and releases cleanly on settle, no-op, reducedMotion, and superseding flips', () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test/', runScripts: 'outside-only' });
+    const win = dom.window;
+    const doc = win.document;
+    win.eval(readFileSync(new URL('../../plugins/ui/client/js/motion-scheduler.js', import.meta.url), 'utf8'));
+    const host = doc.getElementById('host');
+
+    try {
+      const card = doc.createElement('div');
+      card.dataset.flipId = 'seam-pane-%1';
+      card.dataset.flipRole = 'wing';
+      card.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height: 60 });
+      card.getAnimations = () => [];
+      const handles = [];
+      card.animate = () => {
+        const handle = { onfinish: null, oncancel: null, cancel() { handle.oncancel?.(); } };
+        handles.push(handle);
+        return handle;
+      };
+      host.append(card);
+
+      const beforeMap = captureFlipRects(host);
+      card.getBoundingClientRect = () => ({ left: 10, top: 90, width: 100, height: 60 });
+
+      // Active flip moves phase to TRANSITION_ACTIVE until animation finishes
+      playFlip(host, beforeMap, { activePaneId: '%1' });
+      expect(win.AnymuxMotion.phase.state).toBe('TRANSITION_ACTIVE');
+      expect(win.AnymuxMotion.phase.isAnimating()).toBe(true);
+
+      // Superseding flip keeps TRANSITION_ACTIVE without prematurely dropping to IDLE
+      const settledEarly = vi.fn();
+      win.AnymuxMotion.phase.onSettle('early', settledEarly);
+      card.getBoundingClientRect = () => ({ left: 10, top: 170, width: 100, height: 60 });
+      playFlip(host, beforeMap, { activePaneId: '%1' });
+      expect(settledEarly).not.toHaveBeenCalled();
+      expect(win.AnymuxMotion.phase.state).toBe('TRANSITION_ACTIVE');
+
+      // Completing second flip settles back to IDLE and drains onSettle
+      handles[1].onfinish?.();
+      expect(win.AnymuxMotion.phase.state).toBe('IDLE');
+      expect(settledEarly).toHaveBeenCalledTimes(1);
+
+      // pendingAnims === 0 (no delta) releases immediately
+      card.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height: 60 });
+      playFlip(host, beforeMap, { activePaneId: '%1' });
+      expect(win.AnymuxMotion.phase.state).toBe('IDLE');
+
+      // reducedMotion releases any active token immediately
+      card.getBoundingClientRect = () => ({ left: 10, top: 90, width: 100, height: 60 });
+      playFlip(host, beforeMap, { activePaneId: '%1' });
+      expect(win.AnymuxMotion.phase.isAnimating()).toBe(true);
+      playFlip(host, beforeMap, { activePaneId: '%1', reducedMotion: true });
+      expect(win.AnymuxMotion.phase.state).toBe('IDLE');
+    } finally {
+      dom.window.close();
     }
   });
 });
