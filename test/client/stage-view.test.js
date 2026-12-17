@@ -4996,4 +4996,78 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       vi.useRealTimers();
     }
   });
+
+  it('defers cockpit mid-FLIP layout resize and size-changed snapshots until FLIP settles', async () => {
+    vi.useFakeTimers();
+    const f = createSessionFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: false, activePaneId: '%1' });
+      // Switch to %2 once so %2 is already everHydrated before testing a mid-FLIP resize + size-changed snapshot
+      session.selectPane('%2');
+      ws.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 2, cols: 40, rows: 36, text: 'pane2' }) });
+      const p2 = session.panes.get('%2');
+      expect(p2.everHydrated).toBe(true);
+      session.selectPane('%1');
+
+      const stageEl = f.host.querySelector('.seam-cockpit-stage');
+      stageEl.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      session.panes.get('%1').el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      p2.el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      f.host.querySelector('.seam-wing-card[data-pane-id="%2"]').getBoundingClientRect = () => ({ left: 730, top: 12, width: 220, height: 100 });
+
+      const animHandles = [];
+      f.win.HTMLElement.prototype.animate = function mockAnimate() {
+        const handle = { onfinish: null, oncancel: null, cancel() {} };
+        animHandles.push(handle);
+        return handle;
+      };
+      f.win.HTMLElement.prototype.getAnimations = () => [];
+
+      session.selectPane('%2');
+      expect(animHandles.length).toBeGreaterThan(0);
+      expect(p2.term.cols).toBe(40);
+
+      const resizeSpy = vi.spyOn(p2.term, 'resize');
+      ws.onmessage({ data: JSON.stringify({
+        type: 'layout',
+        windowCols: 120,
+        windowRows: 42,
+        zoomed: true,
+        activePaneId: '%2',
+        layoutString: 'mock-zoom',
+        tree: {
+          type: 'split', dir: 'row', children: [
+            { type: 'pane', id: '%1', index: 0, width: 40, height: 36 },
+            { type: 'pane', id: '%2', index: 1, width: 120, height: 42 },
+            { type: 'pane', id: '%3', index: 2, width: 38, height: 36 },
+          ],
+        },
+        panes: [
+          { id: '%1', index: 0, active: false, command: 'claude', width: 40, height: 36 },
+          { id: '%2', index: 1, active: true, command: 'codex', width: 120, height: 42 },
+          { id: '%3', index: 2, active: false, command: 'npm', width: 38, height: 36 },
+        ],
+      }) });
+      expect(resizeSpy).not.toHaveBeenCalled();
+      expect(p2._flipDeferredResize).toEqual({ cols: 120, rows: 42 });
+
+      // Size-changed snapshot during active FLIP is also deferred without resetting/resizing mid-animation
+      ws.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 3, cols: 120, rows: 42, text: 'zoomed-p2' }) });
+      expect(resizeSpy).not.toHaveBeenCalled();
+      expect(p2._flipDeferredSnapshot).toBeTruthy();
+
+      animHandles.forEach((h) => h.onfinish?.());
+      expect(p2._flipDeferredSnapshot).toBeNull();
+      expect(p2._flipDeferredResize).toBeNull();
+      expect(resizeSpy).toHaveBeenCalledWith(120, 42);
+      expect(new TextDecoder().decode(p2.term.writes.at(-1))).toContain('zoomed-p2');
+    } finally {
+      session.dispose();
+      f.close();
+      vi.useRealTimers();
+    }
+  });
 });

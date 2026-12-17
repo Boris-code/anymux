@@ -2580,15 +2580,15 @@
       if (isNative) return;
       var view = el('ms-view');
       if (!view || typeof view.animate !== 'function') return;
-      var offset = dir * 18;
+      var offset = dir * 14;
       try {
         if (this._windowSwitchAnim && typeof this._windowSwitchAnim.cancel === 'function') {
           this._windowSwitchAnim.cancel();
         }
         this._windowSwitchAnim = view.animate(
           [
-            { opacity: 0.86, transform: 'translateY(' + offset + 'px) scale(0.988)' },
-            { opacity: 1, transform: 'translateY(0) scale(1)' },
+            { opacity: 0.86, transform: 'translate3d(0, ' + offset + 'px, 0)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
           ],
           { duration: 210, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
         );

@@ -2245,12 +2245,22 @@ export class SeamWindowSession {
     }
     this._renderTree({ animate: Boolean(targetNewFocusId || (paneRemoved && hadSpatial && panes.length > 1) || externalPaneSwitch) });
     if (panesTopologyChanged) this._emitPanesChanged();
+    const inFlip = this._spatialFlipUntil > Date.now();
+    const isSpatialMulti = this._isSpatialFocusMode() && !this._isMobileSinglePane() && this.panes.size > 1;
     for (const meta of panes) {
       const entry = this.panes.get(meta.id);
       if (!entry) continue;
+      if (inFlip && isSpatialMulti && !containsStagePane(this.stageGroup, entry.paneId)) {
+        continue;
+      }
       this._ensurePaneRenderer(entry, meta);
       if (!entry.isRich && entry.term && !entry.restoring && Number.isInteger(meta.width) && Number.isInteger(meta.height) && meta.width >= 2 && meta.height >= 2 && !this._shouldSkipOffstageLayoutResize(entry, meta)) {
-        this._resizePaneTerminal(entry, meta.width, meta.height);
+        if (inFlip && entry.everHydrated && (entry.term.cols !== meta.width || entry.term.rows !== meta.height)) {
+          entry._flipDeferredResize = { cols: meta.width, rows: meta.height };
+          this._scheduleFlipDeferredSafetyFlush();
+        } else {
+          this._resizePaneTerminal(entry, meta.width, meta.height);
+        }
       }
     }
 
@@ -2304,9 +2314,48 @@ export class SeamWindowSession {
     }
   }
 
+  _cancelFlipDeferredSafetyFlush() {
+    if (this._flipDeferredFlushTimer != null) {
+      this.global.clearTimeout(this._flipDeferredFlushTimer);
+      this._flipDeferredFlushTimer = null;
+    }
+  }
+
+  _scheduleFlipDeferredSafetyFlush() {
+    if (this.disposed || this._flipDeferredFlushTimer != null) return;
+    const delay = Math.max(16, (this._spatialFlipUntil || 0) - Date.now() + 120);
+    this._flipDeferredFlushTimer = this.global.setTimeout(() => {
+      this._flipDeferredFlushTimer = null;
+      if (this.disposed) return;
+      if (this._spatialFlipUntil > Date.now()) {
+        this._scheduleFlipDeferredSafetyFlush();
+        return;
+      }
+      this._flushDeferredFlipSnapshots();
+    }, delay);
+  }
+
   _flushDeferredFlipSnapshots() {
+    if (!(this._spatialFlipUntil > Date.now())) {
+      this._cancelFlipDeferredSafetyFlush();
+    }
     for (const entry of this.panes.values()) {
       this._flushDeferredFlipSnapshot(entry);
+      if (entry._flipDeferredResize) {
+        const pending = entry._flipDeferredResize;
+        entry._flipDeferredResize = null;
+        if (!this.disposed && !entry.isRich && entry.term && !entry.restoring
+          && entry.el?.isConnected && !entry.el.closest?.('.seam-stage-ghost')
+          && !this._shouldSkipOffstageLayoutResize(entry, { width: pending.cols, height: pending.rows })) {
+          this._resizePaneTerminal(entry, pending.cols, pending.rows);
+        }
+      }
+      if (entry._domBlockFillDeferred) {
+        entry._domBlockFillDeferred = false;
+        if (!entry.webglAddon && entry.term?.element?.isConnected) {
+          applyDomBlockFills(entry.term.element);
+        }
+      }
     }
   }
 
@@ -2407,14 +2456,13 @@ export class SeamWindowSession {
 
     if (this._spatialFlipUntil > Date.now()
       && entry.everHydrated
-      && !entry.restoring
-      && entry.term.cols === frame.cols
-      && entry.term.rows === frame.rows) {
+      && !entry.restoring) {
       entry._flipDeferredSnapshot = { frame, epoch };
       entry._flipDeferredOutputs = [];
       entry._flipDeferredOutputBytes = 0;
       entry.lastSeq = frame.seq;
       this._applySnapshotHistory(entry, frame.historyLines, frame.historyTotal);
+      this._scheduleFlipDeferredSafetyFlush();
       return;
     }
 
@@ -2423,6 +2471,7 @@ export class SeamWindowSession {
   }
 
   _applySnapshotFrame(entry, frame, epoch) {
+    entry._flipDeferredResize = null;
 
     // Snapshot fence (`0x02` or assembled `0x03`): always authoritative over an ordered WebSocket.
     let restoreAnchor = null;
@@ -3404,7 +3453,14 @@ export class SeamWindowSession {
     cleanups.push(() => term.element?.removeEventListener('mouseup', onMouseUp));
     if (term.onRender) {
       cleanups.push(term.onRender((range) => {
-        if (!entry.webglAddon && term.element) applyDomBlockFills(term.element, range);
+        if (!entry.webglAddon && term.element) {
+          if (this._spatialFlipUntil > Date.now()) {
+            entry._domBlockFillDeferred = true;
+            this._scheduleFlipDeferredSafetyFlush();
+            return;
+          }
+          applyDomBlockFills(term.element, range);
+        }
       }));
     }
     cleanups.push(installClearScrollbackScrollFix(term));
@@ -3571,7 +3627,7 @@ export class SeamWindowSession {
       : (fn) => this.global.setTimeout(fn, 0);
     schedule(() => {
       pane._deferredRefreshScheduled = false;
-      if (this.disposed || this.parked || !this.visible) return;
+      if (this.disposed || this.parked || !this.visible || this._spatialFlipUntil > Date.now()) return;
       if (this.panes.get(pane.paneId) !== pane || pane.isRich || !pane.term || !pane.el?.isConnected) return;
       pane.term.refresh?.(0, Math.max(0, pane.term.rows - 1));
     });
@@ -7477,7 +7533,9 @@ export class SeamWindowSession {
     this._publishContext();
     if (!this._isMobile()) {
       const targetEntry = this.panes.get(paneId);
-      targetEntry?.term?.focus();
+      if (targetEntry?.term && this.global.document?.activeElement !== targetEntry.term.textarea) {
+        targetEntry.term.focus();
+      }
       if (targetEntry?.nativePlaceholder && focusNative) {
         if (this._spatialFlipUntil > Date.now()) {
           if (!this.nativeBlocked) {
@@ -9527,6 +9585,7 @@ export class SeamWindowSession {
     this.disposed = true;
     this._cancelWebglAttach();
     this._cancelStableFit();
+    this._cancelFlipDeferredSafetyFlush();
     this._cancelWingSettleTimer();
     this._clearWingPointerGuard({ flush: false });
     this._activeDragCleanup?.(false);

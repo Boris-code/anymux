@@ -1444,7 +1444,6 @@ html[data-backdrop-active] #lp-view-popover {
 .seam-stage-ghost.is-real-stage > .seam-split { width: 100%; height: 100%; flex: 1 1 auto; pointer-events: none; }
 .wb-stage:not(.wb-mobile) .seam-pane.is-stage-entering,
 .wb-stage:not(.wb-mobile) .seam-split.is-stage-entering {
-  box-shadow: 0 8px 20px var(--wb-shadow-mid), inset 0 1px 0 var(--wb-highlight-subtle);
   will-change: transform, opacity;
 }
 .seam-stage-ghost-pane {
@@ -2378,7 +2377,7 @@ html[data-backdrop-active] .seam-mobile-pane-drawer {
 ) {
   transition: none !important;
 }
-.is-stage-transitioning * { animation-play-state: paused !important; }
+.is-stage-transitioning :is(.seam-stage-dot, .am-spinner, .sb-win-pill, .wb-spinner) { animation-play-state: paused !important; }
 
 @media (prefers-reduced-transparency: reduce) {
   html[data-backdrop-active] #lp-view-popover,

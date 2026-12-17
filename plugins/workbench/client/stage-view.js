@@ -459,100 +459,25 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
   };
 
   const stageEl = root.querySelector?.('.seam-cockpit-stage, .seam-deck-front');
-  let animatedStageSplit = null;
-  if (!skipNativeDom && outgoingGhost?.ghostEl && stageEl) {
-    const newStageIds = [...stageEl.querySelectorAll('.seam-pane[data-pane-id]')]
+  const hasGhostPlan = Boolean(!skipNativeDom && outgoingGhost?.ghostEl && stageEl);
+  let ghostNewStageIds = null;
+  let ghostDisjoint = false;
+  let ghostStageSplit = null;
+  if (hasGhostPlan) {
+    ghostNewStageIds = [...stageEl.querySelectorAll('.seam-pane[data-pane-id]')]
       .filter((e) => !e.closest?.('.seam-stage-ghost'))
       .map((e) => e.dataset.paneId)
       .filter(Boolean);
-    if (newStageIds.length && newStageIds.join(',') !== outgoingGhost.stagePaneIds.join(',')) {
-      const ghostEl = outgoingGhost.ghostEl;
-      const disjoint = outgoingGhost.stagePaneIds.every((id) => !newStageIds.includes(id));
-      const useRealStage = !nativeMode && disjoint && Array.isArray(outgoingGhost.realStageNodes) && outgoingGhost.realStageNodes.length > 0;
-      const outVec = resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode });
-      const stageSplit = (disjoint && newStageIds.length > 1)
+    if (ghostNewStageIds.length && ghostNewStageIds.join(',') !== outgoingGhost.stagePaneIds.join(',')) {
+      ghostDisjoint = outgoingGhost.stagePaneIds.every((id) => !ghostNewStageIds.includes(id));
+      ghostStageSplit = (ghostDisjoint && ghostNewStageIds.length > 1)
         ? [...stageEl.children].find((c) => !c.classList?.contains('seam-stage-ghost') && c.classList?.contains('seam-split'))
         : null;
-      const preMeasuredSplitRect = (stageSplit && typeof stageSplit.animate === 'function')
-        ? stageSplit.getBoundingClientRect?.()
-        : null;
-      if (useRealStage) {
-        ghostEl.classList.add('is-real-stage');
-        ghostEl.setAttribute('inert', '');
-        ghostEl.replaceChildren(...outgoingGhost.realStageNodes);
-        ghostEl.querySelectorAll?.('.seam-pane').forEach((p) => p.classList.add('is-stage-exiting'));
-      } else {
-        outgoingGhost.buildFallbackGhost?.();
-      }
-      stageEl.prepend(ghostEl);
-      let ghostCleaned = false;
-      const cleanupGhost = () => {
-        if (ghostCleaned) return;
-        ghostCleaned = true;
-        if (useRealStage) {
-          ghostEl.querySelectorAll?.('.seam-pane').forEach((p) => p.classList.remove('is-stage-exiting'));
-          ghostEl.replaceChildren();
-        }
-        ghostEl.remove();
-        onOutgoingDone?.();
-      };
-      ghostEl._flushGhost = cleanupGhost;
-      outgoingHandled = true;
-      const endTransform = outVec.tilt
-        ? `perspective(1200px) translate3d(${outVec.tx.toFixed(1)}px, ${outVec.ty.toFixed(1)}px, 0) scale(${outVec.scale}) rotateY(${outVec.tilt}deg)`
-        : `translate3d(${outVec.tx.toFixed(1)}px, ${outVec.ty.toFixed(1)}px, 0) scale(${outVec.scale})`;
-      const startTransform = outVec.tilt
-        ? 'perspective(1200px) translate3d(0px, 0px, 0) scale(1) rotateY(0deg)'
-        : 'translate3d(0px, 0px, 0) scale(1)';
-      const keyframes = [
-        { opacity: 0.96, transform: startTransform },
-        { opacity: outVec.opacity, transform: endTransform },
-      ];
-      if (typeof ghostEl.animate === 'function') {
-        const anim = ghostEl.animate(keyframes, { duration: outVec.duration, easing: STAGE_EASING, fill: 'forwards' });
-        trackAnim(anim, cleanupGhost);
-      } else {
-        cleanupGhost();
-      }
-
-      if (stageSplit && typeof stageSplit.animate === 'function') {
-        const nextRect = preMeasuredSplitRect;
-        let prev = null;
-        for (const pid of newStageIds) {
-          const hit = beforeMap.get('seam-pane-' + pid);
-          if (hit) { prev = hit; break; }
-        }
-        if (nextRect && nextRect.width > 0 && nextRect.height > 0) {
-          const vec = resolveStageRoleVector(root, stageEl, prev, nextRect, { nativeMode });
-          stageSplit.getAnimations?.().forEach((a) => {
-            a._anymuxSuperseded = true;
-            a.cancel();
-          });
-          const prevZ = stageSplit.style.zIndex;
-          stageSplit._flipPrevZ = prevZ;
-          stageSplit.style.zIndex = '30';
-          stageSplit.classList.add('is-stage-entering');
-          const startT = `translate3d(${vec.tx.toFixed(1)}px, ${vec.ty.toFixed(1)}px, 0) scale(${vec.scale})`;
-          const anim = stageSplit.animate(
-            [
-              { opacity: vec.opacity, transform: startT },
-              { opacity: 1, transform: 'translate3d(0px, 0px, 0) scale(1)' },
-            ],
-            { duration: vec.duration, easing: STAGE_EASING },
-          );
-          trackAnim(anim, () => {
-            stageSplit.classList.remove('is-stage-entering');
-            stageSplit.style.zIndex = prevZ;
-            delete stageSplit._flipPrevZ;
-          });
-          animatedStageSplit = stageSplit;
-        }
-      }
+    } else {
+      ghostNewStageIds = null;
     }
   }
-  if (!outgoingHandled) {
-    onOutgoingDone?.();
-  }
+  const animatedStageSplit = (ghostStageSplit && typeof ghostStageSplit.animate === 'function') ? ghostStageSplit : null;
 
   const candidates = [];
   root.querySelectorAll('[data-flip-id]').forEach((el) => {
@@ -567,6 +492,12 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
   });
 
   // Batch animation cancellations before any geometry reads so layout invalidates once.
+  if (animatedStageSplit) {
+    animatedStageSplit.getAnimations?.().forEach((a) => {
+      a._anymuxSuperseded = true;
+      a.cancel();
+    });
+  }
   for (const item of candidates) {
     item.el.getAnimations?.().forEach((a) => {
       a._anymuxSuperseded = true;
@@ -574,7 +505,15 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
     });
   }
 
-  // Pass 1 (read-only): measure every target rect and computed transform without interleaving writes.
+  // Pass 1 (read-only): measure stage split and every target rect before mutating DOM or prepending ghostEl.
+  const preMeasuredSplitRect = animatedStageSplit ? animatedStageSplit.getBoundingClientRect?.() : null;
+  let stageSplitPrevHit = null;
+  if (animatedStageSplit && ghostNewStageIds) {
+    for (const pid of ghostNewStageIds) {
+      const hit = beforeMap.get('seam-pane-' + pid);
+      if (hit) { stageSplitPrevHit = hit; break; }
+    }
+  }
   const measurements = [];
   for (const { el, role } of candidates) {
     const next = el.getBoundingClientRect?.();
@@ -586,6 +525,77 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
     const computedOrigin = computedStyle?.transformOrigin || 'center center';
     const hasEndT = Boolean(computedT && computedT !== 'none');
     measurements.push({ el, role, next, prev, computedT, computedOrigin, hasEndT, prevZ: el.style.zIndex });
+  }
+
+  if (ghostNewStageIds) {
+    const ghostEl = outgoingGhost.ghostEl;
+    const useRealStage = !nativeMode && ghostDisjoint && Array.isArray(outgoingGhost.realStageNodes) && outgoingGhost.realStageNodes.length > 0;
+    const outVec = resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode });
+    if (useRealStage) {
+      ghostEl.classList.add('is-real-stage');
+      ghostEl.setAttribute('inert', '');
+      ghostEl.replaceChildren(...outgoingGhost.realStageNodes);
+      ghostEl.querySelectorAll?.('.seam-pane').forEach((p) => p.classList.add('is-stage-exiting'));
+    } else {
+      outgoingGhost.buildFallbackGhost?.();
+    }
+    stageEl.prepend(ghostEl);
+    let ghostCleaned = false;
+    const cleanupGhost = () => {
+      if (ghostCleaned) return;
+      ghostCleaned = true;
+      if (useRealStage) {
+        ghostEl.querySelectorAll?.('.seam-pane').forEach((p) => p.classList.remove('is-stage-exiting'));
+        ghostEl.replaceChildren();
+      }
+      ghostEl.remove();
+      onOutgoingDone?.();
+    };
+    ghostEl._flushGhost = cleanupGhost;
+    outgoingHandled = true;
+    const endTransform = outVec.tilt
+      ? `perspective(1200px) translate3d(${outVec.tx.toFixed(1)}px, ${outVec.ty.toFixed(1)}px, 0) scale(${outVec.scale}) rotateY(${outVec.tilt}deg)`
+      : `translate3d(${outVec.tx.toFixed(1)}px, ${outVec.ty.toFixed(1)}px, 0) scale(${outVec.scale})`;
+    const startTransform = outVec.tilt
+      ? 'perspective(1200px) translate3d(0px, 0px, 0) scale(1) rotateY(0deg)'
+      : 'translate3d(0px, 0px, 0) scale(1)';
+    const keyframes = [
+      { opacity: 0.96, transform: startTransform },
+      { opacity: outVec.opacity, transform: endTransform },
+    ];
+    if (typeof ghostEl.animate === 'function') {
+      const anim = ghostEl.animate(keyframes, { duration: outVec.duration, easing: STAGE_EASING, fill: 'forwards' });
+      trackAnim(anim, cleanupGhost);
+    } else {
+      cleanupGhost();
+    }
+
+    if (animatedStageSplit) {
+      const nextRect = preMeasuredSplitRect;
+      if (nextRect && nextRect.width > 0 && nextRect.height > 0) {
+        const vec = resolveStageRoleVector(root, stageEl, stageSplitPrevHit, nextRect, { nativeMode });
+        const prevZ = animatedStageSplit.style.zIndex;
+        animatedStageSplit._flipPrevZ = prevZ;
+        animatedStageSplit.style.zIndex = '30';
+        animatedStageSplit.classList.add('is-stage-entering');
+        const startT = `translate3d(${vec.tx.toFixed(1)}px, ${vec.ty.toFixed(1)}px, 0) scale(${vec.scale})`;
+        const anim = animatedStageSplit.animate(
+          [
+            { opacity: vec.opacity, transform: startT },
+            { opacity: 1, transform: 'translate3d(0px, 0px, 0) scale(1)' },
+          ],
+          { duration: vec.duration, easing: STAGE_EASING },
+        );
+        trackAnim(anim, () => {
+          animatedStageSplit.classList.remove('is-stage-entering');
+          animatedStageSplit.style.zIndex = prevZ;
+          delete animatedStageSplit._flipPrevZ;
+        });
+      }
+    }
+  }
+  if (!outgoingHandled) {
+    onOutgoingDone?.();
   }
 
   // Pass 2 (write-only): mutate styles/classes and launch WAAPI animations without forcing reflows.

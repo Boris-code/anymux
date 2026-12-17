@@ -1147,7 +1147,7 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     }
     expect(styleCss).toContain('html[data-native-transparency]');
     expect(styleCss).not.toMatch(/\.anymux-wp-noise\s*\{[^}]*mix-blend-mode:\s*overlay/);
-    expect(workbenchCss).toContain('.is-stage-transitioning * { animation-play-state: paused !important; }');
+    expect(workbenchCss).toContain('.is-stage-transitioning :is(.seam-stage-dot, .am-spinner, .sb-win-pill, .wb-spinner) { animation-play-state: paused !important; }');
     expect(workbenchCss).not.toContain('stroke-dashoffset');
   });
 });
