@@ -1755,7 +1755,7 @@ function bindWingHover(wing, view) {
   });
 }
 
-function updateEdgeControls(view, items, team) {
+function updateEdgeControls(view, items, team, preRead = null) {
   const { doc, edgeOpen, onSelect, onSelectGroup, getStatus, onAddPane } = view.options;
   let { zone, strip, drawer } = view;
   if (!drawer) {
@@ -1860,7 +1860,8 @@ function updateEdgeControls(view, items, team) {
     }
   });
   if (onAddPane) strip.append(createAddPaneButton(doc, 'seam-edge-add', 'standalone', onAddPane));
-  const prevDrawerScrollTop = drawer.scrollTop || 0;
+  const preScroll = preRead?.drawerScrollTop;
+  const prevDrawerScrollTop = Number.isFinite(preScroll) ? preScroll : (drawer.scrollTop || 0);
   drawer.replaceChildren();
   appendWingContents(drawer, items, team, view.options);
   if (prevDrawerScrollTop > 0) drawer.scrollTop = prevDrawerScrollTop;
@@ -1871,10 +1872,19 @@ export function renderCockpitView(options) {
   cancelWorkplaneDrag(host);
   const existing = cockpitViews.get(host);
   if (existing && existing.layout.parentNode === host) {
+    const skipWingFlip = Boolean(options._skipWingFlip);
+    // Read scrollTop (and wing FLIP metrics when needed) before mutating stage DOM to avoid forced reflow.
+    const preRead = {
+      leftScrollTop: existing.leftWing ? (existing.leftWing.scrollTop || 0) : 0,
+      rightScrollTop: existing.rightWing ? (existing.rightWing.scrollTop || 0) : 0,
+      drawerScrollTop: existing.drawer ? (existing.drawer.scrollTop || 0) : 0,
+      leftCards: (!skipWingFlip && existing.leftWing) ? captureWingCards(existing.leftWing) : null,
+      rightCards: (!skipWingFlip && existing.rightWing) ? captureWingCards(existing.rightWing) : null,
+    };
     existing.options = { ...options };
     existing.stage.replaceChildren();
     mountStageContent(existing.stage, options);
-    refreshWingContainer(host, { _skipWingFlip: Boolean(options._skipWingFlip) });
+    refreshWingContainer(host, { _skipWingFlip: skipWingFlip, _preRead: preRead });
     return;
   }
   const layout = doc.createElement('div');
@@ -1970,7 +1980,7 @@ export function refreshWingContainer(host, opts = {}) {
   if (!view || view.layout.parentNode !== host) return false;
   const { layout, stage } = view;
   const focusedWing = captureWingFocus(view);
-  const { _skipWingFlip = false, ...persistOpts } = opts;
+  const { _skipWingFlip = false, _preRead = null, ...persistOpts } = opts;
   Object.assign(view.options, persistOpts);
   const animOpts = { _skipWingFlip: Boolean(_skipWingFlip) };
   const { doc, cockpitLayout, onAddPane } = view.options;
@@ -1979,6 +1989,13 @@ export function refreshWingContainer(host, opts = {}) {
   const hasCards = items.length + team.workers.length > 0;
   const edge = cockpitLayout === 'edge' && (hasCards || Boolean(onAddPane));
   const both = cockpitLayout === 'both' && items.length > 0 && items.length + team.workers.length >= 2;
+  const preRead = _preRead || {
+    leftScrollTop: (both && view.leftWing) ? (view.leftWing.scrollTop || 0) : 0,
+    rightScrollTop: (!edge && hasCards && view.rightWing) ? (view.rightWing.scrollTop || 0) : 0,
+    drawerScrollTop: (edge && view.drawer) ? (view.drawer.scrollTop || 0) : 0,
+    leftCards: (both && !_skipWingFlip && view.leftWing) ? captureWingCards(view.leftWing) : null,
+    rightCards: (!edge && hasCards && !_skipWingFlip && view.rightWing) ? captureWingCards(view.rightWing) : null,
+  };
   layout.className = edge ? 'seam-edge-stage' : 'seam-cockpit-layout' + (cockpitLayout === 'left' ? ' wing-left' : '');
 
   const remove = (key) => {
@@ -1996,7 +2013,7 @@ export function refreshWingContainer(host, opts = {}) {
   if (edge || !hasCards) remove('rightWing');
   if (hasCards || edge || !onAddPane) remove('addRail');
   if (edge) {
-    updateEdgeControls(view, items, team);
+    updateEdgeControls(view, items, team, preRead);
     if (Object.hasOwn(opts, 'edgeOpen')) {
       view.drawer.classList.toggle('is-open', Boolean(opts.edgeOpen));
       view.drawer.toggleAttribute('inert', !opts.edgeOpen);
@@ -2025,8 +2042,9 @@ export function refreshWingContainer(host, opts = {}) {
       view[key] = wing;
     }
     const wing = view[key];
-    const prevScrollTop = wing.scrollTop || 0;
-    const previousCards = _skipWingFlip ? null : captureWingCards(wing);
+    const isLeft = key === 'leftWing';
+    const prevScrollTop = hadWing ? (isLeft ? preRead.leftScrollTop : preRead.rightScrollTop) : 0;
+    const previousCards = (hadWing && !_skipWingFlip) ? (isLeft ? preRead.leftCards : preRead.rightCards) : null;
     wing.className = 'seam-cockpit-wing' + classNames;
     wing.replaceChildren();
     return { wing, before: previousCards, hadWing, prevScrollTop };

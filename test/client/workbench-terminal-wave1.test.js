@@ -34,6 +34,7 @@ import {
   backgroundImageForUniformBlockRun,
   createWebglRecoveryPolicy,
   forceRepaintThroughRenderPause,
+  openTerminalWithHoistedStyles,
   readStableCellSize,
   repairPaneWebglCanvasDpr,
   resolveMinimumContrastRatio,
@@ -449,5 +450,109 @@ describe('Wave 1: OSC 10/11, Mode 2031 & extended link detection (Item 6)', () =
     expect(base).toBeTruthy();
     const cands = ld.spacedPathCandidates(line, base);
     expect(cands.some((c) => c.text === '/Users/me/My Project/hello world.txt')).toBe(true);
+  });
+});
+
+describe('openTerminalWithHoistedStyles', () => {
+  function makeFakeXterm(doc, ownerId, { cssColor = '#ebdbb2', withCore = true } = {}) {
+    let listener = null;
+    const injected = {};
+    const term = {
+      element: null,
+      _core: withCore ? {
+        element: null,
+        screenElement: null,
+        onWillOpen(fn) {
+          listener = fn;
+          return { dispose() { listener = null; } };
+        },
+      } : null,
+      open(container) {
+        const root = doc.createElement('div');
+        root.className = `terminal xterm xterm-dom-renderer-owner-${ownerId}`;
+        const screen = doc.createElement('div');
+        screen.className = 'xterm-screen';
+        root.appendChild(screen);
+        container.appendChild(root);
+        term.element = root;
+        if (term._core) {
+          term._core.element = root;
+          term._core.screenElement = screen;
+        }
+        listener?.(root);
+        const dim = doc.createElement('style');
+        screen.appendChild(dim);
+        dim.textContent = `.xterm-dom-renderer-owner-${ownerId} .xterm-rows span { display: inline-block; height: 100%; vertical-align: top;}`;
+        const theme = doc.createElement('style');
+        screen.appendChild(theme);
+        theme.textContent = `.xterm-dom-renderer-owner-${ownerId} .xterm-rows { color: ${cssColor}; } @keyframes blink_block_${ownerId} { 50% { color: ${cssColor}; } }`;
+        const sb = doc.createElement('style');
+        screen.appendChild(sb);
+        sb.textContent = `.xterm .xterm-scrollable-element > .scrollbar > .slider { background: ${cssColor}; }`;
+        injected.screen = screen;
+        injected.dim = dim;
+        injected.theme = theme;
+        injected.sb = sb;
+      },
+    };
+    return { term, injected };
+  }
+
+  it('hoists and deduplicates scrollbar and DomRenderer styles into document.head without leaving <style> inside panes', () => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body><div id="a"></div><div id="b"></div><div id="c"></div></body></html>');
+    const doc = dom.window.document;
+    const t1 = makeFakeXterm(doc, 1, { cssColor: '#ebdbb2' });
+    const t2 = makeFakeXterm(doc, 2, { cssColor: '#ebdbb2' });
+    const t3 = makeFakeXterm(doc, 3, { cssColor: '#ffffff' });
+
+    openTerminalWithHoistedStyles(t1.term, doc.getElementById('a'));
+    openTerminalWithHoistedStyles(t2.term, doc.getElementById('b'));
+    openTerminalWithHoistedStyles(t3.term, doc.getElementById('c'));
+
+    expect(doc.querySelectorAll('#a style, #b style, #c style').length).toBe(0);
+    const scrollbarStyles = doc.head.querySelectorAll('style[data-anymux-xterm-style="scrollbar"]');
+    expect(scrollbarStyles.length).toBe(1);
+    expect(scrollbarStyles[0].textContent).toContain('#ffffff');
+
+    const domSlots = [...doc.head.querySelectorAll('style[data-anymux-xterm-style="dom-slot"]')];
+    // 1 shared dim slot + 1 slot for #ebdbb2 + 1 slot for #ffffff
+    expect(domSlots.length).toBe(3);
+    expect(t1.term.element.classList.contains('seam-xterm-s1')).toBe(true);
+    expect(t2.term.element.classList.contains('seam-xterm-s1')).toBe(true);
+    expect(t1.term.element.classList.contains('seam-xterm-s2')).toBe(true);
+    expect(t2.term.element.classList.contains('seam-xterm-s2')).toBe(true);
+    expect(t3.term.element.classList.contains('seam-xterm-s3')).toBe(true);
+    expect(domSlots[1].textContent).toContain('.seam-xterm-s2 .xterm-rows { color: #ebdbb2; }');
+    expect(domSlots[1].textContent).toContain('seam_xterm_blink_block_2');
+
+    // Removing DomRenderer styles (e.g. WebGL attach) drops the slot class on that terminal while keeping the cached <style> mounted.
+    t1.injected.theme.remove();
+    expect(t1.term.element.classList.contains('seam-xterm-s2')).toBe(false);
+    expect(t2.term.element.classList.contains('seam-xterm-s2')).toBe(true);
+    expect(doc.head.querySelectorAll('style[data-anymux-xterm-style="dom-slot"]').length).toBe(3);
+
+    // Updating a terminal to an existing theme swaps its slot class without allocating a new <style>.
+    t3.injected.theme.textContent = '.xterm-dom-renderer-owner-3 .xterm-rows { color: #ebdbb2; } @keyframes blink_block_3 { 50% { color: #ebdbb2; } }';
+    expect(t3.term.element.classList.contains('seam-xterm-s3')).toBe(false);
+    expect(t3.term.element.classList.contains('seam-xterm-s2')).toBe(true);
+    expect(doc.head.querySelectorAll('style[data-anymux-xterm-style="dom-slot"]').length).toBe(3);
+  });
+
+  it('hoists unknown styles cleanly and falls back to plain term.open when _core is absent', () => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body><div id="a"></div><div id="b"></div></body></html>');
+    const doc = dom.window.document;
+    const t1 = makeFakeXterm(doc, 1);
+    openTerminalWithHoistedStyles(t1.term, doc.getElementById('a'));
+    const extra = doc.createElement('style');
+    extra.textContent = '.custom-xterm-extra { opacity: 0.5; }';
+    t1.injected.screen.appendChild(extra);
+    expect(doc.querySelectorAll('#a style').length).toBe(0);
+    expect(doc.head.querySelectorAll('style[data-anymux-xterm-style="fallback"]').length).toBe(1);
+    extra.remove();
+    expect(doc.head.querySelectorAll('style[data-anymux-xterm-style="fallback"]').length).toBe(0);
+
+    const mockTerm = { open: vi.fn() };
+    openTerminalWithHoistedStyles(mockTerm, doc.getElementById('b'));
+    expect(mockTerm.open).toHaveBeenCalledTimes(1);
   });
 });

@@ -1722,6 +1722,18 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
     expect(drawerEl.style.getPropertyValue('--sd-left')).toBe('348px'); // centered inside [280..1176], right wing [1180..1432] untouched!
     expect(triggerEl.style.getPropertyValue('--sd-trigger-left')).toBe('728px'); // coaxial with cockpit stage center
 
+    // Flush any rAF queued by mounting cockpitLayout above before spying on stage child swaps.
+    await new Promise((r) => setTimeout(r, 25));
+    // Swapping pane/ghost children inside .seam-cockpit-stage must not trigger redundant layout reads.
+    const stageRectSpy = vi.spyOn(cockpitStage, 'getBoundingClientRect');
+    const dummyPane = doc.createElement('div');
+    cockpitStage.appendChild(dummyPane);
+    dummyPane.remove();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(stageRectSpy).not.toHaveBeenCalled();
+    stageRectSpy.mockRestore();
+
     // 2b. Cockpit (left wing): .seam-cockpit-stage shifts right [540..1432] -> drawer shifts right & hairline avoids #ms-top-actions
     cockpitLayout.classList.add('wing-left');
     mockRect(cockpitStage, 540, 52, 892, 800);

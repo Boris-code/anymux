@@ -5070,4 +5070,70 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       vi.useRealTimers();
     }
   });
+
+  it('defers _becameReady fit() during active FLIP and runs it once FLIP settles', async () => {
+    vi.useFakeTimers();
+    const f = createSessionFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: false, activePaneId: '%1' });
+      const stageEl = f.host.querySelector('.seam-cockpit-stage');
+      stageEl.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      session.panes.get('%1').el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      session.panes.get('%2').el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      f.host.querySelector('.seam-wing-card[data-pane-id="%2"]').getBoundingClientRect = () => ({ left: 730, top: 12, width: 220, height: 100 });
+      const animHandles = [];
+      f.win.HTMLElement.prototype.animate = function mockAnimate() {
+        const handle = { onfinish: null, oncancel: null, cancel() {} };
+        animHandles.push(handle);
+        return handle;
+      };
+      f.win.HTMLElement.prototype.getAnimations = () => [];
+
+      session.selectPane('%2');
+      expect(animHandles.length).toBeGreaterThan(0);
+      const fitSpy = vi.spyOn(session, 'fit');
+      session._becameReady();
+      expect(fitSpy).not.toHaveBeenCalled();
+
+      animHandles.forEach((h) => h.onfinish?.());
+      expect(fitSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      session.dispose();
+      f.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads cockpit wing scrollTop before mutating stage DOM on renderCockpitView', () => {
+    const f = createSessionFixture();
+    const doc = f.win.document;
+    const { host } = f;
+    try {
+      const p1 = { paneId: '%1', el: doc.createElement('div'), meta: { index: 0, command: 'zsh' } };
+      const p2 = { paneId: '%2', el: doc.createElement('div'), meta: { index: 1, command: 'node' } };
+      renderCockpitView({ doc, host, activeEntry: p1, bgEntries: [p2], wingItems: [p2], cockpitLayout: 'right' });
+      const stage = host.querySelector('.seam-cockpit-stage');
+      const wing = host.querySelector('.seam-cockpit-wing');
+      const events = [];
+      const origReplace = stage.replaceChildren.bind(stage);
+      stage.replaceChildren = (...args) => { events.push('stage.replaceChildren'); return origReplace(...args); };
+      let st = 42;
+      Object.defineProperty(wing, 'scrollTop', {
+        configurable: true,
+        get() { events.push('wing.getScrollTop'); return st; },
+        set(v) { events.push(`wing.setScrollTop:${v}`); st = v; },
+      });
+      renderCockpitView({ doc, host, activeEntry: p2, bgEntries: [p1], wingItems: [p1], cockpitLayout: 'right', _skipWingFlip: true });
+      const getIdx = events.indexOf('wing.getScrollTop');
+      const replaceIdx = events.indexOf('stage.replaceChildren');
+      expect(getIdx).toBeGreaterThanOrEqual(0);
+      expect(getIdx).toBeLessThan(replaceIdx);
+      expect(events).toContain('wing.setScrollTop:42');
+    } finally {
+      f.close();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 // WebGL recovery & DPR repair, render-pause release, stable cell fit metrics,
-// theme contrast resolution, DOM block fills (U+2580..U+2595), and selection gutter stripping.
+// xterm <style> hoisting/pooling, theme contrast resolution, DOM block fills, and selection gutter stripping.
 
 import { stopReleasingWebglCanvasBacking } from './webgl-retention.js';
 
@@ -12,6 +12,235 @@ const BLOCK_FG_VAR = '--anymux-block-fg';
 const FILL_ATTR = 'data-anymux-block-fill';
 const INLINE_FG_ATTR = 'data-anymux-block-inline-fg';
 const INLINE_DECORATION_FG_ATTR = 'data-anymux-block-inline-decoration-fg';
+
+const MAX_XTERM_DOM_STYLE_SLOTS = 16;
+const XTERM_OWNER_RE = /\.xterm-dom-renderer-owner-(\d+)\b/;
+const XTERM_OWNER_TOKEN = '__ANYMUX_XTERM_OWNER__';
+const XTERM_ID_TOKEN = '__ANYMUX_XTERM_ID__';
+const xtermStylePools = new WeakMap();
+const hoistedScreenElements = new WeakSet();
+
+function getXtermStylePool(doc) {
+  let pool = xtermStylePools.get(doc);
+  if (!pool) {
+    pool = {
+      nextSlotId: 1,
+      scrollbarEl: null,
+      scrollbarText: '',
+      slots: new Map(),
+      elementSlotCounts: new WeakMap(),
+    };
+    xtermStylePools.set(doc, pool);
+  }
+  return pool;
+}
+
+function adjustElementSlotClass(pool, rootEl, slotClass, delta) {
+  if (!rootEl?.classList || !slotClass) return;
+  let counts = pool.elementSlotCounts.get(rootEl);
+  if (!counts) {
+    if (delta <= 0) return;
+    counts = new Map();
+    pool.elementSlotCounts.set(rootEl, counts);
+  }
+  const prev = counts.get(slotClass) || 0;
+  const next = prev + delta;
+  if (next <= 0) {
+    counts.delete(slotClass);
+    rootEl.classList.remove(slotClass);
+    if (counts.size === 0) pool.elementSlotCounts.delete(rootEl);
+  } else {
+    counts.set(slotClass, next);
+    if (prev === 0) rootEl.classList.add(slotClass);
+  }
+}
+
+function materializeSlotCss(normalized, slot) {
+  return normalized
+    .replaceAll(XTERM_OWNER_TOKEN, slot.slotClass)
+    .replaceAll(XTERM_ID_TOKEN, String(slot.id));
+}
+
+function acquireDomStyleSlot(doc, pool, normalized) {
+  const existing = pool.slots.get(normalized);
+  if (existing) {
+    pool.slots.delete(normalized);
+    pool.slots.set(normalized, existing);
+    return existing;
+  }
+  if (pool.slots.size >= MAX_XTERM_DOM_STYLE_SLOTS) {
+    for (const [key, candidate] of pool.slots.entries()) {
+      if (candidate.refs.size === 0) {
+        pool.slots.delete(key);
+        const css = materializeSlotCss(normalized, candidate);
+        if (candidate.styleEl.textContent !== css) {
+          candidate.styleEl.textContent = css;
+        }
+        pool.slots.set(normalized, candidate);
+        return candidate;
+      }
+    }
+  }
+  const id = pool.nextSlotId++;
+  const slotClass = `seam-xterm-s${id}`;
+  const styleEl = doc.createElement('style');
+  styleEl.setAttribute('data-anymux-xterm-style', 'dom-slot');
+  styleEl.setAttribute('data-slot', String(id));
+  const slot = { id, slotClass, styleEl, refs: new Set() };
+  styleEl.textContent = materializeSlotCss(normalized, slot);
+  doc.head.appendChild(styleEl);
+  pool.slots.set(normalized, slot);
+  return slot;
+}
+
+function normalizeXtermDomCss(cssText, ownerId) {
+  const ownerRe = new RegExp(`\\.xterm-dom-renderer-owner-${ownerId}\\b`, 'g');
+  const blinkRe = new RegExp(`\\bblink_(underline|bar|block)_${ownerId}\\b`, 'g');
+  return cssText
+    .replace(ownerRe, `.${XTERM_OWNER_TOKEN}`)
+    .replace(blinkRe, `seam_xterm_blink_$1_${XTERM_ID_TOKEN}`);
+}
+
+function bindPooledXtermStyle(doc, rootEl, styleNode) {
+  const pool = getXtermStylePool(doc);
+  const origRemove = typeof styleNode.remove === 'function' ? styleNode.remove.bind(styleNode) : null;
+  let lastRaw = null;
+  let currentSlot = null;
+  let fallbackEl = null;
+  const initialText = String(styleNode.textContent || '');
+  if (styleNode.parentNode) {
+    try { origRemove?.(); } catch { /* ignore */ }
+  }
+  if (initialText) {
+    try { styleNode.textContent = ''; } catch { /* ignore */ }
+  }
+
+  const releaseSlot = () => {
+    if (!currentSlot) return;
+    currentSlot.refs.delete(styleNode);
+    adjustElementSlotClass(pool, rootEl, currentSlot.slotClass, -1);
+    currentSlot = null;
+  };
+
+  const releaseFallback = () => {
+    if (!fallbackEl) return;
+    const el = fallbackEl;
+    fallbackEl = null;
+    try { el.remove?.(); } catch { /* ignore */ }
+  };
+
+  const sync = (raw) => {
+    const cssText = typeof raw === 'string' ? raw : String(raw ?? '');
+    if (cssText === lastRaw) return;
+    lastRaw = cssText;
+    if (!cssText) {
+      releaseSlot();
+      releaseFallback();
+      return;
+    }
+    const ownerMatch = XTERM_OWNER_RE.exec(cssText);
+    if (!ownerMatch && cssText.includes('.xterm-scrollable-element > .scrollbar > .slider')) {
+      releaseSlot();
+      releaseFallback();
+      if (!pool.scrollbarEl || !pool.scrollbarEl.isConnected) {
+        pool.scrollbarEl = doc.createElement('style');
+        pool.scrollbarEl.setAttribute('data-anymux-xterm-style', 'scrollbar');
+        pool.scrollbarText = '';
+        doc.head.appendChild(pool.scrollbarEl);
+      }
+      if (pool.scrollbarText !== cssText) {
+        pool.scrollbarText = cssText;
+        pool.scrollbarEl.textContent = cssText;
+      }
+      return;
+    }
+    if (ownerMatch) {
+      releaseFallback();
+      const normalized = normalizeXtermDomCss(cssText, ownerMatch[1]);
+      const nextSlot = acquireDomStyleSlot(doc, pool, normalized);
+      if (nextSlot !== currentSlot) {
+        releaseSlot();
+        currentSlot = nextSlot;
+        nextSlot.refs.add(styleNode);
+        adjustElementSlotClass(pool, rootEl, nextSlot.slotClass, 1);
+      }
+      return;
+    }
+    releaseSlot();
+    if (!fallbackEl) {
+      fallbackEl = doc.createElement('style');
+      fallbackEl.setAttribute('data-anymux-xterm-style', 'fallback');
+      doc.head.appendChild(fallbackEl);
+    }
+    if (fallbackEl.textContent !== cssText) {
+      fallbackEl.textContent = cssText;
+    }
+  };
+
+  Object.defineProperty(styleNode, 'textContent', {
+    configurable: true,
+    get() { return lastRaw ?? ''; },
+    set(value) { sync(value); },
+  });
+  styleNode.remove = () => {
+    lastRaw = null;
+    releaseSlot();
+    releaseFallback();
+  };
+  if (initialText) sync(initialText);
+}
+
+function installScreenStyleHoister(doc, screenEl, rootEl) {
+  if (!doc?.head || !screenEl || !rootEl || hoistedScreenElements.has(screenEl)) return;
+  hoistedScreenElements.add(screenEl);
+  const origAppendChild = typeof screenEl.appendChild === 'function' ? screenEl.appendChild.bind(screenEl) : null;
+  if (origAppendChild) {
+    screenEl.appendChild = (child) => {
+      if (String(child?.tagName || '').toUpperCase() === 'STYLE' && doc.head) {
+        bindPooledXtermStyle(doc, rootEl, child);
+        return child;
+      }
+      return origAppendChild(child);
+    };
+  }
+  const existing = typeof screenEl.querySelectorAll === 'function' ? [...screenEl.querySelectorAll('style')] : [];
+  for (const styleEl of existing) {
+    bindPooledXtermStyle(doc, rootEl, styleEl);
+  }
+}
+
+/**
+ * Open an xterm.js instance while hoisting and deduplicating its injected <style> elements into document.head.
+ * Keeping <style> nodes out of .xterm-screen avoids WebKit full-document Style::Scope rebuilds on pane moves,
+ * cold terminal opens, repeated DomRenderer dimension updates, and WebGL addon handoffs.
+ */
+export function openTerminalWithHoistedStyles(term, container) {
+  if (!term || typeof term.open !== 'function') return;
+  const core = term._core;
+  const doc = container?.ownerDocument || term.element?.ownerDocument || null;
+  if (!core || !doc?.head) {
+    term.open(container);
+    return;
+  }
+  let installed = false;
+  const install = (termEl) => {
+    if (installed) return;
+    const screenEl = core.screenElement || termEl?.querySelector?.('.xterm-screen');
+    const rootEl = termEl || term.element || core.element;
+    if (!screenEl || !rootEl) return;
+    installed = true;
+    installScreenStyleHoister(doc, screenEl, rootEl);
+  };
+  const sub = typeof core.onWillOpen === 'function'
+    ? core.onWillOpen((el) => install(el))
+    : null;
+  try {
+    term.open(container);
+  } finally {
+    try { sub?.dispose?.(); } catch { /* ignore */ }
+  }
+  install(term.element || core.element);
+}
 
 /** Resolve WCAG minimumContrastRatio by colorScheme: 4.5 on light backgrounds, 3 on dark backgrounds. */
 export function resolveMinimumContrastRatio(colorScheme, override) {

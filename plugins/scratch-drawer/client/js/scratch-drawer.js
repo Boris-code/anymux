@@ -585,7 +585,8 @@
       var stageNode = wbRoot.querySelector('.seam-cockpit-stage, .seam-deck-stage, .seam-ribbon-wrap, .seam-workplane-viewport');
       if (stageNode) {
         observeLayoutNode(stageNode, 'resize');
-        observeLayoutNode(stageNode, 'mutation', { childList: true, attributes: true, attributeFilter: ['class', 'style'] });
+        var watchStageChildren = !(stageNode.classList && stageNode.classList.contains('seam-cockpit-stage'));
+        observeLayoutNode(stageNode, 'mutation', { childList: watchStageChildren, attributes: true, attributeFilter: ['class', 'style'] });
       }
       var ribbonTrack = wbRoot.querySelector('.seam-ribbon-track');
       if (ribbonTrack) {

@@ -69,6 +69,7 @@ import {
   applyDomBlockFills,
   createWebglRecoveryPolicy,
   forceRepaintThroughRenderPause,
+  openTerminalWithHoistedStyles,
   readStableCellSize,
   repairPaneWebglCanvasDpr,
   resolveMinimumContrastRatio,
@@ -2332,6 +2333,10 @@ export class SeamWindowSession {
         return;
       }
       this._flushDeferredFlipSnapshots();
+      if (this._flipDeferredFit && !this._draggingDivider) {
+        this._flipDeferredFit = false;
+        this.fit();
+      }
     }, delay);
   }
 
@@ -2770,7 +2775,12 @@ export class SeamWindowSession {
     this._reportPaneFocus();
     this._publishContext();
     this._scheduleViewportDemand();
-    this.fit();
+    if (this._spatialFlipUntil > Date.now()) {
+      this._flipDeferredFit = true;
+      this._scheduleFlipDeferredSafetyFlush();
+    } else {
+      this.fit();
+    }
   }
 
   _createTerminalInstance() {
@@ -2913,7 +2923,7 @@ export class SeamWindowSession {
     }
     if (!entry.opened) {
       entry.opened = true;
-      entry.term.open(entry.body);
+      openTerminalWithHoistedStyles(entry.term, entry.body);
       this._setupPaneAddonsAndBindings(entry);
       if (entry._pendingSnapshot && entry._pendingSnapshot.epoch === this.epoch) {
         const pending = entry._pendingSnapshot;
@@ -8215,6 +8225,7 @@ export class SeamWindowSession {
   }
 
   fit() {
+    this._flipDeferredFit = false;
     this._scheduleNativeGeometry();
     if (this.disposed || this.parked || !this.visible || !this.treeHost.isConnected) {
       this._cancelResizeTimer();
