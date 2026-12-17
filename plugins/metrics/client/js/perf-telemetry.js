@@ -22,7 +22,6 @@
     { id: 'standard', label: '常规双值' },
     { id: 'single', label: '极简单值' },
     { id: 'hot-only', label: '仅异常' },
-    { id: 'off', label: '关闭' },
   ];
 
   var _snapshots = new Map();
@@ -140,6 +139,10 @@
     if (shell && typeof shell.health === 'function') {
       var health = shell.health(sid);
       if (health && health.node && health.node.installed === false) return true;
+    }
+    var slots = global.PanelSlots;
+    if (slots && typeof slots.hasPlugin === 'function' && slots.hasPlugin('metrics', sid) === false) {
+      return true;
     }
     return false;
   }
@@ -406,13 +409,18 @@
   function setMode(mode) {
     var next = String(mode || '');
     if (!VALID_MODES[next]) return _mode;
+    var prev = _mode;
     _mode = next;
     writeStoredMode(next);
     sendSubscription();
     if (next === 'off') {
       closePopover();
     } else if (_popoverState && _popoverState.kind === 'host') {
-      syncHostModeButtons(_popoverState.el);
+      if (prev === 'off') {
+        refreshOpenPopover();
+      } else {
+        syncHostModeButtons(_popoverState.el);
+      }
     }
     notifyListeners(_modeListeners, next);
     schedulePatch();
@@ -604,6 +612,13 @@
 
     if ('perfHost' in ds) {
       kind = 'host';
+      if (_mode === 'off') {
+        var rawHostSnap = _snapshots.get(sid) || null;
+        if (!isNodeUnavailable(sid) && (!rawHostSnap || rawHostSnap.available !== false)) {
+          return { hostOff: true, key: 'h:off' };
+        }
+        return { classOnly: false, parts: { visible: false }, key: 'm:h' };
+      }
       stats = getHost(sid);
     } else if ('perfWin' in ds) {
       kind = 'window';
@@ -671,6 +686,24 @@
   function patchElement(el) {
     var spec = resolveElementSpec(el);
     if (el._perfKey === spec.key) return;
+    var isHostEl = Boolean(el.dataset && 'perfHost' in el.dataset);
+
+    if (spec.hostOff) {
+      if (el.hidden) el.hidden = false;
+      applyToneClass(el, null);
+      if (!el.classList.contains('is-off')) el.classList.add('is-off');
+      clearMetricContent(el);
+      el.title = '终端性能显示已关闭 · 点击重新开启';
+      el.setAttribute('aria-label', '终端性能显示已关闭，点击重新开启');
+      el._perfKey = spec.key;
+      return;
+    }
+
+    if (isHostEl && el.classList.contains('is-off')) {
+      el.classList.remove('is-off');
+      el.title = '主机性能详情';
+      el.setAttribute('aria-label', '主机性能详情');
+    }
 
     if (spec.classOnly) {
       if (!spec.preserveVisibility) {
@@ -1047,9 +1080,22 @@
     return head;
   }
 
-  function buildPopoverFooter(doc, serverId) {
+  function buildPopoverFooter(doc, serverId, opts) {
+    var showDisable = Boolean(opts && opts.showDisable);
     var foot = doc.createElement('div');
-    foot.className = 'perf-pop-foot';
+    foot.className = showDisable ? 'perf-pop-foot has-off' : 'perf-pop-foot';
+    if (showDisable) {
+      var offBtn = doc.createElement('button');
+      offBtn.type = 'button';
+      offBtn.className = 'perf-pop-off-btn';
+      offBtn.setAttribute('data-perf-mode', 'off');
+      offBtn.textContent = '关闭显示';
+      offBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        setMode('off');
+      });
+      foot.appendChild(offBtn);
+    }
     var linkBtn = doc.createElement('button');
     linkBtn.type = 'button';
     linkBtn.className = 'blk-menu-item perf-pop-link';
@@ -1106,14 +1152,15 @@
     var prevScrollTop = prevList ? prevList.scrollTop : 0;
 
     var sid = state.serverId;
+    var isOff = _mode === 'off';
     var snap = getSnapshot(sid);
-    var host = (snap && snap.available && snap.host) ? snap.host : null;
+    var host = (!isOff && snap && snap.available && snap.host) ? snap.host : null;
     var cpuCount = (host && Number(host.cpuCount) > 0) ? Number(host.cpuCount) : 1;
     var memTotalMB = (host && clampNonNeg(host.memTotalMB)) || 0;
     var hostTitle = resolveServerTitle(sid);
-    var metaText = host
-      ? ('负载 ' + clampNonNeg(host.load1).toFixed(2) + ' / ' + cpuCount + '核')
-      : '暂不可用';
+    var metaText = isOff
+      ? '已关闭终端显示'
+      : (host ? ('负载 ' + clampNonNeg(host.load1).toFixed(2) + ' / ' + cpuCount + '核') : '暂不可用');
 
     var children = [];
     children.push(buildPopoverHeader(doc, hostTitle, metaText, null));
@@ -1148,7 +1195,9 @@
     } else {
       var unavail = doc.createElement('div');
       unavail.className = 'blk-menu-empty';
-      unavail.textContent = '暂无实时主机性能数据';
+      unavail.textContent = isOff
+        ? '已关闭终端实时性能显示，后台遥测已暂停。选择下方模式即可重新开启。'
+        : '暂无实时主机性能数据';
       children.push(unavail);
     }
 
@@ -1264,7 +1313,7 @@
       children.push(list);
     }
 
-    children.push(buildPopoverFooter(doc, sid));
+    children.push(buildPopoverFooter(doc, sid, { showDisable: !isOff }));
     replaceElementChildren(pop, children);
 
     var nextList = pop.querySelector('.perf-pop-list');

@@ -474,18 +474,30 @@ describe('PerfTelemetry store isolation, drag guard & memoization', () => {
 });
 
 describe('PerfTelemetry subscriptions, group aggregation, and class-only surfaces', () => {
-  it('setMode(off) sends perf-sub and hides elements; visibilitychange updates hidden flag', () => {
+  it('setMode(off) sends perf-sub, switches host chip to muted icon-only is-off, hides pane/window elements, and visibilitychange updates hidden flag', () => {
     const { w, doc, sent } = bootPerfDom({
-      html: '<button id="host" data-perf-host></button>',
+      html: '<button id="host" data-perf-host><span class="perf-ico"></span><span class="perf-val"></span></button><span id="pane" data-perf-pane="%12"></span>',
     });
     const P = w.PerfTelemetry;
     P.setSnapshot('local', makeSampleFrame());
     expect(doc.getElementById('host').hidden).toBe(false);
+    expect(doc.getElementById('host').classList.contains('is-off')).toBe(false);
+    expect(doc.getElementById('pane').hidden).toBe(false);
 
     P.setMode('off');
     expect(w.localStorage.getItem('anymux.perf.mode')).toBe('off');
-    expect(doc.getElementById('host').hidden).toBe(true);
+    expect(doc.getElementById('host').hidden).toBe(false);
+    expect(doc.getElementById('host').classList.contains('is-off')).toBe(true);
+    expect(doc.getElementById('host').querySelector('.perf-val').textContent).toBe('');
+    expect(doc.getElementById('pane').hidden).toBe(true);
     expect(sent[sent.length - 1]).toEqual({ type: 'perf-sub', active: false, hidden: false });
+
+    // Host chip stays hidden when off on explicitly unavailable (e.g. Windows) nodes
+    P.setSnapshot('local', { available: false, ts: Date.now(), host: null, windows: {}, panes: {} });
+    expect(doc.getElementById('host').hidden).toBe(true);
+    P.setSnapshot('local', makeSampleFrame());
+    expect(doc.getElementById('host').hidden).toBe(false);
+    expect(doc.getElementById('host').classList.contains('is-off')).toBe(true);
 
     Object.defineProperty(doc, 'visibilityState', { value: 'hidden', configurable: true });
     doc.dispatchEvent(new w.Event('visibilitychange'));
@@ -494,6 +506,8 @@ describe('PerfTelemetry subscriptions, group aggregation, and class-only surface
     P.setMode('standard');
     expect(sent[sent.length - 1]).toEqual({ type: 'perf-sub', active: true, hidden: true });
     expect(doc.getElementById('host').hidden).toBe(false);
+    expect(doc.getElementById('host').classList.contains('is-off')).toBe(false);
+    expect(doc.getElementById('pane').hidden).toBe(false);
 
     Object.defineProperty(doc, 'visibilityState', { value: 'visible', configurable: true });
     doc.dispatchEvent(new w.Event('visibilitychange'));
@@ -680,9 +694,14 @@ describe('PerfTelemetry subscriptions, group aggregation, and class-only surface
     expect(doc.getElementById('pane').hidden).toBe(true);
     expect(doc.getElementById('grp').hidden).toBe(true);
 
-    // Off mode still hides the host chip
+    // Off mode switches the host chip to icon-only is-off and keeps windows/panes/groups hidden
     P.setMode('off');
-    expect(doc.getElementById('host').hidden).toBe(true);
+    expect(doc.getElementById('host').hidden).toBe(false);
+    expect(doc.getElementById('host').classList.contains('is-off')).toBe(true);
+    expect(doc.getElementById('host').textContent).toBe('');
+    expect(doc.getElementById('win').hidden).toBe(true);
+    expect(doc.getElementById('pane').hidden).toBe(true);
+    expect(doc.getElementById('grp').hidden).toBe(true);
   });
 });
 
@@ -797,6 +816,7 @@ describe('page.json and StatusSocket WS wiring in app.js', () => {
 
     w.PerfTelemetry.setMode('off');
     expect(sockets[0].sent[1]).toEqual({ type: 'perf-sub', active: false, hidden: false });
-    expect(hostEl.hidden).toBe(true);
+    expect(hostEl.hidden).toBe(false);
+    expect(hostEl.classList.contains('is-off')).toBe(true);
   });
 });

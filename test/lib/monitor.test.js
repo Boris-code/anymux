@@ -1291,6 +1291,50 @@ describe('StatusMonitor', () => {
       m.stop();
     });
 
+    it('replays cached perf-telemetry and resets throttle immediately when perf-sub transitions active: false -> true', async () => {
+      const nowMs = 1_700_000_000_000;
+      vi.setSystemTime(nowMs);
+      const loadSnapshot = vi.fn(async () => makeSnap([
+        {
+          pid: 100, ppid: 50, pgid: 100, sid: 100, ttyDev: '16/1',
+          stat: 'S', foreground: false, cpuPercent: 18, cputimeSec: 2, rssKb: 256 * 1024,
+          swapKb: 0, ioBps: 0, comm: 'zsh', cmdline: 'zsh', basename: 'zsh', startKey: 'zsh:100',
+        },
+      ], { sampledAt: nowMs }));
+      const telemetry = new PerfTelemetryService({
+        loadSnapshot,
+        readMemory: async () => ({ total: 16384 * MB, used: 4096 * MB }),
+        sampleCpu: () => 22,
+        now: () => Date.now(),
+        platform: 'darwin',
+      });
+      const m = new StatusMonitor({ snapshotServerState: async () => makeServerSnapshot() });
+      m.usePerfTelemetry(telemetry);
+
+      const ws = createMockWs();
+      m.subscribe(ws);
+      await m.poll();
+      ws.send.mockClear();
+
+      // Initial active: true announcement does not duplicate subscribe replay
+      m.setPerfSubscription(ws, { active: true, hidden: false });
+      expect(ws.send).not.toHaveBeenCalled();
+
+      // Disable while hidden throttle timestamp is set
+      m.setPerfSubscription(ws, { active: false, hidden: true });
+      m._lastPerfTickAt = nowMs;
+      expect(ws.send).not.toHaveBeenCalled();
+
+      // Re-enable replays cached snapshot immediately and clears throttle timestamp
+      m.setPerfSubscription(ws, { active: true, hidden: false });
+      const replayed = ws.send.mock.calls.map(([raw]) => JSON.parse(raw)).filter((f) => f.type === 'perf-telemetry');
+      expect(replayed).toHaveLength(1);
+      expect(replayed[0].data.host.cpu).toBe(22);
+      expect(m._lastPerfTickAt).toBeNull();
+
+      m.stop();
+    });
+
     it('keeps broadcasting status & agent-status when shared snapshot fails and resets/broadcasts empty frame on tmux restart (Review Focus #5)', async () => {
       let nowMs = 1_700_000_000_000;
       vi.setSystemTime(nowMs);

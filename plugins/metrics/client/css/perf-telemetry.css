@@ -80,7 +80,7 @@ html[data-color-scheme="light"] {
   white-space: nowrap;
   cursor: pointer;
   contain: layout style;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }
 
 :where(html[data-color-scheme="light"]) .topbar-perf-chip {
@@ -152,6 +152,30 @@ body.fp-side-open .topbar-perf-chip {
 }
 
 .topbar-perf-chip.is-mobile .perf-ico {
+  display: none;
+}
+
+.topbar-perf-chip.is-off,
+body.fp-side-open .topbar-perf-chip.is-off {
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  justify-content: center;
+  opacity: 0.56;
+}
+
+.topbar-perf-chip.is-off:hover,
+.topbar-perf-chip.is-off[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.topbar-perf-chip.is-off .perf-ico,
+body.fp-side-open .topbar-perf-chip.is-off .perf-ico,
+.topbar-perf-chip.is-mobile.is-off .perf-ico {
+  display: inline-flex;
+}
+
+.topbar-perf-chip.is-off .perf-val {
   display: none;
 }
 
@@ -705,7 +729,7 @@ body.fp-side-open .topbar-perf-chip {
 
 .perf-pop-modes {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2px;
   padding: 2px;
   border-radius: 7px;
@@ -937,8 +961,35 @@ body.fp-side-open .topbar-perf-chip {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--workspace-line, var(--border-subtle));
+}
+
+.perf-pop-foot.has-off {
+  justify-content: space-between;
+}
+
+.perf-pop-off-btn {
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 6px;
+  background: transparent;
+  color: var(--workspace-muted, var(--text-secondary));
+  font: 500 11px/1.2 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.perf-pop-off-btn:hover {
+  background: var(--workspace-hover, var(--bg-hover));
+  color: var(--workspace-text, var(--text-primary));
+}
+
+.perf-pop-off-btn:focus-visible {
+  outline: 2px solid var(--workspace-accent, var(--accent-blue));
+  outline-offset: 1px;
 }
 
 .perf-popover .blk-menu-item.perf-pop-link {
