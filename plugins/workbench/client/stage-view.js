@@ -162,6 +162,11 @@ export function flushStageGhosts(root) {
 
 export function flushActiveFlipAnimations(root) {
   if (!root) return;
+  if (typeof root._flipResumeCancel === 'function') {
+    const cancelResume = root._flipResumeCancel;
+    root._flipResumeCancel = null;
+    cancelResume();
+  }
   root.classList?.remove('is-stage-transitioning');
   root.querySelectorAll?.('[data-flip-id], .seam-split.is-stage-entering').forEach((el) => {
     el.getAnimations?.().forEach((a) => {
@@ -265,6 +270,13 @@ function clampVal(v, lo, hi) {
 }
 
 const STAGE_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
+
+function isWebKitEngine(win) {
+  if (!win) return false;
+  if (win.webkit?.messageHandlers) return true;
+  const ua = String(win.navigator?.userAgent || '');
+  return /AppleWebKit\//i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Android/i.test(ua);
+}
 
 function resolveStageRoleVector(root, stageEl, prev, next, { nativeMode = false } = {}) {
   const isDeckStage = Boolean(stageEl?.classList?.contains('seam-deck-front'));
@@ -417,6 +429,11 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
     return;
   }
   const flipGen = (root._flipGen = (root._flipGen || 0) + 1);
+  if (typeof root._flipResumeCancel === 'function') {
+    const cancelResume = root._flipResumeCancel;
+    root._flipResumeCancel = null;
+    cancelResume();
+  }
   flushStageGhosts(root);
   if (!beforeMap || !beforeMap.size || reducedMotion) {
     root.classList?.remove('is-stage-transitioning');
@@ -426,6 +443,17 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
   }
   const win = root.ownerDocument?.defaultView;
   const skipNativeDom = nativeMode && !nativeTransitions;
+  // WebKit stamps WAAPI startTime before finishing the initial WebGL layer commit (20-40ms on 6K),
+  // swallowing the steepest 50-75% of STAGE_EASING so the pane appears to flash/snap in.
+  // Hold the batch at currentTime=0 for two rAFs on WebKit stage swaps so the clock starts after commit.
+  const holdForWebKitCommit = Boolean(
+    !skipNativeDom
+    && outgoingGhost
+    && isWebKitEngine(win)
+    && !win?.document?.hidden
+    && typeof win?.requestAnimationFrame === 'function',
+  );
+  const heldAnims = holdForWebKitCommit ? [] : null;
   let pendingAnims = 0;
   let doneCalled = false;
   let outgoingHandled = false;
@@ -434,6 +462,11 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
     if (pendingAnims <= 0 && !doneCalled) {
       doneCalled = true;
       if (root._flipGen === flipGen) {
+        if (typeof root._flipResumeCancel === 'function') {
+          const cancelResume = root._flipResumeCancel;
+          root._flipResumeCancel = null;
+          cancelResume();
+        }
         root.classList?.remove('is-stage-transitioning');
         onDone?.();
       }
@@ -456,6 +489,12 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
     };
     anim.onfinish = settle;
     anim.oncancel = settle;
+    if (heldAnims && typeof anim.pause === 'function' && typeof anim.play === 'function') {
+      try {
+        anim.pause();
+        heldAnims.push(anim);
+      } catch { /* ignore */ }
+    }
   };
 
   const stageEl = root.querySelector?.('.seam-cockpit-stage, .seam-deck-front');
@@ -738,6 +777,40 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
 
   if (pendingAnims > 0) {
     root.classList?.add('is-stage-transitioning');
+    if (heldAnims?.length) {
+      let raf1 = null;
+      let raf2 = null;
+      let fallbackTimer = null;
+      let released = false;
+      const cancelPending = () => {
+        if (raf1 != null) { win.cancelAnimationFrame?.(raf1); raf1 = null; }
+        if (raf2 != null) { win.cancelAnimationFrame?.(raf2); raf2 = null; }
+        if (fallbackTimer != null) { win.clearTimeout?.(fallbackTimer); fallbackTimer = null; }
+      };
+      const release = () => {
+        if (released) return;
+        released = true;
+        cancelPending();
+        if (root._flipResumeCancel === cancelPending) root._flipResumeCancel = null;
+        if (doneCalled || root._flipGen !== flipGen) return;
+        for (const anim of heldAnims) {
+          if (anim._anymuxSuperseded || anim.playState !== 'paused') continue;
+          try { anim.play(); } catch { /* ignore */ }
+        }
+      };
+      root._flipResumeCancel = cancelPending;
+      raf1 = win.requestAnimationFrame(() => {
+        raf1 = null;
+        if (released || doneCalled || root._flipGen !== flipGen) return;
+        raf2 = win.requestAnimationFrame(() => {
+          raf2 = null;
+          release();
+        });
+      });
+      if (typeof win.setTimeout === 'function') {
+        fallbackTimer = win.setTimeout(release, 120);
+      }
+    }
   } else if (!doneCalled) {
     doneCalled = true;
     root.classList?.remove('is-stage-transitioning');

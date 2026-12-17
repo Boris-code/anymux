@@ -6144,7 +6144,7 @@ export class SeamWindowSession {
             renderCockpitView({ ...renderOpts, _skipWingFlip: Boolean(shouldAnimate) });
           }
           if (shouldAnimate) {
-            this._spatialFlipUntil = Date.now() + (this.nativeTerminal && this.nativeTransitions ? 360 : 280);
+            this._spatialFlipUntil = Date.now() + (this.nativeTerminal && this.nativeTransitions ? 360 : 340);
           }
           const exitingPaneIds = (!this.nativeTerminal && outgoingGhost?.realStageNodes?.length)
             ? new Set(outgoingGhost.stagePaneIds)

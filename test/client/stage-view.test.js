@@ -5136,4 +5136,86 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       f.close();
     }
   });
+
+  it('holds WebKit stage-swap FLIP animations paused until the second rAF and skips holding on Chromium or hidden documents', () => {
+    const runCase = ({ webkit, ua, flushEarly = false, hidden = false }) => {
+      const f = createSessionFixture();
+      const { win, host } = f;
+      const doc = win.document;
+      try {
+        Object.defineProperty(doc, 'hidden', { value: hidden, configurable: true });
+        if (webkit) win.webkit = { messageHandlers: {} };
+        if (ua) Object.defineProperty(win.navigator, 'userAgent', { value: ua, configurable: true });
+        const rafQueue = [];
+        win.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+        win.cancelAnimationFrame = (id) => { rafQueue[id - 1] = null; };
+        const p1 = { paneId: '%1', el: doc.createElement('div'), meta: { index: 0, command: 'zsh' } };
+        p1.el.className = 'seam-pane';
+        p1.el.dataset.paneId = '%1';
+        const p2 = { paneId: '%2', el: doc.createElement('div'), meta: { index: 1, command: 'node' } };
+        p2.el.className = 'seam-pane';
+        p2.el.dataset.paneId = '%2';
+        renderCockpitView({ doc, host, activeEntry: p1, bgEntries: [p2], wingItems: [p2], cockpitLayout: 'right' });
+        const stage = host.querySelector('.seam-cockpit-stage');
+        const rect = () => ({ left: 0, top: 0, width: 700, height: 600 });
+        stage.getBoundingClientRect = rect;
+        p1.el.getBoundingClientRect = rect;
+        p2.el.getBoundingClientRect = rect;
+        const card2 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+        if (card2) card2.getBoundingClientRect = () => ({ left: 720, top: 10, width: 220, height: 100 });
+        const before = captureFlipRects(host);
+        const ghost = captureOutgoingStageGhost(host, { preserveRealStage: true });
+        renderCockpitView({ doc, host, activeEntry: p2, bgEntries: [p1], wingItems: [p1], cockpitLayout: 'right', _skipWingFlip: true });
+        const anims = [];
+        win.HTMLElement.prototype.animate = function mockAnimate() {
+          const handle = {
+            playState: 'running',
+            onfinish: null,
+            oncancel: null,
+            pauseCalls: 0,
+            playCalls: 0,
+            pause() { this.pauseCalls += 1; this.playState = 'paused'; },
+            play() { this.playCalls += 1; this.playState = 'running'; },
+            cancel() { this.playState = 'idle'; },
+          };
+          anims.push(handle);
+          return handle;
+        };
+        win.HTMLElement.prototype.getAnimations = () => [];
+        playFlip(host, before, { activePaneId: '%2', outgoingGhost: ghost });
+        const snap0 = anims.map((a) => ({ pause: a.pauseCalls, play: a.playCalls, state: a.playState }));
+        if (flushEarly) {
+          flushActiveFlipAnimations(host);
+        }
+        const first = rafQueue.shift();
+        if (typeof first === 'function') first(16);
+        const snap1 = anims.map((a) => ({ pause: a.pauseCalls, play: a.playCalls, state: a.playState }));
+        const second = rafQueue.shift();
+        if (typeof second === 'function') second(48);
+        const snap2 = anims.map((a) => ({ pause: a.pauseCalls, play: a.playCalls, state: a.playState }));
+        return { count: anims.length, snap0, snap1, snap2 };
+      } finally {
+        f.close();
+      }
+    };
+
+    const wk = runCase({ webkit: true });
+    expect(wk.count).toBeGreaterThanOrEqual(2);
+    expect(wk.snap0.every((a) => a.pause === 1 && a.play === 0 && a.state === 'paused')).toBe(true);
+    expect(wk.snap1.every((a) => a.play === 0 && a.state === 'paused')).toBe(true);
+    expect(wk.snap2.every((a) => a.play === 1 && a.state === 'running')).toBe(true);
+
+    const wkFlushed = runCase({ webkit: true, flushEarly: true });
+    expect(wkFlushed.snap2.every((a) => a.play === 0)).toBe(true);
+
+    const wkHidden = runCase({ webkit: true, hidden: true });
+    expect(wkHidden.snap0.every((a) => a.pause === 0 && a.play === 0)).toBe(true);
+
+    const chrome = runCase({
+      webkit: false,
+      ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    });
+    expect(chrome.count).toBeGreaterThanOrEqual(2);
+    expect(chrome.snap0.every((a) => a.pause === 0 && a.play === 0)).toBe(true);
+  });
 });
