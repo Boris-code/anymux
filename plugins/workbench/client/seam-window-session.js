@@ -2324,7 +2324,9 @@ export class SeamWindowSession {
 
   _scheduleFlipDeferredSafetyFlush() {
     if (this.disposed || this._flipDeferredFlushTimer != null) return;
-    const delay = Math.max(16, (this._spatialFlipUntil || 0) - Date.now() + 120);
+    const delay = this._spatialFlipUntil > 0
+      ? Math.max(16, this._spatialFlipUntil - Date.now() + 120)
+      : 120;
     this._flipDeferredFlushTimer = this.global.setTimeout(() => {
       this._flipDeferredFlushTimer = null;
       if (this.disposed) return;
@@ -2340,12 +2342,18 @@ export class SeamWindowSession {
     }, delay);
   }
 
-  _flushDeferredFlipSnapshots() {
+  _flushDeferredFlipSnapshots({ deferOffstage = false } = {}) {
     if (!(this._spatialFlipUntil > Date.now())) {
       this._cancelFlipDeferredSafetyFlush();
     }
+    let hasDeferredOffstage = false;
     for (const entry of this.panes.values()) {
-      this._flushDeferredFlipSnapshot(entry);
+      const isOffstage = !entry.el?.isConnected || Boolean(entry.el.closest?.('.seam-stage-ghost'));
+      if (deferOffstage && isOffstage && entry._flipDeferredSnapshot) {
+        hasDeferredOffstage = true;
+      } else {
+        this._flushDeferredFlipSnapshot(entry);
+      }
       if (entry._flipDeferredResize) {
         const pending = entry._flipDeferredResize;
         entry._flipDeferredResize = null;
@@ -2361,6 +2369,9 @@ export class SeamWindowSession {
           applyDomBlockFills(entry.term.element);
         }
       }
+    }
+    if (hasDeferredOffstage) {
+      this._scheduleFlipDeferredSafetyFlush();
     }
   }
 
@@ -6110,10 +6121,17 @@ export class SeamWindowSession {
         && host.contains(doc.activeElement)
         && (!this._isMobile() || doc.documentElement?.classList?.contains('mobile-keyboard-open')),
       );
+      const activeEntry = this.activePaneId ? this.panes.get(this.activePaneId) : null;
+      const isSpatialCapable = !this._isMobile() && this.panes.size > 0;
+      const willAnimateSpatialStage = Boolean(
+        shouldAnimate && isSpatialCapable && (this._isSpatialFocusMode() || (this.soloClient && this.zoomed)),
+      );
       const flipGen = (this._spatialFlipGen = (this._spatialFlipGen || 0) + 1);
-      flushActiveFlipAnimations(host);
+      flushActiveFlipAnimations(host, { keepTransitioning: willAnimateSpatialStage });
       flushStageGhosts(host);
-      this._flushDeferredFlipSnapshots();
+      if (!willAnimateSpatialStage) {
+        this._flushDeferredFlipSnapshots();
+      }
       const beforeRects = shouldAnimate ? captureFlipRects(host, { reducedMotion }) : null;
       const outgoingGhost = shouldAnimate ? captureOutgoingStageGhost(host, {
         reducedMotion,
@@ -6124,8 +6142,6 @@ export class SeamWindowSession {
       }) : null;
 
       const getStatus = (entry) => resolvePaneStatus(this.global, this.target.serverId, entry.paneId);
-      const activeEntry = this.activePaneId ? this.panes.get(this.activePaneId) : null;
-      const isSpatialCapable = !this._isMobile() && this.panes.size > 0;
 
       if (isSpatialCapable && (this._isSpatialFocusMode() || (this.soloClient && this.zoomed))) {
         const targetEntry = activeEntry || this.panes.values().next().value;
@@ -6156,6 +6172,10 @@ export class SeamWindowSession {
               this._ensurePaneRenderer(staged, staged.meta);
               this._restorePaneWebglIfRetained(staged);
             }
+          }
+          // Focus before playFlip prepends outgoingGhost so WebKit shares one layout pass with playFlip reads.
+          if ((hadFocus || opts?.focusStage) && !targetEntry.isRich && targetEntry.term?.textarea && doc.activeElement !== targetEntry.term.textarea) {
+            targetEntry.term.focus();
           }
           this._treeTopologyKey = nextKey;
           let syncedNativeWithTransition = false;
@@ -6198,7 +6218,7 @@ export class SeamWindowSession {
               onDone: () => {
                 if (this.disposed || this._spatialFlipGen !== flipGen) return;
                 this._spatialFlipUntil = 0;
-                this._flushDeferredFlipSnapshots();
+                this._flushDeferredFlipSnapshots({ deferOffstage: true });
                 if (this._webglAttachHandle != null) {
                   if (flipSync) {
                     this._cancelWebglAttach();
@@ -6229,6 +6249,8 @@ export class SeamWindowSession {
             flipSync = false;
           } else {
             this._spatialFlipUntil = 0;
+            host.classList?.remove('is-stage-transitioning');
+            this._flushDeferredFlipSnapshots();
             this._syncDisconnectedPaneWebgl();
           }
           if (this.nativeTerminal && !this.parked && this.visible && !syncedNativeWithTransition) this._syncNativeGeometryOrPendingWindowEnter();
@@ -7493,7 +7515,7 @@ export class SeamWindowSession {
           zoomSentBySync = true;
         }
       }
-      this._renderTree({ animate: true, immediateOrder: shouldSwapStage });
+      this._renderTree({ animate: true, immediateOrder: shouldSwapStage, focusStage: !this._isMobile() });
       if (isCockpitOrDeckSwap) {
         if (!keepSpatialZoom && prev !== paneId && this.status === 'live') {
           this._pendingStageNewSelect = { paneId, until: Date.now() + 1500 };

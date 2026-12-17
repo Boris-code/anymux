@@ -160,14 +160,16 @@ export function flushStageGhosts(root) {
   });
 }
 
-export function flushActiveFlipAnimations(root) {
+export function flushActiveFlipAnimations(root, { keepTransitioning = false } = {}) {
   if (!root) return;
   if (typeof root._flipResumeCancel === 'function') {
     const cancelResume = root._flipResumeCancel;
     root._flipResumeCancel = null;
     cancelResume();
   }
-  root.classList?.remove('is-stage-transitioning');
+  if (!keepTransitioning) {
+    root.classList?.remove('is-stage-transitioning');
+  }
   root.querySelectorAll?.('[data-flip-id], .seam-split.is-stage-entering').forEach((el) => {
     el.getAnimations?.().forEach((a) => {
       a._anymuxSuperseded = true;
@@ -948,7 +950,7 @@ function captureWingFocus(view) {
 }
 
 function restoreWingFocus(view, snapshot) {
-  if (!snapshot || snapshot.el?.isConnected) return false;
+  if (!snapshot || (snapshot.el?.isConnected && view.layout.ownerDocument?.activeElement === snapshot.el)) return false;
   const { layout, stage } = view;
   const isFocusableTarget = (el) => Boolean(el && !(stage && stage.contains(el)) && !el.closest?.('[inert]'));
   if (snapshot.kind === 'add-pane') {
@@ -1660,12 +1662,66 @@ function resolveWingItems(options, team) {
   }));
 }
 
-function renderWingItems(container, items, options) {
+const wingCardCache = new WeakMap();
+const wingAddSlotCache = new WeakMap();
+
+function syncChildrenInPlace(container, desired) {
+  const desiredSet = new Set(desired);
+  for (const child of [...container.children]) {
+    if (!desiredSet.has(child)) child.remove();
+  }
+  let cursor = container.firstElementChild;
+  for (const want of desired) {
+    if (cursor === want) {
+      cursor = cursor.nextElementSibling;
+    } else {
+      container.insertBefore(want, cursor);
+    }
+  }
+}
+
+function buildWingCardSignature(entry, { model, status, isActive, enableDrag, hasOpenUrl, hasSplitIn, hasClosePane }) {
+  const telemetryAt = model.updatedAt || model.startedAt;
+  const showTime = Boolean(telemetryAt && ['working', 'needs_you', 'done'].includes(status));
+  return JSON.stringify([
+    entry.paneId || '',
+    status || '',
+    isActive ? 1 : 0,
+    enableDrag ? 1 : 0,
+    hasOpenUrl ? 1 : 0,
+    hasSplitIn ? 1 : 0,
+    hasClosePane ? 1 : 0,
+    model.compact ? 1 : 0,
+    model.unread ? 1 : 0,
+    model.staleDone ? 1 : 0,
+    model.index ?? 0,
+    model.title || '',
+    model.iconSvg || '',
+    model.openUrl || '',
+    model.metaItems || [],
+    Number.isFinite(model.progress) ? model.progress : null,
+    model.contextLevel || '',
+    model.contextLevel ? Math.round(model.contextPct) : null,
+    model.actionVerb || '',
+    model.primaryText || '',
+    model.primaryTone || '',
+    showTime ? stageRelativeTime(telemetryAt) : '',
+  ]);
+}
+
+function buildWingItemNodes(container, items, options) {
   const { doc, getStatus, getCardModel, onSelect, onSelectGroup, onSelectGroupMember, onDissolveGroup, onSplitIn, onOpenUrl, onClosePane, onDropOnStage, onTeamAction } = options;
+  let cache = wingCardCache.get(container);
+  if (!cache) {
+    cache = new Map();
+    wingCardCache.set(container, cache);
+  }
+  const usedKeys = new Set();
+  const nodes = [];
   items.forEach((item) => {
     const isActive = Boolean(item.isActive);
     if (item.kind === 'group' && item.groupModel) {
-      container.append(createGroupWingCard(doc, item.groupModel, {
+      nodes.push(createGroupWingCard(doc, item.groupModel, {
         onSelect,
         onSelectGroup,
         onSelectGroupMember,
@@ -1680,40 +1736,104 @@ function renderWingItems(container, items, options) {
       return;
     }
     const entry = item.entry || item;
-    container.append(createWingCard(doc, entry, {
-      status: getStatus?.(entry),
-      cardModel: item.cardModel || getCardModel?.(entry),
-      onSelect,
-      onSplitIn,
-      onOpenUrl,
-      onClosePane,
-      enableDrag: Boolean(onDropOnStage) && !isActive,
+    const rawStatus = getStatus?.(entry);
+    const cardModel = item.cardModel || getCardModel?.(entry);
+    const model = cardModel || buildPaneCardModel(entry, { status: rawStatus });
+    const status = rawStatus ?? model.status;
+    const enableDrag = Boolean(onDropOnStage) && !isActive;
+    const key = entry.paneId ? `pane:${entry.paneId}` : null;
+    const sig = key && !usedKeys.has(key)
+      ? buildWingCardSignature(entry, {
+        model,
+        status,
+        isActive,
+        enableDrag,
+        hasOpenUrl: Boolean(onOpenUrl),
+        hasSplitIn: Boolean(onSplitIn),
+        hasClosePane: Boolean(onClosePane),
+      })
+      : null;
+    const cached = sig ? cache.get(key) : null;
+    if (cached && cached.sig === sig && cached.el.ownerDocument === doc) {
+      cached.handlers.onSelect = onSelect;
+      cached.handlers.onSplitIn = onSplitIn;
+      cached.handlers.onOpenUrl = onOpenUrl;
+      cached.handlers.onClosePane = onClosePane;
+      usedKeys.add(key);
+      nodes.push(cached.el);
+      return;
+    }
+    const handlers = { onSelect, onSplitIn, onOpenUrl, onClosePane };
+    const card = createWingCard(doc, entry, {
+      status,
+      cardModel: model,
+      onSelect: onSelect ? (pid) => handlers.onSelect?.(pid) : null,
+      onSplitIn: onSplitIn ? (pid, dir) => handlers.onSplitIn?.(pid, dir) : null,
+      onOpenUrl: onOpenUrl ? (url) => handlers.onOpenUrl?.(url) : null,
+      onClosePane: onClosePane ? (pid) => handlers.onClosePane?.(pid) : null,
+      enableDrag,
       isActive,
-    }));
+    });
+    if (sig) {
+      cache.set(key, { el: card, sig, handlers });
+      usedKeys.add(key);
+    }
+    nodes.push(card);
   });
+  for (const key of [...cache.keys()]) {
+    if (!usedKeys.has(key)) cache.delete(key);
+  }
+  return nodes;
+}
+
+function renderWingItems(container, items, options) {
+  const nodes = buildWingItemNodes(container, items, options);
+  syncChildrenInPlace(container, nodes);
 }
 
 function appendWingContents(wing, items, { workers, gates, onTeamAction }, options) {
   const { doc, activeEntry, onAddPane } = options;
-  let paneGroup = wing;
-  if (workers.length) {
-    const teamGroup = doc.createElement('div');
-    teamGroup.className = 'seam-wing-group is-team-group';
-    workers.forEach((worker) => teamGroup.append(createTeamWingCard(doc, worker, {
-      gates, onTeamAction, targetPaneId: activeEntry.paneId,
-    })));
-    wing.append(teamGroup);
-
-    if (items.length) {
-      const rule = doc.createElement('div');
-      rule.className = 'seam-wing-gap-rule';
-      rule.setAttribute('aria-hidden', 'true');
-      paneGroup = doc.createElement('div');
-      paneGroup.className = 'seam-wing-group is-pane-group';
-      wing.append(rule, paneGroup);
+  if (!workers.length) {
+    const nodes = buildWingItemNodes(wing, items, { ...options, onTeamAction });
+    if (onAddPane) {
+      let cachedAdd = wingAddSlotCache.get(wing);
+      if (!cachedAdd || cachedAdd.el.ownerDocument !== doc) {
+        const handlers = { onAddPane };
+        cachedAdd = {
+          el: createAddPaneButton(doc, 'seam-wing-add-slot', 'standalone', (detail) => handlers.onAddPane?.(detail)),
+          handlers,
+        };
+        wingAddSlotCache.set(wing, cachedAdd);
+      } else {
+        cachedAdd.handlers.onAddPane = onAddPane;
+      }
+      nodes.push(cachedAdd.el);
+    } else {
+      wingAddSlotCache.delete(wing);
     }
+    syncChildrenInPlace(wing, nodes);
+    return;
   }
-  renderWingItems(paneGroup, items, { ...options, onTeamAction });
+  wingCardCache.delete(wing);
+  wingAddSlotCache.delete(wing);
+  wing.replaceChildren();
+  const teamGroup = doc.createElement('div');
+  teamGroup.className = 'seam-wing-group is-team-group';
+  workers.forEach((worker) => teamGroup.append(createTeamWingCard(doc, worker, {
+    gates, onTeamAction, targetPaneId: activeEntry.paneId,
+  })));
+  wing.append(teamGroup);
+
+  let paneGroup = wing;
+  if (items.length) {
+    const rule = doc.createElement('div');
+    rule.className = 'seam-wing-gap-rule';
+    rule.setAttribute('aria-hidden', 'true');
+    paneGroup = doc.createElement('div');
+    paneGroup.className = 'seam-wing-group is-pane-group';
+    wing.append(rule, paneGroup);
+    renderWingItems(paneGroup, items, { ...options, onTeamAction });
+  }
   if (onAddPane) paneGroup.append(createAddPaneButton(doc, 'seam-wing-add-slot', 'standalone', onAddPane));
 }
 
@@ -1935,7 +2055,6 @@ function updateEdgeControls(view, items, team, preRead = null) {
   if (onAddPane) strip.append(createAddPaneButton(doc, 'seam-edge-add', 'standalone', onAddPane));
   const preScroll = preRead?.drawerScrollTop;
   const prevDrawerScrollTop = Number.isFinite(preScroll) ? preScroll : (drawer.scrollTop || 0);
-  drawer.replaceChildren();
   appendWingContents(drawer, items, team, view.options);
   if (prevDrawerScrollTop > 0) drawer.scrollTop = prevDrawerScrollTop;
 }
@@ -2069,7 +2188,8 @@ export function refreshWingContainer(host, opts = {}) {
     leftCards: (both && !_skipWingFlip && view.leftWing) ? captureWingCards(view.leftWing) : null,
     rightCards: (!edge && hasCards && !_skipWingFlip && view.rightWing) ? captureWingCards(view.rightWing) : null,
   };
-  layout.className = edge ? 'seam-edge-stage' : 'seam-cockpit-layout' + (cockpitLayout === 'left' ? ' wing-left' : '');
+  const nextLayoutClass = edge ? 'seam-edge-stage' : 'seam-cockpit-layout' + (cockpitLayout === 'left' ? ' wing-left' : '');
+  if (layout.className !== nextLayoutClass) layout.className = nextLayoutClass;
 
   const remove = (key) => {
     const element = view[key];
@@ -2118,8 +2238,8 @@ export function refreshWingContainer(host, opts = {}) {
     const isLeft = key === 'leftWing';
     const prevScrollTop = hadWing ? (isLeft ? preRead.leftScrollTop : preRead.rightScrollTop) : 0;
     const previousCards = (hadWing && !_skipWingFlip) ? (isLeft ? preRead.leftCards : preRead.rightCards) : null;
-    wing.className = 'seam-cockpit-wing' + classNames;
-    wing.replaceChildren();
+    const nextClass = 'seam-cockpit-wing' + classNames;
+    if (wing.className !== nextClass) wing.className = nextClass;
     return { wing, before: previousCards, hadWing, prevScrollTop };
   };
   const leftCount = both ? Math.ceil(items.length / 2) : 0;

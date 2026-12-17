@@ -3626,13 +3626,13 @@ describe('collapsed pane close actions across spatial views', () => {
       const wing = f.host.querySelector('.seam-cockpit-wing');
       expect(wing).not.toBeNull();
       let wingRebuilds = 0;
-      const origReplaceChildren = wing.replaceChildren.bind(wing);
-      wing.replaceChildren = (...nodes) => {
-        wingRebuilds += 1;
-        return origReplaceChildren(...nodes);
+      f.win.PerfTelemetry = {
+        schedulePatch: (hostEl) => {
+          if (hostEl === session.treeHost) wingRebuilds += 1;
+        },
       };
 
-      // One agent-status-changed event must batch all 5 pane updates into a single wing rebuild
+      // One agent-status-changed event must batch all 5 pane updates into a single wing refresh
       f.win.dispatchEvent(new f.win.CustomEvent('agent-status-changed'));
       expect(wingRebuilds).toBe(1);
 
@@ -4456,10 +4456,10 @@ describe('collapsed pane close actions across spatial views', () => {
       expect(wing).not.toBeNull();
       const card2Before = wing.querySelector('.seam-wing-card[data-pane-id="%2"]');
       let rebuilds = 0;
-      const origReplaceChildren = wing.replaceChildren.bind(wing);
-      wing.replaceChildren = (...nodes) => {
-        rebuilds += 1;
-        return origReplaceChildren(...nodes);
+      f.win.PerfTelemetry = {
+        schedulePatch: (hostEl) => {
+          if (hostEl === session.treeHost) rebuilds += 1;
+        },
       };
 
       // Hover wing -> passive agent-status-changed and pane-summary must NOT rebuild DOM under the pointer
@@ -4624,12 +4624,21 @@ describe('stage-view runtime performance & focus/listener hygiene', () => {
     expect(doc.activeElement).toBe(nextCard3);
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
 
-    // 2. Focused action button inside a wing card restores focus to the matching action button
+    // 2. Focused action button inside an unchanged wing card preserves DOM identity and focus;
+    // when the card changes, focus restores to the rebuilt action button with { preventScroll: true }
     wing.scrollTop = 215;
     const prevSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
     prevSplitBtn.focus();
     focusSpy.mockClear();
 
+    refreshWingContainer(host, { bgEntries: [e2, e3, e4] });
+
+    const reusedSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
+    expect(reusedSplitBtn).toBe(prevSplitBtn);
+    expect(wing.scrollTop).toBe(215);
+    expect(doc.activeElement).toBe(reusedSplitBtn);
+
+    statusByPane = { '%2': 'done', '%3': 'needs_you', '%4': 'done' };
     refreshWingContainer(host, { bgEntries: [e2, e3, e4] });
 
     const nextSplitBtn = wing.querySelector('.seam-wing-card[data-pane-id="%2"] button[data-wing-action="split-right"]');
@@ -5217,5 +5226,165 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
     });
     expect(chrome.count).toBeGreaterThanOrEqual(2);
     expect(chrome.snap0.every((a) => a.pause === 0 && a.play === 0)).toBe(true);
+  });
+
+  it('reuses unchanged wing card DOM nodes and add slot across refreshes while updating delegated callbacks', () => {
+    const f = createSessionFixture();
+    const doc = f.win.document;
+    const { host } = f;
+    try {
+      const e1 = makeMockEntry(doc, '%1', 0, 'alpha');
+      const e2 = makeMockEntry(doc, '%2', 1, 'beta');
+      const e3 = makeMockEntry(doc, '%3', 2, 'gamma');
+      const onSelect1 = vi.fn();
+      const onAdd1 = vi.fn();
+      renderCockpitView({
+        doc,
+        host,
+        activeEntry: e1,
+        bgEntries: [e2, e3],
+        cockpitLayout: 'right',
+        getStatus: () => 'idle',
+        onSelect: onSelect1,
+        onAddPane: onAdd1,
+      });
+
+      const wing = host.querySelector('.seam-cockpit-wing');
+      const card3Before = wing.querySelector('.seam-wing-card[data-pane-id="%3"]');
+      const addBefore = wing.querySelector('.seam-wing-add-slot');
+
+      const onSelect2 = vi.fn();
+      const onAdd2 = vi.fn();
+      refreshWingContainer(host, {
+        activeEntry: e2,
+        bgEntries: [e1, e3],
+        wingItems: [
+          { entry: e1, isActive: false },
+          { entry: e2, isActive: true },
+          { entry: e3, isActive: false },
+        ],
+        onSelect: onSelect2,
+        onAddPane: onAdd2,
+      });
+
+      const card3After = wing.querySelector('.seam-wing-card[data-pane-id="%3"]');
+      const addAfter = wing.querySelector('.seam-wing-add-slot');
+      expect(card3After).toBe(card3Before);
+      expect(addAfter).toBe(addBefore);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%2"]').classList.contains('is-active')).toBe(true);
+      expect(wing.querySelector('.seam-wing-card[data-pane-id="%1"]').classList.contains('is-active')).toBe(false);
+
+      card3After.click();
+      expect(onSelect1).not.toHaveBeenCalled();
+      expect(onSelect2).toHaveBeenCalledWith('%3');
+
+      addAfter.click();
+      expect(onAdd1).not.toHaveBeenCalled();
+      expect(onAdd2).toHaveBeenCalledTimes(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('keeps deferred snapshots pending across interrupting animated stage switches and delays off-stage flushes', async () => {
+    vi.useFakeTimers();
+    const f = createSessionFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: false, activePaneId: '%1' });
+      const stageRect = { left: 8, top: 8, width: 700, height: 660 };
+      const cardRect = { left: 730, top: 12, width: 220, height: 100 };
+      f.win.HTMLElement.prototype.getBoundingClientRect = function mockRect() {
+        if (this.classList?.contains('seam-wing-card')) return cardRect;
+        return stageRect;
+      };
+      let currentBatch = [];
+      f.win.HTMLElement.prototype.animate = function mockAnimate() {
+        const handle = { onfinish: null, oncancel: null, cancel() {} };
+        currentBatch.push(handle);
+        return handle;
+      };
+      f.win.HTMLElement.prototype.getAnimations = () => [];
+
+      const batch1 = [];
+      currentBatch = batch1;
+      session.selectPane('%2');
+      expect(batch1.length).toBeGreaterThan(0);
+
+      const p1 = session.panes.get('%1');
+      const p2 = session.panes.get('%2');
+      ws.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 2, cols: 40, rows: 36, text: 'snap-p1-mid' }) });
+      ws.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 2, cols: 40, rows: 36, text: 'snap-p2-mid' }) });
+      expect(p1._flipDeferredSnapshot).toBeTruthy();
+      expect(p2._flipDeferredSnapshot).toBeTruthy();
+
+      const removeSpy = vi.spyOn(session.treeHost.classList, 'remove');
+      const batch2 = [];
+      currentBatch = batch2;
+      session.selectPane('%1');
+      expect(batch2.length).toBeGreaterThan(0);
+      expect(removeSpy).not.toHaveBeenCalledWith('is-stage-transitioning');
+      expect(p1._flipDeferredSnapshot).toBeTruthy();
+      expect(p2._flipDeferredSnapshot).toBeTruthy();
+
+      batch2.forEach((h) => h.onfinish?.());
+      expect(p1._flipDeferredSnapshot).toBeNull();
+      expect(new TextDecoder().decode(p1.term.writes.at(-1))).toContain('snap-p1-mid');
+      expect(p2._flipDeferredSnapshot).toBeTruthy();
+
+      vi.advanceTimersByTime(120);
+      expect(p2._flipDeferredSnapshot).toBeNull();
+      expect(new TextDecoder().decode(p2.term.writes.at(-1))).toContain('snap-p2-mid');
+    } finally {
+      session.dispose();
+      f.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('focuses the target terminal before starting playFlip animations on selectPane', async () => {
+    vi.useFakeTimers();
+    const f = createSessionFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: false, activePaneId: '%1' });
+      const stageRect = { left: 8, top: 8, width: 700, height: 660 };
+      const cardRect = { left: 730, top: 12, width: 220, height: 100 };
+      f.win.HTMLElement.prototype.getBoundingClientRect = function mockRect() {
+        if (this.classList?.contains('seam-wing-card')) return cardRect;
+        return stageRect;
+      };
+      f.win.HTMLElement.prototype.getAnimations = () => [];
+      // Warm %2 once so its terminal exists, then switch back to %1.
+      session.selectPane('%2');
+      session.selectPane('%1');
+
+      const events = [];
+      const p2 = session.panes.get('%2');
+      const origFocus = p2.term.focus.bind(p2.term);
+      p2.term.focus = () => {
+        events.push('focus');
+        return origFocus();
+      };
+      f.win.HTMLElement.prototype.animate = function mockAnimate() {
+        events.push('animate');
+        return { onfinish: null, oncancel: null, cancel() {} };
+      };
+
+      session.selectPane('%2');
+      const focusIdx = events.indexOf('focus');
+      const animateIdx = events.indexOf('animate');
+      expect(focusIdx).toBeGreaterThanOrEqual(0);
+      expect(animateIdx).toBeGreaterThan(focusIdx);
+      expect(f.win.document.activeElement).toBe(p2.term.textarea);
+    } finally {
+      session.dispose();
+      f.close();
+      vi.useRealTimers();
+    }
   });
 });
