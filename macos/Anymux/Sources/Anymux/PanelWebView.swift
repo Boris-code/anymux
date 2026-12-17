@@ -549,6 +549,7 @@ final class PanelWKWebView: WKWebView {
     private weak var titlebarDragArea: PanelTitlebarDragView?
     private var titlebarDragHeight: NSLayoutConstraint?
     private var lastTitlebarDragRegions: TitlebarDragRegionsPayload?
+    private var lastDrawsBackground: Bool?
     private var isScreenSleeping = false
     private var isSessionInactive = false
     private var lastActivitySignal: NativeActivitySignal?
@@ -654,14 +655,20 @@ final class PanelWKWebView: WKWebView {
         configureTransparentBackground()
     }
 
-    private func configureTransparentBackground() {
-        underPageBackgroundColor = .clear
+    func setDrawsBackground(_ draws: Bool) {
+        guard lastDrawsBackground != draws else { return }
+        lastDrawsBackground = draws
         // On macOS the public under-page color does not disable WebKit's page
         // backing. This guarded WebKit SPI is also used for child windows;
         // advertise the capability only while the setter is available.
         if responds(to: NSSelectorFromString("_setDrawsBackground:")) {
-            setValue(false, forKey: "drawsBackground")
+            underPageBackgroundColor = draws ? .windowBackgroundColor : .clear
+            setValue(draws, forKey: "drawsBackground")
         }
+    }
+
+    private func configureTransparentBackground() {
+        setDrawsBackground(true)
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -760,8 +767,6 @@ final class PanelWKWebView: WKWebView {
         removeActivityObservers()
         super.viewWillMove(toWindow: newWindow)
         guard let newWindow else { return }
-        newWindow.isOpaque = false
-        newWindow.backgroundColor = .clear
         if integratedTitlebar {
             if newWindow.frameAutosaveName != "AnymuxMainWindow" {
                 newWindow.setFrameAutosaveName("AnymuxMainWindow")

@@ -68,22 +68,16 @@ final class PanelBackgroundView: NSView {
         materialBehindView.isContentView = true
         materialBehindView.state = .active
         materialBehindView.rimOpacity = 0
-        materialBehindView.scale = 0.5
+        materialBehindView.scale = 0.25
 
         materialWithinView.isContentView = false
         materialWithinView.state = .active
         materialWithinView.rimOpacity = 0
-        materialWithinView.scale = 0.5
+        materialWithinView.scale = 0.25
 
-        var managedViews: [NSView] = [wallpaperView, materialView, materialBehindView, materialWithinView]
-        if let liquidGlassView {
-            managedViews.append(liquidGlassView)
-        }
-        for view in managedViews {
-            view.frame = bounds
-            view.autoresizingMask = [.width, .height]
-            addSubview(view)
-        }
+        wallpaperView.frame = bounds
+        wallpaperView.autoresizingMask = [.width, .height]
+        addSubview(wallpaperView)
         updateMaterial()
     }
 
@@ -258,12 +252,39 @@ final class PanelBackgroundView: NSView {
         let useFullscreenWallpaper = glassEnabled && hasWallpaper && isFullscreen
         wallpaperView.isHidden = !useFullscreenWallpaper
 
-        materialView.isHidden = true
-        materialBehindView.isHidden = true
-        materialWithinView.isHidden = true
-        liquidGlassView?.isHidden = true
+        var resolvedEngine = appearanceConfig.engine
+        if (resolvedEngine == .liquidRegular || resolvedEngine == .liquidClear) && liquidGlassView == nil {
+            resolvedEngine = .material
+        }
 
-        guard glassEnabled else {
+        let activeView: NSView?
+        if glassEnabled {
+            switch resolvedEngine {
+            case .liquidRegular, .liquidClear:
+                activeView = liquidGlassView
+            case .material:
+                activeView = useFullscreenWallpaper ? materialWithinView : materialBehindView
+            case .system:
+                activeView = materialView
+            case .off:
+                activeView = nil
+            }
+        } else {
+            activeView = nil
+        }
+
+        var candidateViews: [NSView] = [materialView, materialBehindView, materialWithinView]
+        if let liquidGlassView {
+            candidateViews.append(liquidGlassView)
+        }
+        for view in candidateViews where view !== activeView {
+            view.isHidden = true
+            if view.superview != nil {
+                view.removeFromSuperview()
+            }
+        }
+
+        guard glassEnabled, let activeView else {
             let solidColor: NSColor = appearanceConfig.tintHex != nil
                 ? appearanceConfig.parsedTintColor(alpha: 1.0)
                 : .windowBackgroundColor
@@ -272,24 +293,30 @@ final class PanelBackgroundView: NSView {
                 window.isOpaque = true
                 window.backgroundColor = solidColor
             }
+            for sub in subviews {
+                (sub as? PanelWKWebView)?.setDrawsBackground(true)
+            }
             return
         }
 
+        if activeView.superview !== self {
+            activeView.frame = bounds
+            activeView.autoresizingMask = [.width, .height]
+            addSubview(activeView, positioned: .above, relativeTo: wallpaperView)
+        }
+        activeView.isHidden = false
         layer?.backgroundColor = NSColor.clear.cgColor
         if let window {
             window.isOpaque = false
-            window.backgroundColor = .clear
+            window.backgroundColor = NSColor.white.withAlphaComponent(0.001)
         }
-
-        var resolvedEngine = appearanceConfig.engine
-        if (resolvedEngine == .liquidRegular || resolvedEngine == .liquidClear) && liquidGlassView == nil {
-            resolvedEngine = .material
+        for sub in subviews {
+            (sub as? PanelWKWebView)?.setDrawsBackground(false)
         }
 
         switch resolvedEngine {
         case .liquidRegular, .liquidClear:
             guard let liquidGlassView else { break }
-            liquidGlassView.isHidden = false
             liquidGlassView.setValue(resolvedEngine == .liquidClear ? 1 : 0, forKey: "style")
             liquidGlassView.setValue(CGFloat(0), forKey: "cornerRadius")
             let tintAlpha = CGFloat(max(0.0, min(0.45, appearanceConfig.tintAlpha * 0.45)))
@@ -297,8 +324,7 @@ final class PanelBackgroundView: NSView {
             liquidGlassView.setValue(tint, forKey: "tintColor")
 
         case .material:
-            let activeView = useFullscreenWallpaper ? materialWithinView : materialBehindView
-            activeView.isHidden = false
+            let materialTarget = useFullscreenWallpaper ? materialWithinView : materialBehindView
             let tintAlpha = CGFloat(max(0.02, min(0.5, appearanceConfig.tintAlpha * 0.55)))
             let bgColor = appearanceConfig.parsedTintColor(alpha: tintAlpha)
             let style = NSMaterialView.Effect.MaterialStyle(
@@ -309,10 +335,9 @@ final class PanelBackgroundView: NSView {
                 blurRadius: CGFloat(appearanceConfig.effectiveBlurRadius)
             )
             let effect = NSMaterialView.Effect(active: style, inactive: style)
-            activeView.effect = effect
+            materialTarget.effect = effect
 
         case .system:
-            materialView.isHidden = false
             materialView.material = useFullscreenWallpaper ? .titlebar : .underWindowBackground
             materialView.blendingMode = useFullscreenWallpaper ? .withinWindow : .behindWindow
             let percent = appearanceConfig.glassIntensity

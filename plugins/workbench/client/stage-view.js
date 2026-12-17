@@ -469,6 +469,13 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
       const ghostEl = outgoingGhost.ghostEl;
       const disjoint = outgoingGhost.stagePaneIds.every((id) => !newStageIds.includes(id));
       const useRealStage = !nativeMode && disjoint && Array.isArray(outgoingGhost.realStageNodes) && outgoingGhost.realStageNodes.length > 0;
+      const outVec = resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode });
+      const stageSplit = (disjoint && newStageIds.length > 1)
+        ? [...stageEl.children].find((c) => !c.classList?.contains('seam-stage-ghost') && c.classList?.contains('seam-split'))
+        : null;
+      const preMeasuredSplitRect = (stageSplit && typeof stageSplit.animate === 'function')
+        ? stageSplit.getBoundingClientRect?.()
+        : null;
       if (useRealStage) {
         ghostEl.classList.add('is-real-stage');
         ghostEl.setAttribute('inert', '');
@@ -491,7 +498,6 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
       };
       ghostEl._flushGhost = cleanupGhost;
       outgoingHandled = true;
-      const outVec = resolveOutgoingStageVector(root, stageEl, outgoingGhost, { nativeMode });
       const endTransform = outVec.tilt
         ? `perspective(1200px) translate3d(${outVec.tx.toFixed(1)}px, ${outVec.ty.toFixed(1)}px, 0) scale(${outVec.scale}) rotateY(${outVec.tilt}deg)`
         : `translate3d(${outVec.tx.toFixed(1)}px, ${outVec.ty.toFixed(1)}px, 0) scale(${outVec.scale})`;
@@ -509,40 +515,37 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
         cleanupGhost();
       }
 
-      if (disjoint && newStageIds.length > 1) {
-        const stageSplit = [...stageEl.children].find((c) => !c.classList?.contains('seam-stage-ghost') && c.classList?.contains('seam-split'));
-        if (stageSplit && typeof stageSplit.animate === 'function') {
-          const nextRect = stageSplit.getBoundingClientRect?.();
-          let prev = null;
-          for (const pid of newStageIds) {
-            const hit = beforeMap.get('seam-pane-' + pid);
-            if (hit) { prev = hit; break; }
-          }
-          if (nextRect && nextRect.width > 0 && nextRect.height > 0) {
-            const vec = resolveStageRoleVector(root, stageEl, prev, nextRect, { nativeMode });
-            stageSplit.getAnimations?.().forEach((a) => {
-              a._anymuxSuperseded = true;
-              a.cancel();
-            });
-            const prevZ = stageSplit.style.zIndex;
-            stageSplit._flipPrevZ = prevZ;
-            stageSplit.style.zIndex = '30';
-            stageSplit.classList.add('is-stage-entering');
-            const startT = `translate3d(${vec.tx.toFixed(1)}px, ${vec.ty.toFixed(1)}px, 0) scale(${vec.scale})`;
-            const anim = stageSplit.animate(
-              [
-                { opacity: vec.opacity, transform: startT },
-                { opacity: 1, transform: 'translate3d(0px, 0px, 0) scale(1)' },
-              ],
-              { duration: vec.duration, easing: STAGE_EASING },
-            );
-            trackAnim(anim, () => {
-              stageSplit.classList.remove('is-stage-entering');
-              stageSplit.style.zIndex = prevZ;
-              delete stageSplit._flipPrevZ;
-            });
-            animatedStageSplit = stageSplit;
-          }
+      if (stageSplit && typeof stageSplit.animate === 'function') {
+        const nextRect = preMeasuredSplitRect;
+        let prev = null;
+        for (const pid of newStageIds) {
+          const hit = beforeMap.get('seam-pane-' + pid);
+          if (hit) { prev = hit; break; }
+        }
+        if (nextRect && nextRect.width > 0 && nextRect.height > 0) {
+          const vec = resolveStageRoleVector(root, stageEl, prev, nextRect, { nativeMode });
+          stageSplit.getAnimations?.().forEach((a) => {
+            a._anymuxSuperseded = true;
+            a.cancel();
+          });
+          const prevZ = stageSplit.style.zIndex;
+          stageSplit._flipPrevZ = prevZ;
+          stageSplit.style.zIndex = '30';
+          stageSplit.classList.add('is-stage-entering');
+          const startT = `translate3d(${vec.tx.toFixed(1)}px, ${vec.ty.toFixed(1)}px, 0) scale(${vec.scale})`;
+          const anim = stageSplit.animate(
+            [
+              { opacity: vec.opacity, transform: startT },
+              { opacity: 1, transform: 'translate3d(0px, 0px, 0) scale(1)' },
+            ],
+            { duration: vec.duration, easing: STAGE_EASING },
+          );
+          trackAnim(anim, () => {
+            stageSplit.classList.remove('is-stage-entering');
+            stageSplit.style.zIndex = prevZ;
+            delete stageSplit._flipPrevZ;
+          });
+          animatedStageSplit = stageSplit;
         }
       }
     }
@@ -2013,7 +2016,7 @@ export function refreshWingContainer(host, opts = {}) {
     }
     const wing = view[key];
     const prevScrollTop = wing.scrollTop || 0;
-    const previousCards = captureWingCards(wing);
+    const previousCards = _skipWingFlip ? null : captureWingCards(wing);
     wing.className = 'seam-cockpit-wing' + classNames;
     wing.replaceChildren();
     return { wing, before: previousCards, hadWing, prevScrollTop };
@@ -2442,7 +2445,18 @@ export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidth
   };
 
   let scrollRaf = null;
+  let scrollIdleTimer = null;
   track.addEventListener('scroll', () => {
+    track.classList.add('is-scrolling');
+    if (scrollIdleTimer != null) doc.defaultView?.clearTimeout?.(scrollIdleTimer);
+    if (typeof doc.defaultView?.setTimeout === 'function') {
+      scrollIdleTimer = doc.defaultView.setTimeout(() => {
+        scrollIdleTimer = null;
+        track.classList.remove('is-scrolling');
+      }, 140);
+    } else {
+      track.classList.remove('is-scrolling');
+    }
     if (scrollRaf != null) return;
     const raf = doc.defaultView?.requestAnimationFrame;
     if (typeof raf === 'function') {
@@ -2538,11 +2552,29 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
   }
 
   const win = doc.defaultView;
-  const startDrag = (target, handleMove) => {
+  const startDrag = (target, handleMove, onEnd = null) => {
     cancelWorkplaneDrag(host);
     if (!win) return;
     const wasConnected = Boolean(target?.isConnected);
     let active = true;
+    let rafId = null;
+    let dirty = false;
+    let flushPending = null;
+    const flushFrame = () => {
+      rafId = null;
+      if (!active || !dirty || !isTargetAlive()) return;
+      dirty = false;
+      flushPending?.();
+    };
+    const scheduleFlush = (fn) => {
+      flushPending = fn;
+      dirty = true;
+      if (typeof win.requestAnimationFrame !== 'function') {
+        flushFrame();
+        return;
+      }
+      if (rafId === null) rafId = win.requestAnimationFrame(flushFrame);
+    };
     const isTargetAlive = () => (
       wp.parentNode === host
       && (!target || (wp.contains(target) && (!wasConnected || target.isConnected)))
@@ -2550,6 +2582,11 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
     const cleanup = () => {
       if (!active) return;
       active = false;
+      if (rafId !== null && typeof win.cancelAnimationFrame === 'function') {
+        win.cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+      dirty = false;
       win.removeEventListener?.('mousemove', onMove);
       win.removeEventListener?.('mouseup', cleanup);
       win.removeEventListener?.('pointerup', cleanup);
@@ -2559,6 +2596,7 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       if (workplaneDrags.get(host) === cleanup) {
         workplaneDrags.delete(host);
       }
+      onEnd?.();
       doc.body?.classList?.remove('is-workplane-dragging');
       doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
     };
@@ -2571,7 +2609,7 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
         cleanup();
         return;
       }
-      handleMove(ev);
+      handleMove(ev, scheduleFlush);
     };
     workplaneDrags.set(host, cleanup);
     doc.body?.classList?.add('is-workplane-dragging');
@@ -2663,9 +2701,15 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       if ((e.button !== undefined && e.button !== 0) || e.target.closest('button')) return;
       e.stopPropagation();
       const sx = e.clientX, sy = e.clientY, ox = pos.x, oy = pos.y;
-      startDrag(sheet, (ev) => {
+      startDrag(sheet, (ev, scheduleFlush) => {
         pos.x = Math.round(ox + (ev.clientX - sx) / workplaneState.zoom);
         pos.y = Math.round(oy + (ev.clientY - sy) / workplaneState.zoom);
+        scheduleFlush(() => {
+          sheet.style.transform = `translate3d(${pos.x - ox}px, ${pos.y - oy}px, 0)`;
+          updateEdges();
+        });
+      }, () => {
+        sheet.style.transform = '';
         sheet.style.left = pos.x + 'px';
         sheet.style.top = pos.y + 'px';
         updateEdges();
@@ -2744,9 +2788,15 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
             if ((e.button !== undefined && e.button !== 0) || e.target.closest('button')) return;
             e.stopPropagation();
             const sx = e.clientX, sy = e.clientY, ox = toPos.x, oy = toPos.y;
-            startDrag(wSheet, (ev) => {
+            startDrag(wSheet, (ev, scheduleFlush) => {
               toPos.x = Math.round(ox + (ev.clientX - sx) / workplaneState.zoom);
               toPos.y = Math.round(oy + (ev.clientY - sy) / workplaneState.zoom);
+              scheduleFlush(() => {
+                wSheet.style.transform = `translate3d(${toPos.x - ox}px, ${toPos.y - oy}px, 0)`;
+                updateEdges();
+              });
+            }, () => {
+              wSheet.style.transform = '';
               wSheet.style.left = toPos.x + 'px';
               wSheet.style.top = toPos.y + 'px';
               updateEdges();
@@ -2773,11 +2823,11 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
     if ((e.button !== undefined && e.button !== 0)
       || e.target.closest('.seam-wp-sheet') || e.target.closest('.seam-wp-zoom-controls')) return;
     const sx = e.clientX, sy = e.clientY, px = workplaneState.panX, py = workplaneState.panY;
-    startDrag(canvas, (ev) => {
+    startDrag(canvas, (ev, scheduleFlush) => {
       workplaneState.panX = px + (ev.clientX - sx);
       workplaneState.panY = py + (ev.clientY - sy);
-      applyT();
-    });
+      scheduleFlush(applyT);
+    }, applyT);
   });
 
   const ctrls = doc.createElement('div');
@@ -2819,15 +2869,34 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
 export function createRatioBubble(doc) {
   const bubble = doc.createElement('div');
   bubble.className = 'seam-ratio-bubble';
+  bubble.style.left = '0px';
+  bubble.style.top = '0px';
   doc.body?.appendChild(bubble);
+  const win = doc.defaultView;
+  let rafId = null;
+  let pendingX = 0;
+  let pendingY = 0;
+  const applyPos = () => {
+    rafId = null;
+    bubble.style.transform = `translate3d(${pendingX}px, ${pendingY}px, 0)`;
+  };
   return {
     update(clientX, clientY, leftRatio) {
       const pctA = Math.max(1, Math.min(99, Math.round(leftRatio * 100)));
       bubble.textContent = pctA + '% | ' + (100 - pctA) + '%';
-      bubble.style.left = Math.round(clientX + 14) + 'px';
-      bubble.style.top = Math.round(clientY - 26) + 'px';
+      pendingX = Math.round(clientX + 14);
+      pendingY = Math.round(clientY - 26);
+      if (typeof win?.requestAnimationFrame === 'function') {
+        if (rafId === null) rafId = win.requestAnimationFrame(applyPos);
+      } else {
+        applyPos();
+      }
     },
     remove() {
+      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+        win.cancelAnimationFrame(rafId);
+      }
+      rafId = null;
       bubble.remove();
     },
   };

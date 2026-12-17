@@ -421,13 +421,16 @@ describe('BlockHost & inline diff review note regressions', () => {
       expect(rafQueue).toHaveLength(1);
       expect(rectReads).toBe(1);
 
-      // Flush rAF applies the latest coordinates with 0 extra layout reads
+      // Flush rAF applies the latest coordinates via compositor translate3d with 0 extra layout reads
       rafQueue.shift()();
       expect(rectReads).toBe(1);
-      expect(parseInt(frame.style.left, 10)).toBe(startLeft - 50);
+      expect(frame.style.transform).toBe('translate3d(-50px, 25px, 0)');
+      expect(parseInt(frame.style.left, 10)).toBe(startLeft);
 
       win.dispatchEvent(mkPtr('pointerup', 50, 125));
       expect(win.document.body.classList.contains('blk-dragging')).toBe(false);
+      expect(frame.style.transform).toBe('');
+      expect(parseInt(frame.style.left, 10)).toBe(startLeft - 50);
 
       // Verify captureScroll only reads known scrollable containers (never deep leaf spans)
       let spanScrollRead = 0;

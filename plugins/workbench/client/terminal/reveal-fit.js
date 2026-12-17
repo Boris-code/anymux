@@ -2,16 +2,19 @@
 
 export const MAX_STABILITY_FRAMES = 8;
 
-/** Read rendered client pixel box with JSDOM clientWidth/clientHeight fallback when getBoundingClientRect is zeroed. */
+/** Read untransformed client pixel box with getBoundingClientRect fallback when JSDOM clientWidth/clientHeight are zeroed. */
 export function readContainerClientSize(container) {
   if (!container) return { width: 0, height: 0 };
+  const clientWidth = Math.round(Number(container.clientWidth) || 0);
+  const clientHeight = Math.round(Number(container.clientHeight) || 0);
+  if (clientWidth > 0 && clientHeight > 0) {
+    return { width: clientWidth, height: clientHeight };
+  }
   const rect = typeof container.getBoundingClientRect === 'function'
     ? container.getBoundingClientRect()
     : null;
   const rectWidth = rect ? Math.round(Number(rect.width) || 0) : 0;
   const rectHeight = rect ? Math.round(Number(rect.height) || 0) : 0;
-  const clientWidth = Math.round(Number(container.clientWidth) || 0);
-  const clientHeight = Math.round(Number(container.clientHeight) || 0);
   return {
     width: rectWidth > 0 ? rectWidth : clientWidth,
     height: rectHeight > 0 ? rectHeight : clientHeight,

@@ -14,7 +14,10 @@ final class NativeTerminalWorkspace {
         var nextTransitionToken: UInt64 = 0
         var activeExitPanes: Set<String> = []
         var activeIncomingPanes: Set<String> = []
-        var maskToken: UInt64 = 0
+        var deferredFrames: [String: [NativeTerminalWire.Event]] = [:]
+        var deferredBytes: [String: Int] = [:]
+        var lastScrollPublishAt: [String: TimeInterval] = [:]
+        var lastReportedAlternate: [String: Bool] = [:]
     }
 
     nonisolated static func indexTransitions(
@@ -24,6 +27,7 @@ final class NativeTerminalWorkspace {
     }
 
     private static let transitionAnimationKey = "anymux.stageTransition"
+    private static let maxDeferredBytesPerPane = 4 * 1024 * 1024
 
     private static func layerTransform(tx: CGFloat, ty: CGFloat, scale: CGFloat, pivot: CGPoint) -> CATransform3D {
         var t = CATransform3DIdentity
@@ -39,6 +43,7 @@ final class NativeTerminalWorkspace {
     private let pin: () -> Data?
     private let onUnavailable: () -> Void
     private var streams: [String: Stream] = [:]
+    private var stageClipToken: UInt64 = 0
 
     init(webView: WKWebView, endpoint: PanelEndpoint, pin: @escaping () -> Data?,
          onUnavailable: @escaping () -> Void) {
@@ -136,17 +141,33 @@ final class NativeTerminalWorkspace {
             publish(id, ["type": "message", "data": data])
         case let .frame(paneId, frame):
             guard let pane = makePane(paneId, id: id, stream: stream) else { return }
+            let incomingBytes: Int
             switch frame {
-            case let .snapshot(grid, _):
-                let history = stream.connection?.snapshotHistory(paneId: paneId)
-                pane.surface.replaceSnapshot(frame, historyLines: history?.lines ?? 0)
-                publish(id, ["type": "frame", "kind": "snapshot", "paneId": paneId,
-                             "cols": grid.cols, "rows": grid.rows,
-                             "historyLines": history?.lines ?? 0, "historyTotal": history?.total ?? 0])
-            case let .output(bytes):
-                pane.surface.render(frame)
-                stream.connection?.acknowledge(paneId: paneId, bytes: bytes.count)
+            case let .snapshot(_, bytes): incomingBytes = bytes.count
+            case let .output(bytes): incomingBytes = bytes.count
             }
+            let isTransitioning = stream.activeIncomingPanes.contains(paneId) || stream.activeExitPanes.contains(paneId)
+            if isTransitioning && pane.surface.hasRenderedSnapshot {
+                let currentBytes = stream.deferredBytes[paneId] ?? 0
+                if currentBytes + incomingBytes > Self.maxDeferredBytesPerPane {
+                    flushDeferredFrames(paneId: paneId, id: id, stream: stream)
+                    applyFrame(frame, to: pane, paneId: paneId, id: id, stream: stream)
+                    return
+                }
+                switch frame {
+                case .snapshot:
+                    stream.deferredFrames[paneId] = [frame]
+                    stream.deferredBytes[paneId] = incomingBytes
+                case .output:
+                    stream.deferredFrames[paneId, default: []].append(frame)
+                    stream.deferredBytes[paneId] = currentBytes + incomingBytes
+                }
+                return
+            }
+            if stream.deferredFrames[paneId] != nil {
+                flushDeferredFrames(paneId: paneId, id: id, stream: stream)
+            }
+            applyFrame(frame, to: pane, paneId: paneId, id: id, stream: stream)
         case let .close(code, reason):
             remove(id)
             publish(id, ["type": "close", "code": code, "reason": reason])
@@ -176,12 +197,52 @@ final class NativeTerminalWorkspace {
         }
     }
 
+    private func applyFrame(
+        _ frame: NativeTerminalWire.Event,
+        to pane: NativeTerminalViewport,
+        paneId: String,
+        id: String,
+        stream: Stream
+    ) {
+        switch frame {
+        case let .snapshot(grid, _):
+            let history = stream.connection?.snapshotHistory(paneId: paneId)
+            pane.surface.replaceSnapshot(frame, historyLines: history?.lines ?? 0)
+            publish(id, ["type": "frame", "kind": "snapshot", "paneId": paneId,
+                         "cols": grid.cols, "rows": grid.rows,
+                         "historyLines": history?.lines ?? 0, "historyTotal": history?.total ?? 0])
+        case let .output(bytes):
+            pane.surface.render(frame)
+            stream.connection?.acknowledge(paneId: paneId, bytes: bytes.count)
+        }
+    }
+
+    private func flushDeferredFrames(paneId: String, id: String, stream: Stream) {
+        stream.deferredBytes.removeValue(forKey: paneId)
+        guard let frames = stream.deferredFrames.removeValue(forKey: paneId),
+              !frames.isEmpty,
+              let pane = stream.panes[paneId] else { return }
+        for frame in frames {
+            applyFrame(frame, to: pane, paneId: paneId, id: id, stream: stream)
+        }
+    }
+
+    private func clearStageClipIfIdle(token: UInt64) {
+        guard stageClipToken == token,
+              !streams.values.contains(where: { !$0.activeIncomingPanes.isEmpty || !$0.activeExitPanes.isEmpty }) else {
+            return
+        }
+        overlay.setStageClip(nil)
+    }
+
     private func makePane(_ paneId: String, id: String, stream: Stream) -> NativeTerminalViewport? {
         if let pane = stream.panes[paneId] { return pane }
         guard stream.panes.count < 128,
               paneId.range(of: #"\A%[0-9]{1,10}\z"#, options: .regularExpression) != nil else { return nil }
         let pane = NativeTerminalViewport(frame: .zero)
+        overlay.addPane(pane)
         do { try pane.surface.startMetal() } catch {
+            pane.removeFromSuperview()
             onUnavailable()
             return nil
         }
@@ -195,7 +256,6 @@ final class NativeTerminalWorkspace {
             publishInteraction(event, id: id, paneId: paneId)
         }
         stream.panes[paneId] = pane
-        overlay.addSubview(pane)
         return pane
     }
 
@@ -211,6 +271,7 @@ final class NativeTerminalWorkspace {
         let obscured = body["obscured"] as? Bool ?? blocked
         let theme = body["theme"] as? [String: Any] ?? [:]
         let font = body["typography"] as? [String: Any] ?? [:]
+        let appearanceRev = (body["appearanceRev"] as? NSNumber)?.intValue
         let rawDim = NativeAppearanceConfig.doubleValue(body["inactivePaneDim"])
             ?? NativeAppearanceConfig.doubleValue(font["inactivePaneDim"])
             ?? NativeAppearanceConfig.doubleValue(theme["inactivePaneDim"])
@@ -220,16 +281,20 @@ final class NativeTerminalWorkspace {
         let incomingById = Self.indexTransitions(transition?.incoming ?? [])
         let outgoingById = Self.indexTransitions(transition?.outgoing ?? [])
         stream.active = panes.contains { $0["visible"] as? Bool == true }
-        var currentMaskToken = stream.maskToken
+        var currentClipToken = stageClipToken
         if let transition {
-            stream.maskToken &+= 1
-            currentMaskToken = stream.maskToken
+            stageClipToken &+= 1
+            currentClipToken = stageClipToken
             overlay.setStageClip(transition.stageClip)
         } else if obscured || !stream.active {
-            stream.maskToken &+= 1
-            currentMaskToken = stream.maskToken
-            overlay.setStageClip(nil)
+            stageClipToken &+= 1
+            currentClipToken = stageClipToken
+            let cancelledIncoming = Array(stream.activeIncomingPanes)
             stream.activeIncomingPanes.removeAll()
+            for paneId in cancelledIncoming {
+                flushDeferredFrames(paneId: paneId, id: id, stream: stream)
+            }
+            clearStageClipIfIdle(token: currentClipToken)
         }
         var shown = Set<String>()
         for entry in panes {
@@ -244,12 +309,16 @@ final class NativeTerminalWorkspace {
             var activeIncomingToken: UInt64 = 0
             let targetAlpha: CGFloat = focusedPaneId == nil || focusedPaneId == paneId ? 1 : inactiveAlpha
             if !preserveIncoming {
+                let wasTransitioning = stream.activeIncomingPanes.contains(paneId) || stream.activeExitPanes.contains(paneId)
                 stream.nextTransitionToken &+= 1
                 let token = stream.nextTransitionToken
                 activeIncomingToken = token
                 stream.transitionTokens[paneId] = token
                 stream.activeExitPanes.remove(paneId)
                 stream.activeIncomingPanes.remove(paneId)
+                if wasTransitioning {
+                    flushDeferredFrames(paneId: paneId, id: id, stream: stream)
+                }
 
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -263,7 +332,7 @@ final class NativeTerminalWorkspace {
             } else {
                 stream.activeExitPanes.remove(paneId)
             }
-            pane.surface.applyAppearance(theme: theme, typography: font)
+            pane.surface.applyAppearance(theme: theme, typography: font, revision: appearanceRev)
             let stage = (entry["clip"] as? [String: Any]).flatMap { rect($0, scale: scale) } ?? overlay.bounds
             let clip = frame.intersection(stage).intersection(overlay.bounds)
             let occlusions = (entry["occlusions"] as? [[String: Any]] ?? []).prefix(32).compactMap { rect($0, scale: scale) }
@@ -297,9 +366,8 @@ final class NativeTerminalWorkspace {
                         guard let self, let stream, let pane, stream.transitionTokens[paneId] == token else { return }
                         stream.activeIncomingPanes.remove(paneId)
                         pane.layer?.zPosition = 0
-                        if stream.maskToken == currentMaskToken && stream.activeExitPanes.isEmpty {
-                            self.overlay.setStageClip(nil)
-                        }
+                        self.flushDeferredFrames(paneId: paneId, id: id, stream: stream)
+                        self.clearStageClipIfIdle(token: currentClipToken)
                     }
                 }
                 layer.add(group, forKey: Self.transitionAnimationKey)
@@ -348,9 +416,8 @@ final class NativeTerminalWorkspace {
                         pane.alphaValue = 1
                         CATransaction.commit()
                         pane.setVisibleAreas([])
-                        if stream.activeExitPanes.isEmpty && stream.maskToken == currentMaskToken {
-                            self.overlay.setStageClip(nil)
-                        }
+                        self.flushDeferredFrames(paneId: paneId, id: id, stream: stream)
+                        self.clearStageClipIfIdle(token: currentClipToken)
                     }
                 }
                 CATransaction.begin()
@@ -364,6 +431,7 @@ final class NativeTerminalWorkspace {
             } else if stream.activeExitPanes.contains(paneId) && !obscured && stream.active && transition == nil {
                 continue
             } else {
+                let wasTransitioning = stream.activeIncomingPanes.contains(paneId) || stream.activeExitPanes.contains(paneId)
                 stream.nextTransitionToken &+= 1
                 stream.transitionTokens[paneId] = stream.nextTransitionToken
                 stream.activeIncomingPanes.remove(paneId)
@@ -376,13 +444,15 @@ final class NativeTerminalWorkspace {
                 pane.alphaValue = 1
                 CATransaction.commit()
                 pane.setVisibleAreas([])
+                if wasTransitioning {
+                    flushDeferredFrames(paneId: paneId, id: id, stream: stream)
+                }
             }
         }
         if let transition {
-            Task { @MainActor [weak self, weak stream] in
+            Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64((transition.duration + 0.14) * 1_000_000_000))
-                guard let self, let stream, stream.maskToken == currentMaskToken, stream.activeExitPanes.isEmpty else { return }
-                self.overlay.setStageClip(nil)
+                self?.clearStageClipIfIdle(token: currentClipToken)
             }
         }
         if let pane = shown.sorted().first.flatMap({ stream.panes[$0] }) {
@@ -417,6 +487,18 @@ final class NativeTerminalWorkspace {
             publish(id, ["type": "shortcut", "paneId": paneId, "data": key, "shift": shift, "alt": alt, "meta": !alt])
         case let .upload(files, kind): publish(id, ["type": "upload", "paneId": paneId, "files": files, "what": kind])
         case let .scroll(position, alternate):
+            if let stream = streams[id] {
+                let now = ProcessInfo.processInfo.systemUptime
+                let atEdge = position <= 0.05 || position >= 0.99
+                let alternateChanged = stream.lastReportedAlternate[paneId] != alternate
+                if !atEdge, !alternateChanged,
+                   let lastAt = stream.lastScrollPublishAt[paneId],
+                   now - lastAt < 0.1 {
+                    return
+                }
+                stream.lastScrollPublishAt[paneId] = now
+                stream.lastReportedAlternate[paneId] = alternate
+            }
             publish(id, ["type": "scroll", "paneId": paneId, "position": position, "alternate": alternate])
         case let .feedback(message):
             webView?.callAsyncJavaScript(
@@ -447,6 +529,10 @@ final class NativeTerminalWorkspace {
         stream.activeIncomingPanes.remove(paneId)
         stream.activeExitPanes.remove(paneId)
         stream.transitionTokens.removeValue(forKey: paneId)
+        stream.deferredFrames.removeValue(forKey: paneId)
+        stream.deferredBytes.removeValue(forKey: paneId)
+        stream.lastScrollPublishAt.removeValue(forKey: paneId)
+        stream.lastReportedAlternate.removeValue(forKey: paneId)
         guard let pane = stream.panes.removeValue(forKey: paneId) else { return }
         releaseFocus(pane)
         pane.removeFromSuperview()
@@ -458,40 +544,70 @@ final class NativeTerminalWorkspace {
         stream.activeIncomingPanes.removeAll()
         stream.activeExitPanes.removeAll()
         stream.transitionTokens.removeAll()
+        stream.deferredFrames.removeAll()
+        stream.deferredBytes.removeAll()
+        stream.lastScrollPublishAt.removeAll()
+        stream.lastReportedAlternate.removeAll()
         for paneId in Array(stream.panes.keys) { removePane(paneId, from: stream) }
-        overlay.setStageClip(nil)
+        clearStageClipIfIdle(token: stageClipToken)
     }
 }
 
 @MainActor
 private final class NativeTerminalOverlay: NSView {
+    private final class FlippedClipView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
     var uiScale = CGSize(width: 1, height: 1)
-    private let stageMask = CAShapeLayer()
+    private let stageClipView = FlippedClipView()
+    private var activeClipRect: CGRect?
     override var isFlipped: Bool { true }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        stageClipView.wantsLayer = true
+        stageClipView.layer?.masksToBounds = true
+        stageClipView.frame = bounds
+        addSubview(stageClipView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func addPane(_ pane: NSView) {
+        stageClipView.addSubview(pane)
+    }
+
+    override func layout() {
+        super.layout()
+        if activeClipRect == nil {
+            stageClipView.frame = bounds
+            stageClipView.bounds = bounds
+            stageClipView.layer?.cornerRadius = 0
+        }
+    }
 
     func setStageClip(_ rect: CGRect?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         if let rect, !rect.isEmpty {
-            stageMask.frame = bounds
-            stageMask.isGeometryFlipped = layer?.isGeometryFlipped ?? false
-            stageMask.path = CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil)
-            layer?.mask = stageMask
+            activeClipRect = rect
+            stageClipView.frame = rect
+            stageClipView.bounds = CGRect(origin: rect.origin, size: rect.size)
+            stageClipView.layer?.cornerRadius = 12
+            stageClipView.layer?.cornerCurve = .continuous
         } else {
-            layer?.mask = nil
+            activeClipRect = nil
+            stageClipView.frame = bounds
+            stageClipView.bounds = bounds
+            stageClipView.layer?.cornerRadius = 0
         }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === self ? nil : hit
+        guard let hit = super.hitTest(point), hit !== self, hit !== stageClipView else { return nil }
+        return hit
     }
 }

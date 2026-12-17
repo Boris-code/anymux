@@ -34,6 +34,7 @@ import { SeamWindowSession } from '../../plugins/workbench/client/seam-window-se
 import { createWorkbench } from '../../plugins/workbench/client/index.js';
 import { createViewStore } from '../../plugins/workbench/client/model.js';
 import { readNativeTerminalGeometry } from '../../plugins/workbench/client/terminal/native-bridge.js';
+import { readContainerClientSize } from '../../plugins/workbench/client/terminal/reveal-fit.js';
 
 const LAYOUT_PICKER_SRC = readFileSync(new URL('../../plugins/layouts/client/js/layout-picker.js', import.meta.url), 'utf8');
 const target = { serverId: 'dev', instanceId: '42:123', sessionId: '$1', windowId: '@1', clientId: 'c-stage' };
@@ -3129,6 +3130,9 @@ describe('collapsed pane close actions across spatial views', () => {
       const p1 = session.panes.get('%1');
       const p2 = session.panes.get('%2');
       const p3 = session.panes.get('%3');
+      // Warm %2 before mocking async FLIP so both %1 and %2 hold WebGL addons for rapid-reversal retention testing.
+      session.selectPane('%2');
+      session.selectPane('%1');
       const stageEl = f.host.querySelector('.seam-cockpit-stage');
       stageEl.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
       p1.el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
@@ -3806,6 +3810,9 @@ describe('collapsed pane close actions across spatial views', () => {
       const p1 = session.panes.get('%1');
       const p2 = session.panes.get('%2');
       const p3 = session.panes.get('%3');
+      // Warm %2 before mocking async FLIP so both %1 and %2 hold WebGL addons for rapid-reversal retention testing.
+      session.selectPane('%2');
+      session.selectPane('%1');
       const stageEl = f.host.querySelector('.seam-cockpit-stage');
       stageEl.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
       p1.el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
@@ -4914,6 +4921,79 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
     } finally {
       session.dispose();
       f.close();
+    }
+  });
+
+  it('defers WebglAddon construction on a lazy active pane during active FLIP until after onfinish, and readContainerClientSize prefers untransformed clientWidth/clientHeight', async () => {
+    vi.useFakeTimers();
+    const f = createSessionFixture();
+    const webglConstructed = [];
+    f.win.WebglAddon = {
+      WebglAddon: class MockWebglAddon {
+        constructor() {
+          webglConstructed.push(Date.now());
+        }
+        onContextLoss() {}
+        dispose() {}
+      },
+    };
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: true, activePaneId: '%1' });
+      vi.advanceTimersByTime(50);
+      webglConstructed.length = 0;
+
+      // %2 is currently a lazy wing pane (no terminal renderer yet).
+      expect(session.panes.get('%2').term).toBeNull();
+
+      const stageEl = f.host.querySelector('.seam-cockpit-stage');
+      stageEl.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      session.panes.get('%1').el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      session.panes.get('%2').el.getBoundingClientRect = () => ({ left: 8, top: 8, width: 700, height: 660 });
+      f.host.querySelector('.seam-wing-card[data-pane-id="%2"]').getBoundingClientRect = () => ({ left: 730, top: 12, width: 220, height: 100 });
+
+      const animHandles = [];
+      const origAnimate = f.win.HTMLElement.prototype.animate;
+      const origGetAnimations = f.win.HTMLElement.prototype.getAnimations;
+      f.win.HTMLElement.prototype.animate = function mockAnimate() {
+        const handle = { onfinish: null, oncancel: null, cancel() {} };
+        animHandles.push(handle);
+        return handle;
+      };
+      f.win.HTMLElement.prototype.getAnimations = () => [];
+
+      // Switching to lazy %2 starts FLIP: _ensurePaneRenderer must NOT construct WebglAddon synchronously mid-FLIP.
+      session.selectPane('%2');
+      expect(session.panes.get('%2').term).not.toBeNull();
+      expect(animHandles.length).toBeGreaterThan(0);
+      expect(webglConstructed).toHaveLength(0);
+
+      // Once FLIP finishes (onfinish), _scheduleWebglAddons reschedules immediately and constructs WebglAddon.
+      animHandles.forEach((h) => h.onfinish?.());
+      await vi.advanceTimersByTimeAsync(16);
+      expect(webglConstructed.length).toBeGreaterThanOrEqual(1);
+
+      f.win.HTMLElement.prototype.animate = origAnimate;
+      f.win.HTMLElement.prototype.getAnimations = origGetAnimations;
+
+      // Verify readContainerClientSize prefers untransformed clientWidth/clientHeight over scaled getBoundingClientRect()
+      expect(readContainerClientSize({
+        clientWidth: 960,
+        clientHeight: 640,
+        getBoundingClientRect: () => ({ width: 480, height: 320 }),
+      })).toEqual({ width: 960, height: 640 });
+      // Falls back to getBoundingClientRect when clientWidth/clientHeight are zeroed (JSDOM stubs)
+      expect(readContainerClientSize({
+        clientWidth: 0,
+        clientHeight: 0,
+        getBoundingClientRect: () => ({ width: 816, height: 520 }),
+      })).toEqual({ width: 816, height: 520 });
+    } finally {
+      session.dispose();
+      f.close();
+      vi.useRealTimers();
     }
   });
 });

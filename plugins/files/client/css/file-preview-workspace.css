@@ -99,29 +99,28 @@ body.fp-side-resizing .fp-side-resizer::after { width: 2px; left: 5px; backgroun
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 0;
+  width: 20px;
   height: 20px;
-  margin-right: 0;
+  margin-right: 4px;
   padding: 0;
   overflow: hidden;
   border-radius: 4px;
   opacity: 0;
-  transition: width 120ms ease, margin-right 120ms ease, opacity 120ms ease, background 120ms ease, color 120ms ease;
+  transform: scale(0.8);
+  transition: transform 120ms ease, opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 .fp-dock-tab-item:hover .fp-dock-tab-close,
 .fp-dock-tab-item:focus-within .fp-dock-tab-close,
 .fp-dock-tab-item.active .fp-dock-tab-close {
-  width: 20px;
-  margin-right: 4px;
   opacity: 0.72;
+  transform: scale(1);
 }
 .fp-dock-tab-close:hover,
-.fp-dock-tab-close:focus-visible { opacity: 1; background: var(--fp-hover); color: var(--accent-red, var(--fp-text)); }
+.fp-dock-tab-close:focus-visible { opacity: 1; transform: scale(1); background: var(--fp-hover); color: var(--accent-red, var(--fp-text)); }
 @media (hover: none) {
   .fp-dock-tab-close {
-    width: 20px;
-    margin-right: 4px;
     opacity: 0.72;
+    transform: scale(1);
   }
 }
 .fp-overlay.fp-side .fp-header { min-height: 36px; padding: 0 10px; gap: 6px; background: transparent; border-bottom: 1px solid var(--fp-line); }
@@ -688,9 +687,9 @@ html[data-backdrop-active] .fp-dock-tabs {
   border-bottom-color: var(--glass-hairline);
 }
 html[data-native-transparency] .fp-overlay.fp-side.fp-side-maximized {
-  background: color-mix(in srgb, var(--fp-bg) 88%, transparent);
-  -webkit-backdrop-filter: blur(26px) saturate(1.25);
-  backdrop-filter: blur(26px) saturate(1.25);
+  background: color-mix(in srgb, var(--fp-bg) 92%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 html[data-native-transparency] .fp-mermaid-embed {
   background: color-mix(in srgb, var(--fp-panel) 44%, transparent);
@@ -735,23 +734,23 @@ html:is([data-native-transparency], [data-wallpaper-active]) .fp-md-outline {
 html:is([data-native-transparency], [data-wallpaper-active]) .fp-md-outline-popover {
   border-color: var(--glass-outer-stroke, var(--fp-line));
   background: var(--glass-float-sheen), var(--glass-float-bg, var(--ui-surface-raised, var(--fp-panel)));
-  -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
-  backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+  -webkit-backdrop-filter: blur(var(--glass-float-blur, 14px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+  backdrop-filter: blur(var(--glass-float-blur, 14px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   box-shadow: var(--glass-float-shadow), var(--glass-scroll-specular);
 }
 html[data-backdrop-active] :is(.fp-menu, .fp-colfilter-pop, .fp-share-box, .fp-chooser-box) {
   border-color: var(--glass-outer-stroke, var(--fp-line));
   border-radius: var(--radius-float, 14px);
   background: var(--glass-float-sheen), var(--glass-float-bg, var(--ui-surface-raised, var(--fp-panel)));
-  -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
-  backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+  -webkit-backdrop-filter: blur(var(--glass-float-blur, 14px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+  backdrop-filter: blur(var(--glass-float-blur, 14px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   box-shadow: var(--glass-float-shadow), var(--glass-scroll-specular);
 }
 html[data-backdrop-active] .fp-dock-restore {
   border-color: var(--glass-outer-stroke, var(--fp-line));
   background: var(--glass-card-sheen), var(--glass-card-bg, var(--fp-panel));
-  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
-  backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
+  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 14px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
+  backdrop-filter: blur(var(--glass-chrome-blur, 14px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
   box-shadow: var(--glass-card-shadow);
 }
 html[data-backdrop-active] .fp-dock-restore.has-unread {
@@ -775,13 +774,13 @@ html[data-wallpaper-active] .fp-dock .fp-dock-tab-item.active {
 }
 html[data-wallpaper-active] .fp-overlay.fp-side:not(.fp-side-maximized) {
   background: var(--glass-pane-sheen, linear-gradient(142deg, color-mix(in srgb, var(--fp-text) 4%, transparent), transparent 45%)), color-mix(in srgb, var(--fp-bg) var(--anymux-sidebar-alpha, 18%), transparent);
-  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
-  backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
+  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 14px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
+  backdrop-filter: blur(var(--glass-chrome-blur, 14px)) saturate(var(--glass-chrome-sat, 165%)) brightness(var(--glass-chrome-bright, 1.05));
 }
 html[data-wallpaper-active] .fp-overlay.fp-side.fp-side-maximized {
-  background: color-mix(in srgb, var(--fp-bg) 88%, transparent);
-  -webkit-backdrop-filter: blur(var(--anymux-float-blur, 26px)) saturate(var(--anymux-wp-saturate, 125%));
-  backdrop-filter: blur(var(--anymux-float-blur, 26px)) saturate(var(--anymux-wp-saturate, 125%));
+  background: color-mix(in srgb, var(--fp-bg) 92%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 html[data-wallpaper-active] .fp-mermaid-embed {
   background: color-mix(in srgb, var(--fp-panel) 54%, transparent);
@@ -863,8 +862,8 @@ html[data-wallpaper-active] .fp-mermaid-embed [data-fp-surface="node"] { fill-op
 html[data-backdrop-active] .fp-panzoom-bar {
   background: color-mix(in srgb, var(--fp-panel) 62%, transparent);
   border-bottom-color: var(--glass-hairline, var(--fp-line));
-  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
-  backdrop-filter: blur(var(--glass-chrome-blur, 18px)) saturate(var(--glass-chrome-sat, 165%));
+  -webkit-backdrop-filter: blur(var(--glass-chrome-blur, 14px)) saturate(var(--glass-chrome-sat, 165%));
+  backdrop-filter: blur(var(--glass-chrome-blur, 14px)) saturate(var(--glass-chrome-sat, 165%));
 }
 .fp-panzoom-btn {
   min-height: 26px;

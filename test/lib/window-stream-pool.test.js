@@ -70,7 +70,7 @@ class FakeControl extends EventEmitter {
   dispose() { this.disposed = true; }
 }
 
-function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs, idleMs, maxSessions, windowIdForSession } = {}) {
+function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs, backgroundMuteDelayMs, idleMs, maxSessions, windowIdForSession } = {}) {
   const controls = [];
   let windowSpec = { cols: 160, rows: 48, zoomed: false, activePaneId: '%3' };
   let clientsOutput = clients;
@@ -93,6 +93,7 @@ function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs, idle
     getOwnedClientPids: () => ownedPids,
     outputBatchMs: 0,
     paneSummaryIntervalMs,
+    ...(backgroundMuteDelayMs !== undefined ? { backgroundMuteDelayMs } : {}),
     ...(idleMs !== undefined ? { idleMs } : {}),
     ...(maxSessions !== undefined ? { maxSessions } : {}),
     createControl: (opts = {}) => {
@@ -2001,5 +2002,77 @@ describe('ControlPool multi-pane window-stream', () => {
     chrome.close();
     swift.close();
     pool.dispose();
+  });
+
+  it('mutes background parked subscribers after backgroundMuteDelayMs and recovers with compact 250-line snapshot on foreground restore', async () => {
+    vi.useFakeTimers();
+    const { pool, controls, target, setWindowSpec } = makeFixture({ backgroundMuteDelayMs: 30 });
+    setWindowSpec({
+      cols: 80,
+      rows: 48,
+      zoomed: false,
+      activePaneId: '%3',
+      panes: [{ id: '%3', index: 0, x: 0, y: 0, width: 80, height: 48, command: 'zsh', label: 'only', cwd: '/repo/a' }],
+    });
+    const firstFrames = [];
+    const secondFrames = [];
+    try {
+      const first = await pool.subscribeWindow(target, f => firstFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
+
+      // Before 30ms grace expires, parked subscriber remains warm and receives 0x01 output.
+      await first.visibility(true, { background: true });
+      await vi.advanceTimersByTimeAsync(15);
+      expect(controls[0].commands.some(c => c === "refresh-client -A '%3:off'")).toBe(false);
+      controls[0].emit('output', '%3', Buffer.from('warm-before-mute'));
+      expect(firstFrames.filter(f => f.kind === 'output').at(-1)?.data.toString()).toBe('warm-before-mute');
+
+      // After 30ms grace expires, parked subscriber stops receiving 0x01 and mutes tmux pane via refresh-client -A '%3:off'.
+      await vi.advanceTimersByTimeAsync(20);
+      expect(controls[0].commands.some(c => c === "refresh-client -A '%3:off'")).toBe(true);
+      const outCountMuted = firstFrames.filter(f => f.kind === 'output').length;
+      controls[0].emit('output', '%3', Buffer.from('dropped-while-muted'));
+      expect(firstFrames.filter(f => f.kind === 'output')).toHaveLength(outCountMuted);
+
+      // Foreground restore unmutes and recovers with compact 250-line snapshot (no -S -2000 splice) and resumes 0x01 output.
+      controls[0].commands.length = 0;
+      const snapsBeforeRestore = firstFrames.filter(f => f.kind === 'snapshot').length;
+      await first.visibility(true, { background: false });
+      const restoreSnaps = controls[0].commands.filter(c => c.includes('capture-pane'));
+      expect(restoreSnaps).toEqual(['capture-pane -Q -p -t %3']);
+      expect(firstFrames.filter(f => f.kind === 'snapshot')).toHaveLength(snapsBeforeRestore + 1);
+      controls[0].emit('output', '%3', Buffer.from('warm-after-restore'));
+      expect(firstFrames.filter(f => f.kind === 'output').at(-1)?.data.toString()).toBe('warm-after-restore');
+
+      // When another foreground subscriber keeps %3 unmuted in tmux, background mute still drops 0x01 for first
+      // and foreground restore still re-syncs first via compact 250-line snapshot without re-snapshotting second.
+      const second = await pool.subscribeWindow(target, f => secondFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f));
+      const secondSnapsInitial = secondFrames.filter(f => f.kind === 'snapshot').length;
+      controls[0].commands.length = 0;
+
+      await first.visibility(true, { background: true });
+      await vi.advanceTimersByTimeAsync(35);
+      expect(controls[0].commands.some(c => c === "refresh-client -A '%3:off'")).toBe(false);
+
+      const firstOutCountWhileShared = firstFrames.filter(f => f.kind === 'output').length;
+      controls[0].emit('output', '%3', Buffer.from('only-second-gets-this'));
+      expect(firstFrames.filter(f => f.kind === 'output')).toHaveLength(firstOutCountWhileShared);
+      expect(secondFrames.filter(f => f.kind === 'output').at(-1)?.data.toString()).toBe('only-second-gets-this');
+
+      controls[0].commands.length = 0;
+      const firstSnapsBeforeSharedRestore = firstFrames.filter(f => f.kind === 'snapshot').length;
+      await first.visibility(true, { background: false });
+      expect(controls[0].commands.filter(c => c.includes('capture-pane'))).toEqual(['capture-pane -Q -p -t %3']);
+      expect(firstFrames.filter(f => f.kind === 'snapshot')).toHaveLength(firstSnapsBeforeSharedRestore + 1);
+      expect(secondFrames.filter(f => f.kind === 'snapshot')).toHaveLength(secondSnapsInitial);
+      controls[0].emit('output', '%3', Buffer.from('both-get-this'));
+      expect(firstFrames.filter(f => f.kind === 'output').at(-1)?.data.toString()).toBe('both-get-this');
+      expect(secondFrames.filter(f => f.kind === 'output').at(-1)?.data.toString()).toBe('both-get-this');
+
+      first.close();
+      second.close();
+    } finally {
+      pool.dispose();
+      vi.useRealTimers();
+    }
   });
 });

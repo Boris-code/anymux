@@ -4,6 +4,15 @@ export function registerWorkbenchShell(global, api) {
   const slots = global.PanelSlots;
   if (!slots) return () => {};
   let mountKey = null, mountedHost = null, lastContext = null, lastNotedKey = null, lastSyncedSig = null;
+  let titleChangeTimer = null, pendingTitleCtx = null, lastTitleSyncAt = 0;
+  function clearTitleChangeTimer(resetCooldown = false) {
+    if (titleChangeTimer != null) {
+      global.clearTimeout(titleChangeTimer);
+      titleChangeTimer = null;
+    }
+    pendingTitleCtx = null;
+    if (resetCooldown) lastTitleSyncAt = 0;
+  }
   const routeNow = () => global.Store?.getState().route || global.Router?.current();
   function noteRecentWindow(serverId, sessionId, windowId, paneId) {
     if (!serverId || !windowId || typeof global.AppShell?.noteRecent !== 'function') return;
@@ -29,7 +38,7 @@ export function registerWorkbenchShell(global, api) {
     return { onTerminal: true, serverId: params.serverId || 'local', viewId: params.viewId,
       paneId: null, key: ['workbench', params.serverId, params.viewId, 'pending'].join('\u0000') };
   }
-  function syncHeader(serverId, context = null, saved = null) {
+  function syncHeader(serverId, context = null, saved = null, opts = null) {
     const workspace = global.AppShell?.workspace?.(serverId);
     const sessionId = context?.sessionId || saved?.sessionId;
     const windowId = context?.windowId || saved?.windowId;
@@ -41,6 +50,7 @@ export function registerWorkbenchShell(global, api) {
         windowId,
         paneId: context?.paneId || null,
         paneTitle: context?.paneTitle || null,
+        ...(opts?.titleOnly ? { titleOnly: true } : {}),
       });
       return true;
     }
@@ -48,6 +58,7 @@ export function registerWorkbenchShell(global, api) {
   }
   function sync(context) {
     if (!matches(routeNow(), context)) return;
+    clearTitleChangeTimer(true);
     const syncSig = context?.key
       ? [
         context.key,
@@ -239,11 +250,12 @@ export function registerWorkbenchShell(global, api) {
       if (isCurrent()) sync(api.currentContext());
     },
     park() {
+      clearTitleChangeTimer(true);
       mountKey = null; mountedHost = null; lastContext = null; lastNotedKey = null; lastSyncedSig = null;
       if (typeof api.park === 'function') api.park();
       else api.unmount();
     },
-    unmount() { mountKey = null; mountedHost = null; lastContext = null; lastNotedKey = null; lastSyncedSig = null; api.unmount(); },
+    unmount() { clearTitleChangeTimer(true); mountKey = null; mountedHost = null; lastContext = null; lastNotedKey = null; lastSyncedSig = null; api.unmount(); },
     reconcileWorkspace: (serverId, workspace) => {
       api.reconcileWorkspace?.(serverId, workspace);
       const ctx = currentContext();
@@ -262,7 +274,24 @@ export function registerWorkbenchShell(global, api) {
     const ctx = event.detail;
     if (!matches(routeNow(), ctx)) return;
     lastSyncedSig = null;
-    syncHeader(ctx.serverId, ctx, api.get?.(ctx.viewId));
+    const now = Date.now();
+    const elapsed = now - lastTitleSyncAt;
+    if (titleChangeTimer == null && elapsed >= 250) {
+      lastTitleSyncAt = now;
+      syncHeader(ctx.serverId, ctx, api.get?.(ctx.viewId));
+      return;
+    }
+    pendingTitleCtx = ctx;
+    if (titleChangeTimer != null) return;
+    const delay = Math.max(0, 250 - elapsed);
+    titleChangeTimer = global.setTimeout(() => {
+      titleChangeTimer = null;
+      const nextCtx = pendingTitleCtx;
+      pendingTitleCtx = null;
+      if (!nextCtx || !matches(routeNow(), nextCtx)) return;
+      lastTitleSyncAt = Date.now();
+      syncHeader(nextCtx.serverId, nextCtx, api.get?.(nextCtx.viewId), { titleOnly: true });
+    }, delay);
   };
   const changed = () => {
     const ctx = currentContext();
@@ -274,6 +303,7 @@ export function registerWorkbenchShell(global, api) {
   global.addEventListener('workbench-views-changed', changed);
   global.dispatchEvent(new global.CustomEvent('terminal-views-changed'));
   return () => {
+    clearTitleChangeTimer(true);
     unregister(); entry.unmount();
     global.removeEventListener('terminal-context-changed', focus);
     global.removeEventListener('workbench-pane-title-changed', titleChanged);

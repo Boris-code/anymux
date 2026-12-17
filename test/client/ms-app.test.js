@@ -2991,4 +2991,83 @@ describe('MsApp & app.js Wave 2B performance, context menu, and accessible modal
     expect(view.querySelector('.install-node-card .install-log').scrollTop).toBe(120);
     win.close();
   });
+
+  it('updates setTerminalHeader in place for titleOnly without rebuilding crumb trigger or rolling animation, and throttles burst title changes in shell', async () => {
+    vi.useFakeTimers();
+    const ctx = loadStatusShell();
+    try {
+      ctx.Store.setWorkspace('local', {
+        provider: 'tmux',
+        instanceId: 'inst-1',
+        sessions: [
+          {
+            id: '$1',
+            name: 'Work',
+            active: true,
+            windows: [
+              { id: '@1', name: 'Editor', active: true, panes: [{ id: '%1', command: 'claude' }, { id: '%2', command: 'zsh' }] },
+            ],
+          },
+        ],
+      });
+      const workspace = ctx.Store.getState().entities.workspaceByServerId.local;
+      ctx.win.AppShell.setTerminalHeader('local', workspace, {
+        sessionId: '$1',
+        windowId: '@1',
+        paneId: '%1',
+        paneTitle: '⠋ Working',
+      });
+      const pageTitle = ctx.document.getElementById('ms-page-title');
+      const initialTrigger = pageTitle.querySelector('button.crumb-trigger');
+      expect(initialTrigger).not.toBeNull();
+      pageTitle.classList.remove('is-crumb-rolling');
+
+      // titleOnly on identical server/session/window/action/pane mutates text/title/aria-label in place
+      ctx.win.AppShell.setTerminalHeader('local', workspace, {
+        sessionId: '$1',
+        windowId: '@1',
+        paneId: '%1',
+        paneTitle: '⠙ Working',
+        titleOnly: true,
+      });
+      expect(pageTitle.querySelector('button.crumb-trigger')).toBe(initialTrigger);
+      expect(initialTrigger.querySelector('.crumb-trigger-name')?.textContent).toBe('⠙ Working');
+      expect(initialTrigger.title).toBe('⠙ Working');
+      expect(initialTrigger.getAttribute('aria-label')).toContain('⠙ Working');
+      expect(pageTitle.classList.contains('is-crumb-rolling')).toBe(false);
+
+      // Register workbench shell and verify 10Hz title updates coalesce to 250ms trailing titleOnly sync
+      const { registerWorkbenchShell } = await import('../../plugins/workbench/client/shell.js');
+      ctx.win.PanelSlots.hasPlugin = () => true;
+      ctx.win.AppShell.health = () => ({ capabilities: { windowStream: { available: true } } });
+      ctx.win.Router = { current: () => ({ name: 'workbench', params: { serverId: 'local', viewId: 'v1' } }) };
+      ctx.win.Store.setRoute(ctx.win.Router.current());
+      const spy = vi.spyOn(ctx.win.AppShell, 'setTerminalHeader');
+      const disposeShell = registerWorkbenchShell(ctx.win, {
+        currentContext: () => ({ onTerminal: true, serverId: 'local', viewId: 'v1', sessionId: '$1', windowId: '@1', paneId: '%1', key: 'k1' }),
+        get: () => ({ id: 'v1', serverId: 'local', sessionId: '$1', windowId: '@1' }),
+        list: () => [],
+        unmount: () => {},
+      });
+
+      const baseCtx = { onTerminal: true, serverId: 'local', viewId: 'v1', sessionId: '$1', windowId: '@1', paneId: '%1', key: 'k1' };
+      ctx.win.dispatchEvent(new ctx.win.CustomEvent('workbench-pane-title-changed', { detail: { ...baseCtx, paneTitle: 'frame-1' } }));
+      expect(spy).toHaveBeenCalledTimes(1);
+      ctx.win.dispatchEvent(new ctx.win.CustomEvent('workbench-pane-title-changed', { detail: { ...baseCtx, paneTitle: 'frame-2' } }));
+      ctx.win.dispatchEvent(new ctx.win.CustomEvent('workbench-pane-title-changed', { detail: { ...baseCtx, paneTitle: 'frame-3' } }));
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenLastCalledWith('local', workspace, expect.objectContaining({
+        paneId: '%1',
+        paneTitle: 'frame-3',
+        titleOnly: true,
+      }));
+      disposeShell();
+    } finally {
+      ctx.win.close();
+      vi.useRealTimers();
+    }
+  });
 });

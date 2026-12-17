@@ -3093,16 +3093,32 @@
     function startResize(startY) {
       var startHeight = parseInt(drawerEl.style.height, 10) || state.prefs.height || 340;
       var latestHeight = startHeight;
+      var win = doc.defaultView || global;
+      var rafId = null;
       drawerEl.classList.add('is-resizing');
+
+      function applyHeight() {
+        rafId = null;
+        drawerEl.style.height = latestHeight + 'px';
+      }
 
       function onMove(ev) {
         var clientY = ev.touches && ev.touches[0] ? ev.touches[0].clientY : ev.clientY;
         if (!Number.isFinite(clientY)) return;
         latestHeight = clampDrawerHeight(startHeight + (clientY - startY));
-        drawerEl.style.height = latestHeight + 'px';
+        if (typeof win.requestAnimationFrame === 'function') {
+          if (rafId === null) rafId = win.requestAnimationFrame(applyHeight);
+        } else {
+          applyHeight();
+        }
       }
 
       function onEnd() {
+        if (rafId !== null && typeof win.cancelAnimationFrame === 'function') {
+          win.cancelAnimationFrame(rafId);
+        }
+        rafId = null;
+        applyHeight();
         doc.removeEventListener('mousemove', onMove);
         doc.removeEventListener('mouseup', onEnd);
         doc.removeEventListener('touchmove', onMove);

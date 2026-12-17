@@ -502,6 +502,7 @@ var BlockHost = (function () {
   function applyGeom(instance, rect) {
     instance.geom = clampGeom(instance.geom || defaultGeom(), rect);
     var style = instance.frame.style;
+    style.transform = '';
     style.left = instance.geom.x + 'px';
     style.top = instance.geom.y + 'px';
     style.width = instance.geom.w + 'px';
@@ -523,8 +524,10 @@ var BlockHost = (function () {
         if (!pending || !instance.frame || !instance.frame.isConnected) return;
         var pos = pending;
         pending = null;
-        instance.geom = { x: start.gx + pos.x - start.x, y: start.gy + pos.y - start.y, w: start.w, h: start.h };
-        applyGeom(instance, bounds);
+        instance.geom = clampGeom({ x: start.gx + pos.x - start.x, y: start.gy + pos.y - start.y, w: start.w, h: start.h }, bounds);
+        var dx = instance.geom.x - start.gx;
+        var dy = instance.geom.y - start.gy;
+        instance.frame.style.transform = 'translate3d(' + dx + 'px, ' + dy + 'px, 0)';
       }
       function move(ev) {
         pending = { x: ev.clientX, y: ev.clientY };
@@ -541,6 +544,14 @@ var BlockHost = (function () {
         rafId = null;
         if (shouldPersist && pending) flush();
         pending = null;
+        if (!shouldPersist) {
+          instance.geom = clampGeom({ x: start.gx, y: start.gy, w: start.w, h: start.h }, bounds);
+        }
+        if (instance.frame && instance.frame.isConnected) {
+          applyGeom(instance, bounds);
+        } else if (instance.frame) {
+          instance.frame.style.transform = '';
+        }
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);

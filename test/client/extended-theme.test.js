@@ -681,7 +681,7 @@ describe('native window transparency', () => {
     const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
 
     expect(workbenchCss).toMatch(/\.seam-cockpit-wing\s*\{[^}]*perspective:\s*1100px/);
-    expect(workbenchCss).toMatch(/\.seam-wing-group\s*\{[^}]*transform-style:\s*preserve-3d/);
+    expect(workbenchCss).not.toMatch(/\.seam-wing-group\s*\{[^}]*transform-style:\s*preserve-3d/);
     expect(workbenchCss).toContain('transform: rotateY(-8deg);');
     expect(workbenchCss).toContain('transform: rotateY(8deg);');
     expect(workbenchCss).toMatch(/\.seam-wing-card:is\(:hover, :focus-within\)\s*\{[^}]*z-index:\s*6/);
@@ -690,6 +690,7 @@ describe('native window transparency', () => {
     for (const cls of ['.seam-wing-card', '.seam-wing-group-wrap', '.seam-wing-add-slot']) {
       const hoverRules = workbenchCss.match(new RegExp(`\\${cls}(?:::?[a-z-]+|\\([^)]*\\))*:[a-z-]*hover[^\\{]*\\{[^\\}]*\\}|\\${cls}:is\\([^)]*:hover[^)]*\\)[^\\{]*\\{[^\\}]*\\}`, 'g')) || [];
       for (const rule of hoverRules) {
+        if (/::before\s*\{/.test(rule)) continue;
         expect(rule).not.toMatch(/transform\s*:/);
       }
     }
@@ -1120,8 +1121,33 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
 
     // Solid-mode .seam-chromeless-bar must not trigger backdrop-filter GPU readback over live terminal canvases.
     const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    const styleCss = readFileSync('plugins/ui/client/css/style.css', 'utf8');
+    const workspaceCss = readFileSync('plugins/ui/client/css/workspace.css', 'utf8');
+    const layoutPickerJs = readFileSync('plugins/layouts/client/js/layout-picker.js', 'utf8');
     const chromelessBlock = workbenchCss.match(/^\.seam-chromeless-bar\s*\{[\s\S]*?\n\}/m)?.[0] || '';
     expect(chromelessBlock).toContain('position: absolute;');
     expect(chromelessBlock).not.toContain('backdrop-filter');
+
+    // Phase 1 compositor overhaul invariants: no xor masks, no card-level backdrop-filter at rest, capped <= 16px transient blur.
+    for (const src of [workbenchCss, styleCss, workspaceCss, layoutPickerJs]) {
+      expect(src).not.toMatch(/mask-composite\s*:\s*(?:xor|exclude)/);
+    }
+    const cardGlassRules = [
+      workbenchCss.match(/html:is\(\[data-native-transparency\],\s*\[data-wallpaper-active\]\)\s*:is\(\.seam-wing-card,\s*\.seam-deck-back,\s*\.seam-wp-sheet\)\s*\{[^}]*\}/)?.[0] || '',
+      workbenchCss.match(/html:is\(\[data-native-transparency\],\s*\[data-wallpaper-active\]\)\s*\.seam-wing-group-wrap::before\s*\{[^}]*\}/)?.[0] || '',
+      workbenchCss.match(/html:is\(\[data-native-transparency\],\s*\[data-wallpaper-active\]\)\s*:is\(\.seam-wing-add-slot,\s*\.seam-wing-add-rail,\s*\.seam-deck-add-cap,\s*\.seam-ribbon-add-col\)\s*\{[^}]*\}/)?.[0] || '',
+      workbenchCss.match(/html:is\(\[data-native-transparency\],\s*\[data-wallpaper-active\]\)\s*\.seam-deck-front\s*>\s*:is\(\.seam-pane,\s*\.seam-split\)\s*\{[^}]*\}/)?.[0] || '',
+    ];
+    for (const rule of cardGlassRules) {
+      expect(rule.length).toBeGreaterThan(0);
+      expect(rule).not.toContain('backdrop-filter');
+    }
+    for (const m of workbenchCss.matchAll(/backdrop-filter:\s*blur\((?:var\([^)]*,\s*)?(\d+)px\)/g)) {
+      expect(Number(m[1])).toBeLessThanOrEqual(16);
+    }
+    expect(styleCss).toContain('html[data-native-transparency]');
+    expect(styleCss).not.toMatch(/\.anymux-wp-noise\s*\{[^}]*mix-blend-mode:\s*overlay/);
+    expect(workbenchCss).toContain('.is-stage-transitioning * { animation-play-state: paused !important; }');
+    expect(workbenchCss).not.toContain('stroke-dashoffset');
   });
 });

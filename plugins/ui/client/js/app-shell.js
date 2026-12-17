@@ -1827,6 +1827,34 @@
       }
       var previousTitle = pageTitle.textContent;
       var titleText = (win && paneName) ? paneName : (win ? win.name : (session ? session.name : '终端工作台'));
+      if (params.titleOnly && win) {
+        var usePaneSwitcherFast = Boolean(paneName || (win.panes || []).length > 1);
+        var titleActionFast = usePaneSwitcherFast ? 'pane-switcher' : 'window-switcher';
+        var expectedSession = session ? session.id : '';
+        var expectedWindow = win.id;
+        var expectedPane = usePaneSwitcherFast ? (pane ? pane.id : '') : '';
+        var existingTrigger = pageTitle.querySelector('button.crumb-trigger');
+        if (
+          existingTrigger
+          && existingTrigger.dataset.serverId === String(serverId)
+          && existingTrigger.dataset.session === expectedSession
+          && existingTrigger.dataset.window === expectedWindow
+          && existingTrigger.dataset.action === titleActionFast
+          && (existingTrigger.dataset.pane || '') === expectedPane
+          && topbar.classList.contains('has-pane-crumb') === Boolean(win && paneName)
+        ) {
+          var existingName = existingTrigger.querySelector('.crumb-trigger-name');
+          if (existingName) existingName.textContent = titleText;
+          existingTrigger.title = titleText;
+          existingTrigger.setAttribute('aria-label', (usePaneSwitcherFast ? '切换窗格，当前 ' : '切换窗口，当前 ') + titleText);
+          this._setHeaderCopy(
+            session && win
+              ? (paneName ? [hostMeta.text, session.name, win.name, paneName].join(' / ') : [hostMeta.text, session.name, win.name].join(' / '))
+              : null
+          );
+          return;
+        }
+      }
       var popover = el('ms-server-popover');
       var previousAction = popover && !popover.hidden && this._serverPickerAnchor
         && pageTitle.contains(this._serverPickerAnchor)
@@ -1862,10 +1890,18 @@
       }
       topbar.classList.toggle('has-pane-crumb', Boolean(win && paneName));
       if (previousTitle && previousTitle !== titleText) {
-        pageTitle.classList.remove('is-crumb-rolling');
         global.clearTimeout(this._crumbRollTimer);
-        void pageTitle.offsetWidth;
-        pageTitle.classList.add('is-crumb-rolling');
+        if (pageTitle.classList.contains('is-crumb-rolling')) {
+          pageTitle.classList.remove('is-crumb-rolling');
+          var scheduleCrumb = typeof global.requestAnimationFrame === 'function'
+            ? function (fn) { return global.requestAnimationFrame(fn); }
+            : function (fn) { return global.setTimeout(fn, 0); };
+          scheduleCrumb(function () {
+            pageTitle.classList.add('is-crumb-rolling');
+          });
+        } else {
+          pageTitle.classList.add('is-crumb-rolling');
+        }
         var self = this;
         this._crumbRollTimer = global.setTimeout(function () {
           pageTitle.classList.remove('is-crumb-rolling');
@@ -2594,10 +2630,18 @@
           ? global.document.querySelector('.ms-sidebar .rail-radar')
           : global.document.querySelector('.ms-sidebar .subnav');
         if (target) {
-          target.classList.remove('is-sb-fading');
-          void target.offsetWidth;
-          target.classList.add('is-sb-fading');
           global.clearTimeout(target._sbFadeTimer);
+          if (target.classList.contains('is-sb-fading')) {
+            target.classList.remove('is-sb-fading');
+            var scheduleSb = typeof global.requestAnimationFrame === 'function'
+              ? function (fn) { return global.requestAnimationFrame(fn); }
+              : function (fn) { return global.setTimeout(fn, 0); };
+            scheduleSb(function () {
+              target.classList.add('is-sb-fading');
+            });
+          } else {
+            target.classList.add('is-sb-fading');
+          }
           target._sbFadeTimer = global.setTimeout(function () {
             target.classList.remove('is-sb-fading');
             target._sbFadeTimer = null;
@@ -2786,7 +2830,12 @@
         dockObserver.observe(tabs, { childList: true, subtree: true, attributes: true });
       }
     };
-    new global.MutationObserver(syncTitlebar).observe(chrome, { childList: true, subtree: true, attributes: true });
+    new global.MutationObserver(syncTitlebar).observe(chrome, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'hidden', 'style', 'open', 'aria-modal', 'aria-pressed'],
+    });
     if (global.document && global.document.body) {
       Array.prototype.forEach.call(global.document.body.children || [], watchOverlayNode);
       new global.MutationObserver(function (mutations) {

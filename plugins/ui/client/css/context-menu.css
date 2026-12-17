@@ -155,8 +155,6 @@
   height: var(--mobile-viewport-height, 100dvh);
   z-index: calc(var(--z-context-menu, 14000) - 1);
   background: var(--ui-scrim, var(--ui-backdrop-scrim));
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
 }
 .seam-ctx-scrim[hidden] { display: none !important; }
 
@@ -253,15 +251,15 @@
 }
 html[data-native-transparency] .seam-context-menu.is-mobile-sheet {
   background: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 88%, transparent);
-  -webkit-backdrop-filter: blur(24px) saturate(1.25);
-  backdrop-filter: blur(24px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(14px) saturate(1.25);
 }
 html[data-backdrop-active] .seam-context-menu {
   border-radius: var(--radius-float, 14px);
   border-color: var(--glass-outer-stroke);
   background: var(--glass-float-sheen), var(--glass-float-bg);
-  -webkit-backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
-  backdrop-filter: blur(var(--glass-float-blur, 26px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+  -webkit-backdrop-filter: blur(var(--glass-float-blur, 14px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
+  backdrop-filter: blur(var(--glass-float-blur, 14px)) saturate(var(--glass-float-sat, 185%)) brightness(var(--glass-float-bright, 1.08));
   box-shadow: var(--glass-float-shadow), var(--glass-scroll-specular);
 }
 html[data-backdrop-active] .seam-context-menu.is-mobile-sheet {

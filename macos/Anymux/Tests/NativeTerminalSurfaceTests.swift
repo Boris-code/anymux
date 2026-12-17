@@ -15,12 +15,26 @@ struct NativeTerminalSurfaceTests {
         surface.applyAppearance(theme: [
             "background": "#223344", "foreground": "#ddeeff",
             "allowTransparency": true, "backgroundOpacity": 0.35,
-        ], typography: ["fontSize": 14, "lineHeight": 1.2])
+        ], typography: ["fontSize": 14, "lineHeight": 1.2], revision: 1)
         precondition(abs(surface.backgroundOpacity - 0.35) < 0.01)
+        // Repeated revision 1 short-circuits before re-serializing or updating properties
+        surface.applyAppearance(theme: [
+            "background": "#556677", "foreground": "#ffffff",
+            "allowTransparency": true, "backgroundOpacity": 0.85,
+        ], typography: ["fontSize": 16, "lineHeight": 1.5], revision: 1)
+        precondition(abs(surface.backgroundOpacity - 0.35) < 0.01)
+        let fontA = NativeTerminalSurface.resolveFont(familyList: "Menlo, monospace", size: 14)
+        let fontB = NativeTerminalSurface.resolveFont(familyList: "Menlo, monospace", size: 14)
+        precondition(fontA === fontB)
         surface.applyGrid(NativeTerminalGrid(cols: 80, rows: 24))
         viewport.setVisibleAreas([CGRect(x: 0, y: 0, width: 100, height: 100)])
+        precondition(viewport.layer?.mask != nil)
         precondition(viewport.hitTest(CGPoint(x: 10, y: 440)) != nil)
         precondition(viewport.hitTest(CGPoint(x: 110, y: 440)) == nil)
+        viewport.setVisibleAreas([viewport.bounds])
+        precondition(viewport.layer?.mask == nil)
+        precondition(viewport.hitTest(CGPoint(x: 110, y: 440)) != nil)
+        viewport.setVisibleAreas([CGRect(x: 0, y: 0, width: 100, height: 100)])
         viewport.setHitTestingEnabled(false)
         precondition(viewport.hitTest(CGPoint(x: 10, y: 440)) == nil)
 
@@ -62,6 +76,7 @@ struct NativeTerminalSurfaceTests {
         surface.applyGrid(NativeTerminalGrid(cols: 40, rows: 12))
         surface.replaceSnapshot(.snapshot(wideGrid, Data(truncPayload.utf8)), historyLines: 36)
         precondition(surface.scrollPosition > 0.35 && surface.scrollPosition < 0.9)
+        precondition(surface.hasRenderedSnapshot)
 
         print("SwiftTerm Metal surface checks passed: composition, selection, OSC 8, paste, scrollback preservation and overlay hit testing")
     }

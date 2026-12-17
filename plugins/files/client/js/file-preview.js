@@ -7419,10 +7419,17 @@ var FilePreview = (function () {
       clearTimeout(wrap.__fpJumpHighlightTimer);
       wrap.__fpJumpHighlightTimer = null;
     }
+    var hadHighlight = target.classList.contains('fp-md-jump-highlight');
     wrap.querySelectorAll('.fp-md-jump-highlight').forEach(function (node) {
-      node.classList.remove('fp-md-jump-highlight');
+      if (node !== target) node.classList.remove('fp-md-jump-highlight');
     });
-    void target.offsetWidth;
+    if (hadHighlight && typeof target.getAnimations === 'function') {
+      target.getAnimations({ subtree: true }).forEach(function (anim) {
+        try { anim.currentTime = 0; anim.play(); } catch (_) {}
+      });
+    } else if (hadHighlight && typeof target.animate === 'function') {
+      target.animate([{ opacity: 0.65 }, { opacity: 1 }], { duration: 280, easing: 'ease-out' });
+    }
     target.classList.add('fp-md-jump-highlight');
     wrap.__fpJumpHighlightTimer = setTimeout(function () {
       wrap.__fpJumpHighlightTimer = null;

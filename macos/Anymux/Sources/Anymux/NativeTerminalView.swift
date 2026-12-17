@@ -17,6 +17,8 @@ protocol NativeTerminalSurfaceProtocol: AnyObject {
 final class NativeTerminalViewport: NSView {
     let surface = NativeTerminalSurface(frame: .zero)
     private let clipping = CAShapeLayer()
+    private var lastVisibleAreas: [CGRect]?
+    private var lastMaskBounds: CGRect = .zero
     private var hitAreas: [CGRect] = []
     private var hitTestingEnabled = true
     override var isFlipped: Bool { true }
@@ -24,22 +26,37 @@ final class NativeTerminalViewport: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.mask = clipping
         layer?.masksToBounds = true
         addSubview(surface.nativeView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func isFullBounds(_ areas: [CGRect], bounds: CGRect) -> Bool {
+        areas.count == 1 && !bounds.isEmpty
+            && abs(areas[0].minX - bounds.minX) <= 0.5
+            && abs(areas[0].minY - bounds.minY) <= 0.5
+            && abs(areas[0].maxX - bounds.maxX) <= 0.5
+            && abs(areas[0].maxY - bounds.maxY) <= 0.5
+    }
+
     func setVisibleAreas(_ areas: [CGRect]) {
+        if lastVisibleAreas == areas && lastMaskBounds == bounds { return }
+        lastVisibleAreas = areas
+        lastMaskBounds = bounds
         hitAreas = areas
-        let path = CGMutablePath()
-        for rect in areas { path.addRect(rect) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        clipping.frame = bounds
-        clipping.isGeometryFlipped = layer?.isGeometryFlipped ?? false
-        clipping.path = path
+        if isFullBounds(areas, bounds: bounds) {
+            layer?.mask = nil
+        } else {
+            let path = CGMutablePath()
+            for rect in areas { path.addRect(rect) }
+            clipping.frame = bounds
+            clipping.isGeometryFlipped = layer?.isGeometryFlipped ?? false
+            clipping.path = path
+            layer?.mask = clipping
+        }
         CATransaction.commit()
         isHidden = areas.isEmpty
     }
@@ -73,9 +90,11 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         didSet { if inputAllowed && !oldValue { notifyColorModeIfNeeded() } }
     }
 
+    private(set) var hasRenderedSnapshot = false
     private var replayingSnapshot = false
     private var feedingTerminal = false
     private var styleKey = Data()
+    private var lastAppearanceRevision: Int?
     private var theme: [String: Any] = [:]
     private var cursorStyle: CursorStyle = .steadyBlock
     private var colorMode = Mode2031()
@@ -134,6 +153,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
             feed(byteArray: Array(bytes)[...])
             replayingSnapshot = false
             feedingTerminal = false
+            hasRenderedSnapshot = true
             notifyColorModeIfNeeded()
         case let .output(bytes):
             colorMode.consume(bytes)
@@ -149,6 +169,7 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
             ? (ratio: scrollPosition, cols: getTerminal().cols, historyLines: snapshotHistoryLines) : nil)
         snapshotHistoryLines = historyLines
         render(event)
+        hasRenderedSnapshot = true
         let nextCols = getTerminal().cols
         if let anchor, canScroll {
             feedingTerminal = true
@@ -171,10 +192,18 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         }
     }
 
-    func applyAppearance(theme: [String: Any], typography: [String: Any]) {
+    func applyAppearance(theme: [String: Any], typography: [String: Any], revision: Int? = nil) {
+        if let revision, revision == lastAppearanceRevision, !styleKey.isEmpty {
+            return
+        }
         let key = try? JSONSerialization.data(withJSONObject: [theme, typography], options: .sortedKeys)
-        guard let key, key != styleKey else { return }
+        guard let key else { return }
+        if key == styleKey {
+            lastAppearanceRevision = revision
+            return
+        }
         styleKey = key
+        lastAppearanceRevision = revision
         self.theme = theme
         allowUpload = theme["allowUpload"] as? Bool ?? true
 
@@ -225,10 +254,17 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
         "-apple-system", "blinkmacsystemfont",
     ]
 
+    private static var resolvedFontCache: [String: NSFont] = [:]
+
     static func resolveFont(familyList: String?, size: CGFloat) -> NSFont {
+        let cacheKey = "\(familyList ?? "")|\(size)"
+        if let cached = resolvedFontCache[cacheKey] {
+            return cached
+        }
         let names = (familyList ?? "").split(separator: ",")
             .map { $0.trimmingCharacters(in: .init(charactersIn: " \"'")) }
             .filter { !$0.isEmpty }
+        var resolved: NSFont?
         for name in names {
             if genericCSSFamilies.contains(name.lowercased()) { continue }
             let descriptor = NSFontDescriptor(fontAttributes: [.family: name])
@@ -241,13 +277,20 @@ final class NativeTerminalSurface: TerminalView, @preconcurrency TerminalViewDel
                 return abs(weight) < 0.15
             }) ?? matches.first,
                let font = NSFont(descriptor: preferred, size: size) {
-                return font
+                resolved = font
+                break
             }
             if let font = NSFont(name: name, size: size) {
-                return font
+                resolved = font
+                break
             }
         }
-        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let font = resolved ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        if resolvedFontCache.count >= 64 {
+            resolvedFontCache.removeAll(keepingCapacity: true)
+        }
+        resolvedFontCache[cacheKey] = font
+        return font
     }
 
     private static func parseColor(_ value: Any?) -> NSColor? {

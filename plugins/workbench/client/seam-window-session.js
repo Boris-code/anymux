@@ -1737,6 +1737,12 @@ export class SeamWindowSession {
       },
       typography: { fontFamily: FONT_FAMILY, fontSize: this.fontSize, lineHeight: this.lineHeight, cursorStyle: this.cursorStyle, cursorBlink: this.cursorBlink },
     };
+    const appearanceSig = JSON.stringify({ theme: args.theme, typography: args.typography });
+    if (appearanceSig !== this._nativeAppearanceSig) {
+      this._nativeAppearanceSig = appearanceSig;
+      this._nativeAppearanceRev = (this._nativeAppearanceRev || 0) + 1;
+    }
+    args.appearanceRev = this._nativeAppearanceRev;
     const signature = JSON.stringify(args);
     if (effectiveTransition || signature !== this.nativeGeometrySignature) {
       this.nativeGeometrySignature = signature;
@@ -3426,7 +3432,7 @@ export class SeamWindowSession {
     }
     this._installTouchSelection(entry);
 
-    if (entry.paneId === this.activePaneId || this.panes.size <= 1) {
+    if ((entry.paneId === this.activePaneId || this.panes.size <= 1) && !(this._spatialFlipUntil > Date.now())) {
       this._attachWebglAddon(entry);
     } else {
       this._scheduleWebglAddons();
@@ -3915,20 +3921,35 @@ export class SeamWindowSession {
     this._pendingStageNewPane = { mode, pos, sourcePaneId: this.activePaneId, until: Date.now() + 5000 };
   }
 
+  _restartLocateFlash(el, isStillActive = () => true) {
+    if (!el) return;
+    if (el.classList.contains('is-locate-flash')) {
+      el.classList.remove('is-locate-flash');
+      const schedule = typeof this.global.requestAnimationFrame === 'function'
+        ? (fn) => this.global.requestAnimationFrame(fn)
+        : (fn) => this.global.setTimeout(fn, 0);
+      schedule(() => {
+        if (!this.disposed && el.isConnected && isStillActive()) {
+          el.classList.add('is-locate-flash');
+        }
+      });
+    } else {
+      el.classList.add('is-locate-flash');
+    }
+  }
+
   flashLocatePane(paneId) {
     if (!paneId || this.disposed) return false;
     const pane = this.panes.get(paneId);
     if (!pane?.el?.isConnected) return false;
     const prior = this._locateFlashTimers.get(paneId);
     if (prior != null) this.global.clearTimeout(prior);
-    pane.el.classList.remove('is-locate-flash');
-    void pane.el.offsetWidth;
-    pane.el.classList.add('is-locate-flash');
     const timer = this.global.setTimeout(() => {
       pane.el.classList.remove('is-locate-flash');
       this._locateFlashTimers.delete(paneId);
     }, 520);
     this._locateFlashTimers.set(paneId, timer);
+    this._restartLocateFlash(pane.el, () => this._locateFlashTimers.get(paneId) === timer);
     return true;
   }
 
@@ -4794,7 +4815,7 @@ export class SeamWindowSession {
     this._syncActivePaneState();
     this._reportPaneFocus();
     this._syncStageZoom();
-    this.fit();
+    if (this._spatialFlipUntil <= Date.now()) this.fit();
     this._notifyStageView({ persist: true });
     const entry = this.panes.get(paneId);
     if (!this._isMobile()) entry?.term?.focus?.();
@@ -4852,7 +4873,7 @@ export class SeamWindowSession {
     if (this.status === 'live' && !this._canDriveTmuxZoom() && (this.soloClient || this._isMobile() || this.sizeLease === 'owner')) {
       this._send({ type: 'select-pane', paneId: this.activePaneId });
     }
-    this.fit();
+    if (this._spatialFlipUntil <= Date.now()) this.fit();
     this._notifyStageView({ persist: true });
     return true;
   }
@@ -4916,7 +4937,7 @@ export class SeamWindowSession {
       this._publishContext();
       this._reportPaneFocus();
       this._syncStageZoom();
-      this.fit();
+      if (this._spatialFlipUntil <= Date.now()) this.fit();
       this._notifyStageView({ persist: true });
       return true;
     }
@@ -4948,7 +4969,7 @@ export class SeamWindowSession {
     this._syncActivePaneState();
     this._reportPaneFocus();
     this._syncStageZoom();
-    this.fit();
+    if (this._spatialFlipUntil <= Date.now()) this.fit();
     this._notifyStageView({ persist: true });
     return true;
   }
@@ -4987,7 +5008,7 @@ export class SeamWindowSession {
       this._publishContext();
       this._reportPaneFocus();
       this._syncStageZoom();
-      this.fit();
+      if (this._spatialFlipUntil <= Date.now()) this.fit();
       this._notifyStageView({ persist: true });
       return true;
     }
@@ -6113,7 +6134,14 @@ export class SeamWindowSession {
                 this._spatialFlipUntil = 0;
                 this._flushDeferredFlipSnapshots();
                 if (this._webglAttachHandle != null) {
-                  this._scheduleWebglAddons({ forceReschedule: true });
+                  if (flipSync) {
+                    this._cancelWebglAttach();
+                    const active = this.activePaneId && this.panes.get(this.activePaneId);
+                    if (active && active.body?.isConnected) this._attachWebglAddon(active);
+                    this._scheduleWebglAddons();
+                  } else {
+                    this._scheduleWebglAddons({ forceReschedule: true });
+                  }
                 }
                 if (this._windowSlideAnim && typeof this._windowSlideAnim.cancel === 'function') {
       this._windowSlideAnim.cancel();
@@ -7451,18 +7479,26 @@ export class SeamWindowSession {
       const targetEntry = this.panes.get(paneId);
       targetEntry?.term?.focus();
       if (targetEntry?.nativePlaceholder && focusNative) {
-        this.nativeFocusRequest = paneId;
-        this._syncNativeGeometry();
+        if (this._spatialFlipUntil > Date.now()) {
+          if (!this.nativeBlocked) {
+            this.nativeFocusRequest = null;
+            this.ws?.native?.('focus', { paneId });
+          } else {
+            this.nativeFocusRequest = paneId;
+          }
+        } else {
+          this.nativeFocusRequest = paneId;
+          this._syncNativeGeometry();
+        }
       }
       if (prev && prev !== paneId && this.panes.size > 1 && targetEntry?.el && this.stageMode !== 'cockpit' && this.stageMode !== 'deck' && !this.zoomed) {
         this.global.clearTimeout(targetEntry._locateTimer);
-        targetEntry.el.classList.remove('is-locate-flash');
-        void targetEntry.el.offsetWidth;
-        targetEntry.el.classList.add('is-locate-flash');
-        targetEntry._locateTimer = this.global.setTimeout(() => {
+        const timer = this.global.setTimeout(() => {
           targetEntry._locateTimer = null;
           targetEntry.el?.classList?.remove('is-locate-flash');
         }, 1200);
+        targetEntry._locateTimer = timer;
+        this._restartLocateFlash(targetEntry.el, () => targetEntry._locateTimer === timer);
       }
     }
     return true;
@@ -8987,10 +9023,10 @@ export class SeamWindowSession {
     entry.selectionOverlay = selectionOverlay;
 
     const syncScrollBottom = () => {
+      if (!this._isMobile()) return;
       const buf = term.buffer?.active;
       const scrolledUp = Boolean(
-        this._isMobile()
-        && buf
+        buf
         && buf.type !== 'alternate'
         && Number(buf.baseY) > 0
         && Number(buf.viewportY) < Number(buf.baseY),
