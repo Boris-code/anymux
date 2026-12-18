@@ -23,11 +23,11 @@
 <h3 align="center"><a href="#安装"><ins>安装 Anymux</ins></a> &nbsp;·&nbsp; <a href="#核心能力"><ins>核心能力</ins></a> &nbsp;·&nbsp; <a href="#文档"><ins>文档 →</ins></a></h3>
 
 <p align="center">
-  <img src="docs/assets/readme/hero.png" alt="Anymux 桌面工作台：终端旁停靠着渲染好的 Mermaid 图预览" width="960" />
+  <img src="docs/assets/readme/hero.png" alt="Anymux 桌面工作台：运行中的 Codex 终端旁停靠着 Markdown 文档与 Mermaid 架构图" width="960" />
 </p>
 
 <p align="center">
-  <sub>原名 <code>tmux-web-panel</code>，已有安装保持兼容（见<a href="docs/architecture.md#改名兼容tmux-web-panel--anymux">改名说明</a>）。下方截图沿用早期预览版，新版界面截图待替换。</sub>
+  <sub>原名 <code>tmux-web-panel</code>，已有安装保持兼容（见<a href="docs/architecture.md#改名兼容tmux-web-panel--anymux">改名说明</a>）。</sub>
 </p>
 
 ## 核心能力
@@ -40,11 +40,11 @@
 
 基于单控制通道复用的 tmux 二进制流（`/ws/window-stream`）与 xterm.js 6（WebGL）。可在五种舞台视图间无缝切换 —— **平铺**、**驾驶舱**、**纵深卡**、**卷轴**、**画布** —— 并把真实终端与交互式富窗格（`browser`、`diff`、`doc`、`worktrees`、`sessions`、`automations`）混排在同一个窗口里。
 
-[工作台设计 →](docs/local-workbench-design.md) · [内置 Blocks →](docs/blocks.md)
+[工作台设计 →](docs/local-workbench-design.md) · [内置 Blocks →](docs/blocks.md) · [布局选择器预览](docs/assets/readme/layout.png)
 
 </td>
 <td width="50%" valign="middle">
-  <img src="docs/assets/readme/split.png" alt="工作台里并排运行的分屏终端窗格" width="100%" />
+  <img src="docs/assets/readme/split.png" alt="Anymux 驾驶舱视图：主舞台 Agent 窗格与右侧磨砂翼卡" width="100%" />
 </td>
 </tr>
 <tr>
@@ -58,19 +58,7 @@
 
 </td>
 <td width="50%" valign="middle">
-
-```bash
-# 在新的 Git worktree 里启动一个 worker
-anymux worker start --agent codex --name auth-fix \
-  --worktree new-child --branch fix/auth \
-  --prompt "修复 token 刷新竞态"
-
-# 需要拍板时挂起等待人工决策，或查看活跃 worker 状态
-anymux gate create --title "发布确认" \
-  --question "是否发布到预发环境？" --options "yes,no"
-anymux worker list
-```
-
+  <img src="docs/assets/readme/orchestration.png" alt="主控窗格编排两个分屏子 Agent，底部展示权限审批条与人工决策门" width="100%" />
 </td>
 </tr>
 <tr>
@@ -98,16 +86,7 @@ anymux worker list
 
 </td>
 <td width="50%" valign="middle">
-
-```bash
-# 分配不进 git 的草稿路径并在右侧分窗打开
-path=$(anymux doc path auth-redesign)
-anymux open --dock "$path"
-
-# 在当前窗口的 Git 分窗后台登记一次提交预览
-anymux git show HEAD --background --repo .
-```
-
+  <img src="docs/assets/readme/review-git.png" alt="Agent 终端旁停靠的内置 Git 工作台，展示多分支拓扑图、提交详情与行内 Diff" width="100%" />
 </td>
 </tr>
 <tr>
@@ -135,7 +114,7 @@ anymux git show HEAD --background --repo .
 
 </td>
 <td width="50%" valign="middle" align="center">
-  <img src="docs/assets/readme/mobile-drawer.png" alt="手机端终端与展开的场景感知按键抽屉" width="58%" />
+  <img src="docs/assets/readme/mobile-terminal.png" alt="手机端终端视图：带底部快捷按键条与实时性能标签" width="47%" />&nbsp;<img src="docs/assets/readme/mobile-drawer.png" alt="手机端终端与展开的场景感知按键抽屉" width="47%" />
 </td>
 </tr>
 <tr>
@@ -155,15 +134,27 @@ anymux git show HEAD --background --repo .
 <tr>
 <td width="50%" valign="middle">
 
-### 全局跳转与外观定制
+### 全局快速跳转
 
-按 `⌘K` 带分类筛选标签模糊搜索所有会话、窗口、分屏窗格、服务器与命令。内置 10 套主题（外加最多 20 套自定义主题），界面与终端同步切换；macOS SwiftUI 客户端还支持可选的毛玻璃背景透明效果。
+按 `⌘K` 带分类筛选标签模糊搜索所有会话、窗口、分屏窗格、文件、服务器与命令。
+
+</td>
+<td width="50%" valign="middle">
+  <img src="docs/assets/readme/palette.gif" alt="带分类筛选标签的命令面板，模糊搜索各台机器上的窗口与窗格" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 主题与原生外观
+
+内置 10 套主题（外加最多 20 套自定义主题），界面与终端同步切换；macOS SwiftUI 客户端还支持可选的毛玻璃背景透明效果。
 
 [macOS 客户端 →](macos/README.md)
 
 </td>
 <td width="50%" valign="middle">
-  <img src="docs/assets/readme/palette.gif" alt="命令面板模糊搜索各台机器上的窗口与命令" width="100%" />
+  <img src="docs/assets/readme/themes.gif" alt="在深色与浅色内置主题之间实时切换界面与终端" width="100%" />
 </td>
 </tr>
 <tr>
@@ -177,14 +168,7 @@ anymux git show HEAD --background --repo .
 
 </td>
 <td width="50%" valign="middle">
-
-```bash
-anymux worktree new feat/search --open
-anymux pane open browser --url http://127.0.0.1:3000 --dir v
-anymux open --changed --mode diff --repo .
-anymux sessions --provider claude -q "migration" --json
-```
-
+  <img src="docs/assets/readme/cli.png" alt="Anymux CLI 命令输出旁并排展示的 Git worktrees 富窗格" width="100%" />
 </td>
 </tr>
 </table>

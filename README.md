@@ -23,11 +23,11 @@
 <h3 align="center"><a href="#install"><ins>Install Anymux</ins></a> &nbsp;·&nbsp; <a href="#features"><ins>Features</ins></a> &nbsp;·&nbsp; <a href="#documentation"><ins>Docs →</ins></a></h3>
 
 <p align="center">
-  <img src="docs/assets/readme/hero.png" alt="Anymux desktop workbench with a live terminal beside a docked Mermaid diagram preview" width="960" />
+  <img src="docs/assets/readme/hero.png" alt="Anymux desktop workbench with a live Codex terminal beside a docked Markdown doc and Mermaid diagram" width="960" />
 </p>
 
 <p align="center">
-  <sub>Formerly <code>tmux-web-panel</code> — existing installs stay compatible (<a href="docs/architecture.md#改名兼容tmux-web-panel--anymux">rename notes</a>). Screenshots below are from an earlier preview; updated UI captures coming soon.</sub>
+  <sub>Formerly <code>tmux-web-panel</code> — existing installs stay compatible (<a href="docs/architecture.md#改名兼容tmux-web-panel--anymux">rename notes</a>).</sub>
 </p>
 
 ## Features
@@ -40,11 +40,11 @@
 
 Powered by a multiplexed tmux control stream (`/ws/window-stream`) and xterm.js 6 on WebGL. Switch across five stage views — **Tile**, **Cockpit**, **Deck**, **Ribbon**, and **Workplane** — and place terminals right beside interactive rich panes (`browser`, `diff`, `doc`, `worktrees`, `sessions`, and `automations`).
 
-[Workbench design →](docs/local-workbench-design.md) · [Blocks →](docs/blocks.md)
+[Workbench design →](docs/local-workbench-design.md) · [Blocks →](docs/blocks.md) · [Layout picker](docs/assets/readme/layout.png)
 
 </td>
 <td width="50%" valign="middle">
-  <img src="docs/assets/readme/split.png" alt="Split terminal panes running side by side in the workbench" width="100%" />
+  <img src="docs/assets/readme/split.png" alt="Anymux Cockpit stage view with a primary agent pane and live frosted-glass wing cards" width="100%" />
 </td>
 </tr>
 <tr>
@@ -58,19 +58,7 @@ Hand a big task to one coordinator agent. It spawns worker panes in the backgrou
 
 </td>
 <td width="50%" valign="middle">
-
-```bash
-# Spawn a worker inside a fresh Git worktree
-anymux worker start --agent codex --name auth-fix \
-  --worktree new-child --branch fix/auth \
-  --prompt "Fix token refresh race"
-
-# Pause for a human decision, or inspect active workers
-anymux gate create --title "Deploy" \
-  --question "Ship to staging?" --options "yes,no"
-anymux worker list
-```
-
+  <img src="docs/assets/readme/orchestration.png" alt="Coordinator pane dispatching two split worker panes with a Team Pill, worker approval bar, and human decision gate" width="100%" />
 </td>
 </tr>
 <tr>
@@ -98,16 +86,7 @@ Long plans, specs, and reports open in a docked side panel without stealing keyb
 
 </td>
 <td width="50%" valign="middle">
-
-```bash
-# Create a git-excluded draft and dock it beside the pane
-path=$(anymux doc path auth-redesign)
-anymux open --dock "$path"
-
-# Register a commit diff in the window's Git dock
-anymux git show HEAD --background --repo .
-```
-
+  <img src="docs/assets/readme/review-git.png" alt="Live agent terminal beside the built-in Git workbench showing a multi-branch graph, commit details, and inline diff" width="100%" />
 </td>
 </tr>
 <tr>
@@ -135,7 +114,7 @@ Open the workbench in mobile Safari or Chrome, or pair the Android app with a QR
 
 </td>
 <td width="50%" valign="middle" align="center">
-  <img src="docs/assets/readme/mobile-drawer.png" alt="Mobile terminal with the scene-aware key drawer open" width="58%" />
+  <img src="docs/assets/readme/mobile-terminal.png" alt="Mobile terminal view with quick-key bar and live perf chip" width="47%" />&nbsp;<img src="docs/assets/readme/mobile-drawer.png" alt="Mobile terminal with the scene-aware key drawer open" width="47%" />
 </td>
 </tr>
 <tr>
@@ -155,15 +134,27 @@ Track CPU, memory, disk, and I/O with live history and top pressure sources, bac
 <tr>
 <td width="50%" valign="middle">
 
-### Jump Anywhere &amp; Make It Yours
+### Jump Anywhere
 
-Press `⌘K` to fuzzy-jump across sessions, windows, split panes, servers, and commands with category filter tabs. Choose from 10 built-in themes (plus up to 20 custom themes) applied to both UI and terminal — plus optional translucent background blur in the macOS SwiftUI app.
+Press `⌘K` to fuzzy-jump across sessions, windows, split panes, files, servers, and commands with category filter tabs.
+
+</td>
+<td width="50%" valign="middle">
+  <img src="docs/assets/readme/palette.gif" alt="Command palette with category filter tabs fuzzy-searching across windows and panes" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Themes &amp; Native Shell
+
+Choose from 10 built-in themes (plus up to 20 custom themes) applied to both UI and terminal at once — plus optional translucent background blur in the macOS SwiftUI app.
 
 [macOS app →](macos/README.md)
 
 </td>
 <td width="50%" valign="middle">
-  <img src="docs/assets/readme/palette.gif" alt="Command palette fuzzy-searching across windows and connected machines" width="100%" />
+  <img src="docs/assets/readme/themes.gif" alt="Switching live between dark and light built-in themes across UI and terminal" width="100%" />
 </td>
 </tr>
 <tr>
@@ -177,14 +168,7 @@ Anything you can do in the UI, your agents can do from the command line — acro
 
 </td>
 <td width="50%" valign="middle">
-
-```bash
-anymux worktree new feat/search --open
-anymux pane open browser --url http://127.0.0.1:3000 --dir v
-anymux open --changed --mode diff --repo .
-anymux sessions --provider claude -q "migration" --json
-```
-
+  <img src="docs/assets/readme/cli.png" alt="Anymux CLI commands beside an interactive Git worktrees rich pane" width="100%" />
 </td>
 </tr>
 </table>
