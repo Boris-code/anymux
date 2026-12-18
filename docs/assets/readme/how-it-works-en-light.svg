@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 374" width="960" height="374" role="img" aria-label="Anymux Architecture">
+  <defs>
+    <linearGradient id="bg-en-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F4F7F9"/>
+      <stop offset="100%" stop-color="#EBF1F4"/>
+    </linearGradient>
+    <radialGradient id="glow-en-light" cx="50%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#2BB89A" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#2BB89A" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="ar-en-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 1.8 L8.2 5 L1.5 8.2" fill="none" stroke="#7D9AA4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="aa-en-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 1.8 L8.2 5 L1.5 8.2" fill="none" stroke="#0E7C66" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="372" rx="20" fill="url(#bg-en-light)" stroke="#D0DCE2" stroke-width="1.2"/>
+  <rect x="1" y="1" width="958" height="372" rx="20" fill="url(#glow-en-light)"/>
+
+  <!-- Left: Clients -->
+  <text x="127" y="56" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" letter-spacing="1.4" fill="#6A838C">LIGHT VIEWERS</text>
+
+    <rect x="30" y="78" width="194" height="58" rx="12" fill="#FFFFFF" stroke="#CBD7DE" stroke-width="1.2"/>
+    <rect x="52" y="96" width="20" height="14" rx="2.5" fill="none" stroke="#0E7C66" stroke-width="1.6"/><line x1="57" y1="114" x2="67" y2="114" stroke="#0E7C66" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="80" y="104" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#13262C">Desktop Browser</text>
+    <text x="80" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.8" fill="#446069">Zero build · xterm.js 6</text>
+    <rect x="30" y="152" width="194" height="58" rx="12" fill="#FFFFFF" stroke="#CBD7DE" stroke-width="1.2"/>
+    <rect x="52" y="169" width="20" height="18" rx="3.5" fill="none" stroke="#0E7C66" stroke-width="1.6"/><circle cx="56.5" cy="173.5" r="1.1" fill="#EA580C"/><circle cx="60" cy="173.5" r="1.1" fill="#6A838C"/><circle cx="63.5" cy="173.5" r="1.1" fill="#6A838C"/>
+    <text x="80" y="178" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#13262C">macOS App</text>
+    <text x="80" y="196" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.8" fill="#446069">SwiftUI native shell</text>
+    <rect x="30" y="226" width="194" height="58" rx="12" fill="#FFFFFF" stroke="#CBD7DE" stroke-width="1.2"/>
+    <rect x="56" y="242" width="12" height="21" rx="2.5" fill="none" stroke="#0E7C66" stroke-width="1.6"/><line x1="60" y1="259" x2="64" y2="259" stroke="#0E7C66" stroke-width="1.5" stroke-linecap="round"/>
+    <text x="80" y="252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#13262C">Mobile Web &amp; Android</text>
+    <text x="80" y="270" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.8" fill="#446069">QR pair · key drawer</text>
+  <text x="127" y="308" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.8" fill="#6A838C">Close any viewer, keep the work</text>
+
+  <!-- Left -> Center connectors -->
+  <path d="M224 107 C258 107, 254 156, 286 156" fill="none" stroke="#7D9AA4" stroke-width="1.4"/>
+  <path d="M224 181 L318 181" fill="none" stroke="#0E7C66" stroke-width="1.6" marker-start="url(#aa-en-light)" marker-end="url(#aa-en-light)"/>
+  <path d="M224 255 C258 255, 254 181, 286 181" fill="none" stroke="#7D9AA4" stroke-width="1.4"/>
+  <path d="M286 156 L318 156" fill="none" stroke="#7D9AA4" stroke-width="1.4" marker-end="url(#ar-en-light)"/>
+  <text x="273" y="142" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.6" fill="#446069">HTTPS · API</text>
+  <text x="273" y="198" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.1" fill="#0E7C66">/ws/window-stream</text>
+
+  <!-- Center: Anymux Host -->
+  <rect x="322" y="40" width="328" height="292" rx="16" fill="#FFFFFF" stroke="#B8CBD4" stroke-width="1.3"/>
+  <text x="486" y="63" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.2" fill="#6A838C">ANYMUX HOST (HUB + LOCAL)</text>
+
+  <!-- Anymux panel box -->
+  <rect x="342" y="78" width="288" height="64" rx="12" fill="#FFFFFF" stroke="#CBD7DE" stroke-width="1.2"/>
+  <text x="486" y="105" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700" fill="#13262C">Anymux</text>
+  <text x="486" y="126" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#446069">Cordis kernel · workbench · CLI / MCP</text>
+
+  <!-- Mid connector -->
+  <line x1="486" y1="145" x2="486" y2="177" stroke="#0E7C66" stroke-width="1.6" marker-start="url(#aa-en-light)" marker-end="url(#aa-en-light)"/>
+  <rect x="390" y="152" width="192" height="18" rx="4" fill="#FFFFFF"/>
+  <text x="486" y="164.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" fill="#446069">control-mode · lifecycle hooks</text>
+
+  <!-- tmux core box -->
+  <rect x="342" y="180" width="288" height="72" rx="12" fill="#EEF8F5" stroke="#148F77" stroke-width="1.6"/>
+  <circle cx="362" cy="204" r="4" fill="#EA580C"/>
+  <text x="374" y="208.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" fill="#13262C">tmux · source of truth</text>
+  <rect x="534" y="194" width="82" height="19" rx="9.5" fill="#0E7C66" fill-opacity="0.14"/>
+  <text x="575" y="206.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.2" font-weight="600" fill="#0E7C66">30d snapshots</text>
+  <text x="362" y="232" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.4" fill="#446069">Session → Window → Pane · terms &amp; rich panes</text>
+
+  <!-- Host services pills -->
+  <rect x="342" y="266" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="375" y="280.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Files</text>
+    <rect x="416" y="266" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="449" y="280.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Git</text>
+    <rect x="490" y="266" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="523" y="280.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Docs</text>
+    <rect x="564" y="266" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="597" y="280.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Worktrees</text>
+    <rect x="342" y="294" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="375" y="308.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Agents</text>
+    <rect x="416" y="294" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="449" y="308.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Metrics</text>
+    <rect x="490" y="294" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="523" y="308.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Vault</text>
+    <rect x="564" y="294" width="66" height="22" rx="6" fill="#F0F5F7" stroke="#D2DFE5" stroke-width="1"/>
+    <text x="597" y="308.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#446069">Cron</text>
+
+  <!-- Center <-> Right connector -->
+  <line x1="654" y1="156" x2="736" y2="156" stroke="#7D9AA4" stroke-width="1.6" marker-start="url(#ar-en-light)" marker-end="url(#ar-en-light)"/>
+  <path d="M694 156 C710 156, 708 256, 736 256" fill="none" stroke="#BDCDD6" stroke-width="1.3" stroke-dasharray="4 3"/>
+  <text x="695" y="143" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="8.8" fill="#446069">/n/:serverId</text>
+  <text x="695" y="174" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.2" fill="#6A838C">SSH tunnels</text>
+  <text x="695" y="187" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.2" fill="#6A838C">pinned TLS</text>
+
+  <!-- Right: Remote nodes -->
+  <text x="836" y="56" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" letter-spacing="1.4" fill="#6A838C">OTHER MACHINES</text>
+  <rect x="740" y="92" width="190" height="114" rx="12" fill="#FFFFFF" stroke="#CBD7DE" stroke-width="1.2"/>
+  <circle cx="757" cy="116" r="3.8" fill="#0E7C66"/>
+  <text x="769" y="120.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#13262C">Remote Node</text>
+  <text x="757" y="144" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#0E7C66">macOS · Linux · Win</text>
+  <text x="757" y="168" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.8" fill="#446069">Own tmux, files &amp; Git</text>
+  <text x="757" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.8" fill="#6A838C">Same UX as localhost</text>
+
+  <rect x="740" y="224" width="190" height="64" rx="12" fill="#F8FAFB" stroke="#BDCDD6" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="757" y="250" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#446069">SSH-only Host</text>
+  <text x="757" y="270" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#6A838C">Basic mode · 1-click Node</text>
+
+  <!-- Bottom hairline note -->
+  <text x="480" y="354" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.2" fill="#6A838C">Self-hosted &amp; local-first · your code and agent credentials stay on your machines</text>
+</svg>

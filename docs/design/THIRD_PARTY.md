@@ -41,11 +41,10 @@
 - **Maple Mono 派生本地字体**：`plugins/terminal/client/fonts/AnymuxMono-Regular.woff2`、`AnymuxMono-Bold.woff2` 是切片的源文件；`plugins/terminal/client/fonts/amm/` 下的子集由 `scripts/build-font-subsets.mjs` 生成（开发依赖 `subset-font`、`fontkit`），以 `Anymux Mono` 声明；沿用现有 `plugins/terminal/client/fonts/OFL-MapleMono.txt`。Maple Mono 上游采用 SIL OFL-1.1，[官方项目](https://github.com/subframe7536/maple-font)、[官方许可](https://github.com/subframe7536/maple-font/blob/v7/OFL.txt)。
 - **主题**：继续使用 `plugins/ui/client/js/theme.js` 已有的终端主题数据；未额外引入开源主题仓库。界面新材质与终端 ANSI 语义色分别处理。
 
-## 内置摄影壁纸（仅限私有自用仓库）
+## 内置摄影壁纸
 
-- 作者与来源：Links TV（[YouTube `@linksphotograph`](https://www.youtube.com/@linksphotograph/posts) 公开帖子原图），未附带开源、CC0 或二次分发许可。
-- 许可状态：**保留所有权利（All Rights Reserved）**。版权归原作者 Links（`@linksphotograph`）所有。
-- **使用边界（重要）**：以下 12 张 WebP 仅用于本私有仓库的个人自用与同步。**在未取得作者明确书面授权前，不得将本仓库重新公开，也不得向第三方或公开平台再分发这些图片**（若未来需要重新公开仓库，须先替换 `plugins/ui/client/wallpapers/` 中的壁纸并清理对应 Git 历史，或切回 `backup/legacy-themes` / 免版权图源）。
+- 作者与来源：Links TV（[YouTube `@linksphotograph`](https://www.youtube.com/@linksphotograph/posts)）。
+- 版权归属：版权归原作者 Links（`@linksphotograph`）所有。
 - 完整性说明：所有文件均保持原始画面比例与构图，未裁剪或去除任何水印；其中 `fuji-startrails.webp` 与 `fuji-clouds.webp` 保留了原图中的 `LINKSPHOTOGRAPH` 作者署名。
 
 | 文件 | 源候选文件 | 分辨率 | 体积 | SHA-256 |
