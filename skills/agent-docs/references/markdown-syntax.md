@@ -4,7 +4,7 @@
 
 ## 1. 结构与导航
 
-- **标题大纲与跳转**：`#` / `##` / `###` 自动生成顶部大纲栏与宽屏侧边缩略导航；可用 `anymux open --dock <file>#标题` 或文内 `[[#标题]]` 直达对应小节。
+- **标题大纲与跳转**：`#` / `##` / `###` 自动生成顶部大纲栏与宽屏侧边缩略导航；可用 `anymux open --dock <file>#标题` 或文内 `[[#标题]]` 直达对应小节。也支持自定义 HTML 锚点（`<a id="...">` / `<a name="...">`，预览时映射为安全锚点，不污染页面 `id`）、`#user-content-...` 前缀链接以及 `#top` 返回顶部。
 - **YAML Frontmatter**：文首 `--- ... ---` 包含 `>= 3` 个字段时自动折叠为顶部元数据胶囊；草稿拟放进项目时可写 `anymux:` 字段触发面板顶部操作提示栏（见 `agent-docs` 主文档）。
 
 ```markdown
@@ -20,7 +20,7 @@ scope: markdown-preview
 
 ## 2. 分级信息与重点强调
 
-- **Callout 提示框**（适合区分结论、风险与次要展开）：支持 `note`、`info`、`tip`、`important`、`warning`、`danger`、`success`、`question`、`example`、`bug`。末尾加 `-` 默认收起（适合补充推导/日志），加 `+` 默认展开。
+- **Callout / GitHub Alert 提示框**（适合区分结论、风险与次要展开）：支持 GitHub 五种标准 Alert 与对应配色（`note` 蓝、`tip` 绿、`important` 紫、`warning` 黄、`caution` 红，大写如 `[!NOTE]` 同样生效），以及 Obsidian 扩展类型 `info`、`danger`、`success`、`question`、`example`、`bug`。末尾加 `-` 默认收起（适合补充推导/日志），加 `+` 默认展开。
 
 ```markdown
 > [!warning] 兼容性边界
@@ -30,7 +30,7 @@ scope: markdown-preview
 > 可在这里放较长的排查证据或次要背景。
 ```
 
-- **原生安全折叠块**（即使关闭裸 HTML 渲染也由安全规则解析，内部可嵌表格和代码块；`<summary>` 后留一空行）：
+- **原生安全折叠块**（由安全规则解析，`<summary>` 支持 `<strong>`/`<code>` 等白名单行内 HTML、前置空行与多行写法，内部可嵌表格和含 `</details>` 的代码块；`<summary>` 后建议留一空行）：
 
 ```markdown
 <details>
@@ -46,7 +46,7 @@ scope: markdown-preview
 - **行内荧光高亮、双向脚注与隐藏注释**：
   - `==关键结论==`：标出核心结论或关键数值。
   - `结论[^1]` 与文末 `[^1]: 依据说明`：双向跳转，把文件路径、命令回执或依据放进脚注，不打断正文阅读流。
-  - `%%作者备注，渲染隐藏%%`：写给后续协作或自己的备忘，预览时不展示。
+  - `%%作者备注，渲染隐藏%%` 或 `<!-- HTML 注释 -->`：写给后续协作或自己的备忘，预览时不展示（未闭合的 `<!--` 会按纯文本转义，不会吞掉后续正文）。
 - **中英混排加粗安全**：`中文**「术语」**结论` 已内置边界修复，无需在中文或全角标点旁手动加空格。
 
 ## 3. 可交互勾选与看板
@@ -64,7 +64,7 @@ scope: markdown-preview
 - **Mermaid 与 SVG**：```` ```mermaid ```` 自动适配当前 Anymux 明暗/自定义主题，支持缩放拖拽与 PNG 导出；```` ```svg ```` 与 `.svg` 文件经过安全净化并支持缩放看源码。用图比文字更清楚时再画。
 - **带语言标记的代码围栏**：自带语言栏、复制按钮与自动换行切换；超过 40 行自动折叠，适合放较长示例但不淹没正文。
 - **宽表格**：GFM 表格自动包裹横向滚动容器，宽对比表不会撑破侧栏版面。
-- **KaTeX 与图片灯箱**：行内公式 `$E = mc^2$`、块级公式 `$$...$$`；栅格图片点击可打开放大 / 白底灯箱。
+- **KaTeX 与图片灯箱**：支持行内公式 `$E = mc^2$` 与 GitHub 风格 `` $`a_1 + a_2`$ ``、块级公式 `$$...$$` 与 ```` ```math ```` 围栏块（离线未加载 KaTeX 时回退为普通代码块/文本）。栅格图片点击可打开放大 / 白底灯箱；位于 `<a href>` 内的徽章/链接图与 `<kbd>` 内的图标不会触发灯箱，点击徽章直接跳转链接。
 
 ````markdown
 ```mermaid
@@ -75,8 +75,19 @@ flowchart LR
 ```
 ````
 
-## 5. 双链与协同原则
+## 5. GitHub 风格安全 HTML（适合 README 与展示型文档）
+
+预览内置严格白名单 HTML 净化器，用于兼容 GitHub README 与展示文档；不在白名单内的标签（如 `<script>`、`<iframe>`、`<style>`、`<form>`、`<noscript>` 及泛型写法 `Set<T>`）保持转义为纯文本，事件属性、`style`/`class` 与非 `http(s)`/相对路径协议会被移除或拦截：
+
+- **排版与对齐**：支持 `h1`–`h6`、`p`、`div`、`center`、`blockquote`、`ul`/`ol`/`li`、`dl`/`dt`/`dd`、`figure`/`figcaption` 与 `align="left|center|right|justify"`、`valign="top|middle|bottom|baseline"`。
+- **HTML 表格与混排**：支持 `<table>`/`<thead>`/`<tbody>`/`<tr>`/`<th>`/`<td>`/`<caption>`/`<colgroup>`/`<col>`（保留 `width` 像素或 `1%`–`100%`、`colspan`/`rowspan` 1–100、`scope`、`align`/`valign`），单元格内以空行包裹即可直接混写 Markdown 标题、加粗与链接；超长文档切片不会在 `<table>`、`<details>` 或多行注释中间断开。
+- **图片与主题联动**：
+  - `<img>` 支持 `src`、`alt`、`title`、`width`/`height`（`1`–`4096` 像素含 `px`，或 `1%`–`100%`）、`align`、`valign`、`loading`。
+  - `<picture>` 内的 `<source media="(prefers-color-scheme: light|dark)" srcset="...">` 会绑定 **Anymux 当前面板主题** 并随切换实时更新；`<source media="(prefers-reduced-motion: reduce)">` 随系统减弱动态偏好生效；也支持 `![图](a.png#gh-dark-mode-only)` / `#gh-light-mode-only` 片段。独立导出与分享快照会自动剔除非当前主题的资源并内联本地图片。
+- **行内语义标签**：支持 `<a>`、`<strong>`/`<b>`、`<em>`/`<i>`、`<ins>`/`<u>`、`<del>`/`<s>`、`<sub>`/`<sup>`、`<small>`、`<code>`、`<kbd>`（按键样式，可嵌小图标）、`<mark>`、`<abbr title="...">`、`<time>`、`<ruby>`/`<rt>`/`<rp>`、`<br>`、`<wbr>` 等。
+
+## 6. 双链与协同原则
 
 - **双链与嵌入**：支持 `[[相对路径/文档.md]]`、`[[文档#标题]]`、`[[#当前文档标题]]`、`[[目标|显示名]]`、`![[图片.png]]`。
-- **保持可编辑性**：普通给用户看的文档不要混入原始 `<div style=...>` 或 JSX/Vue 标签，否则用户点击编辑时会自动退化为源码模式，无法使用所见即所得编辑；段落保持清晰分段，方便用户划词「引用到 Agent」或「加批注」时精准定位到行号。
+- **保持可编辑性**：**普通方案、调研和评审草稿仍优先写纯 Markdown**，不要混入 `<!-- -->` 注释、块级/成对 HTML 标签（如 `<div ...>`、`<table>`、`<kbd>`）或 JSX/Vue 标签，否则用户点击编辑时为保护原格式会自动退化为源码模式，无法使用所见即所得编辑；只有在编写 GitHub README 或展示型文档时再选用上一节的白名单 HTML。段落保持清晰分段，方便用户划词「引用到 Agent」或「加批注」时精准定位到行号。
 - **克制使用**：一屏内 `==高亮==` 或 Callout 不超过 1–2 处；能用简短小表或流程图说清时再上表格与 Mermaid，不为装饰而堆砌。
