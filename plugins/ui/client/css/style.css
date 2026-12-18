@@ -1659,12 +1659,17 @@ html[data-native-transparency] .fp-dock .fp-code-wrap code.hljs {
 .anymux-wp-image {
   position: absolute;
   inset: -48px;
-  background-position: center;
+  background-position: var(--anymux-wp-position, center);
   background-repeat: no-repeat;
   background-size: cover;
   filter: blur(var(--anymux-wp-blur, 0px)) saturate(var(--anymux-wp-saturate, 100%)) brightness(var(--anymux-wp-brightness, 100%));
   transform: translateZ(0);
   transition: opacity .25s ease, filter .2s ease;
+}
+@media (orientation: portrait) {
+  .anymux-wp-image {
+    background-position: var(--anymux-wp-position-portrait, var(--anymux-wp-position, center));
+  }
 }
 .anymux-wp-scrim {
   position: absolute;
@@ -1840,6 +1845,14 @@ html[data-backdrop-active] :is(.wt-card, .wt-form, .ports-row, .auto-card, .orch
   border-color: var(--glass-hairline-soft);
   background: var(--glass-well-bg);
   box-shadow: inset 0 1px 0 var(--glass-hairline-soft);
+}
+html[data-backdrop-active] .appearance-mode-toggle {
+  border-color: var(--glass-hairline-soft);
+  background: var(--glass-well-bg);
+}
+html[data-backdrop-active] .appearance-mode-toggle.active {
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 62%, rgba(255, 255, 255, 0.35));
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 18%, var(--glass-pill-bg));
 }
 html[data-backdrop-active] .appearance-segmented {
   border-color: var(--glass-hairline-soft);
@@ -4968,6 +4981,65 @@ html[data-color-scheme="light"] .apv-bg.is-desktop-mock {
 }
 .appearance-disclosure-body {
   padding-top: 12px;
+}
+.appearance-mode-toggle {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--workspace-line, var(--border-subtle));
+  background: var(--workspace-bg, var(--bg-primary));
+  color: var(--workspace-muted, var(--text-secondary));
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.appearance-mode-toggle:hover {
+  border-color: var(--workspace-line-strong, var(--border));
+  color: var(--workspace-text, var(--text-primary));
+}
+.appearance-mode-toggle.active {
+  border-color: var(--workspace-accent, var(--accent-blue));
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 14%, var(--workspace-bg, var(--bg-primary)));
+  color: var(--workspace-text, var(--text-primary));
+}
+.appearance-preset-strip {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+.appearance-desktop-controls {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.appearance-desktop-engines {
+  display: flex;
+  flex-wrap: wrap;
+}
+.appearance-adv-group + .appearance-adv-group {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--workspace-line, var(--border-subtle));
+}
+.appearance-adv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--workspace-muted, var(--text-secondary));
+}
+.appearance-adv-group.appearance-accent-row {
+  margin-top: 16px;
+  padding-top: 16px;
+}
+.appearance-adv-group.appearance-accent-row:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 .terminal-primary-row {
   display: grid;

@@ -147,6 +147,12 @@ var Theme = (function () {
   ];
 
   var WEB_PRESETS = {
+    'matched': {
+      id: 'matched',
+      name: '推荐',
+      description: '按当前主题与壁纸自动匹配光学参数',
+      auto: true,
+    },
     'clear': {
       id: 'clear',
       name: '清晰',
@@ -759,6 +765,7 @@ var Theme = (function () {
       name: rawTheme.name,
       description: rawTheme.description || '',
       defaultWallpaper: rawTheme.defaultWallpaper || (light ? 'zen-silk' : 'obsidian-topo'),
+      defaultSurface: sanitizeSurfacePreset(rawTheme.defaultSurface),
       colorScheme: light ? 'light' : 'dark',
       ui: ui,
       terminal: terminal,
@@ -786,6 +793,7 @@ var Theme = (function () {
       name: src.name,
       description: src.description,
       defaultWallpaper: src.defaultWallpaper,
+      defaultSurface: src.defaultSurface,
       ui: src.ui,
       workspace: src.workspace,
       terminal: src.terminal,
@@ -845,6 +853,19 @@ var Theme = (function () {
     return clampInt(value, 0, 100, 100);
   }
 
+  function sanitizeSurfacePreset(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    var out = {};
+    if ('wallpaperBrightness' in raw) out.wallpaperBrightness = clampInt(raw.wallpaperBrightness, 40, 130, 100);
+    if ('blurRadius' in raw) out.blurRadius = clampInt(raw.blurRadius, 0, 48, 8);
+    if ('saturation' in raw) out.saturation = clampInt(raw.saturation, 60, 200, 118);
+    if ('brightness' in raw) out.brightness = clampInt(raw.brightness, 75, 125, 100);
+    if ('noiseOpacity' in raw) out.noiseOpacity = clampInt(raw.noiseOpacity, 0, 18, 1);
+    if ('sidebarTint' in raw) out.sidebarTint = clampInt(raw.sidebarTint, 0, 85, 24);
+    if ('terminalTint' in raw) out.terminalTint = clampInt(raw.terminalTint, 20, 95, 54);
+    return Object.keys(out).length ? out : null;
+  }
+
   function defaultSurface(profile) {
     var isMobile = profile === 'mobile';
     return {
@@ -854,7 +875,7 @@ var Theme = (function () {
       wallpaperId: null,
       wallpaperFit: 'cover',
       wallpaperBrightness: 100,
-      webPreset: isMobile ? 'mist' : 'frosted',
+      webPreset: 'matched',
       blurRadius: isMobile ? 14 : 22,
       saturation: isMobile ? 118 : 135,
       brightness: 100,
@@ -1035,13 +1056,19 @@ var Theme = (function () {
     var hasUiPair = Boolean(cleanUi['--bg-primary'] && cleanUi['--text-primary']);
     if (!hasTermPair && !hasUiPair) return null;
 
-    return {
+    var out = {
       id: rawId,
       name: name,
       description: description,
       ui: cleanUi,
       terminal: cleanTerm,
     };
+    if (typeof raw.defaultWallpaper === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/.test(raw.defaultWallpaper.trim())) {
+      out.defaultWallpaper = raw.defaultWallpaper.trim();
+    }
+    var cleanSurface = sanitizeSurfacePreset(raw.defaultSurface);
+    if (cleanSurface) out.defaultSurface = cleanSurface;
+    return out;
   }
 
   function sanitizeSurface(profile, rawSurface, baseSurface) {
@@ -1053,7 +1080,7 @@ var Theme = (function () {
     var mode = allowedModes[input.mode] ? input.mode : (allowedModes[base.mode] ? base.mode : 'solid');
     var wpSources = { follow: true, builtin: true, custom: true };
     var wpFits = { cover: true, contain: true, fill: true };
-    var webPresets = { clear: true, mist: true, frosted: true, custom: true };
+    var webPresets = { matched: true, clear: true, mist: true, frosted: true, custom: true };
     var validEngines = { material: true, 'liquid-regular': true, 'liquid-clear': true, system: true };
 
     var wallpaperSource = wpSources[input.wallpaperSource] ? input.wallpaperSource : base.wallpaperSource;
@@ -1377,6 +1404,7 @@ var Theme = (function () {
         name: ct.name,
         description: ct.description,
         defaultWallpaper: ct.defaultWallpaper,
+        defaultSurface: ct.defaultSurface,
         ui: ct.ui,
         terminal: ct.terminal,
         isCustom: true,
@@ -1457,12 +1485,14 @@ var Theme = (function () {
     return null;
   }
 
+  var CUSTOM_WP_ID_RE = /^wp-[a-f0-9]{16}\.(png|jpg|webp|avif|gif)$/;
+
   function getResolvedWallpaperId(themeId) {
     var surf = activeSurface();
     if (surf.mode !== 'wallpaper') return null;
     if (surf.wallpaperSource === 'follow' || (!surf.wallpaperId && surf.wallpaperSource !== 'custom')) {
       var entry = getRawThemeEntry(themeId || getEffectiveThemeId());
-      if (entry.defaultWallpaper && getBuiltInWallpaperById(entry.defaultWallpaper)) {
+      if (entry.defaultWallpaper && (getBuiltInWallpaperById(entry.defaultWallpaper) || CUSTOM_WP_ID_RE.test(entry.defaultWallpaper))) {
         return entry.defaultWallpaper;
       }
       return entry.colorScheme === 'light' ? 'zen-silk' : 'obsidian-topo';
@@ -1476,6 +1506,70 @@ var Theme = (function () {
       return surf.wallpaperId;
     }
     return null;
+  }
+
+  function resolveWallpaperPosition(themeId) {
+    var id = getResolvedWallpaperId(themeId);
+    var item = id ? getBuiltInWallpaperById(id) : null;
+    var pos = (item && item.position) || 'center';
+    return {
+      position: pos,
+      portraitPosition: (item && item.portraitPosition) || pos,
+    };
+  }
+
+  function resolveMatchedSurface(themeId, surfOverride) {
+    var surf = surfOverride || activeSurface();
+    var targetId = themeId || getEffectiveThemeId();
+    var isMobile = getDeviceProfileKey() === 'mobile';
+    var base = isMobile ? WEB_PRESETS.mist : WEB_PRESETS.frosted;
+    var out = {
+      wallpaperBrightness: 100,
+      blurRadius: base.blurRadius,
+      saturation: base.saturation,
+      brightness: base.brightness,
+      noiseOpacity: base.noiseOpacity,
+      sidebarTint: base.sidebarTint,
+      terminalTint: base.terminalTint,
+    };
+    var spec = null;
+    if (surf.wallpaperSource === 'builtin' && surf.wallpaperId) {
+      var wp = getBuiltInWallpaperById(surf.wallpaperId);
+      if (wp && wp.surface) spec = wp.surface;
+      else if (wp && wp.themes && wp.themes[0]) {
+        var wpTheme = getRawThemeEntry(wp.themes[0]);
+        if (wpTheme && wpTheme.defaultSurface) spec = wpTheme.defaultSurface;
+      }
+    }
+    if (!spec) {
+      var entry = getRawThemeEntry(targetId);
+      if (entry && entry.defaultSurface) spec = entry.defaultSurface;
+    }
+    if (spec) Object.assign(out, spec);
+    if (isMobile) {
+      out.blurRadius = Math.min(out.blurRadius, 16);
+      out.noiseOpacity = 0;
+    }
+    return out;
+  }
+
+  function syncMatchedSurfaceValues(surf, themeId) {
+    var matched = resolveMatchedSurface(themeId, surf);
+    surf.wallpaperBrightness = matched.wallpaperBrightness;
+    surf.blurRadius = matched.blurRadius;
+    surf.saturation = matched.saturation;
+    surf.brightness = matched.brightness;
+    surf.noiseOpacity = matched.noiseOpacity;
+    surf.sidebarTint = matched.sidebarTint;
+    surf.terminalTint = matched.terminalTint;
+  }
+
+  function getEffectiveSurface(themeId) {
+    var surf = cloneObj(activeSurface());
+    if (surf.mode === 'wallpaper' && surf.webPreset === 'matched') {
+      Object.assign(surf, resolveMatchedSurface(themeId, surf));
+    }
+    return surf;
   }
 
   function appendAuthToken(url) {
@@ -1498,6 +1592,9 @@ var Theme = (function () {
       return null;
     }
     var id = getResolvedWallpaperId(themeId);
+    if (id && (customWallpaperMap[id] || CUSTOM_WP_ID_RE.test(id))) {
+      return appendAuthToken('/api/appearance/wallpapers/' + encodeURIComponent(id));
+    }
     var item = id ? getBuiltInWallpaperById(id) : null;
     return item ? item.url : null;
   }
@@ -1571,17 +1668,21 @@ var Theme = (function () {
     root.style.setProperty('--native-window-background', 'rgba(' + bgRgb.join(', ') + ', ' + (1 - amount / 100) + ')');
 
     var typo = state.terminal;
-    var combinedBrightness = Math.round((surf.wallpaperBrightness * surf.brightness) / 100);
-    root.style.setProperty('--anymux-wp-blur', surf.blurRadius + 'px');
-    root.style.setProperty('--anymux-wp-saturate', surf.saturation + '%');
+    var optical = (wpActive && surf.webPreset === 'matched') ? resolveMatchedSurface(targetTheme, surf) : surf;
+    var combinedBrightness = Math.round((optical.wallpaperBrightness * optical.brightness) / 100);
+    root.style.setProperty('--anymux-wp-blur', optical.blurRadius + 'px');
+    root.style.setProperty('--anymux-wp-saturate', optical.saturation + '%');
     root.style.setProperty('--anymux-wp-brightness', combinedBrightness + '%');
-    root.style.setProperty('--anymux-wp-scrim', 'rgba(' + bgRgb.join(', ') + ', ' + (surf.terminalTint / 100).toFixed(3) + ')');
-    root.style.setProperty('--anymux-wp-noise-opacity', (surf.noiseOpacity / 100).toFixed(3));
-    root.style.setProperty('--anymux-sidebar-alpha', surf.sidebarTint + '%');
-    root.style.setProperty('--anymux-sidebar-blur', (surf.blurRadius > 0 ? Math.max(16, Math.round(surf.blurRadius * 0.85)) : 0) + 'px');
-    root.style.setProperty('--anymux-float-blur', (surf.blurRadius > 0 ? Math.max(22, Math.min(40, Math.round(surf.blurRadius * 1.35))) : 0) + 'px');
+    root.style.setProperty('--anymux-wp-scrim', 'rgba(' + bgRgb.join(', ') + ', ' + (optical.terminalTint / 100).toFixed(3) + ')');
+    root.style.setProperty('--anymux-wp-noise-opacity', (optical.noiseOpacity / 100).toFixed(3));
+    root.style.setProperty('--anymux-sidebar-alpha', optical.sidebarTint + '%');
+    root.style.setProperty('--anymux-sidebar-blur', (optical.blurRadius > 0 ? Math.max(16, Math.round(optical.blurRadius * 0.85)) : 0) + 'px');
+    root.style.setProperty('--anymux-float-blur', (optical.blurRadius > 0 ? Math.max(22, Math.min(40, Math.round(optical.blurRadius * 1.35))) : 0) + 'px');
     root.style.setProperty('--anymux-pane-inactive-dim', typo.inactivePaneDim + '%');
     root.style.setProperty('--terminal-pane-padding', typo.panePadding + 'px');
+    var wpPos = wpActive ? resolveWallpaperPosition(targetTheme) : { position: 'center', portraitPosition: 'center' };
+    root.style.setProperty('--anymux-wp-position', wpPos.position);
+    root.style.setProperty('--anymux-wp-position-portrait', wpPos.portraitPosition);
 
     var backdrop = ensureBackdropElement();
     if (backdrop) {
@@ -1684,6 +1785,18 @@ var Theme = (function () {
       var now = Date.now();
       th.updatedAt = now;
       state.updatedAt = now;
+      var surf = activeSurface();
+      if (surf.mode === 'wallpaper') {
+        if (opts.wallpaperFollow === true && surf.wallpaperSource !== 'custom') {
+          surf.wallpaperSource = 'follow';
+          surf.wallpaperId = null;
+          surf.webPreset = 'matched';
+        }
+        if (surf.webPreset === 'matched') {
+          syncMatchedSurfaceValues(surf, resolved);
+          if (opts.wallpaperFollow === true) surf.updatedAt = now;
+        }
+      }
     }
     applyThemeInternal(resolved, {
       persist: persist,
@@ -1753,6 +1866,11 @@ var Theme = (function () {
 
   function applyWebPresetValues(surf, preset) {
     surf.webPreset = preset.id;
+    if (preset.auto) {
+      syncMatchedSurfaceValues(surf, getEffectiveThemeId());
+      return;
+    }
+    surf.wallpaperBrightness = preset.wallpaperBrightness != null ? preset.wallpaperBrightness : 100;
     surf.blurRadius = preset.blurRadius;
     surf.saturation = preset.saturation;
     surf.brightness = preset.brightness;
@@ -1785,11 +1903,16 @@ var Theme = (function () {
     if ({ cover: true, contain: true, fill: true }[patch.wallpaperFit]) {
       surf.wallpaperFit = patch.wallpaperFit;
     }
+    if (surf.mode === 'wallpaper' && surf.webPreset === 'matched' && !patch.webPreset
+      && ('wallpaperBrightness' in patch || 'blurRadius' in patch || 'saturation' in patch
+        || 'brightness' in patch || 'noiseOpacity' in patch || 'sidebarTint' in patch || 'terminalTint' in patch)) {
+      syncMatchedSurfaceValues(surf, getEffectiveThemeId());
+    }
     if ('wallpaperBrightness' in patch) {
       surf.wallpaperBrightness = clampInt(patch.wallpaperBrightness, 40, 130, surf.wallpaperBrightness);
     }
 
-    var webSliderTouched = false;
+    var webSliderTouched = ('wallpaperBrightness' in patch);
     if ('blurRadius' in patch) {
       surf.blurRadius = clampInt(patch.blurRadius, 0, 48, surf.blurRadius);
       webSliderTouched = true;
@@ -1818,6 +1941,9 @@ var Theme = (function () {
       applyWebPresetValues(surf, WEB_PRESETS[patch.webPreset]);
     } else if (webSliderTouched && surf.mode === 'wallpaper') {
       surf.webPreset = 'custom';
+    } else if (surf.mode === 'wallpaper' && surf.webPreset === 'matched'
+      && ('mode' in patch || 'wallpaperSource' in patch || 'wallpaperId' in patch)) {
+      syncMatchedSurfaceValues(surf, getEffectiveThemeId());
     }
 
     if (patch.nativeEngine && { material: true, 'liquid-regular': true, 'liquid-clear': true, system: true }[patch.nativeEngine]) {
@@ -2018,14 +2144,17 @@ var Theme = (function () {
   function exportThemeJson(themeId) {
     var currentId = getEffectiveThemeId();
     var entry = getCompiledTheme(themeId || currentId, !themeId || themeId === currentId);
-    return JSON.stringify({
+    var payload = {
       id: entry.id,
       name: entry.name,
       description: entry.description,
       colorScheme: entry.colorScheme,
       ui: cloneObj(entry.ui),
       terminal: cloneObj(entry.terminal),
-    }, null, 2);
+    };
+    if (entry.defaultWallpaper) payload.defaultWallpaper = entry.defaultWallpaper;
+    if (entry.defaultSurface) payload.defaultSurface = cloneObj(entry.defaultSurface);
+    return JSON.stringify(payload, null, 2);
   }
 
   function deleteCustomTheme(id) {
@@ -2119,6 +2248,7 @@ var Theme = (function () {
         description: entry.description,
         colorScheme: entry.colorScheme,
         defaultWallpaper: entry.defaultWallpaper,
+        defaultSurface: entry.defaultSurface ? cloneObj(entry.defaultSurface) : null,
         isCustom: Boolean(entry.isCustom),
         colors: cloneObj(entry.ui),
         terminal: cloneObj(entry.terminal),
@@ -2418,7 +2548,7 @@ var Theme = (function () {
   });
 
   function getWebPresets() {
-    return ['clear', 'mist', 'frosted'].map(function (id) {
+    return ['matched', 'clear', 'mist', 'frosted'].map(function (id) {
       return Object.assign({}, WEB_PRESETS[id]);
     });
   }
@@ -2443,6 +2573,7 @@ var Theme = (function () {
     supportsMaterialEngine: supportsMaterialEngine,
     getDeviceProfileKey: getDeviceProfileKey,
     getSurface: getSurface,
+    getEffectiveSurface: getEffectiveSurface,
     setSurface: setSurface,
     getThemeMode: function () { return activeTheme().mode; },
     setThemeMode: setThemeMode,
@@ -2462,6 +2593,7 @@ var Theme = (function () {
     setWallpaper: setWallpaper,
     getResolvedWallpaperId: getResolvedWallpaperId,
     getResolvedWallpaperUrl: getResolvedWallpaperUrl,
+    getResolvedWallpaperPosition: resolveWallpaperPosition,
     isWallpaperActive: isWallpaperActive,
     isBackdropActive: isBackdropActive,
     getGlass: getGlass,

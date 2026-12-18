@@ -324,6 +324,7 @@
   .ms-app .intro p { font-size:13px; line-height:1.7; }
   .ms-app .theme-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
   .ms-app .theme-card { min-width:0; padding:10px; border-radius:16px; }
+  .ms-app .theme-card.has-photo { padding:0; }
   .ms-app .theme-card-description { display:block; min-height:3em; font-size:11px; line-height:1.5; color:color-mix(in srgb,var(--theme-card-ink,var(--workspace-text)) 74%,transparent); }
   .ms-app .theme-card-description[hidden] { display:none; }
   .ms-app .section-head { gap:12px; flex-wrap:wrap; }

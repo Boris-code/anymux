@@ -38,7 +38,8 @@
     html[data-wallpaper-active] .xterm-viewport { background: transparent !important; }
     .anymux-wallpaper-backdrop { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; background: var(--bg-primary, #1a1b26); }
     .anymux-wallpaper-backdrop[hidden] { display: none; }
-    .anymux-wp-image { position: absolute; inset: -28px; background-position: center; background-repeat: no-repeat; background-size: cover; filter: blur(var(--anymux-wp-blur, 0px)) saturate(var(--anymux-wp-saturate, 100%)) brightness(var(--anymux-wp-brightness, 100%)); }
+    .anymux-wp-image { position: absolute; inset: -28px; background-position: var(--anymux-wp-position, center); background-repeat: no-repeat; background-size: cover; filter: blur(var(--anymux-wp-blur, 0px)) saturate(var(--anymux-wp-saturate, 100%)) brightness(var(--anymux-wp-brightness, 100%)); }
+    @media (orientation: portrait) { .anymux-wp-image { background-position: var(--anymux-wp-position-portrait, var(--anymux-wp-position, center)); } }
     .anymux-wp-scrim { position: absolute; inset: 0; background: var(--anymux-wp-scrim, transparent); }
     .anymux-wp-noise { position: absolute; inset: 0; opacity: var(--anymux-wp-noise-opacity, 0); mix-blend-mode: overlay; }
     #terminal { position: relative; z-index: 1; }

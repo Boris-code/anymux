@@ -836,11 +836,13 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(termFine.open).toBe(false);
     expect(dom.window.document.getElementById('typo-inactivePaneDim')).not.toBeNull();
 
-    // Switch to wallpaper mode -> renders follow-theme + 12 built-ins + 3 Web presets + collapsed fine controls
+    // Switch to wallpaper mode -> renders photo theme cards + 4 Web presets + collapsed custom drawer
     Theme.setSurface({ mode: 'wallpaper' });
     renderSettings();
+    expect(dom.window.document.querySelector('[data-disclosure="theme-advanced"]').open).toBe(false);
+    expect(dom.window.document.querySelectorAll('.theme-card.has-photo').length).toBeGreaterThan(0);
     expect(dom.window.document.querySelectorAll('.wallpaper-card').length).toBe(13);
-    expect(dom.window.document.querySelectorAll('.glass-preset-chip').length).toBe(3);
+    expect(dom.window.document.querySelectorAll('.glass-preset-chip').length).toBe(4);
     expect(dom.window.document.getElementById('surface-transparency')).toBeNull();
     // Apply Web preset must NOT remove wallpaper
     Theme.applyWebPreset('mist');
@@ -952,6 +954,49 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(Theme.deleteCustomTheme(lightCustom.id)).toBe(true);
   });
 
+  it('supports matched per-theme optical surface presets, wallpaperFollow, and custom surface persistence', () => {
+    const Theme = loadTheme();
+    const customA = Theme.importThemeJson({
+      name: 'Optic A',
+      defaultWallpaper: 'nord-fjord',
+      defaultSurface: { wallpaperBrightness: 76, blurRadius: 9, saturation: 124, brightness: 100, noiseOpacity: 2, sidebarTint: 26, terminalTint: 60 },
+      terminal: { background: '#101820', foreground: '#e8eff5', blue: '#7ab4e8' },
+    });
+    const customB = Theme.importThemeJson({
+      name: 'Optic B',
+      defaultWallpaper: 'oyster-dune',
+      defaultSurface: { wallpaperBrightness: 112, blurRadius: 6, saturation: 108, brightness: 100, noiseOpacity: 1, sidebarTint: 34, terminalTint: 68 },
+      terminal: { background: '#f2f4f7', foreground: '#1e242c', blue: '#2e5d8c' },
+    });
+    Theme.apply(customA.id);
+    Theme.setSurface({ mode: 'wallpaper' });
+    const root = dom.window.document.documentElement;
+    expect(Theme.getSurface().webPreset).toBe('matched');
+    expect(root.style.getPropertyValue('--anymux-wp-blur')).toBe('9px');
+    expect(root.style.getPropertyValue('--anymux-wp-brightness')).toBe('76%');
+
+    // Previewing customB shows its matched optical tuning without mutating saved state
+    Theme.previewTheme(customB.id);
+    expect(root.style.getPropertyValue('--anymux-wp-blur')).toBe('6px');
+    expect(Theme.getSurface().blurRadius).toBe(9);
+    Theme.clearPreview();
+    expect(root.style.getPropertyValue('--anymux-wp-blur')).toBe('9px');
+
+    // Switching with wallpaperFollow overrides a manual built-in wallpaper and applies matched optics
+    Theme.setSurface({ wallpaperSource: 'builtin', wallpaperId: 'prism-aurora', webPreset: 'clear' });
+    Theme.apply(customB.id, { wallpaperFollow: true });
+    expect(Theme.getSurface().wallpaperSource).toBe('follow');
+    expect(Theme.getSurface().webPreset).toBe('matched');
+    expect(Theme.getSurface().terminalTint).toBe(68);
+    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/oyster-dune.webp');
+
+    // Dragging one slider transitions matched -> custom while keeping the other matched optics intact
+    Theme.setSurface({ blurRadius: 15 });
+    expect(Theme.getSurface().webPreset).toBe('custom');
+    expect(Theme.getSurface().blurRadius).toBe(15);
+    expect(Theme.getSurface().terminalTint).toBe(68);
+  });
+
   it('bounds terminal typography, syncs with server timestamps, and renders upgraded appearance settings', async () => {
     const Theme = loadTheme('tokyo-night');
     const typoListener = vi.fn();
@@ -986,7 +1031,7 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
 
     renderSettings();
     expect(dom.window.document.querySelectorAll('.wallpaper-card').length).toBeGreaterThanOrEqual(13);
-    expect(dom.window.document.querySelectorAll('.glass-preset-chip').length).toBe(3);
+    expect(dom.window.document.querySelectorAll('.glass-preset-chip').length).toBe(4);
     expect(dom.window.document.getElementById('typo-fontSize')).not.toBeNull();
   });
 

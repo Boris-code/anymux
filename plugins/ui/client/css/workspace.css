@@ -712,8 +712,8 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .ms-app .ms-btn { min-height:32px; border-radius:6px; border-color:var(--workspace-line-strong); box-shadow:none; font-size:12px; font-weight:500; }
 .ms-app .ms-btn.primary { background:var(--workspace-accent); color:var(--ui-on-accent,var(--workspace-bg,var(--bg-primary))); border-color:transparent; }
 .ms-app .ms-btn.primary:hover,.ms-app .ms-btn.primary:focus-visible { background:color-mix(in srgb,var(--workspace-accent) 88%,var(--workspace-text)); color:var(--ui-on-accent,var(--workspace-bg,var(--bg-primary))); border-color:transparent; }
-.ms-app .theme-grid { gap:12px; }
-.ms-app .theme-card { padding:10px; border:1px solid var(--tc-border,var(--workspace-line)); border-radius:10px; background:var(--tc-bg,var(--workspace-panel)); box-shadow:none; transition:border-color .15s ease,box-shadow .15s ease; }
+.ms-app .theme-grid { grid-template-columns:repeat(auto-fill,minmax(168px,1fr)); gap:12px; }
+.ms-app .theme-card { padding:10px; border:1px solid var(--tc-border,var(--workspace-line)); border-radius:12px; background:var(--tc-bg,var(--workspace-panel)); box-shadow:none; transition:border-color .15s ease,box-shadow .15s ease; }
 .ms-app .theme-card:hover { transform:none; border-color:color-mix(in srgb,var(--workspace-accent) 48%,var(--tc-border,var(--workspace-line))); box-shadow:none; }
 .ms-app .theme-card.active { border-color:var(--workspace-accent); box-shadow:0 0 0 1px var(--workspace-accent); }
 .ms-app .theme-card-preview { display:block; margin-bottom:8px; }
@@ -724,6 +724,15 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .ms-app .theme-card-description[hidden] { display:none; }
 .ms-app .theme-card-swatches { display:flex; gap:4px; margin-top:8px; }
 .ms-app .theme-card-swatches i { flex:1; height:4px; border-radius:1px; }
+.ms-app .theme-card.has-photo { padding:0; overflow:hidden; }
+.ms-app .theme-card.has-photo .theme-card-preview { position:relative; margin:0; aspect-ratio:16/10; border:0; border-radius:0; overflow:hidden; }
+.ms-app .theme-card-photo { position:absolute; inset:0; background-size:cover; background-repeat:no-repeat; background-position:center; }
+.ms-app .theme-card.has-photo .theme-card-bar,
+.ms-app .theme-card.has-photo .theme-card-line { display:none; }
+.ms-app .theme-card.has-photo .theme-card-body { position:absolute; inset:auto 0 0 0; min-height:0; padding:0; background:transparent !important; }
+.ms-app .theme-card.has-photo .theme-card-swatches { gap:0; margin:0; }
+.ms-app .theme-card.has-photo .theme-card-swatches i { height:3px; border-radius:0; }
+.ms-app .theme-card.has-photo .theme-card-name { padding:8px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ms-app .server-rail-item { border-radius:8px; border-color:var(--workspace-line); background:color-mix(in srgb,var(--workspace-panel) 55%,transparent); }
 .ms-app .server-rail-item:hover { background:var(--workspace-hover); border-color:var(--workspace-line-strong); }
 .ms-app .server-rail-item.selected,.ms-app .server-rail-card.active {

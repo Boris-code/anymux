@@ -1791,8 +1791,12 @@
         this._handlingAppearanceAction = true;
         try {
           if (action === 'set-theme') {
-            if (global.Theme && node.dataset.theme) global.Theme.apply(node.dataset.theme);
-            await refreshAppearance(['theme', 'surface']);
+            if (global.Theme && node.dataset.theme) {
+              const surf = typeof global.Theme.getSurface === 'function' ? global.Theme.getSurface() : null;
+              const follow = Boolean(surf && surf.mode === 'wallpaper' && surf.wallpaperSource !== 'custom');
+              global.Theme.apply(node.dataset.theme, follow ? { wallpaperFollow: true } : undefined);
+            }
+            await refreshAppearance(['theme']);
             return;
           }
           if (action === 'set-theme-mode') {

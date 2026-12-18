@@ -311,6 +311,15 @@ describe('appearance config & store v4', () => {
       terminal: { background: '#1e1b2e', foreground: '#e8e3f5', blue: '#7aa2f7' },
     });
     expect(validateCustomTheme({ name: 'Broken', background: 'javascript:alert(1)' })).toBeNull();
+    const withOptics = validateCustomTheme({
+      name: 'Optic Pack',
+      background: '#0f171a',
+      foreground: '#e4f0f2',
+      defaultWallpaper: 'aurora-starlight',
+      defaultSurface: { wallpaperBrightness: 94, blurRadius: 6, terminalTint: 46, saturation: 999 },
+    });
+    expect(withOptics.defaultWallpaper).toBe('aurora-starlight');
+    expect(withOptics.defaultSurface).toEqual({ wallpaperBrightness: 94, blurRadius: 6, terminalTint: 46, saturation: 200 });
   });
 
   it('persists config, uploads wallpapers, rejects traversal, and resets matching slots on delete', async () => {
