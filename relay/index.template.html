@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#1a1b26">
+  <meta name="theme-color" content="#07191d">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
   <title>接续工作台 — Anymux</title>
@@ -15,14 +15,14 @@
     if (!relayTheme) {
       try { relayTheme = localStorage.getItem('tmux_theme') || localStorage.getItem('panel_relay_theme'); } catch (_e) {}
     }
-    relayTheme = relayTheme || (matchMedia('(max-width: 760px), (pointer: coarse)').matches ? 'oyster' : 'tokyo-night');
+    relayTheme = relayTheme || (matchMedia('(max-width: 760px), (pointer: coarse)').matches ? 'misty-ink' : 'aurora-starlight');
   </script>
   <script src="theme.js"></script>
   <script>Theme.apply(relayTheme);</script>
   <style>
     * { box-sizing:border-box; }
     [hidden] { display:none!important; }
-    :root { --relay-bg:var(--workspace-bg,#1a1b26); --relay-panel:var(--workspace-panel,#24283b); --relay-text:var(--workspace-text,#c0caf5); --relay-muted:var(--workspace-muted,#a9b1d6); --relay-accent:var(--workspace-accent,#7aa2f7); --relay-line:var(--workspace-line,#414868); }
+    :root { --relay-bg:var(--workspace-bg,#07191d); --relay-panel:var(--workspace-panel,#0e262b); --relay-text:var(--workspace-text,#e4f4f1); --relay-muted:var(--workspace-muted,#b2d1cc); --relay-accent:var(--workspace-accent,#4edcb7); --relay-line:var(--workspace-line,#1f4247); }
     html { background:var(--relay-bg); color:var(--relay-text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; }
     body { margin:0; min-height:100vh; min-height:100dvh; }
     button,a,summary { -webkit-tap-highlight-color:transparent; }

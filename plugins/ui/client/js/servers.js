@@ -527,8 +527,8 @@
       var supportsLiquid = Boolean(T.supportsLiquidGlass && T.supportsLiquidGlass());
       var supportsRichEngine = Boolean(T.supportsMaterialEngine && T.supportsMaterialEngine());
       var themeMode = typeof T.getThemeMode === 'function' ? T.getThemeMode() : 'manual';
-      var lightThemeId = typeof T.getLightThemeId === 'function' ? T.getLightThemeId() : 'oyster';
-      var darkThemeId = typeof T.getDarkThemeId === 'function' ? T.getDarkThemeId() : 'tokyo-night';
+      var lightThemeId = typeof T.getLightThemeId === 'function' ? T.getLightThemeId() : 'misty-ink';
+      var darkThemeId = typeof T.getDarkThemeId === 'function' ? T.getDarkThemeId() : 'aurora-starlight';
       var currentThemeId = typeof T.getCurrent === 'function' ? T.getCurrent() : '';
       var accentOverride = typeof T.getAccentOverride === 'function' ? T.getAccentOverride() : null;
       var accentSwatches = typeof T.getAccentSwatches === 'function' ? T.getAccentSwatches() : [];
@@ -722,7 +722,7 @@
               + ' aria-pressed="' + (active ? 'true' : 'false') + '"'
               + ' style="background:' + esc(hexVal) + '" aria-label="强调色 ' + esc(hexVal) + '"></button>';
           }).join('')
-          + '<input id="appearance-accent-picker" class="accent-color-input" type="color" value="' + esc(accentOverride || '#7aa2f7') + '" aria-label="自定义取色">'
+          + '<input id="appearance-accent-picker" class="accent-color-input" type="color" value="' + esc(accentOverride || '#4edcb7') + '" aria-label="自定义取色">'
           + (accentOverride ? '<button type="button" class="ms-btn" data-action="reset-accent">恢复默认</button>' : '')
           + '</div></div>'
         );
@@ -884,11 +884,12 @@
             + (wp.previewBg ? ',' + esc(wp.previewBg) : '')
             + ';background-position:' + esc(wp.position || 'center') + '"></span>'
           : '';
+        var cardBorder = colors['--workspace-line'] || colors['--border-subtle'] || bgCard;
         var card = '<button type="button" class="theme-card' + (hasPhoto ? ' has-photo' : '') + (isActive ? ' active' : '') + '"'
           + ' data-action="set-theme" data-theme="' + esc(theme.id) + '"'
           + ' aria-pressed="' + (isActive ? 'true' : 'false') + '"'
           + (isActive ? ' aria-current="true"' : '')
-          + ' style="--tc-bg:' + esc(bg) + ';--tc-border:' + esc(isActive ? accent : bgCard) + ';--theme-card-ink:' + esc(text) + '">'
+          + ' style="--tc-bg:' + esc(bg) + ';--tc-border:' + esc(isActive ? accent : cardBorder) + ';--theme-card-ink:' + esc(text) + '">'
           + '<span class="theme-card-preview">'
           + photoLayer
           + '<span class="theme-card-bar" style="background:' + esc(bgCard) + '">'

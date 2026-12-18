@@ -261,7 +261,7 @@ public final class MainActivity extends Activity {
                             && prevUrl != null && endpoint.contains(prevUrl)
                             && prevPath != null && prevPath.endsWith("/login.html")) view.clearHistory();
                     view.evaluateJavascript("window.__tmuxAndroidTheme="
-                        + JSONObject.quote(preferences.getString("theme", "oyster")) + ";" + nativeScript, null);
+                        + JSONObject.quote(preferences.getString("theme", "misty-ink")) + ";" + nativeScript, null);
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -314,7 +314,7 @@ public final class MainActivity extends Activity {
     private void installBridge(WebView web) {
         if (themeScript != null) { themeScript.remove(); themeScript = null; }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            String theme = JSONObject.quote(preferences.getString("theme", "oyster"));
+            String theme = JSONObject.quote(preferences.getString("theme", "misty-ink"));
             themeScript = WebViewCompat.addDocumentStartJavaScript(web,
                 "if(window.top===window){try{localStorage.setItem('tmux_theme'," + theme + ");}catch(e){}}",
                 Collections.singleton(endpoint.origin()));

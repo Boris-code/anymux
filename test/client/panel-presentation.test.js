@@ -125,16 +125,16 @@ describe('panel presentation protocol', () => {
     input.value = 'my note';
     const listener = vi.fn();
     reader.document.addEventListener('panel-theme-change', listener);
-    win.Theme.apply('github-light');
+    win.Theme.apply('frost-peak');
     deliver(reader, win, engine.getTheme());
     expect(reader.document.querySelector('input')).toBe(input);
     expect(input.value).toBe('my note');
     expect(reader.document.querySelector('details').open).toBe(true);
     expect(reader.runs).toBe(1);
     expect(listener).toHaveBeenCalledOnce();
-    expect(listener.mock.calls[0][0].detail.themeId).toBe('github-light');
+    expect(listener.mock.calls[0][0].detail.themeId).toBe('frost-peak');
     expect(frame.srcdoc).toBe(originalSrcdoc);
-    expect(reader.document.documentElement.style.getPropertyValue('--pp-bg')).toBe('#ffffff');
+    expect(reader.document.documentElement.style.getPropertyValue('--pp-bg')).toBe('#f2f5fa');
   });
 
   it('rejects messages from other windows, origins, versions and invalid CSS values', () => {
@@ -142,7 +142,7 @@ describe('panel presentation protocol', () => {
     engine.mount(frame, html);
     const reader = child(frame.srcdoc, win);
     const initial = reader.PanelPresentation.getTheme();
-    win.Theme.apply('github-light');
+    win.Theme.apply('frost-peak');
     const next = engine.getTheme();
     deliver(reader, win, next, { source: reader });
     deliver(reader, win, next, { origin: 'https://other.test' });
@@ -158,7 +158,7 @@ describe('panel presentation protocol', () => {
     deliver(reader, win, null);
     expect(reader.PanelPresentation.getTheme()).toBe(initial);
     deliver(reader, win, next);
-    expect(reader.PanelPresentation.getTheme().themeId).toBe('github-light');
+    expect(reader.PanelPresentation.getTheme().themeId).toBe('frost-peak');
     const { appearance: _appearance, ...legacy } = next;
     deliver(reader, win, legacy);
     expect(reader.PanelPresentation.getTheme().appearance.material).toBe('solid');
@@ -168,11 +168,11 @@ describe('panel presentation protocol', () => {
     const { win, frame, engine } = host();
     engine.mount(frame, html);
     const post = vi.spyOn(frame.contentWindow, 'postMessage');
-    win.Theme.apply('oyster'); // changed while the document was loading
+    win.Theme.apply('misty-ink'); // changed while the document was loading
     frame.dispatchEvent(new win.Event('load'));
-    expect(post).toHaveBeenCalledWith(expect.objectContaining({ themeId: 'oyster', version: 1 }), '*');
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ themeId: 'misty-ink', version: 1 }), '*');
     const exported = child(engine.snapshot(frame), win);
-    expect(exported.PanelPresentation.getTheme().themeId).toBe('oyster');
+    expect(exported.PanelPresentation.getTheme().themeId).toBe('misty-ink');
     expect(frame.__panelPresentationSource).toBe(html);
     expect(Object.keys(engine.getTheme()).sort()).toEqual(['appearance', 'colorScheme', 'themeId', 'tokens', 'type', 'version']);
     expect(Object.values(engine.getTheme().tokens).every((value) => /^#[\da-f]{6}$/i.test(value))).toBe(true);
@@ -225,12 +225,12 @@ describe('panel presentation protocol', () => {
     engine.mount(frame, html);
     const reader = child(frame.srcdoc, win);
     const before = reader.PanelPresentation.getTheme();
-    win.Theme.apply('github-light');
+    win.Theme.apply('frost-peak');
     const partial = engine.getTheme();
     const omitted = { ...partial, tokens: { '--pp-bg': partial.tokens['--pp-bg'], '--pp-fg': partial.tokens['--pp-fg'] } };
     deliver(reader, win, omitted);
     const after = reader.PanelPresentation.getTheme();
-    expect(after.themeId).toBe('github-light');
+    expect(after.themeId).toBe('frost-peak');
     expect(after.tokens['--pp-bg']).toBe(partial.tokens['--pp-bg']);
     expect(after.tokens['--pp-accent']).toBe(before.tokens['--pp-accent']);
   });

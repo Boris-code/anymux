@@ -59,28 +59,41 @@ afterEach(() => {
 });
 
 describe('extended terminal themes', () => {
-  it('registers four distinct new palettes and their preview metadata', () => {
+  it('registers all 12 curated photography palettes and their preview metadata', () => {
     const Theme = loadTheme();
-    for (const id of ['prism', 'graphite', 'forest-ink', 'oyster']) {
+    const lightIds = ['misty-ink', 'pastel-pine', 'frost-peak'];
+    for (const id of [
+      'aurora-starlight', 'geminid-pier', 'fuji-startrails', 'starry-pine',
+      'alpine-night', 'amber-pine', 'miura-dusk', 'fuji-clouds',
+      'matterhorn-night', 'misty-ink', 'pastel-pine', 'frost-peak',
+    ]) {
       const theme = Theme.getThemeList().find((entry) => entry.id === id);
+      expect(theme, id).toBeTruthy();
       expect(theme.description).toBeTruthy();
+      expect(theme.defaultSurface).toBeTruthy();
       expect(theme.terminal.background).toBe(theme.colors['--workspace-bg']);
-      expect(theme.colorScheme).toBe(id === 'oyster' ? 'light' : 'dark');
+      expect(theme.colorScheme).toBe(lightIds.includes(id) ? 'light' : 'dark');
     }
   });
 
-  it('applies a new palette to both UI and terminal', () => {
-    const Theme = loadTheme('prism');
-    expect(Theme.getCurrent()).toBe('prism');
-    expect(Theme.getTerminalTheme().background).toBe('#191923');
-    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('prism');
-    expect(dom.window.document.documentElement.style.getPropertyValue('--bg-primary')).toBe('#191923');
+  it('applies a curated palette to both UI and terminal', () => {
+    const Theme = loadTheme('matterhorn-night');
+    expect(Theme.getCurrent()).toBe('matterhorn-night');
+    expect(Theme.getTerminalTheme().background).toBe('#0c141d');
+    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('matterhorn-night');
+    expect(dom.window.document.documentElement.style.getPropertyValue('--bg-primary')).toBe('#0c141d');
   });
 
   it.each([
-    ['tokyo-night-storm', 'tokyo-night'], ['catppuccin-mocha', 'prism'],
-    ['catppuccin-mocha-pastel', 'prism'], ['rose-pine-moon', 'prism'],
-    ['dracula', 'prism'], ['one-dark', 'graphite'], ['solarized-dark', 'deep-current'],
+    ['deep-current', 'aurora-starlight'], ['solarized-dark', 'aurora-starlight'],
+    ['forest-ink', 'geminid-pier'], ['tokyo-night', 'starry-pine'],
+    ['tokyo-night-storm', 'starry-pine'], ['nord', 'alpine-night'],
+    ['gruvbox-dark', 'amber-pine'], ['rose-pine-moon', 'amber-pine'],
+    ['one-dark', 'miura-dusk'], ['graphite', 'fuji-clouds'],
+    ['prism', 'matterhorn-night'], ['catppuccin-mocha', 'matterhorn-night'],
+    ['catppuccin-mocha-pastel', 'matterhorn-night'], ['dracula', 'matterhorn-night'],
+    ['oyster', 'misty-ink'], ['solarized-light', 'pastel-pine'],
+    ['github-light', 'frost-peak'],
   ])('migrates retired %s to %s one-way without legacy key back-overwrite', (oldId, newId) => {
     const Theme = loadTheme(oldId, { native: true, transparency: '25', glass: '65', appearance: true });
     expect(Theme.getCurrent()).toBe(newId);
@@ -90,21 +103,21 @@ describe('extended terminal themes', () => {
     expect([Theme.getTransparency(), Theme.getGlassIntensity()]).toEqual([25, 65]);
 
     // Applying a new theme writes ONLY anymux_appearance_v4; legacy keys must not overwrite v4.
-    Theme.apply('github-light');
-    expect(dom.window.localStorage.getItem('anymux_appearance_v4')).toContain('github-light');
+    Theme.apply('frost-peak');
+    expect(dom.window.localStorage.getItem('anymux_appearance_v4')).toContain('frost-peak');
     storageChange('tmux_theme', oldId);
     storageChange('tmux_native_transparency', '10');
-    storageChange('anymux_appearance_v3', JSON.stringify({ version: 3, themeUpdatedAt: Date.now() + 5000, theme: { themeId: 'oyster' } }));
-    expect(Theme.getCurrent()).toBe('github-light');
+    storageChange('anymux_appearance_v3', JSON.stringify({ version: 3, themeUpdatedAt: Date.now() + 5000, theme: { themeId: 'misty-ink' } }));
+    expect(Theme.getCurrent()).toBe('frost-peak');
     expect(Theme.getTransparency()).toBe(25);
   });
 
   it.each(['unknown-theme', '__proto__', 'toString'])('safely falls back for invalid saved theme %s', (id) => {
     const Theme = loadTheme(id);
-    expect(Theme.getCurrent()).toBe('tokyo-night');
+    expect(Theme.getCurrent()).toBe('aurora-starlight');
     Theme.apply(id);
-    expect(Theme.getCurrent()).toBe('tokyo-night');
-    expect(Theme.getTerminalTheme(id)).toEqual(Theme.getTerminalTheme('tokyo-night'));
+    expect(Theme.getCurrent()).toBe('aurora-starlight');
+    expect(Theme.getTerminalTheme(id)).toEqual(Theme.getTerminalTheme('aurora-starlight'));
   });
 
   it('announces theme changes so rendered previews can rebuild embedded colors', () => {
@@ -112,10 +125,10 @@ describe('extended terminal themes', () => {
     const listener = vi.fn();
     dom.window.document.addEventListener('tmux-theme-change', listener);
 
-    Theme.apply('github-light');
+    Theme.apply('frost-peak');
 
     expect(listener).toHaveBeenCalledOnce();
-    expect(listener.mock.calls[0][0].detail.themeId).toBe('github-light');
+    expect(listener.mock.calls[0][0].detail.themeId).toBe('frost-peak');
   });
 
   it('loads the theme before its terminal and preview consumers', () => {
@@ -150,12 +163,13 @@ function contrastRatio(foreground, background) {
 const channels = (color) => [1, 3, 5].map((offset) => parseInt(color.slice(offset, offset + 2), 16));
 
 describe('workbench semantic palettes', () => {
-  it('curates ten choices while retaining the existing default', () => {
+  it('curates twelve photography themes with aurora-starlight as the default', () => {
     const Theme = loadTheme();
-    expect(Theme.getCurrent()).toBe('tokyo-night');
+    expect(Theme.getCurrent()).toBe('aurora-starlight');
     expect(Theme.getThemeList().map(({ id }) => id)).toEqual([
-      'prism', 'graphite', 'deep-current', 'forest-ink', 'tokyo-night', 'nord',
-      'gruvbox-dark', 'oyster', 'solarized-light', 'github-light',
+      'aurora-starlight', 'geminid-pier', 'fuji-startrails', 'starry-pine',
+      'alpine-night', 'amber-pine', 'miura-dusk', 'fuji-clouds',
+      'matterhorn-night', 'misty-ink', 'pastel-pine', 'frost-peak',
     ]);
   });
 
@@ -165,7 +179,7 @@ describe('workbench semantic palettes', () => {
       Theme.apply(id);
       const root = dom.window.document.documentElement;
       const alpha = 0.92;
-      const scheme = ['github-light', 'solarized-light', 'oyster'].includes(id) ? 'light' : 'dark';
+      const scheme = ['misty-ink', 'pastel-pine', 'frost-peak'].includes(id) ? 'light' : 'dark';
       expect(root.style.colorScheme, id).toBe(scheme);
       for (const surface of ['bg', 'sidebar', 'panel', 'hover']) {
         const hex = colors['--workspace-' + surface];
@@ -187,34 +201,29 @@ describe('workbench semantic palettes', () => {
     }
   });
 
-  it('preserves classic ANSI slots used by TUI backgrounds and reverse video', () => {
+  it('returns immutable terminal palette copies and preserves authored ANSI slots', () => {
     const Theme = loadTheme();
     for (const [id, unchanged] of [
-      ['tokyo-night', { foreground: '#c0caf5', blue: '#7aa2f7', red: '#f7768e' }],
-      ['nord', { foreground: '#d8dee9', blue: '#81a1c1', green: '#a3be8c' }],
-      ['github-light', { foreground: '#1f2328', blue: '#0969da', red: '#cf222e' }],
-      ['gruvbox-dark', { foreground: '#ebdbb2', green: '#98971a', yellow: '#d79921' }],
+      ['aurora-starlight', { foreground: '#e4f4f1', blue: '#6ec2e8', green: '#5ce0b2' }],
+      ['starry-pine', { foreground: '#e6edf7', blue: '#8fb8ea', red: '#ed94a2' }],
+      ['misty-ink', { foreground: '#1f252d', blue: '#31587d', red: '#9e353d' }],
+      ['amber-pine', { foreground: '#f2e9e4', yellow: '#ecc88a' }],
     ]) {
       expect(Theme.getTerminalTheme(id), id).toMatchObject(unchanged);
     }
-    expect(Theme.getTerminalTheme('tokyo-night').brightBlack).toBe('#414868');
-    expect(Theme.getTerminalTheme('nord').red).toBe('#bf616a');
-    expect(Theme.getTerminalTheme('gruvbox-dark').blue).toBe('#458588');
-    expect(Theme.getTerminalTheme('solarized-light').brightWhite).toBe('#fdf6e3');
-    const palette = Theme.getTerminalTheme('deep-current');
-    expect(palette.blue).toBe('#7aa2f7');
-    expect(palette.cursor).toBe('#edbd8b');
+    const palette = Theme.getTerminalTheme('aurora-starlight');
+    expect(palette.cursor).toBe('#5ce0b2');
     palette.blue = '#000000';
-    expect(Theme.getTerminalTheme('deep-current').blue).toBe('#7aa2f7');
+    expect(Theme.getTerminalTheme('aurora-starlight').blue).toBe('#6ec2e8');
   });
 
-  it('corrects default text and selection contrast while keeping new ANSI palettes readable', () => {
+  it('keeps default text, selection, and all 15 ANSI foreground slots readable in every palette', () => {
     const Theme = loadTheme();
     const ansi = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
       'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
     for (const { id } of Theme.getThemeList()) {
       const palette = Theme.getTerminalTheme(id);
-      for (const key of ['foreground', 'cursor', ...(['prism', 'graphite', 'forest-ink', 'oyster'].includes(id) ? ansi : [])]) {
+      for (const key of ['foreground', 'cursor', ...ansi]) {
         expect(palette[key], id + '/' + key).toMatch(/^#[0-9a-f]{6}$/i);
         expect(contrastRatio(channels(palette[key]), channels(palette.background)), id + '/' + key)
           .toBeGreaterThanOrEqual(4.5);
@@ -280,29 +289,16 @@ describe('workbench semantic palettes', () => {
     }
 
     const byId = Object.fromEntries(Theme.getThemeList().map((entry) => [entry.id, entry]));
-    // Built-in palette fixes
-    expect(byId['solarized-light'].colors['--bg-card']).toBe('#f9f3e2');
-    expect(byId['solarized-light'].colors['--border-subtle']).toBe('#dbd3be');
-    expect(byId['solarized-light'].colors['--text-primary']).toBe('#2c3d42');
-    expect(byId['solarized-light'].terminal.selectionBackground).toBe('#ded6c0');
-    expect(byId['nord'].colors['--border-subtle']).toBe('#475063');
-    expect(byId['gruvbox-dark'].colors['--border-subtle']).toBe('#4d4642');
-    expect(byId['github-light'].colors['--bg-card']).toBe('#ffffff');
-    expect(byId['github-light'].colors['--border-subtle']).toBe('#d8dee4');
-
-    // Accents avoid +8% white over-bleaching
-    expect(byId['tokyo-night'].colors['--accent-blue']).toBe('#7aa2f7');
-    expect(byId['tokyo-night'].colors['--accent-orange']).toBe('#ff9e64');
-    expect(byId['gruvbox-dark'].colors['--accent-green']).toBe('#b8bb26');
-    expect(byId['gruvbox-dark'].colors['--accent-orange']).toBe('#fe8019');
-    expect(byId['nord'].colors['--accent-green']).toBe('#a3be8c');
+    expect(byId['aurora-starlight'].colors['--accent-green']).toBe('#5ce0b2');
+    expect(byId['misty-ink'].colors['--bg-card']).toBe('#f8f9fb');
+    expect(byId['frost-peak'].colors['--bg-primary']).toBe('#f2f5fa');
   });
 
-  it('keeps bright text legible on classic ANSI gray backgrounds', () => {
+  it('pairs each built-in theme with a readable brightBlack foreground slot', () => {
     const Theme = loadTheme();
-    for (const id of ['tokyo-night', 'nord', 'solarized-light']) {
+    for (const { id } of Theme.getThemeList()) {
       const palette = Theme.getTerminalTheme(id);
-      expect(contrastRatio(channels(palette.brightWhite), channels(palette.brightBlack)), id + '/SGR 97;100')
+      expect(contrastRatio(channels(palette.brightBlack), channels(palette.background)), id + '/brightBlack')
         .toBeGreaterThanOrEqual(4.5);
     }
   });
@@ -314,22 +310,22 @@ describe('workbench semantic palettes', () => {
     dom.window.Terminal = function (options) { this.options = options; };
     const term = dom.window.createTerminalInstance(120, 40, nozoom);
     expect(term.options.minimumContrastRatio).toBe(4.5);
-    expect(term.options.theme.brightBlack).toBe('#414868');
+    expect(term.options.theme.brightBlack).toMatch(/^#[0-9a-f]{6}$/i);
     expect(term.options.macOptionClickForcesSelection).toBe(!nozoom);
   });
 
   it('keeps picker previews opaque and isolated from native transparency and caller mutations', () => {
-    const Theme = loadTheme('prism', { native: true, transparency: '40' });
-    const preview = Theme.getThemeList().find(({ id }) => id === 'prism');
+    const Theme = loadTheme('matterhorn-night', { native: true, transparency: '40' });
+    const preview = Theme.getThemeList().find(({ id }) => id === 'matterhorn-night');
     expect(Theme.getTerminalTheme().background).toBe('rgba(0, 0, 0, 0)');
-    expect(preview.terminal.background).toBe('#191923');
+    expect(preview.terminal.background).toBe('#0c141d');
     preview.terminal.blue = '#000000';
-    expect(Theme.getTerminalTheme().blue).toBe('#a6a5f8');
+    expect(Theme.getTerminalTheme().blue).toBe('#74b6de');
     renderSettings();
-    const card = dom.window.document.querySelector('.theme-card[data-theme="prism"]');
-    expect(card.querySelector('.theme-card-description').textContent).toContain('烟紫');
+    const card = dom.window.document.querySelector('.theme-card[data-theme="matterhorn-night"]');
+    expect(card.querySelector('.theme-card-description').textContent).toContain('午夜钴青');
     expect(card.querySelectorAll('.theme-card-swatches i')).toHaveLength(6);
-    expect(card.querySelectorAll('.theme-card-swatches i')[3].style.background).toBe('rgb(166, 165, 248)');
+    expect(card.querySelectorAll('.theme-card-swatches i')[3].style.background).toBe('rgb(116, 182, 222)');
   });
 });
 
@@ -389,7 +385,7 @@ describe('native window transparency', () => {
     Theme.setTransparency(50);
     expect(Theme.supportsTransparency()).toBe(false);
     expect(Theme.getTransparency()).toBe(0);
-    expect(Theme.getTerminalTheme().background).toBe('#191923');
+    expect(Theme.getTerminalTheme().background).toBe('#0c141d');
     expect(root.hasAttribute('data-native-transparency')).toBe(false);
     expect(dom.window.document.getElementById('surface-transparency')).toBeNull();
     expect(dom.window.document.querySelector('[data-action="set-surface-mode"][data-mode="desktop"]')).toBeNull();
@@ -412,21 +408,21 @@ describe('native window transparency', () => {
   });
 
   it('restores transparency and keeps palette colors intact across theme changes', () => {
-    const Theme = loadTheme('prism', { native: true, transparency: '25' });
+    const Theme = loadTheme('matterhorn-night', { native: true, transparency: '25' });
     const root = dom.window.document.documentElement;
 
     expect(Theme.getTransparency()).toBe(25);
-    expect(root.style.getPropertyValue('--native-window-background')).toBe('rgba(25, 25, 35, 0.75)');
+    expect(root.style.getPropertyValue('--native-window-background')).toBe('rgba(12, 20, 29, 0.75)');
     expect(Theme.getTerminalTheme().background).toBe('rgba(0, 0, 0, 0)');
 
-    Theme.apply('github-light');
+    Theme.apply('frost-peak');
     const transparentPalette = Theme.getTerminalTheme();
     expect(Theme.getTransparency()).toBe(25);
-    expect(root.style.getPropertyValue('--native-window-background')).toBe('rgba(255, 255, 255, 0.75)');
-    expect(root.style.getPropertyValue('--bg-primary')).toBe('#ffffff');
+    expect(root.style.getPropertyValue('--native-window-background')).toBe('rgba(242, 245, 250, 0.75)');
+    expect(root.style.getPropertyValue('--bg-primary')).toBe('#f2f5fa');
 
     Theme.setTransparency(0);
-    expect(Theme.getTerminalTheme()).toEqual({ ...transparentPalette, background: '#ffffff' });
+    expect(Theme.getTerminalTheme()).toEqual({ ...transparentPalette, background: '#f2f5fa' });
     expect(root.hasAttribute('data-native-transparency')).toBe(false);
   });
 
@@ -440,18 +436,18 @@ describe('native window transparency', () => {
     expect(term.options.theme.background).toBe('rgba(0, 0, 0, 0)');
 
     const snap = Theme.getSnapshot();
-    snap.themes.native.themeId = 'prism';
+    snap.themes.native.themeId = 'matterhorn-night';
     snap.surfaces.native.transparency = 15;
     storageChange('anymux_appearance_v4', JSON.stringify(snap));
-    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('prism');
-    expect(term.options.theme.foreground).toBe('#e8e5f2');
+    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('matterhorn-night');
+    expect(term.options.theme.foreground).toBe('#e5eef6');
     expect(Theme.getTransparency()).toBe(15);
     expect(dom.window.document.documentElement.style.getPropertyValue('--native-window-background'))
-      .toBe('rgba(25, 25, 35, 0.85)');
+      .toBe('rgba(12, 20, 29, 0.85)');
 
     storageChange(null, null);
     expect(Theme.getTransparency()).toBe(0);
-    expect(term.options.theme.background).toBe('#1a1b26');
+    expect(term.options.theme.background).toBe('#07191d');
   });
 
   it('renders an accessible native transparency slider under desktop mode and applies input immediately', () => {
@@ -580,7 +576,7 @@ describe('native window transparency', () => {
     expect(dom.window.getComputedStyle(footer).backgroundColor).toBe('rgba(0, 0, 0, 0)');
     expect(dom.window.getComputedStyle(wp).backgroundColor).toBe('rgba(0, 0, 0, 0)');
 
-    Theme.setSurface({ mode: 'wallpaper', wallpaperSource: 'builtin', wallpaperId: 'tokyo-night-skyline' });
+    Theme.setSurface({ mode: 'wallpaper', wallpaperSource: 'builtin', wallpaperId: 'aurora-starlight' });
     expect(doc.documentElement.hasAttribute('data-wallpaper-active')).toBe(true);
     expect(dom.window.getComputedStyle(footer).backgroundColor).toBe('rgba(0, 0, 0, 0)');
     expect(dom.window.getComputedStyle(wp).backgroundColor).toBe('rgba(0, 0, 0, 0)');
@@ -747,7 +743,7 @@ describe('native window transparency', () => {
 
 describe('wallpapers, glass engine, auto scheme, custom themes & typography', () => {
   it('exposes 12 built-in wallpapers and resolves theme-matched wallpapers automatically', () => {
-    const Theme = loadTheme('tokyo-night');
+    const Theme = loadTheme('aurora-starlight');
     const wallpapers = Theme.getBuiltInWallpapers();
     expect(wallpapers).toHaveLength(12);
     for (const theme of Theme.getThemeList()) {
@@ -758,28 +754,33 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     const root = dom.window.document.documentElement;
     expect(Theme.isWallpaperActive()).toBe(true);
     expect(Theme.isBackdropActive()).toBe(true);
-    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/tokyo-night-skyline.webp');
+    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/aurora-starlight.webp');
     expect(root.hasAttribute('data-wallpaper-active')).toBe(true);
     expect(root.hasAttribute('data-backdrop-active')).toBe(true);
+    expect(root.style.getPropertyValue('--anymux-wp-position')).toBe('50% 42%');
     expect(Theme.getTerminalTheme().background).toBe('rgba(0, 0, 0, 0)');
     const backdrop = dom.window.document.getElementById('anymux-wallpaper-backdrop');
     expect(backdrop).not.toBeNull();
     expect(backdrop.hidden).toBe(false);
-    expect(backdrop.querySelector('.anymux-wp-image').style.backgroundImage).toContain('/wallpapers/tokyo-night-skyline.webp');
+    expect(backdrop.querySelector('.anymux-wp-image').style.backgroundImage).toContain('/wallpapers/aurora-starlight.webp');
 
-    Theme.apply('oyster');
-    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/oyster-dune.webp');
-    expect(backdrop.querySelector('.anymux-wp-image').style.backgroundImage).toContain('/wallpapers/oyster-dune.webp');
+    Theme.apply('misty-ink');
+    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/misty-ink.webp');
+    expect(backdrop.querySelector('.anymux-wp-image').style.backgroundImage).toContain('/wallpapers/misty-ink.webp');
 
-    Theme.apply('tokyo-night');
-    Theme.setWallpaper({ mode: 'builtin', id: 'nord-fjord' });
+    Theme.apply('matterhorn-night');
+    expect(root.style.getPropertyValue('--anymux-wp-position')).toBe('50% 24%');
+    expect(root.style.getPropertyValue('--anymux-wp-position-portrait')).toBe('50% 50%');
+
+    Theme.apply('aurora-starlight');
+    Theme.setWallpaper({ mode: 'builtin', id: 'alpine-night' });
     expect(Theme.getWallpaper().followTheme).toBe(false);
-    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/nord-fjord.webp');
+    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/alpine-night.webp');
 
     Theme.setWallpaper({ mode: 'none' });
     expect(Theme.isWallpaperActive()).toBe(false);
     expect(backdrop.hidden).toBe(true);
-    expect(Theme.getTerminalTheme().background).toBe('#1a1b26');
+    expect(Theme.getTerminalTheme().background).toBe('#07191d');
   });
 
   it('applies glass presets, fine CSS variables, and rich native Material/Liquid Glass payloads', () => {
@@ -851,38 +852,38 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(Theme.getSurface().blurRadius).toBe(14);
 
     // Zero-side-effect previewTheme / clearPreview preserves system mode & does not persist
-    Theme.setLightThemeId('oyster');
-    Theme.setDarkThemeId('tokyo-night');
+    Theme.setLightThemeId('misty-ink');
+    Theme.setDarkThemeId('aurora-starlight');
     Theme.setThemeMode('system');
     const savedBefore = dom.window.localStorage.getItem('anymux_appearance_v4');
-    Theme.previewTheme('github-light');
-    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('github-light');
+    Theme.previewTheme('frost-peak');
+    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('frost-peak');
     expect(Theme.getThemeMode()).toBe('system');
     expect(dom.window.localStorage.getItem('anymux_appearance_v4')).toBe(savedBefore);
     Theme.clearPreview();
-    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('tokyo-night');
+    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('aurora-starlight');
 
     // Syncing a remote config with desktop mode on native does NOT clobber web slot
     const snap = Theme.getSnapshot();
     snap.themes.web.updatedAt = Date.now() + 60000;
     snap.themes.web.mode = 'manual';
-    snap.themes.web.themeId = 'nord';
+    snap.themes.web.themeId = 'alpine-night';
     snap.surfaces.native.updatedAt = Date.now() + 60000;
     snap.surfaces.native.mode = 'desktop';
     snap.surfaces.native.transparency = 35;
     snap.surfaces.web.updatedAt = Date.now() + 60000;
     snap.surfaces.web.mode = 'wallpaper';
     snap.surfaces.web.wallpaperSource = 'builtin';
-    snap.surfaces.web.wallpaperId = 'nord-fjord';
+    snap.surfaces.web.wallpaperId = 'alpine-night';
     dom.window.Api = {
       get: vi.fn(async () => ({ config: snap, customWallpapers: [] })),
       put: vi.fn(async () => ({})),
     };
     await Theme.syncFromServer();
-    expect(Theme.getCurrent()).toBe('nord');
+    expect(Theme.getCurrent()).toBe('alpine-night');
     expect(Theme.getDeviceProfileKey()).toBe('web');
     expect(Theme.getSurface().mode).toBe('wallpaper');
-    expect(Theme.getSurface().wallpaperId).toBe('nord-fjord');
+    expect(Theme.getSurface().wallpaperId).toBe('alpine-night');
   });
 
   it('switches automatically between light and dark themes when system color scheme changes', () => {
@@ -899,15 +900,15 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     dom.window.eval(themeSource);
     const Theme = dom.window.Theme;
 
-    Theme.setLightThemeId('github-light');
-    Theme.setDarkThemeId('nord');
+    Theme.setLightThemeId('frost-peak');
+    Theme.setDarkThemeId('alpine-night');
     Theme.setThemeMode('system');
-    expect(Theme.getCurrent()).toBe('nord');
+    expect(Theme.getCurrent()).toBe('alpine-night');
 
     lightMatches = true;
     listeners.forEach((cb) => cb({ matches: true }));
-    expect(Theme.getCurrent()).toBe('github-light');
-    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('github-light');
+    expect(Theme.getCurrent()).toBe('frost-peak');
+    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('frost-peak');
   });
 
   it('enforces WCAG contrast on custom accent overrides and supports custom theme JSON import/export/delete', () => {
@@ -935,9 +936,9 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(exported.ui['--workspace-bg']).toBe('#0f1715');
 
     expect(Theme.deleteCustomTheme('custom-midnight-jade')).toBe(true);
-    expect(Theme.getCurrent()).toBe('tokyo-night');
+    expect(Theme.getCurrent()).toBe('aurora-starlight');
 
-    // Light custom themes must resolve the light default wallpaper (zen-silk), not obsidian-topo.
+    // Light custom themes must resolve the light default wallpaper (misty-ink), not aurora-starlight.
     const lightCustom = Theme.importThemeJson(JSON.stringify({
       name: 'Paper Daylight',
       terminal: {
@@ -948,7 +949,7 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
       },
     }));
     expect(lightCustom.colorScheme).toBe('light');
-    expect(lightCustom.defaultWallpaper).toBe('zen-silk');
+    expect(lightCustom.defaultWallpaper).toBe('misty-ink');
     expect(lightCustom.colors['--accent-orange']).toMatch(/^#[0-9a-f]{6}$/i);
     expect(lightCustom.colors['--ui-on-accent']).toBe('#ffffff');
     expect(Theme.deleteCustomTheme(lightCustom.id)).toBe(true);
@@ -958,13 +959,13 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     const Theme = loadTheme();
     const customA = Theme.importThemeJson({
       name: 'Optic A',
-      defaultWallpaper: 'nord-fjord',
+      defaultWallpaper: 'alpine-night',
       defaultSurface: { wallpaperBrightness: 76, blurRadius: 9, saturation: 124, brightness: 100, noiseOpacity: 2, sidebarTint: 26, terminalTint: 60 },
       terminal: { background: '#101820', foreground: '#e8eff5', blue: '#7ab4e8' },
     });
     const customB = Theme.importThemeJson({
       name: 'Optic B',
-      defaultWallpaper: 'oyster-dune',
+      defaultWallpaper: 'misty-ink',
       defaultSurface: { wallpaperBrightness: 112, blurRadius: 6, saturation: 108, brightness: 100, noiseOpacity: 1, sidebarTint: 34, terminalTint: 68 },
       terminal: { background: '#f2f4f7', foreground: '#1e242c', blue: '#2e5d8c' },
     });
@@ -983,12 +984,12 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(root.style.getPropertyValue('--anymux-wp-blur')).toBe('9px');
 
     // Switching with wallpaperFollow overrides a manual built-in wallpaper and applies matched optics
-    Theme.setSurface({ wallpaperSource: 'builtin', wallpaperId: 'prism-aurora', webPreset: 'clear' });
+    Theme.setSurface({ wallpaperSource: 'builtin', wallpaperId: 'matterhorn-night', webPreset: 'clear' });
     Theme.apply(customB.id, { wallpaperFollow: true });
     expect(Theme.getSurface().wallpaperSource).toBe('follow');
     expect(Theme.getSurface().webPreset).toBe('matched');
     expect(Theme.getSurface().terminalTint).toBe(68);
-    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/oyster-dune.webp');
+    expect(Theme.getResolvedWallpaperUrl()).toBe('/wallpapers/misty-ink.webp');
 
     // Dragging one slider transitions matched -> custom while keeping the other matched optics intact
     Theme.setSurface({ blurRadius: 15 });
@@ -1016,7 +1017,7 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     const remoteConfig = Theme.getSnapshot();
     remoteConfig.updatedAt = Date.now() + 60000;
     remoteConfig.themes.web.updatedAt = remoteConfig.updatedAt;
-    remoteConfig.themes.web.themeId = 'nord';
+    remoteConfig.themes.web.themeId = 'alpine-night';
     remoteConfig.surfaces.web.updatedAt = remoteConfig.updatedAt;
     remoteConfig.surfaces.web.mode = 'wallpaper';
     remoteConfig.surfaces.web.wallpaperSource = 'follow';
@@ -1026,7 +1027,7 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
       put: vi.fn(async () => ({})),
     };
     await Theme.syncFromServer();
-    expect(Theme.getCurrent()).toBe('nord');
+    expect(Theme.getCurrent()).toBe('alpine-night');
     expect(Theme.getWallpaper().mode).toBe('builtin');
 
     renderSettings();
@@ -1036,25 +1037,25 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
   });
 
   it('isolates theme state per device profile across web, native, and Android mobile', async () => {
-    const ThemeWeb = loadTheme('nord');
+    const ThemeWeb = loadTheme('alpine-night');
     const putWeb = vi.fn(async () => ({}));
     const remoteForWeb = ThemeWeb.getSnapshot();
-    remoteForWeb.themes.mobile = { updatedAt: Date.now() + 60000, mode: 'manual', themeId: 'oyster', lightThemeId: 'oyster', darkThemeId: 'tokyo-night', accentOverride: null };
+    remoteForWeb.themes.mobile = { updatedAt: Date.now() + 60000, mode: 'manual', themeId: 'misty-ink', lightThemeId: 'misty-ink', darkThemeId: 'aurora-starlight', accentOverride: null };
     dom.window.Api = {
       get: vi.fn(async () => ({ config: remoteForWeb, customWallpapers: [] })),
       put: putWeb,
     };
     await ThemeWeb.syncFromServer();
     // Newer mobile theme on server does NOT alter web theme.
-    expect(ThemeWeb.getCurrent()).toBe('nord');
+    expect(ThemeWeb.getCurrent()).toBe('alpine-night');
 
-    ThemeWeb.apply('prism');
+    ThemeWeb.apply('matterhorn-night');
     await ThemeWeb.saveToServer();
     expect(putWeb).toHaveBeenCalledOnce();
     const sentWeb = putWeb.mock.calls[0][1];
     expect(Object.keys(sentWeb.themes)).toEqual(['web']);
     expect(Object.keys(sentWeb.surfaces)).toEqual(['web']);
-    expect(sentWeb.themes.web.themeId).toBe('prism');
+    expect(sentWeb.themes.web.themeId).toBe('matterhorn-night');
 
     dom.window.close();
     dom = new JSDOM('<!doctype html><html><body></body></html>', {
@@ -1070,13 +1071,13 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
       version: 3,
       updatedAt: 5000,
       themeUpdatedAt: 5000,
-      theme: { mode: 'manual', themeId: 'oyster', lightThemeId: 'oyster', darkThemeId: 'tokyo-night', accentOverride: null, customThemes: [] },
+      theme: { mode: 'manual', themeId: 'misty-ink', lightThemeId: 'misty-ink', darkThemeId: 'aurora-starlight', accentOverride: null, customThemes: [] },
       surfaces: { mobile: { updatedAt: 5000, mode: 'solid' } },
     }));
     dom.window.eval(themeSource);
     const ThemeAndroid = dom.window.Theme;
     expect(ThemeAndroid.getDeviceProfileKey()).toBe('mobile');
-    expect(ThemeAndroid.getCurrent()).toBe('oyster');
+    expect(ThemeAndroid.getCurrent()).toBe('misty-ink');
     const snapAndroid = ThemeAndroid.getSnapshot();
     expect(snapAndroid.themes.mobile.updatedAt).toBe(5000);
     expect(snapAndroid.themes.web.updatedAt).toBe(0);
@@ -1085,14 +1086,14 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     const putMobile = vi.fn(async () => ({}));
     const remoteForMobile = ThemeAndroid.getSnapshot();
     remoteForMobile.themes.mobile.updatedAt = 0;
-    remoteForMobile.themes.web = { updatedAt: 9999999, mode: 'manual', themeId: 'forest-ink', lightThemeId: 'oyster', darkThemeId: 'tokyo-night', accentOverride: null };
-    remoteForMobile.themes.native = { updatedAt: 9999999, mode: 'manual', themeId: 'prism', lightThemeId: 'oyster', darkThemeId: 'tokyo-night', accentOverride: null };
+    remoteForMobile.themes.web = { updatedAt: 9999999, mode: 'manual', themeId: 'geminid-pier', lightThemeId: 'misty-ink', darkThemeId: 'aurora-starlight', accentOverride: null };
+    remoteForMobile.themes.native = { updatedAt: 9999999, mode: 'manual', themeId: 'matterhorn-night', lightThemeId: 'misty-ink', darkThemeId: 'aurora-starlight', accentOverride: null };
     dom.window.Api = {
       get: vi.fn(async () => ({ config: remoteForMobile, customWallpapers: [] })),
       put: putMobile,
     };
     await ThemeAndroid.syncFromServer();
-    expect(ThemeAndroid.getCurrent()).toBe('oyster');
+    expect(ThemeAndroid.getCurrent()).toBe('misty-ink');
     expect(putMobile).toHaveBeenCalledOnce();
     const sentMobile = putMobile.mock.calls[0][1];
     expect(Object.keys(sentMobile.themes)).toEqual(['mobile']);
@@ -1101,8 +1102,8 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     // Non-persisting apply must not mutate storage or schedule server save.
     const storedBefore = dom.window.localStorage.getItem('anymux_appearance_v4');
     putMobile.mockClear();
-    ThemeAndroid.apply('graphite', { persist: false, sync: false });
-    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('graphite');
+    ThemeAndroid.apply('fuji-clouds', { persist: false, sync: false });
+    expect(dom.window.document.documentElement.getAttribute('data-theme')).toBe('fuji-clouds');
     expect(dom.window.localStorage.getItem('anymux_appearance_v4')).toBe(storedBefore);
     expect(putMobile).not.toHaveBeenCalled();
   });
@@ -1161,8 +1162,8 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(Theme.getDeviceProfileKey()).toBe('mobile');
     expect(matchMediaSpy).not.toHaveBeenCalled();
 
-    // Lazy built-in compilation still exposes all 10 themes identically via getThemeList().
-    expect(Theme.getThemeList().map((t) => t.id)).toHaveLength(10);
+    // Lazy built-in compilation still exposes all 12 themes identically via getThemeList().
+    expect(Theme.getThemeList().map((t) => t.id)).toHaveLength(12);
 
     // Solid-mode .seam-chromeless-bar must not trigger backdrop-filter GPU readback over live terminal canvases.
     const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');

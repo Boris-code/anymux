@@ -38,7 +38,7 @@ describe('animated relay and client theme continuity', () => {
   it('uses every workspace palette directly and records later native theme changes', () => {
     setup();
     const themes = win.Theme.getThemeList();
-    expect(themes.length).toBe(10);
+    expect(themes.length).toBe(12);
     for (const theme of themes) {
       win.Theme.apply(theme.id);
       expect(win.localStorage.getItem('panel_relay_theme')).toBe(theme.id);
@@ -48,12 +48,13 @@ describe('animated relay and client theme continuity', () => {
   });
 
   it.each([
-    [{ mobile: true }, 'oyster'],
-    [{ stored: { panel_relay_theme: 'forest-ink' } }, 'forest-ink'],
-    [{ mobile: true, stored: { tmux_theme: 'deep-current', panel_relay_theme: 'oyster' } }, 'deep-current'],
-    [{ search: '?theme=prism', stored: { tmux_theme: 'graphite' } }, 'prism'],
-    [{ search: '?theme=catppuccin-mocha' }, 'prism'],
-    [{ search: '?theme=unknown' }, 'tokyo-night'],
+    [{ mobile: true }, 'misty-ink'],
+    [{ stored: { panel_relay_theme: 'geminid-pier' } }, 'geminid-pier'],
+    [{ mobile: true, stored: { tmux_theme: 'aurora-starlight', panel_relay_theme: 'misty-ink' } }, 'aurora-starlight'],
+    [{ search: '?theme=matterhorn-night', stored: { tmux_theme: 'fuji-clouds' } }, 'matterhorn-night'],
+    [{ search: '?theme=catppuccin-mocha' }, 'matterhorn-night'],
+    [{ search: '?theme=oyster' }, 'misty-ink'],
+    [{ search: '?theme=unknown' }, 'aurora-starlight'],
   ])('restores client preference %j as %s', (options, expected) => {
     setup(options);
     expect(win.document.documentElement.dataset.theme).toBe(expected);
@@ -66,7 +67,7 @@ describe('animated relay and client theme continuity', () => {
     const target = new URL(win.__navigate.mock.calls[0][0]);
     expect(target.origin).toBe('https://192.168.1.12:7681');
     expect(target.pathname).toBe('/login.html');
-    expect(Object.fromEntries(target.searchParams)).toEqual({ relay: '1', theme: 'oyster' });
+    expect(Object.fromEntries(target.searchParams)).toEqual({ relay: '1', theme: 'misty-ink' });
     expect(win.document.body.dataset.state).toBe('ready');
     expect(win.document.getElementById('go').href).toBe(target.href);
     expect(fetch.mock.calls[0][0]).toBe('https://dns.alidns.com/resolve?name=example.duckdns.org&type=A');
@@ -74,7 +75,7 @@ describe('animated relay and client theme continuity', () => {
 
   it('hands off token and theme, then strips both from the panel address bar', async () => {
     const token = 'trusted+token /=';
-    setup({ search: '?theme=forest-ink', stored: { panel_relay_token: token }, fetch: vi.fn(async () => answer()) });
+    setup({ search: '?theme=geminid-pier', stored: { panel_relay_token: token }, fetch: vi.fn(async () => answer()) });
     await vi.waitFor(() => expect(win.__navigate).toHaveBeenCalledOnce());
     const url = win.__navigate.mock.calls[0][0];
     expect(new URL(url).search).toBe('');
@@ -85,18 +86,18 @@ describe('animated relay and client theme continuity', () => {
       panel.window.eval(themeSource);
       expect(panel.window.Auth.getToken()).toBe(token);
       expect(panel.window.localStorage.getItem('tmux_relay_login')).toBe('1');
-      expect(panel.window.Theme.getCurrent()).toBe('forest-ink');
+      expect(panel.window.Theme.getCurrent()).toBe('geminid-pier');
       expect(panel.window.location.hash).toBe('');
     } finally { panel.window.close(); }
   });
 
   it('deposits login state and returns with the selected palette', () => {
     const params = new URLSearchParams({ store: 'test-session', return: 'https://192.168.1.15:7681/' });
-    setup({ search: '?theme=github-light', hash: '#' + params });
+    setup({ search: '?theme=frost-peak', hash: '#' + params });
     expect(win.fetch).not.toHaveBeenCalled();
     expect(win.localStorage.getItem('panel_relay_token')).toBe('test-session');
     const fragment = new URLSearchParams(new URL(win.__navigate.mock.calls[0][0]).hash.slice(1));
-    expect(Object.fromEntries(fragment)).toEqual({ handoff: 'test-session', theme: 'github-light', relay: '1' });
+    expect(Object.fromEntries(fragment)).toEqual({ handoff: 'test-session', theme: 'frost-peak', relay: '1' });
   });
 
   it.each(['marked handoff', 'legacy Android handoff'])(
@@ -228,16 +229,16 @@ describe('animated relay and client theme continuity', () => {
 
   it('adopts the relay palette on the login page before Theme loads', () => {
     const login = readFileSync('plugins/auth/client/login.html', 'utf8');
-    win = new JSDOM(login, { url: 'https://panel.example/login.html?relay=1&theme=oyster', runScripts: 'outside-only' }).window;
+    win = new JSDOM(login, { url: 'https://panel.example/login.html?relay=1&theme=misty-ink', runScripts: 'outside-only' }).window;
     win.eval([...win.document.scripts].find(s => !s.src).textContent);
     win.eval(themeSource);
-    expect(win.Theme.getCurrent()).toBe('oyster');
+    expect(win.Theme.getCurrent()).toBe('misty-ink');
   });
 
   it('can connect with the selected theme when storage is unavailable', async () => {
-    setup({ search: '?theme=oyster', blockedStorage: true, fetch: vi.fn(async () => answer()) });
+    setup({ search: '?theme=misty-ink', blockedStorage: true, fetch: vi.fn(async () => answer()) });
     await vi.waitFor(() => expect(win.__navigate).toHaveBeenCalledOnce());
-    expect(new URL(win.__navigate.mock.calls[0][0]).searchParams.get('theme')).toBe('oyster');
+    expect(new URL(win.__navigate.mock.calls[0][0]).searchParams.get('theme')).toBe('misty-ink');
   });
 
   it('can return a deposit safely when relay storage is blocked', () => {

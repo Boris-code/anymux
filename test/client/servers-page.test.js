@@ -209,12 +209,12 @@ describe('ServersPage real connection facts and actions', () => {
   it('previews workbench semantic colors from the real theme registry', () => {
     const ctx = setup();
     ctx.doc.getElementById('view').innerHTML = ctx.Page.renderSettings();
-    const card = ctx.doc.querySelector('[data-theme="deep-current"]');
-    const colors = ctx.win.Theme.getThemeList().find((theme) => theme.id === 'deep-current').colors;
+    const card = ctx.doc.querySelector('[data-theme="aurora-starlight"]');
+    const colors = ctx.win.Theme.getThemeList().find((theme) => theme.id === 'aurora-starlight').colors;
     const toRGB = (hex) => 'rgb(' + [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(', ') + ')';
     expect(card.querySelector('.theme-card-bar').style.background).toBe(toRGB(colors['--workspace-sidebar']));
     expect(card.querySelectorAll('.theme-card-bar span')[2].style.background).toBe(toRGB(colors['--workspace-accent']));
-    expect(card.querySelector('.theme-card-name').textContent).toBe('Deep Current');
+    expect(card.querySelector('.theme-card-name').textContent).toBe('极光星河');
   });
 });
 

@@ -93,7 +93,7 @@ describe('HTML and PDF previews', () => {
     expect(first.isConnected).toBe(false);
     const sync = vi.spyOn(window.PanelPresentation, 'sync');
     const srcdoc = second.srcdoc;
-    window.Theme.apply('github-light');
+    window.Theme.apply('frost-peak');
     expect(sync.mock.calls.some(([root]) => root?.contains(first))).toBe(true);
     expect(sync.mock.calls.some(([root]) => root?.contains(second))).toBe(true);
     expect(second.srcdoc).toBe(srcdoc);
@@ -102,7 +102,7 @@ describe('HTML and PDF previews', () => {
     expect(window.document.querySelector('.fp-html-source code').textContent).toBe(content);
     const exported = new JSDOM((await preview._test.buildStandaloneDoc()).html);
     const snapshot = exported.window.document.querySelector('iframe');
-    expect(snapshot.srcdoc).toContain('github-light');
+    expect(snapshot.srcdoc).toContain('frost-peak');
     expect(snapshot.getAttribute('sandbox')).toBe('allow-scripts');
     expect(snapshot.hidden).toBe(false);
     exported.window.close();

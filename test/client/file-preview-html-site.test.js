@@ -157,8 +157,8 @@ describe('multi-file HTML site preview client', () => {
     const frame = window.document.querySelector('.fp-html-wrap iframe');
     expect(frame.getAttribute('data-panel-presentation')).toBe('1');
     const post = vi.spyOn(frame.contentWindow, 'postMessage');
-    window.Theme.apply('github-light');
-    expect(post).toHaveBeenCalledWith(expect.objectContaining({ themeId: 'github-light' }), '*');
+    window.Theme.apply('frost-peak');
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ themeId: 'frost-peak' }), '*');
     expect(frame.getAttribute('src')).toBe('/p/grantPres/report.html');
     preview.close();
     window.close();

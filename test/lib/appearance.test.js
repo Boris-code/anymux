@@ -282,11 +282,11 @@ describe('appearance config & store v4', () => {
     }, base);
 
     expect(afterDelete.customThemes).toEqual([]);
-    expect(afterDelete.themes.native.themeId).toBe('tokyo-night');
+    expect(afterDelete.themes.native.themeId).toBe('aurora-starlight');
     expect(afterDelete.themes.native.updatedAt).toBe(2000);
     expect(afterDelete.themes.web.themeId).toBe('nord');
     expect(afterDelete.themes.web.updatedAt).toBe(1000);
-    expect(afterDelete.themes.mobile.lightThemeId).toBe('oyster');
+    expect(afterDelete.themes.mobile.lightThemeId).toBe('misty-ink');
     expect(afterDelete.themes.mobile.darkThemeId).toBe('prism');
     expect(afterDelete.themes.mobile.updatedAt).toBe(2000);
   });
@@ -340,7 +340,7 @@ describe('appearance config & store v4', () => {
     const reloaded = new AppearanceStore(dir);
     await reloaded.ready();
     expect(reloaded.getConfig().themes.web.themeId).toBe('prism');
-    expect(reloaded.getConfig().themes.mobile.themeId).toBe('tokyo-night');
+    expect(reloaded.getConfig().themes.mobile.themeId).toBe('aurora-starlight');
     expect(reloaded.getConfig().surfaces.web).toMatchObject({ mode: 'wallpaper', wallpaperSource: 'custom', wallpaperId: uploaded.id });
     expect(reloaded.getConfig().surfaces.native.mode).toBe('desktop');
     expect(await reloaded.listWallpapers()).toHaveLength(1);
@@ -371,7 +371,7 @@ describe('/api/appearance HTTP routes', () => {
     const initial = await (await fetch(`${base}/api/appearance`)).json();
     expect(initial.success).toBe(true);
     expect(initial.data.config.version).toBe(4);
-    expect(initial.data.config.themes.web.themeId).toBe('tokyo-night');
+    expect(initial.data.config.themes.web.themeId).toBe('aurora-starlight');
 
     const updated = await (await fetch(`${base}/api/appearance`, {
       method: 'PUT',
@@ -382,7 +382,7 @@ describe('/api/appearance HTTP routes', () => {
       }),
     })).json();
     expect(updated.data.config.themes.web.themeId).toBe('nord');
-    expect(updated.data.config.themes.mobile.themeId).toBe('tokyo-night');
+    expect(updated.data.config.themes.mobile.themeId).toBe('aurora-starlight');
     expect(updated.data.config.surfaces.web.blurRadius).toBe(30);
 
     const form = new FormData();

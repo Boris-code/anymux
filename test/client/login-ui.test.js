@@ -151,23 +151,23 @@ describe('shared desktop and mobile login', () => {
     const existingV4 = JSON.stringify({
       version: 4,
       updatedAt: 1000,
-      themes: { web: { updatedAt: 1000, mode: 'manual', themeId: 'tokyo-night', lightThemeId: 'oyster', darkThemeId: 'tokyo-night', accentOverride: null } },
+      themes: { web: { updatedAt: 1000, mode: 'manual', themeId: 'aurora-starlight', lightThemeId: 'misty-ink', darkThemeId: 'aurora-starlight', accentOverride: null } },
     });
     const fetch = vi.fn(async () => ({ json: async () => ({ success: true, data: { token, trusted: true } }) }));
     const doc = setup(fetch, {
-      search: '?relay=1&theme=oyster',
+      search: '?relay=1&theme=misty-ink',
       stored: { anymux_appearance_v4: existingV4 },
       relay: 'https://relay.example/',
       loadTheme: true,
     });
-    expect(win.Theme.getCurrent()).toBe('oyster');
-    expect(doc.documentElement.getAttribute('data-theme')).toBe('oyster');
+    expect(win.Theme.getCurrent()).toBe('misty-ink');
+    expect(doc.documentElement.getAttribute('data-theme')).toBe('misty-ink');
 
     // Switch active theme in v4 without touching legacy tmux_theme; relay bounce must carry Theme.getCurrent().
-    win.Theme.apply('github-light', { sync: false });
+    win.Theme.apply('frost-peak', { sync: false });
     submitTrusted(doc);
     await vi.waitFor(() => expect(win.__navigate).toHaveBeenCalledOnce());
     const target = new URL(win.__navigate.mock.calls[0][0]);
-    expect(target.searchParams.get('theme')).toBe('github-light');
+    expect(target.searchParams.get('theme')).toBe('frost-peak');
   });
 });
