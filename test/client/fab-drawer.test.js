@@ -169,6 +169,14 @@ describe('mobile input deck', () => {
     // No timer or promise may move this out of iOS's trusted user gesture.
     expect(focus).toHaveBeenCalledOnce();
     expect(win.document.activeElement).toBe(textarea);
+    const uploadBtn = deck.querySelector('.mobile-terminal-upload');
+    expect(uploadBtn).not.toBeNull();
+    const fileInput = host.querySelector('input[type="file"]');
+    const clickSpy = vi.spyOn(fileInput, 'click');
+    uploadBtn.click();
+    expect(fileInput.accept).toBe('image/*');
+    expect(clickSpy).toHaveBeenCalledOnce();
+
     expect(host.querySelector('.fab-drawer-mount')).toBeNull();
   });
 
@@ -187,6 +195,13 @@ describe('mobile input deck', () => {
     expect(win.document.documentElement.classList.contains('mobile-tools-open')).toBe(true);
     expect(mount.getAttribute('aria-hidden')).toBe('false');
     expect(mount.querySelector('.scene-inline').tagName).toBe('BUTTON');
+    const drawerUpload = mount.querySelector('.fab-drawer-upload-btn');
+    expect(drawerUpload).not.toBeNull();
+    const drawerFileInput = host.querySelector('input[type="file"]');
+    const drawerClickSpy = vi.spyOn(drawerFileInput, 'click');
+    drawerUpload.click();
+    expect(drawerFileInput.accept).toBe('');
+    expect(drawerClickSpy).toHaveBeenCalledOnce();
     button(win, '↑').click();
     expect(send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'input', data: '\x1b[A' }));
     expect(mount.classList.contains('open')).toBe(true);

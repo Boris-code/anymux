@@ -92,31 +92,47 @@ function _createFabPanel(container) {
   // -- File input for upload --
   var fileInput = document.createElement('input');
   fileInput.type = 'file';
+  fileInput.multiple = true;
   fileInput.style.display = 'none';
   container.appendChild(fileInput);
+  var uploadEnabled = typeof PanelSlots === 'undefined' || typeof Api === 'undefined' || PanelSlots.hasPlugin('upload', Api.activeServerId());
+  function openFilePicker(acceptImages) {
+    fileInput.accept = acceptImages ? 'image/*' : '';
+    fileInput.value = '';
+    fileInput.click();
+  }
 
   fileInput.addEventListener('change', function () {
-    if (!fileInput.files || !fileInput.files[0]) return;
-    var file = fileInput.files[0];
+    var files = Array.prototype.slice.call(fileInput.files || []);
+    if (!files.length) return;
     if (!TerminalTarget.hasNode()) {
       _showToast('该服务器未安装面板服务，暂不支持上传');
       return;
     }
-    var formData = new FormData();
-    formData.append('file', file);
+    var kind = fileInput.accept === 'image/*' ? 'image' : 'file';
+    var targetEl = (terminalState.term && terminalState.term.element) || terminalState.termContainer || container;
+    if (window.TerminalUpload && window.TerminalUpload.submit && window.TerminalUpload.submit(targetEl, files, kind)) {
+      return;
+    }
     fabEl.classList.add('uploading');
-    fetch(Api.activeUrl('/api/upload'), {
-      method: 'POST',
-      headers: Auth.headers(),
-      body: formData,
-    })
-      .then(function (res) {
-        if (!res.ok) return res.json().then(function (j) { throw new Error(j.error || '上传失败'); });
-        return res.json();
+    Promise.all(files.map(function (file) {
+      var formData = new FormData();
+      formData.append('file', file);
+      return fetch(Api.activeUrl('/api/upload'), {
+        method: 'POST',
+        headers: Auth.headers(),
+        body: formData,
       })
-      .then(function (result) {
-        _copyToClipboard(result.data.path);
-        _showToast('路径已复制: ' + result.data.path);
+        .then(function (res) {
+          if (!res.ok) return res.json().then(function (j) { throw new Error(j.error || '上传失败'); });
+          return res.json();
+        })
+        .then(function (result) { return result.data.nativePath || result.data.path; });
+    }))
+      .then(function (paths) {
+        var joined = paths.join(' ');
+        _copyToClipboard(joined);
+        _showToast('路径已复制: ' + joined);
       })
       .catch(function (err) {
         _showToast('上传失败: ' + err.message, 3000);
@@ -137,10 +153,16 @@ function _createFabPanel(container) {
     '<div class="mobile-terminal-quick-keys" role="group" aria-label="常用按键">' +
     '<button type="button" data-terminal-key="esc" aria-label="发送 Escape">Esc</button>' +
     '<button type="button" data-terminal-key="tab" aria-label="发送 Tab">Tab</button></div>' +
+    (uploadEnabled
+      ? '<button type="button" class="mobile-terminal-upload" title="发送图片" aria-label="发送图片">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15.5-4.5-4.5L6 20"/></svg></button>'
+      : '') +
     '<button type="button" class="mobile-terminal-keyboard" aria-label="打开键盘输入">' +
     '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 15h10"/></svg><span>输入</span></button>';
   container.appendChild(controlsEl);
   var fabEl = controlsEl.querySelector('.fab-tool');
+  var uploadBtn = controlsEl.querySelector('.mobile-terminal-upload');
+  if (uploadBtn) uploadBtn.addEventListener('click', function () { openFilePicker(true); });
   controlsEl.querySelector('[data-terminal-key="esc"]').addEventListener('click', function () { _sendTermData('\x1b'); });
   controlsEl.querySelector('[data-terminal-key="tab"]').addEventListener('click', function () { _sendTermData('\t'); });
   controlsEl.querySelector('.mobile-terminal-keyboard').addEventListener('click', focusKeyboard);
@@ -186,12 +208,12 @@ function _createFabPanel(container) {
       fabDrawerApi = window.FabDrawer.mount(drawerMountEl, {
         sendKey: function (seq) {
           if (seq === '__upload__') {
-            fileInput.value = '';
-            fileInput.click();
+            openFilePicker(false);
           } else {
             _sendTermData(seq);
           }
         },
+        onUpload: uploadEnabled ? function () { openFilePicker(false); } : null,
         onKeyboard: focusKeyboard,
         onClose: function () { toggleDrawer(false); },
       });

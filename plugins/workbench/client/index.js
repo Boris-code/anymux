@@ -403,16 +403,53 @@ export function createWorkbench(global, options = {}) {
   }
   function installTools(owner) {
     const tools = element('div', 'mobile-terminal-controls wb-mobile-tools');
-    const upload = element('input'); upload.type = 'file'; upload.hidden = true;
+    const upload = element('input'); upload.type = 'file'; upload.multiple = true; upload.hidden = true; upload.dataset.wbUpload = 'file';
+    const imageUpload = element('input'); imageUpload.type = 'file'; imageUpload.accept = 'image/*'; imageUpload.multiple = true; imageUpload.hidden = true; imageUpload.dataset.wbUpload = 'image';
     const drawer = element('div', 'fab-drawer-mount'); drawer.id = 'workbench-key-drawer'; drawer.inert = true;
     let drawerApi;
     let drawerOpen = false;
+    const triggerUpload = (kind = 'file') => {
+      if (mounted !== owner) return;
+      if (!hasPlugin('upload', owner.serverId)) { notify('此服务器未启用上传插件'); return; }
+      const input = kind === 'image' ? imageUpload : upload;
+      // Keep synchronous inside the trusted click gesture for iOS Safari.
+      input.value = '';
+      input.click();
+    };
+    const handleFiles = async (fileList, kind = 'file') => {
+      const files = Array.from(fileList || []).filter(Boolean);
+      const source = context().source;
+      if (!files.length || !source || !hasPlugin('upload', source.serverId)) return;
+      if (global.TerminalUpload?.submit?.(owner.terminal, files, kind, source.paneId)) return;
+      try {
+        const uploadedPaths = [];
+        for (const file of files) {
+          const form = new global.FormData(); form.append('file', file);
+          const response = await global.fetch(nodeUrl(source.serverId, '/api/upload'), { method: 'POST', headers: global.Auth?.headers?.() || {}, body: form });
+          if (!response.ok) throw new Error('上传失败');
+          const result = await response.json();
+          const uploadedPath = typeof result.data?.nativePath === 'string' && result.data.nativePath
+            ? result.data.nativePath
+            : result.data?.path;
+          if (uploadedPath) uploadedPaths.push(uploadedPath);
+        }
+        if (uploadedPaths.length) {
+          const joined = uploadedPaths.join(' ');
+          const currentSource = context().source;
+          const samePane = mounted === owner && currentSource && currentSource.serverId === source.serverId && currentSource.paneId === source.paneId;
+          global._copyToClipboard?.(joined);
+          if (samePane && owner.session?.paste?.(joined)) {
+            notify('已插入并复制路径：' + joined);
+          } else {
+            notify('路径已复制：' + joined);
+          }
+        }
+      } catch (error) { notify(error); }
+    };
     const send = (data) => {
       if (mounted !== owner) return;
-      if (data === '__upload__') {
-        if (!hasPlugin('upload', owner.serverId)) { notify('此服务器未启用上传插件'); return; }
-        upload.value = ''; upload.click();
-      }
+      if (data === '__upload__') triggerUpload('file');
+      else if (data === '__upload_image__') triggerUpload('image');
       else if (!owner.session?.send(data)) notify('终端尚未连接，按键未发送');
     };
     const toggleDrawer = (open) => {
@@ -425,7 +462,12 @@ export function createWorkbench(global, options = {}) {
       if (open && !hasPlugin('keypad', owner.serverId)) return;
       if (open && !drawerApi && global.FabDrawer) {
         global.FabMigrate?.runOnce();
-        drawerApi = global.FabDrawer.mount(drawer, { sendKey: send, onKeyboard: focusKeyboard, onClose: () => toggleDrawer(false) });
+        drawerApi = global.FabDrawer.mount(drawer, {
+          sendKey: send,
+          onUpload: hasPlugin('upload', owner.serverId) ? () => triggerUpload('file') : null,
+          onKeyboard: focusKeyboard,
+          onClose: () => toggleDrawer(false),
+        });
       }
       if (open && drawerApi) {
         const target = mounted?.session?.context;
@@ -602,6 +644,32 @@ export function createWorkbench(global, options = {}) {
       }, { repeatable: item.repeatable, ariaLabel: item.ariaLabel });
     }
     quick('paste', '粘贴', async () => {
+      if (typeof global.navigator.clipboard?.read === 'function' && hasPlugin('upload', owner.serverId)) {
+        try {
+          const items = await global.navigator.clipboard.read();
+          if (Array.isArray(items) && items.length) {
+            const images = [];
+            let textBlob = null;
+            for (const item of items) {
+              const imgType = item?.types?.find((t) => /^image\//i.test(t));
+              if (imgType) {
+                const blob = await item.getType(imgType);
+                const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+                images.push(typeof global.File === 'function' ? new global.File([blob], `clipboard.${ext}`, { type: imgType }) : blob);
+              } else if (!textBlob && item?.types?.includes('text/plain')) {
+                textBlob = await item.getType('text/plain');
+              }
+            }
+            if (images.length) { await handleFiles(images, 'image'); return; }
+            if (textBlob) {
+              const text = await textBlob.text();
+              if (!text) { notify('剪贴板为空'); return; }
+              if (!owner.session?.paste(text)) notify('终端尚未连接，内容未发送');
+              return;
+            }
+          }
+        } catch { /* fall back to readText when clipboard.read is unavailable or denied */ }
+      }
       if (!global.navigator.clipboard?.readText) throw new Error('当前浏览器不支持读取剪贴板');
       const text = await global.navigator.clipboard.readText();
       if (!text) { notify('剪贴板为空'); return; }
@@ -613,36 +681,29 @@ export function createWorkbench(global, options = {}) {
     dismissKbd.setAttribute('aria-label', '收起键盘');
     dismissKbd.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
     dismissKbd.addEventListener('click', () => { doc.activeElement?.blur?.(); });
+    const uploadBtn = element('button', 'wb-mobile-upload');
+    uploadBtn.type = 'button';
+    uploadBtn.title = '发送图片';
+    uploadBtn.setAttribute('aria-label', '发送图片');
+    uploadBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15.5-4.5-4.5L6 20"/></svg>';
+    uploadBtn.addEventListener('mousedown', (event) => event.preventDefault());
+    uploadBtn.addEventListener('click', () => triggerUpload('image'));
     const keyboard = element('button', 'mobile-terminal-keyboard', '输入'); keyboard.type = 'button'; keyboard.setAttribute('aria-label', '打开键盘输入'); keyboard.addEventListener('click', focusKeyboard);
-    tools.append(dismissKbd, ...(hasPlugin('keypad', owner.serverId) ? [trigger] : []), keys, keyboard);
-    owner.root.append(smartKeysBar, tools, upload, drawer);
+    tools.append(
+      dismissKbd,
+      ...(hasPlugin('keypad', owner.serverId) ? [trigger] : []),
+      keys,
+      ...(hasPlugin('upload', owner.serverId) ? [uploadBtn] : []),
+      keyboard,
+    );
+    owner.root.append(smartKeysBar, tools, upload, imageUpload, drawer);
     const sentinel = (event) => { if (drawerOpen && event.target.classList?.contains('xterm-helper-textarea')) toggleDrawer(false); };
     doc.addEventListener('focusin', sentinel);
     const onAgentStatusChanged = () => refreshSmartKeys();
     global.addEventListener?.('agent-status-changed', onAgentStatusChanged);
-    upload.addEventListener('change', async () => {
-      const source = context().source;
-      if (!upload.files?.[0] || !source || !hasPlugin('upload', source.serverId)) return;
-      const form = new global.FormData(); form.append('file', upload.files[0]);
-      try {
-        const response = await global.fetch(nodeUrl(source.serverId, '/api/upload'), { method: 'POST', headers: global.Auth?.headers?.() || {}, body: form });
-        if (!response.ok) throw new Error('上传失败');
-        const result = await response.json();
-        const uploadedPath = typeof result.data?.nativePath === 'string' && result.data.nativePath
-          ? result.data.nativePath
-          : result.data?.path;
-        if (uploadedPath) {
-          const currentSource = context().source;
-          const samePane = mounted === owner && currentSource && currentSource.serverId === source.serverId && currentSource.paneId === source.paneId;
-          global._copyToClipboard?.(uploadedPath);
-          if (samePane && owner.session?.paste?.(uploadedPath)) {
-            notify('已插入并复制路径：' + uploadedPath);
-          } else {
-            notify('路径已复制：' + uploadedPath);
-          }
-        }
-      } catch (error) { notify(error); }
-    });
+    upload.addEventListener('change', () => { void handleFiles(upload.files, 'file'); });
+    imageUpload.addEventListener('change', () => { void handleFiles(imageUpload.files, 'image'); });
+    owner.triggerUpload = triggerUpload;
     owner.tools = tools; owner.smartKeysBar = smartKeysBar; owner.closeDrawer = () => toggleDrawer(false);
     owner.toolsCleanup = () => {
       for (const stop of repeatCleanups) stop();
@@ -1126,7 +1187,9 @@ export function createWorkbench(global, options = {}) {
         command('拆分富窗格: 文档', () => api.splitRich({ kind: 'doc' })),
         command('拆分富窗格: Git 变更', () => api.splitRich({ kind: 'diff' })),
         command('打开 Git 预览', () => api.openGitPreview({ mode: 'sidebar' })),
-        command('重新连接', () => owner.session?.refresh()), command('粘贴', async () => {
+        command('重新连接', () => owner.session?.refresh()),
+        ...(hasPlugin('upload', serverId) ? [command('上传图片 / 文件', () => owner.triggerUpload?.('file'))] : []),
+        command('粘贴', async () => {
           const selected = context(); const text = await global.navigator.clipboard.readText();
           if (context().key !== selected.key) throw new Error('原生焦点已变化，请重新粘贴');
           if (!owner.session?.paste(text)) throw new Error('终端尚未连接，内容未发送');

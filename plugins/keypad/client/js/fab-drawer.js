@@ -144,6 +144,18 @@
         });
       }
 
+      if (typeof options.onUpload === 'function') {
+        headerEl.appendChild(h('button', {
+          class: 'fab-drawer-upload-btn',
+          title: '上传图片或文件',
+          'aria-label': '上传图片或文件',
+          html: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15.5-4.5-4.5L6 20"/></svg>',
+          onclick: function () {
+            options.onUpload();
+          },
+        }));
+      }
+
       // Keyboard switch button
       headerEl.appendChild(h('button', {
         class: 'fab-drawer-kbd-btn',

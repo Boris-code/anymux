@@ -53,6 +53,15 @@
   html.mobile-keyboard-open .mobile-terminal-controls .wb-mobile-kbd-dismiss {
     display: inline-flex;
   }
+  .mobile-terminal-controls .wb-mobile-upload,
+  .mobile-terminal-controls .mobile-terminal-upload {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0;
+  }
   .mobile-terminal-controls svg { width: 18px; height: 18px; flex-shrink: 0; }
   .mobile-terminal-controls .fab-tool {
     position: static;
@@ -152,6 +161,7 @@
   .scene-inline .dot { flex: 0 0 5px; animation: none; background: var(--workspace-accent, var(--accent-blue)); }
   .scene-chevron { display: flex; }
   .scene-chevron svg { width: 16px; height: 16px; }
+  .fab-drawer-header .fab-drawer-upload-btn,
   .fab-drawer-header .fab-drawer-kbd-btn,
   .fab-drawer-header .fab-drawer-close {
     display: flex;
@@ -167,6 +177,7 @@
     color: var(--workspace-muted, var(--text-secondary));
     touch-action: manipulation;
   }
+  .fab-drawer-header .fab-drawer-upload-btn svg,
   .fab-drawer-header .fab-drawer-kbd-btn svg,
   .fab-drawer-header .fab-drawer-close svg { width: 21px; height: 21px; }
   .fab-drawer-tabbar {
