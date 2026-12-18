@@ -492,12 +492,18 @@ describe('ScratchDrawer Option B UI, triggers, keyboard, and page manifest', () 
       'scratch-clips',
     ]));
 
-    // 3px .sd-edge-trigger mounted inside .workspace-chrome bottom center (0px protrusion)
+    // Real transparent hit target (.sd-edge-trigger) inside .workspace-chrome so macOS
+    // titlebarDragRegions gets a full clickable exclusion hole; visual 44x3px pill lives on ::before.
     const chrome = doc.querySelector('.workspace-chrome');
     const edge = chrome.querySelector('.sd-edge-trigger');
     expect(edge).not.toBeNull();
-    expect(win.getComputedStyle(edge).height).toBe('3px');
-    expect(win.getComputedStyle(edge).bottom).toBe('0px');
+    expect(win.getComputedStyle(edge).width).toBe('84px');
+    expect(win.getComputedStyle(edge).height).toBe('16px');
+    expect(win.getComputedStyle(edge).bottom).toBe('-4px');
+    expect(css).toMatch(/\.sd-edge-trigger::before\s*\{[^}]*bottom:\s*4px;[^}]*width:\s*44px;\s*height:\s*3px;/);
+    const mdEv = new win.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    edge.dispatchEvent(mdEv);
+    expect(mdEv.defaultPrevented).toBe(true);
 
     // Desktop topbar trigger inside #ms-top-actions; mobile trigger inside .mobile-header
     const topBtn = doc.querySelector('#ms-top-actions .sd-topbar-trigger');

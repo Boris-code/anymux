@@ -3158,6 +3158,7 @@
       edgeTriggerEl.type = 'button';
       edgeTriggerEl.setAttribute('aria-label', '打开下拉抽屉');
       edgeTriggerEl.title = '下拉抽屉 (⌘\\ / Ctrl+\\)';
+      edgeTriggerEl.addEventListener('mousedown', function (e) { e.preventDefault(); });
       edgeTriggerEl.addEventListener('click', function () { toggle(); });
       chrome.appendChild(edgeTriggerEl);
     }

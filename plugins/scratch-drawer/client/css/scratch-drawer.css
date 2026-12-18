@@ -4,45 +4,64 @@
   position: relative;
 }
 
+/* Real transparent hit target (84×16px) so macOS titlebarDragRegions punches a
+   usable exclusion hole (getBoundingClientRect ignores pseudo-elements).
+   Visual indicator remains a 44×3px flush pill on ::before with 0px protrusion. */
 .sd-edge-trigger {
   position: absolute;
   left: var(--sd-trigger-left, 50%);
-  bottom: 0;
-  transform: translateX(-50%) scaleX(1) scaleY(1);
-  transform-origin: bottom center;
-  width: 44px;
-  height: 3px;
+  bottom: -4px;
+  transform: translateX(-50%);
+  width: 84px;
+  height: 16px;
   min-width: 0;
   min-height: 0;
   padding: 0;
   margin: 0;
   border: 0;
+  background: transparent;
+  cursor: pointer;
+  z-index: 4;
+  -webkit-app-region: no-drag;
+}
+
+.sd-edge-trigger::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%) scaleX(1) scaleY(1);
+  transform-origin: bottom center;
+  width: 44px;
+  height: 3px;
   border-radius: 3px 3px 0 0;
   background: color-mix(in srgb, var(--workspace-text, var(--text-primary, #c0caf5)) 36%, transparent);
   opacity: 0.72;
-  cursor: pointer;
-  z-index: 2;
+  pointer-events: none;
   transition:
     transform 160ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
     opacity 140ms ease;
 }
 
-/* Upward-only hit box inside the 44px chrome bar: zero pixels into terminal */
-.sd-edge-trigger::after {
-  content: "";
-  position: absolute;
-  top: -6px;
-  left: -10px;
-  right: -10px;
-  bottom: 0;
-}
-
 .sd-edge-trigger:hover,
 .sd-edge-trigger:focus-visible {
+  outline: none;
+}
+
+.sd-edge-trigger:hover::before,
+.sd-edge-trigger:focus-visible::before {
   transform: translateX(-50%) scaleX(1.636) scaleY(1.333);
   opacity: 1;
   background: var(--workspace-accent, var(--accent-blue, #7aa2f7));
-  outline: none;
+}
+
+.sd-edge-trigger:active::before {
+  transform: translateX(-50%) scaleX(1.5) scaleY(1.15);
+  opacity: 0.92;
+}
+
+.sd-edge-trigger:focus-visible::before {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--workspace-accent, var(--accent-blue, #7aa2f7)) 38%, transparent);
 }
 
 .sd-edge-trigger[hidden],
