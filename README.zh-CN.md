@@ -1,257 +1,380 @@
-<div align="center">
+<h1 align="center">
+  <img src="plugins/ui/client/app-icon.png" alt="Anymux" width="60" valign="middle" /> Anymux
+</h1>
 
-<img src="plugins/ui/client/app-icon.png" width="76" alt="Anymux 图标">
+<p align="center">
+  <a href="https://github.com/hungry-yue-s/anymux"><img src="https://img.shields.io/github/stars/hungry-yue-s/anymux?style=flat&amp;label=%E2%98%85&amp;color=EA580C" alt="GitHub stars" /></a>
+  <img src="https://img.shields.io/badge/node-%3E%3D22-18181B?style=flat" alt="Node.js 22+" />
+  <img src="https://img.shields.io/badge/license-ISC-18181B?style=flat" alt="License: ISC" />
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-18181B?style=flat" alt="支持主机：macOS、Linux、Windows" />
+  <img src="https://img.shields.io/badge/Web%20%7C%20macOS%20%7C%20Android-EA580C?style=flat" alt="客户端：Web、macOS、Android" />
+</p>
 
-[English](README.md) | 中文版
+<p align="center">
+  <sub><a href="README.md">English</a> · 中文</sub>
+</p>
 
-# Anymux
+<h2 align="center">长在 tmux 上的 Agent 开发环境。</h2>
 
-<sub>原名 tmux-web-panel。已有安装照常可用，重装或重启服务时换成新名字，见<a href="docs/architecture.md#改名兼容tmux-web-panel--anymux">改名说明</a>。</sub>
+<p align="center">
+  开源、本地优先、完全自托管。带上你自己的 CLI Agent —— Claude Code、Codex、Gemini CLI，或任何能在终端里跑的工具 —— 在你所有的机器上并行协作。从桌面浏览器、macOS 原生客户端或手机随时接入。关掉标签页，活永远不停。
+</p>
 
-原生客户端：[macOS](macos/README.md) · [Android](android/README.md)（`npm run build:android`）。
+<h3 align="center"><a href="#安装"><ins>安装 Anymux</ins></a> &nbsp;·&nbsp; <a href="#核心能力"><ins>核心能力</ins></a> &nbsp;·&nbsp; <a href="#文档"><ins>文档 →</ins></a></h3>
 
-**办公室 Mac 上跑着的 tmux，在沙发上的手机里接着用。**
+<p align="center">
+  <img src="docs/assets/readme/hero.png" alt="Anymux 桌面工作台：终端旁停靠着渲染好的 Mermaid 图预览" width="960" />
+</p>
 
-浏览器里跑的是真 `tmux attach`，不是又套一层的终端模拟器。每台机器的每个
-session、window、pane 都在，文档渲染、性能看板、还有追到手机上的
-「构建跑完了」通知也都在。
+<p align="center">
+  <sub>原名 <code>tmux-web-panel</code>，已有安装保持兼容（见<a href="docs/architecture.md#改名兼容tmux-web-panel--anymux">改名说明</a>）。下方截图沿用早期预览版，新版界面截图待替换。</sub>
+</p>
 
-<img src="docs/assets/readme/hero.png" alt="桌面端，终端旁边停着一张渲染好的 Mermaid 图" width="100%">
+## 核心能力
 
-<img src="docs/assets/readme/illustrations/xiaohei-viewers-zh.svg" alt="手绘概念图：电脑浏览器、手机浏览器和 macOS App 都通过 anymux 打开同一个仍在运行的 tmux 现场" width="88%">
+<table>
+<tr>
+<td width="50%" valign="middle">
 
-<sub>插画的小黑手绘风格来自 <a href="https://github.com/helloianneo/ian-xiaohei-illustrations">Ian Xiaohei Illustrations</a>。</sub>
+### 空间工作台与富窗格
 
-</div>
+基于单控制通道复用的 tmux 二进制流（`/ws/window-stream`）与 xterm.js 6（WebGL）。可在五种舞台视图间无缝切换 —— **平铺**、**驾驶舱**、**纵深卡**、**卷轴**、**画布** —— 并把真实终端与交互式富窗格（`browser`、`diff`、`doc`、`worktrees`、`sessions`、`automations`）混排在同一个窗口里。
+
+[工作台设计 →](docs/local-workbench-design.md) · [内置 Blocks →](docs/blocks.md)
+
+</td>
+<td width="50%" valign="middle">
+  <img src="docs/assets/readme/split.png" alt="工作台里并排运行的分屏终端窗格" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 多 Agent 编排
+
+把大任务交给一个主控 Agent。它会在后台 Team Pill 或你旁边的分屏里拉起子 Agent（可选自动创建隔离的 Git worktree），并通过非阻塞 `mail`、人工决策 `gate`、远程权限审批、休眠/恢复以及多 Agent DAG `team` 运行来协同推进。
+
+[管理中心与技能 →](docs/management.md)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+# 在新的 Git worktree 里启动一个 worker
+anymux worker start --agent codex --name auth-fix \
+  --worktree new-child --branch fix/auth \
+  --prompt "修复 token 刷新竞态"
+
+# 需要拍板时挂起等待人工决策，或查看活跃 worker 状态
+anymux gate create --title "发布确认" \
+  --question "是否发布到预发环境？" --options "yes,no"
+anymux worker list
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 跨机器统一接入（Hub &amp; Node）
+
+每台 macOS、Linux、Windows 机器跑的都是同一份 Anymux。你打开的那份同时充当 **Hub**，经 SFTP 读取配对信息，并用两条独立的固定证书 SSH 隧道分别转发 API 与终端流量（可选直连 HTTPS）—— 远程机器直接拥有与本机一致的文件、Git、监控与 Agent 能力。仅支持 SSH 的机器也能以基础模式即连即用，并支持一键安装 Node。
+
+[架构说明 →](docs/architecture.md)
+
+</td>
+<td width="50%" valign="middle">
+  <img src="docs/assets/readme/servers.png" alt="服务器切换器：列出本机与远程 Linux、macOS、Windows 主机及实时延迟" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 文档与 Diff 并排评审
+
+方案、设计和报告会在终端右侧分窗自动打开，不抢键盘焦点。内置统一 Markdown 阅读器与无头 WYSIWYG / 无损源码编辑器，支持 KaTeX、Mermaid 和 Obsidian 语法；选中文字即可添加批注或一键引用回终端（只填字、不替你回车）。内置 Git 工作台提供多模式分支图、限流 Split Diff、行内批注，以及 `anymux git show` 提交预览。
+
+[Agent 文档分窗 →](docs/agent-docs.md) · [文件预览 →](docs/file-preview.md)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+# 分配不进 git 的草稿路径并在右侧分窗打开
+path=$(anymux doc path auth-redesign)
+anymux open --dock "$path"
+
+# 在当前窗口的 Git 分窗后台登记一次提交预览
+anymux git show HEAD --background --repo .
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 不错过任何结束的 Agent
+
+面板持续监测每个窗格从非 shell 回到 shell 的跳变与响铃事件，并提供 Claude Code、Codex、Gemini CLI、Qoder、Antigravity、DeepSeek Harness 的结构化生命周期 hook。后台任务完成或需要确认时侧栏对应行会呼吸提示，macOS 原生 App 会直接桥接到系统通知中心。
+
+[通知配置 →](docs/agent-notifications.md)
+
+</td>
+<td width="50%" valign="middle">
+  <img src="docs/assets/readme/notify.gif" alt="后台窗口任务完成，侧栏对应行呼吸提示，点击直达" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 手机端随时接管
+
+在手机 Safari/Chrome 中直接打开，或用 Android 客户端扫码配对。场景感知按键抽屉会随窗格内容在 shell、Claude Code、vim、lazygit 之间自动切换，按使用频率排序常用键，配合横向滑动切窗格、路径点击、长按选字手柄与文件直传，离开工位也能继续推进。
+
+[Android 客户端 →](android/README.md) · [移动端指南 →](docs/mobile-gestures.md)
+
+</td>
+<td width="50%" valign="middle" align="center">
+  <img src="docs/assets/readme/mobile-drawer.png" alt="手机端终端与展开的场景感知按键抽屉" width="58%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 主机与窗格级观测
+
+实时追踪 CPU、内存、磁盘与 I/O 历史曲线及主要压力来源，依托 4 层窗格进程归因引擎把指标直接呈现在顶栏、侧栏和气泡面板里；同时展示 Claude 与 Codex 的实时用量窗口与重置倒计时。
+
+[Agent 控制台 →](docs/agent-control-room.md)
+
+</td>
+<td width="50%" valign="middle">
+  <img src="docs/assets/readme/perf.png" alt="性能看板：展示 CPU、内存、I/O、磁盘与主要压力来源" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 全局跳转与外观定制
+
+按 `⌘K` 带分类筛选标签模糊搜索所有会话、窗口、分屏窗格、服务器与命令。内置 10 套主题（外加最多 20 套自定义主题），界面与终端同步切换；macOS SwiftUI 客户端还支持可选的毛玻璃背景透明效果。
+
+[macOS 客户端 →](macos/README.md)
+
+</td>
+<td width="50%" valign="middle">
+  <img src="docs/assets/readme/palette.gif" alt="命令面板模糊搜索各台机器上的窗口与命令" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### CLI、Skills 与 MCP
+
+界面里能做的事，Agent 都能用命令行完成 —— 通过 `--server <id>` 与 `--json` 统一操作本机和远程主机。内置两套随版本匹配的规范技能（`anymux` 与 `agent-docs`），以及可在设置里启停的 `tmux-agent` Streamable HTTP MCP 插件。
+
+[管理中心与 MCP →](docs/management.md)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+anymux worktree new feat/search --open
+anymux pane open browser --url http://127.0.0.1:3000 --dir v
+anymux open --changed --mode diff --repo .
+anymux sessions --provider claude -q "migration" --json
+```
+
+</td>
+</tr>
+</table>
+
+**除此之外，开箱即用：**
+
+- **并行 Git Worktree**：创建隔离工作树并自动链接 `sharedDirectories`，可选同步打开 tmux 窗口，移除前自动校验脏状态与活跃窗格。
+- **会话归档（Session Vault）**：检索 Claude Code、Codex、Gemini CLI、OpenCode 的本地历史记录，直接拿到精确恢复命令。
+- **定时自动化**：通过 cron 表达式在目标主机定时触发 Agent 任务与工作流（`anymux automation`）。
+- **[会话保护](docs/management.md)**：每 5 分钟经内置 `tmux-resurrect` 自动保存（带空快照与损坏保护），tmux 重启后自动恢复，支持 30 天按时间点找回，以及按需重新拉起 Agent（`claude --continue`、`codex resume --last` 等）。
+- **完整内置 Git 工作台**：多模式分支图（compact / smartlog / first-parent / lanes）、暂存与提交、merge / rebase / cherry-pick / revert、stash、reset、分支与标签管理、compare 及限流 Split Diff —— 零打包、不依赖外部 Git 网页客户端。
+- **内置浏览器与端口探测**：在终端旁预览 `localhost` 或任意网页、自动识别各窗格监听端口、抓取页面元素，或通过可选 `agent-browser` 桥接让 Agent 操控页面。
+- **草稿抽屉（Scratch Drawer）**：随 5 种舞台视图常驻的便签、代码片段、剪贴板历史、词典与按需创建的临时 shell。
+- **[富文件预览与智能链接](docs/file-preview.md)**：终端中的路径、`file://`、`:line` / `#L` 引用、中文文件名及 OSC 8 超链接（包括跨行与分屏折行）均可点击。支持代码、Markdown、Mermaid（导出 PNG）、图片、PDF、CSV/XLSX、Jupyter Notebook、SQLite 数据库、目录与压缩包，并可生成带过期时间的只读分享快照。
+- **粘贴图片与拖拽文件**：把截图粘贴或把文件拖进任意终端 —— 哪怕是远程 Linux 或 Windows 主机 —— 面板会自动上传并粘贴宿主机原生路径供 Agent 读取。
+- **[一切皆插件](docs/plugins.md)**：由内置 [Cordis](https://github.com/cordiverse/cordis) 内核按 `profiles/panel.yml` 组装 55 项插件，前端零构建步骤，可通过 `node bin/panel.js --dump-config` 查看完整装配。
+- **[安全与漫游访问](docs/roaming-access.md)**：可选账号与 token 认证、严格校验的本机直连免登录、TOTP 双因素、固定证书 TLS、本地 CA 自动签发、面向变动局域网 IP 的 Duck DNS + GitHub Pages 中继跳转，以及面向旧终端路径的可选实验性 Mosh 传输。
 
 ---
 
-## 下载桌面客户端
+## 支持的 Agent
 
-不想配置开发环境，请到 [GitHub Releases](https://github.com/hungry-yue-s/anymux/releases) 的 **Assets** 下载适合自己 Mac 芯片架构的完整安装包；不要选 **Source code (zip)**。完整包内置服务端、Node 与项目 tmux，首次打开按引导创建本机账号，并在“设置与运行状态”查看准备进度、服务状态和日志。
+兼容**任何 CLI Agent** —— 只要能在终端里运行，就能在 tmux 和 Anymux 里运行。
 
-默认只在本机使用，手机连接、DNS 和引导网页都可稍后选配。先读[桌面首次使用指南](docs/desktop-onboarding.md)，构建与签名说明见 [macOS 客户端](macos/README.md)。仅下载源码的用户继续使用下面的源码部署流程。
+<p>
+  <kbd>Claude Code</kbd> &nbsp;
+  <kbd>Codex</kbd> &nbsp;
+  <kbd>Gemini CLI</kbd> &nbsp;
+  <kbd>Antigravity</kbd> &nbsp;
+  <kbd>DeepSeek Harness</kbd> &nbsp;
+  <kbd>Qoder</kbd> &nbsp;
+  <kbd>OpenCode</kbd> &nbsp;
+  <kbd>Cursor CLI</kbd> &nbsp;
+  <kbd>Qwen Code</kbd> &nbsp;
+  <kbd>Kimi</kbd> &nbsp;
+  <kbd>Kiro</kbd> &nbsp;
+  <kbd>Aider</kbd> &nbsp;
+  <kbd>Goose</kbd> &nbsp;
+  <kbd>Amp</kbd> &nbsp;
+  <kbd>Cline</kbd> &nbsp;
+  <kbd>Continue</kbd> &nbsp;
+  <kbd>Droid</kbd> &nbsp;
+  <kbd>Hermes</kbd> &nbsp;
+  <kbd>Devin</kbd> &nbsp;
+  <kbd>CodeBuddy</kbd> &nbsp;
+  <kbd>Crush</kbd> &nbsp;
+  <kbd>Auggie</kbd> &nbsp;
+  <kbd>Rovo Dev</kbd> &nbsp;
+  <kbd>ZCode</kbd> &nbsp;
+  <kbd>+ 任意 CLI Agent</kbd>
+</p>
 
-完整包面向 macOS 13.5+，区分 `arm64` 与 `x64`。当前本地输出为 ad-hoc 签名的开发预览包，没有 Developer ID 签名或 Apple 公证；请以该次 Release 实际附件和验收范围为准。Rosetta 下的 x64 检查不代表 Intel 真机验证。
-
----
-
-## 先对几个场景，中了的继续往下翻
-
-| 你的日常 | 面板接手之后 |
-|---|---|
-| 构建在办公室 Mac 上跑，你窝在沙发上只有一部手机。 | 手机浏览器里就是完整终端，能打字、能 Ctrl-C、能长按选字复制，滚动跟手。不用装 SSH 客户端，也不用找跳板机。 |
-| 四个窗口各起了一个长任务，然后你就把它们忘了。 | 面板盯着每个窗口，命令一结束侧栏那一行开始呼吸，macOS 原生 App 还会推系统通知，点一下直接落到现场。 |
-| Esc、Ctrl-C、↑、:wq，手机键盘一个都打不出来。 | 按键抽屉自己看当前 pane 跑的是 Claude Code、vim 还是 lazygit，递上对应那套键，外加你自己最常用的几个命令，按使用频率排。 |
-| 堆栈里打印 api/routes/checkout.js:214，手机上只能截图放大眯眼看。 | 终端输出里的路径和 URL 都能点，代码、Markdown、Mermaid、CSV、PDF、压缩包目录树直接在终端旁边渲染出来。 |
-| 笔记本、homelab 小主机、CI runner、GPU 箱子，还有那台 Windows，五个终端 App 加一堆记在脑子里的 SSH 配置。 | 一个工作台列全所有机器，健康状态、延迟、CPU 内存都在，任何视图细到单个 pane 都有能分享的 URL。 |
-| 网页终端多半是个画布，TUI 一跑就花，窗口一拉就乱，scrollback 还会丢。 | 这边是 node-pty 上的真 attach 加 xterm 的 WebGL 渲染，zoom 和分屏两种模式，布局能拖，10 套主题，逐 pane 调字号，中文不乱码。 |
-
-中两条以上的，继续。
-
----
-
-## 看它动起来
-
-| | |
-|:---:|:---:|
-| <img src="docs/assets/readme/notify.gif" alt="后台窗口任务结束，侧栏那一行呼吸，点一下跳过去" width="100%"> | <img src="docs/assets/readme/palette.gif" alt="命令面板模糊搜索窗口" width="100%"> |
-| 你没盯着的那个窗口里任务结束了。侧栏那一行开始呼吸，铃铛记上数，点一下就到现场。 | 按 ⌘K 模糊搜，任何机器上的任何窗口都能直接跳。 |
-| <img src="docs/assets/readme/themes.gif" alt="切换主题" width="100%"> | <img src="docs/assets/readme/mobile-drawer.png" alt="手机按键抽屉" width="300"> |
-| 10 套主题，点一下，UI 和终端一起换。 | 手机上的按键抽屉，场景页签、方向键盘、按使用率排出来的 Top 8。 |
-
----
-
-## 一天里它插得上手的几个时刻
-
-### 23:40 在沙发上启动迁移
-
-终端不是只读日志查看器，它是 attach 着的 tmux，能打字、能 Ctrl-C、能改大小、能分屏。手机上缺的键由按键抽屉补，pane 从 shell 切到 Claude 再切到 vim 的时候，抽屉的布局自己跟着换。
-
-说真的，手机终端类产品做过的人都知道，难的不是把字符画出来，是输入。软键盘和工具盘抢焦点、iOS 不认非手势触发的 focus、中文输入法把按键发两遍，这些坑这里都填过了。
-
-<img src="docs/assets/readme/mobile-terminal.png" alt="手机端终端" width="300"> <img src="docs/assets/readme/mobile-drawer.png" alt="手机端按键抽屉" width="300">
-
-### 09:15 早上不用先开电脑
-
-完成检测盯的是每个 pane 从非 shell 回到 shell 的那一下跳变，所以普通脚本零配置就有通知。Claude Code 这类交互式 TUI 装一个 bell hook 就行。通知会落盘，重启不丢，用原生 App 的时候进 macOS 通知中心。
-
-回到通知这块，还有一个细节值得说，侧栏那行呼吸是跟着你走的，切到那个窗口就停，不会一直闪到你烦。
-
-### 11:30 读文档不用切窗口
-
-点一下工具刚打印出来的路径。Markdown 带 KaTeX 公式、Obsidian 的 callout 和能点的 wikilink，Mermaid 按当前主题渲染还能导出 PNG，zip 直接摊开目录树。看完把它停靠在右边继续干活，标签按窗口记着，下次打开还在。
-
-<img src="docs/assets/readme/split.png" alt="浏览器里的分屏" width="100%">
-
-### 14:00 一个标签页管所有机器
-
-每台机器跑的都是同一套面板。登记一台之后，你正在用的面板会沿用你现有的 OpenSSH 配置（config、agent、ProxyJump、硬件密钥都认），对那台机器只开一条 SSH 端口转发，然后转发浏览器用的同一套 API。远端不执行任何 shell 命令，所以本机有的功能远程机器全都有：文件、上传、监控、通知、Agent。只能 SSH 登录、没装面板的机器也能直接用（基础模式），能用到它的 tmux 会话，没有 tmux 时由面板托管登录 shell；在服务器页面上点一下就能把面板装过去，获得全部功能。
-
-其实吧，多机器管理做到后面拼的不是功能列表，是地址栏。这里任何视图细到单个 pane 都是一个 URL，能收藏能分享能贴给同事，很多团队会遇到的「我屏幕上这个画面你怎么看到」的问题就不存在了。
-
-<img src="docs/assets/readme/servers.png" alt="服务器切换器" width="100%">
-
-状态页是个小观测台。每台机器的 CPU、内存、IO 带历史曲线，真正在施压的进程排前面，按 tmux 窗口聚合的资源占用也能展开。在跑 AI 工具的那台机器上还有 Claude 和 Codex 的实时用量窗口和重置倒计时，可以确定的是，比自己去翻 JSON 快。
-
-<img src="docs/assets/readme/perf.png" alt="性能看板" width="100%">
-
-### 16:20 把它调成自己的
-
-布局选择器里直接拖 pane 边框，常驻的窗口 pin 住，任何一行右键都有上下文操作，主题挑一套和你其他工具相配的。怎么说呢，这类调整做一次就不想再碰，所以偏好全都记着，换设备也是同一套。
-
-<img src="docs/assets/readme/layout.png" alt="布局选择器" width="100%">
+- **生命周期 Hook**（`scripts/install-agent-hooks.js`）：Claude Code、Codex、Gemini CLI、Qoder、Antigravity（`agy`）、DeepSeek Harness（`dsh`）。
+- **托管 Skills**（`anymux skills install`）：Universal（`~/.agents/skills`）、Claude Code、Codex、Qoder、DeepSeek Harness、Gemini CLI。
+- **归档、恢复与用量**：支持 Claude Code、Codex、Gemini CLI、OpenCode 历史检索；内置 20+ CLI Agent 自动恢复命令；支持 Claude Code 与 Codex 实时用量窗口。
 
 ---
 
-## 说到底它是什么
+## 工作原理
 
-一句话版本，一个跑在你自己机器上的 tmux 控制台，Web 前端零构建，后端是 Express 加 ws 加 node-pty，终端渲染用 xterm.js 6 的 WebGL。
+tmux 始终是唯一状态源（**服务器 → Session → Window → Pane**）。桌面浏览器、手机、macOS App 和 Android 客户端都只是通过 Anymux 接入的轻量视图 —— 关掉窗口或切换网络，都不会中断正在干活的 Agent。
 
-展开一点说。终端这条线做的是真 attach，zoom 和分屏两种模式，布局预设加拖拽改大小，重连带退避，而且分得清「会话被别人接走」和「网络断了」这两种完全不同的情况，提示语也不一样。输入这条线在手机上做得最重，场景感知按键抽屉的按键按使用率排序，首次运行会从你自己的 shell 历史、slash commands、vim 映射里种子化，长按选字带一个可编辑的复制预览，还能从手机往主机传文件。
-
-链接识别这条线坦率的讲是用了之后回不去的那种，路径、file://、localhost 带端口、:line 引用、中文文件名全都可点，预览覆盖代码、Markdown 加 Obsidian 语法、Mermaid、图片、PDF、CSV 和 XLSX、目录、压缩包，文件一变自动刷新，渲染结果还能生成带过期时间的分享快照。多机这条线有 8 种显式健康状态，主机密钥首次信任要给指纹确认；每台机器只走一条固定证书、带令牌认证的 SSH 隧道，而不是每次请求开一条命令。
-
-运维侧也没裸着。可选的 token 认证，可选的自签 TLS 覆盖 localhost 加局域网 IP，systemd 和 launchd 安装器从 pinned 子模块构建 tmux，重启后会话恢复有伴随服务兜底。重启丢会话这个坑大家也都知道，面板自带会话保护：定时保存，tmux 重启后自动恢复窗口、目录和你勾选的程序，还能按时间点找回单个会话，不用自己往 `~/.tmux.conf` 里接插件。
-
-测试大概 1,400 个，前端、后端、SSH 传输、原生桥都覆盖。不在一个尺度上谈不上，但至少不是没测试的周末项目。
-
----
-
-## 架构
-
-tmux 自己只有三层：**Session 管一件事**，**Window 像这件事里的一个标签页**，**Pane 是标签页里切出来的一块屏幕**。Codex、Claude、lazygit、bash 都住在 Pane 里；面板不是复制终端，而是把这三层搬进浏览器。
-
-<img src="docs/assets/readme/illustrations/xiaohei-tmux-layers-zh.svg" alt="手绘层级图：Session 里装多个 Window，Window 再分成 Pane；Codex、Claude、lazygit 和 bash 分别跑在不同 Pane 里" width="90%">
-
-手机、桌面浏览器、macOS App 都只是取景器。它们连的是 `anymux`，由面板处理登录、网页、API 和终端连接，再去 attach tmux。所以关掉页面只是放下取景器，tmux 里的活不会停；换一台设备打开，还能回到同一个 Pane。
-
-面板内部是跑在 [Cordis](https://github.com/cordiverse/cordis) 内核（与 DeepSeek Harness 同一内核）上的一组插件：`profiles/panel.yml` 列出它们，每个功能是一个插件，服务端和前端放在一起，插件注册的东西随插件撤销。`node bin/panel.js --dump-config` 打印组装结果。详见 [docs/plugins.md](docs/plugins.md)。
+<p align="center">
+  <img src="docs/assets/readme/illustrations/xiaohei-viewers-zh.svg" alt="概念插画：电脑浏览器、手机浏览器和 macOS App 通过 Anymux 查看同一个持续运行的 tmux 工作区" width="80%" />
+</p>
 
 ```mermaid
 flowchart LR
-    subgraph clients["你手上的入口"]
-        desktop["电脑浏览器"]
-        mobile["手机 / 平板浏览器<br/>Chrome · Safari"]
-        native["macOS 原生外壳<br/>SwiftUI · WKWebView"]
+    subgraph clients["客户端"]
+        web["桌面 / 手机浏览器"]
+        mac["macOS 客户端<br/>SwiftUI · WKWebView"]
+        android["Android 客户端<br/>扫码接入 · WebView"]
     end
 
-    subgraph deployment["面板部署在这台电脑"]
-        panel["anymux<br/>负责登录 · 网页 · API · 终端连接"]
-
-        subgraph localTmux["本地 tmux：页面关了，任务还在"]
-            direction TB
-            subgraph projectSession["Session：一个项目"]
-                direction TB
-                subgraph agentWindow["Window：项目里的一个标签页"]
-                    codexPane["Pane<br/>Codex CLI"]
-                    claudePane["Pane<br/>Claude Code"]
-                end
-                subgraph workWindow["另一个 Window"]
-                    lazygitPane["Pane<br/>lazygit"]
-                    bashPane["Pane<br/>bash"]
-                    logsPane["Pane<br/>日志"]
-                end
-            end
-        end
-
-        hostResources["这台机器上的资源<br/>文件 · 预览 · 指标 · 通知<br/>Codex/Claude 技能和用量"]
+    subgraph host["Anymux 主机（Hub + 本机 Node）"]
+        panel["Anymux<br/>Cordis 内核 · UI · REST API · /ws/window-stream"]
+        tmux["本地 tmux（项目定制 vendor/tmux）<br/>Session → Window → 终端与富窗格"]
+        local["本机服务<br/>文件 · Git · Markdown · worktree<br/>编排 · 监控 · 归档 · 定时任务"]
     end
 
-    subgraph remoteMachines["另外登记的主机"]
-        remoteNode["同一套面板（Node）<br/>自己的 tmux、文件、监控"]
+    subgraph remote["已登记远程主机"]
+        node["远程 Anymux Node<br/>各自的 tmux、文件、Git、监控"]
     end
 
-    clients -->|HTTPS：打开页面、查工作区、看文件| panel
-    clients <-->|终端 WebSocket 收发输入输出| panel
-    panel <-->|attach tmux：建窗格、改尺寸、读写终端| localTmux
-    codexPane -.->|结束 / 请求确认| panel
-    claudePane -.->|响铃 / 事件| panel
-    codexPane <-->|可接 tmux-agent MCP| panel
-    claudePane <-->|可接 tmux-agent MCP| panel
-    panel -->|读取文件和本机指标| hostResources
-    panel <-->|/n/:serverId 转发，走一条 ssh -N -L 隧道| remoteNode
+    clients -->|HTTPS / API| panel
+    clients <-->|WebSocket 流| panel
+    panel <-->|复用 control-mode| tmux
+    tmux -.->|hooks · CLI · 可选 MCP| panel
+    panel --- local
+    panel <-->|"/n/:serverId 经 SSH 隧道转发<br/>（或固定证书直连 HTTPS）"| node
 ```
-
-侧栏、页面地址和终端连接共用这棵树：**服务器 → Session → Window → Pane**。
 
 ---
 
-## 源码部署
+## 安装
+
+### 桌面客户端 — macOS
+
+到 [GitHub Releases → Assets](https://github.com/hungry-yue-s/anymux/releases) 下载匹配芯片架构的完整安装包（`arm64` 或 `x64`，需 **macOS 13.5+**），不要选择 **Source code (zip)**。
+
+完整包内置服务端、Node 运行时、`node-pty` 与项目托管 tmux。首次打开按引导在 `127.0.0.1:17681` 创建本机账号，已有源码安装的 LaunchAgent 会保持原样不被替换。
+
+> **说明：** 当前本地构建为 ad-hoc 签名的开发预览包，尚未做 Developer ID 签名或 Apple 公证，请以对应 Release 标注的验收范围为准。详见[桌面首次使用指南](docs/desktop-onboarding.md)与 [macOS 客户端说明](macos/README.md)。
+
+### 源码部署 — macOS &amp; Linux
+
+需要 **Node.js ≥ 22**。
 
 ```bash
 npm install
 node bin/panel.js
 ```
 
-打开 http://localhost:7681 就能用，没有构建步骤，没有数据库。
+浏览器打开 <http://localhost:7681> 即可使用，没有构建步骤，没有数据库。
 
-想让它登录自启、崩了自己爬起来，跑安装器。加 TLS_AUTO=1 顺带把局域网 HTTPS 也开了，证书会自动覆盖 localhost 和当前局域网 IP。
+如需注册为登录自启、崩溃自动拉起的后台服务（Linux 用 `systemd`，macOS 用 `launchd`），并构建项目定制的 `vendor/tmux`：
 
 ```bash
 git submodule update --init --recursive
-TLS_AUTO=1 ./scripts/install-service.sh install
+./scripts/install-service.sh install          # 加 TLS_AUTO=1 开启局域网 HTTPS
 ```
 
-Qoder、Codex 这类 AI Agent 可以把停止、等待交互、失败、会话结束事件直接打进同一套通知流。
+按需安装 Agent 通知 hook 与内置 skills（`anymux` + `agent-docs`），也可在**设置 → 管理中心**可视化管理：
 
 ```bash
 node scripts/install-agent-hooks.js all
+node bin/anymux.mjs skills install
 ```
-
-macOS 上还有个原生 SwiftUI 外壳，npm run build:macos 构建，多菜单栏状态、原生通知和真正的剪贴板桥。WKWebView 拦异步剪贴板这件事，踩过坑的都懂。
 
 ### Windows
 
-Windows 上是原生 Node.js 配基于 [MSYS2](https://www.msys2.org/) 从 `vendor/tmux` 编译的项目定制 tmux：pane 里跑的是 MSYS2 登录 shell（默认 UCRT64），node-pty 通过 ConPTY 挂上去。systemd/launchd 换成 `\anymux\` 下的两个计划任务：`tmux-server` 守着 `tmux -D`，`anymux` 在 node 退出 3 秒后自动拉起。
+使用原生 Node.js 配合在 [MSYS2](https://www.msys2.org/) 中编译的项目定制 `vendor/tmux`（默认 UCRT64），由 `\anymux\` 下的两个计划任务托管。
 
 ```powershell
 winget install OpenJS.NodeJS.LTS
-winget install MSYS2.MSYS2      # 首次安装时仅用 pacman 安装编译依赖，再从 vendor/tmux 编译项目定制 tmux
+winget install MSYS2.MSYS2
 npm ci
-.\scripts\install-service.ps1 install -Auth user:secret            # 加 -TlsAuto 开 HTTPS，加 -OpenFirewall 放行局域网
+.\scripts\install-service.ps1 install -Auth user:secret   # 按需加 -TlsAuto（HTTPS）、-OpenFirewall（局域网）
 .\scripts\install-service.ps1 status | restart | stop | logs | uninstall
 ```
 
-在管理员 PowerShell 里安装，任务开机即启动、无需登录（S4U）；否则在你登录时启动（`-Trigger Logon`）。配置写在仅本人可读的 `%USERPROFILE%\.config\anymux\windows-service.json`，日志在同目录 `logs\`。文件预览用的是 pane 里显示的 MSYS 路径（`/home/me`、`/c/Users/me`），原生程序打印的 `C:\...` 路径也能点开。Windows 上暂不提供按进程的 CPU/内存/IO 统计和 pane 端口探测。
+在管理员 PowerShell 安装会创建开机自启任务（S4U）；否则在登录时启动（`-Trigger Logon`）。配置位于仅本人可读的 `%USERPROFILE%\.config\anymux\windows-service.json`。文件预览同时支持 MSYS（`/c/Users/...`）与原生 `C:\...` 路径；Windows 暂不提供按进程 CPU/内存/IO 与窗格端口探测。要从其它 Hub 管理这台主机，开启 OpenSSH Server 后在那边添加即可。
 
-想让另一台机器（比如 Mac）上的面板管理这台 Windows：开启 OpenSSH Server（很多云镜像默认已开），然后在那边添加这台机器即可。对方只用到 SFTP 和端口转发，所以 sshd 的登录 shell 是什么都没关系。详见[架构说明](docs/architecture.md)。
+### 移动端 — 浏览器与 Android
 
-### 局域网 IP 经常变？中继跳转 + 双因素
+- **浏览器：** 在局域网或 VPN 下直接用手机 Safari / Chrome 打开面板地址。
+- **Android 8.0+：** 轻量原生客户端，支持扫码配对、内置本机公开 CA 信任与系统文件选择器，运行 `npm run build:android` 构建。详见 [Android 客户端说明](android/README.md)。
 
-面板监听 0.0.0.0，手机和其它机器靠局域网 IP 访问。DHCP 一改 IP，浏览器 origin 就变，登录态和缓存随之作废。这套可选组件解决它：
+### 局域网 IP 经常变（可选）
 
-- `scripts/setup-relay.sh` 用 `relay/index.template.html` 渲染属于你自己的跳转页（Duck DNS 名、端口、Pages 地址都在本地代入，**仓库里不含任何人的个人配置**），加 `--publish` 可一键发布到你自己的 GitHub Pages；
-- `scripts/install-lan-ip-sync.sh install` 装一个 launchd 代理：网络变化时把当前 IP 推到你自己的 Duck DNS、按需重签本地 CA 证书，并重启面板与 macOS 外壳；
-- 手机收藏跳转页即可：它经 DoH 查到当前 IP，带着会话 token 跳过去，IP 变了也不用重新登录；
-- `scripts/setup-totp.sh` 启用 TOTP 双因素（扫码绑定，密钥存本地 0600 文件）。
-
-Duck DNS 和 GitHub Pages 都是免费服务；账号与 token 只存在 `~/.config/anymux/` 下，不进仓库。登录限速、凭据文件权限等安全默认值见[配置与认证](docs/authentication.md)。
+DHCP 更换 IP 会导致浏览器 origin 变化并丢失登录态。项目提供可选的本地脚本保持固定入口（个人配置只保存在本机 `~/.config/anymux/`，不进仓库）：`scripts/setup-relay.sh`（Duck DNS + GitHub Pages 中继跳转）、`scripts/install-lan-ip-sync.sh`（IP 同步与本地 CA 重签）、`scripts/setup-totp.sh`（TOTP 双因素）。详见[漫游访问](docs/roaming-access.md)。
 
 ---
 
-## 想再深入
+## 文档
 
-**设置 → 管理中心**统一管理项目 tmux 的构建与回退、配置备份与应用、插件安装启停，以及覆盖 6 个 Agent 目录的统一 `anymux` + `agent-docs` Agent Skills 链接。
-内置可选的 `tmux-agent` 插件通过 HTTP MCP 提供窗格控制、持久命令和跨 agent 任务协作。详见[管理中心](docs/management.md)。
-
-| | |
+| 文档 | 内容 |
 |---|---|
-| [配置与认证](docs/authentication.md) | flag、环境变量、token 模型、登出 |
-| [Agent 自动提示](docs/agent-notifications.md) | Qoder/Codex hook 安装、token 处理、去重规则 |
-| [服务安装与重启后会话恢复](docs/service-install.md) | systemd 和 launchd、TLS、vendored tmux、tmux-resurrect 接线 |
-| [漫游访问：中继跳转与双因素](docs/roaming-access.md) | Duck DNS + DoH + 本地 CA + TOTP 的部署、维护与排障 |
-| [文件预览与链接识别](docs/file-preview.md) | 停靠标签、渲染器、分享、敏感路径策略 |
-| [移动端交互指南](docs/mobile-gestures.md) | 选择手势、滚动、按键抽屉、上传 |
-| [多服务器设计](docs/多服务器管理-UIUX设计.md) | 工作台背后的 UX 模型，附可点击 demo |
-| [架构：Hub 与 Node](docs/architecture.md) | 一份面板如何接入所有机器：`/n/:serverId` 转发、SFTP 配对、SSH 隧道、固定证书 |
-| [多服务器实现（已被取代）](docs/多服务器管理-前后端实现文档.md) | 早期的 SSH 命令模板方案，留作历史参考 |
-| [macOS 原生 App](macos/README.md) | Swift 外壳加了什么、怎么构建 |
-| [已知问题与修复清单](docs/known-issues.md) | 我们已经知道哪里还糙 |
+| [桌面首次使用指南](docs/desktop-onboarding.md) | macOS 完整桌面包的首次引导与验收 |
+| [架构：Hub 与 Node](docs/architecture.md) | `/n/:serverId` 转发、SFTP 配对、SSH 隧道、固定证书、基础模式与改名兼容 |
+| [原生工作台设计](docs/local-workbench-design.md) | 工作台契约与传输机制 |
+| [插件体系](docs/plugins.md) | Cordis 内核、`profiles/panel.yml` 与插件生命周期 |
+| [管理中心](docs/management.md) | 托管 tmux 运行时、会话保护、`tmux-agent` HTTP MCP 与 skills |
+| [Agent 文档分窗](docs/agent-docs.md) | 侧栏文档自动发现、放置约定与 `git show` 提交预览 |
+| [Agent 自动提示](docs/agent-notifications.md) | 生命周期 hook 安装、token 与去重规则 |
+| [Agent 控制台](docs/agent-control-room.md) | Agent 控制台与监控总览 |
+| [内置 Blocks](docs/blocks.md) | 终端旁工具（Git、SQLite、Notebook、浏览器等） |
+| [文件预览与链接识别](docs/file-preview.md) | 停靠标签、渲染器、分享快照与敏感路径策略 |
+| [配置与认证](docs/authentication.md) | 命令行参数、环境变量、token 模型与登出 |
+| [服务安装与会话恢复](docs/service-install.md) | systemd/launchd、TLS、vendored tmux 与 `tmux-resurrect` |
+| [漫游访问](docs/roaming-access.md) | Duck DNS + DoH + 本地 CA + TOTP 部署与排障 |
+| [移动端交互指南](docs/mobile-gestures.md) | 选字手势、滚动、按键抽屉与上传 |
+| [macOS 客户端](macos/README.md) | SwiftUI 外壳能力、毛玻璃/透明度、构建与签名 |
+| [Android 客户端](android/README.md) | APK 构建、扫码配对与 TLS 信任 |
+| [已知问题](docs/known-issues.md) | 已知平台限制与处理方式 |
+
+---
 
 ## 开发
 
 ```bash
-npm test          # vitest，前端后端 SSH 传输原生桥都跑
-npm run dev       # 起服务
+npm run dev                        # 启动服务（前端零构建）
+npm test                           # 运行 Vitest 测试
+node bin/panel.js --dump-config    # 查看 Cordis 插件装配结果
+npm run build:macos                # 构建 macOS 客户端（npm run test:macos 跑外壳测试）
+npm run build:android              # 构建 Android APK
 ```
+
+## 许可与致谢
+
+- 采用 **ISC** 许可证（见 [package.json](package.json)）。
+- 第三方依赖与改编的 MIT 许可模式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 手绘概念插画采用 [Ian Xiaohei Illustrations](https://github.com/helloianneo/ian-xiaohei-illustrations) 风格，详见 [NOTICE.md](docs/assets/readme/illustrations/NOTICE.md)。
