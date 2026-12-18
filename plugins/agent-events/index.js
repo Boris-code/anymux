@@ -11,6 +11,7 @@ import { AgentEventService, extractTmuxServerPid } from '../../lib/agent-events.
 import { createAgentEventsRouter } from '../../lib/api/agent-events.js';
 import { drainSpoolFile } from '../../lib/agent-hooks/spool.js';
 import { resolveHookPaneAttribution } from '../../lib/agent-hooks/pane-resolver.js';
+import { createAntigravityConversationResolver } from '../../lib/agent-hooks/antigravity-conversations.js';
 import { canonicalAgentType, isSafeAgentSessionId } from '../../lib/session-protection/catalog.js';
 
 const execFileAsync = promisify(execFile);
@@ -100,6 +101,12 @@ export async function syncPaneAgentBinding(tmux, event, boundMap = null) {
   if (!tmux || typeof tmux.run !== 'function' || !event?.paneId || !/^%\d+$/.test(String(event.paneId))) {
     return false;
   }
+  const rawSessionId = String(event.sessionId || '').trim();
+  const parentId = String(event.parentConversationId || '').trim();
+  const rootId = String(event.rootConversationId || '').trim();
+  if (rawSessionId && ((rootId && rootId !== rawSessionId) || (parentId && parentId !== rawSessionId))) {
+    return false;
+  }
   const paneId = String(event.paneId);
   if (event.state === 'session_ended' || event.state === 'process_exited') {
     boundMap?.delete(paneId);
@@ -142,32 +149,212 @@ export async function inspectDirtyWorktree(cwd, exec = execFileAsync) {
   }
 }
 
+function firstNonEmptyString(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+function boundAntigravitySession(boundMap, paneId) {
+  const sig = paneId ? boundMap.get(paneId) : '';
+  if (!sig || !sig.startsWith('antigravity\0')) return '';
+  return sig.slice('antigravity\0'.length);
+}
+
 export function apply(ctx, options = {}) {
   const service = new AgentEventService();
   const inspectWorktree = options.inspectDirtyWorktree || inspectDirtyWorktree;
+  const conversationResolver = options.conversationResolver
+    || createAntigravityConversationResolver({ home: options.home || null });
   let activeTmux = options.tmux || null;
   let dockStore = null;
   let workspaceService = null;
   let statusMonitor = null;
   const boundPaneAgents = new Map();
+  const hydratedPaneSessions = new Map();
+  const inFlightHydrations = new Map();
+  let hydrationEpoch = 0;
   const sessionPaneMap = new Map();
   const validator = createTmuxEventValidator({ getTmux: () => activeTmux });
+
+  const resetHydrationState = () => {
+    hydrationEpoch += 1;
+    hydratedPaneSessions.clear();
+    inFlightHydrations.clear();
+  };
+
+  const hydratePaneBinding = async (paneId, livePanes = []) => {
+    if (!paneId || !/^%\d+$/.test(paneId) || !activeTmux || typeof activeTmux.run !== 'function') {
+      return null;
+    }
+    if (hydratedPaneSessions.has(paneId)) {
+      return hydratedPaneSessions.get(paneId);
+    }
+    if (livePanes.length > 0 && !livePanes.some((p) => p?.paneId === paneId)) {
+      return null;
+    }
+    const existingFlight = inFlightHydrations.get(paneId);
+    if (existingFlight) return existingFlight;
+    const epoch = hydrationEpoch;
+    const tmuxRef = activeTmux;
+    const pending = (async () => {
+      let out;
+      try {
+        out = await tmuxRef.run([
+          'display-message', '-p', '-t', paneId, '#{@anymux_agent_type}\t#{@anymux_agent_session}',
+        ]);
+      } catch {
+        return null;
+      }
+      const line = String(out || '').split(/\r?\n/)[0] || '';
+      const tabIdx = line.indexOf('\t');
+      const rawType = tabIdx >= 0 ? line.slice(0, tabIdx).trim() : '';
+      const rawSid = tabIdx >= 0 ? line.slice(tabIdx + 1).trim() : '';
+      const type = canonicalAgentType(rawType);
+      let entry = null;
+      if (type && isSafeAgentSessionId(rawSid)) {
+        let rootSessionId = rawSid;
+        if (type === 'antigravity') {
+          const resolved = await conversationResolver.resolve(rawSid).catch(() => null);
+          if (resolved?.rootConversationId && isSafeAgentSessionId(resolved.rootConversationId)) {
+            rootSessionId = resolved.rootConversationId;
+          }
+        }
+        entry = { type, sessionId: rawSid, rootSessionId };
+      }
+      if (epoch === hydrationEpoch) {
+        hydratedPaneSessions.set(paneId, entry);
+        // Keep the raw tmux value in boundPaneAgents so a subsequent root event heals a poisoned child option.
+        if (entry && !boundPaneAgents.has(paneId)) {
+          boundPaneAgents.set(paneId, `${entry.type}\0${entry.sessionId}`);
+        }
+      }
+      return entry;
+    })().finally(() => {
+      if (inFlightHydrations.get(paneId) === pending) {
+        inFlightHydrations.delete(paneId);
+      }
+    });
+    inFlightHydrations.set(paneId, pending);
+    return pending;
+  };
+
+  const syncAndRefreshBinding = async (event) => {
+    const updated = await syncPaneAgentBinding(activeTmux, event, boundPaneAgents);
+    if (updated && event?.paneId) {
+      hydratedPaneSessions.delete(String(event.paneId));
+    }
+    return updated;
+  };
+
   const validateWithPaneAttribution = async (body) => {
     const check = await validator.validate(body);
     if (check?.ignore) return check;
     const livePanes = statusMonitor?.getLivePaneDescriptors?.() || [];
-    const attrPatch = livePanes.length ? resolveHookPaneAttribution(body, livePanes, sessionPaneMap) : null;
     pruneSessionPaneMap(sessionPaneMap, livePanes);
-    if (livePanes.length > 0 && boundPaneAgents.size > 0) {
+    if (livePanes.length > 0) {
       const liveIds = new Set(livePanes.map((p) => p?.paneId).filter(Boolean));
       for (const paneId of boundPaneAgents.keys()) {
         if (!liveIds.has(paneId)) boundPaneAgents.delete(paneId);
       }
+      for (const paneId of hydratedPaneSessions.keys()) {
+        if (!liveIds.has(paneId)) hydratedPaneSessions.delete(paneId);
+      }
     }
-    if (!attrPatch) return check;
+
+    const tmuxInfo = (body?.tmux && typeof body.tmux === 'object') ? body.tmux : {};
+    const incomingPaneId = firstNonEmptyString(body?.paneId, body?.pane_id, tmuxInfo.paneId, tmuxInfo.pane_id);
+    const incomingAgent = canonicalAgentType(firstNonEmptyString(body?.agent, body?.source, body?.cli));
+    const incomingSessionId = firstNonEmptyString(
+      body?.session_id,
+      body?.sessionId,
+      body?.conversation_id,
+      body?.conversationId,
+      body?.thread_id,
+      body?.threadId,
+    );
+    const hadCallerMainHint = Boolean(body?.knownMainConversationId || body?.paneMainConversationId);
+    const extraPatch = hadCallerMainHint ? { knownMainConversationId: '', paneMainConversationId: '' } : {};
+    let bodyForAttribution = body;
+
+    if (incomingAgent === 'antigravity') {
+      const incomingState = incomingPaneId ? service.getPaneState(incomingPaneId) : null;
+      let incomingHydrated = null;
+      if (!incomingState?.mainConversationId && incomingPaneId) {
+        incomingHydrated = await hydratePaneBinding(incomingPaneId, livePanes);
+      }
+      const explicitParent = firstNonEmptyString(body?.parentConversationId, body?.parent_conversation_id);
+      const explicitRoot = firstNonEmptyString(
+        body?.rootConversationId,
+        body?.root_conversation_id,
+        body?.mainConversationId,
+        body?.main_conversation_id,
+      );
+      if (incomingSessionId && isSafeAgentSessionId(incomingSessionId)) {
+        const knownParentIds = [
+          incomingState?.mainConversationId,
+          incomingState?.sessionId,
+          incomingHydrated?.type === 'antigravity' ? incomingHydrated.rootSessionId : '',
+          incomingHydrated?.type === 'antigravity' ? incomingHydrated.sessionId : '',
+          boundAntigravitySession(boundPaneAgents, incomingPaneId),
+          explicitRoot,
+          explicitParent,
+        ].filter(Boolean);
+        const resolveOpts = {
+          appDataDir: firstNonEmptyString(body?.appDataDir, body?.app_data_dir),
+          transcriptPath: firstNonEmptyString(body?.transcriptPath, body?.transcript_path),
+          artifactDirectoryPath: firstNonEmptyString(body?.artifactDirectoryPath, body?.artifact_directory_path),
+          knownParentIds,
+        };
+        if (explicitRoot && explicitRoot !== incomingSessionId && isSafeAgentSessionId(explicitRoot)) {
+          const rootResolved = await conversationResolver.resolve(explicitRoot, resolveOpts).catch(() => null);
+          extraPatch.rootConversationId = rootResolved?.rootConversationId || explicitRoot;
+          if (explicitParent) extraPatch.parentConversationId = explicitParent;
+        } else {
+          const resolved = await conversationResolver.resolve(incomingSessionId, resolveOpts).catch(() => null);
+          if (resolved?.isChild) {
+            extraPatch.rootConversationId = resolved.rootConversationId;
+            extraPatch.parentConversationId = resolved.parentConversationId || explicitParent || resolved.rootConversationId;
+          } else if (explicitParent && explicitParent !== incomingSessionId && isSafeAgentSessionId(explicitParent)) {
+            const parentResolved = await conversationResolver.resolve(explicitParent, resolveOpts).catch(() => null);
+            extraPatch.parentConversationId = explicitParent;
+            extraPatch.rootConversationId = parentResolved?.rootConversationId || explicitParent;
+          }
+        }
+        if (extraPatch.rootConversationId || extraPatch.parentConversationId) {
+          bodyForAttribution = { ...body, ...extraPatch };
+        }
+      }
+
+      const attrPatch = livePanes.length ? resolveHookPaneAttribution(bodyForAttribution, livePanes, sessionPaneMap) : null;
+      const targetPaneId = attrPatch?.paneId || incomingPaneId;
+      const targetState = targetPaneId ? service.getPaneState(targetPaneId) : null;
+      let targetMainId = '';
+      if (!targetState?.mainConversationId && targetPaneId) {
+        const targetHydrated = targetPaneId === incomingPaneId
+          ? (incomingHydrated || await hydratePaneBinding(targetPaneId, livePanes))
+          : await hydratePaneBinding(targetPaneId, livePanes);
+        if (targetHydrated?.type === 'antigravity' && targetHydrated.rootSessionId) {
+          targetMainId = targetHydrated.rootSessionId;
+        } else {
+          const boundSid = boundAntigravitySession(boundPaneAgents, targetPaneId);
+          if (boundSid) targetMainId = boundSid;
+        }
+      }
+      if (targetMainId) {
+        extraPatch.knownMainConversationId = targetMainId;
+        extraPatch.paneMainConversationId = '';
+      }
+      const mergedPatch = { ...(check?.patch || {}), ...(attrPatch || {}), ...extraPatch };
+      return Object.keys(mergedPatch).length ? { ignore: false, patch: mergedPatch } : check;
+    }
+
+    const attrPatch = livePanes.length ? resolveHookPaneAttribution(bodyForAttribution, livePanes, sessionPaneMap) : null;
+    if (!attrPatch && !hadCallerMainHint) return check;
     return {
       ignore: false,
-      patch: { ...(check?.patch || {}), ...attrPatch },
+      patch: { ...(check?.patch || {}), ...(attrPatch || {}), ...extraPatch },
     };
   };
   ctx.inject(['dock'], (innerCtx) => {
@@ -191,10 +378,12 @@ export function apply(ctx, options = {}) {
   ctx.inject(['tmux'], (innerCtx) => {
     activeTmux = innerCtx.tmux;
     validator.invalidate();
+    resetHydrationState();
     innerCtx.effect(() => () => {
       if (activeTmux === innerCtx.tmux) {
         activeTmux = null;
         validator.invalidate();
+        resetHydrationState();
       }
     }, 'agent-events.tmux');
   });
@@ -214,8 +403,8 @@ export function apply(ctx, options = {}) {
       if (disposed || check?.ignore) return;
       const merged = check?.patch ? { ...record, ...check.patch } : record;
       const result = service.ingest(merged, { notify: false, isReplay: true });
-      if (result?.event && !result.duplicate) {
-        syncPaneAgentBinding(activeTmux, result.event, boundPaneAgents).catch(() => {});
+      if (result?.event && !result.duplicate && !result.ignored && !result.yielded) {
+        syncAndRefreshBinding(result.event).catch(() => {});
         ctx.emit('status/agent-state', result.event);
       }
     }).catch(() => {});
@@ -224,15 +413,16 @@ export function apply(ctx, options = {}) {
     boundPaneAgents.clear();
     sessionPaneMap.clear();
     validator.invalidate();
+    resetHydrationState();
   });
   ctx.http.mount('/api/agent-events', createAgentEventsRouter(service, {
     onNotifications: (notifications) => ctx.emit('status/notifications', notifications),
     validateEvent: (body) => validateWithPaneAttribution(body),
     onEvent: async (result, rawPayload) => {
       const ev = result?.event;
-      if (!ev) return;
+      if (!ev || result?.ignored || result?.yielded) return;
       ctx.emit('agent-events/raw', { event: ev, raw: rawPayload || {} });
-      syncPaneAgentBinding(activeTmux, ev, boundPaneAgents).catch(() => {});
+      syncAndRefreshBinding(ev).catch(() => {});
       if (!result?.duplicate) {
         ctx.emit('status/agent-state', ev);
       }

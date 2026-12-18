@@ -1,9 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import express from 'express';
 import http from 'node:http';
 import { AgentEventService, agentEventDedupeKey, extractTmuxServerPid, normalizeAgentEvent } from '../../lib/agent-events.js';
 import { createAgentEventsRouter } from '../../lib/api/agent-events.js';
-import { createTmuxEventValidator, pruneSessionPaneMap } from '../../plugins/agent-events/index.js';
+import { apply as applyAgentEventsPlugin, createTmuxEventValidator, pruneSessionPaneMap } from '../../plugins/agent-events/index.js';
 
 function makeStore() {
   return {
@@ -726,5 +729,207 @@ describe('agent events API', () => {
       terminationReason: 'error',
     });
     expect(service.getPaneState('%66').status).toBe('failed');
+  });
+
+  it('prevents Antigravity subagent SessionStart, forked-worker user input, and restart-time child hooks from hijacking mainConversationId', () => {
+    const service = new AgentEventService({ now: () => 50_000 });
+
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreInvocation',
+      paneId: '%9',
+      conversationId: 'conv-main',
+      lastUserInput: 'Run team review',
+    });
+
+    // Subagent SessionStart without user input (even before parent file is visible) must NOT hijack mainConversationId
+    const subStart = service.ingest({
+      agent: 'antigravity',
+      event: 'SessionStart',
+      paneId: '%9',
+      conversationId: 'conv-sub-1',
+    });
+    expect(subStart.ignored).toBe(true);
+    expect(service.getPaneState('%9').sessionId).toBe('conv-main');
+    expect(service.getPaneState('%9').mainConversationId).toBe('conv-main');
+
+    // Forked child worker carrying inherited lastUserInput is still ignored when parent/root identifies it as a child
+    const forkedChild = service.ingest({
+      agent: 'antigravity',
+      event: 'PreInvocation',
+      paneId: '%9',
+      conversationId: 'conv-sub-fork',
+      parentConversationId: 'conv-main',
+      rootConversationId: 'conv-main',
+      lastUserInput: 'Run team review',
+    });
+    expect(forkedChild.ignored).toBe(true);
+    expect(service.getPaneState('%9').sessionId).toBe('conv-main');
+    expect(service.getPaneState('%9').subagentCount).toBe(2);
+
+    // Child SessionEnd must not clear parent sessionId or mainConversationId
+    const subEnd = service.ingest({
+      agent: 'antigravity',
+      event: 'SessionEnd',
+      paneId: '%9',
+      conversationId: 'conv-sub-1',
+    });
+    expect(subEnd.ignored).toBe(true);
+    expect(service.getPaneState('%9').sessionId).toBe('conv-main');
+    expect(service.getPaneState('%9').mainConversationId).toBe('conv-main');
+    expect(service.getPaneState('%9').subagentCount).toBe(1);
+
+    // Legitimate switch to a new root conversation with user input updates mainConversationId and clears stale subagents
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreInvocation',
+      paneId: '%9',
+      conversationId: 'conv-next',
+      lastUserInput: 'Start a separate task',
+    });
+    expect(service.getPaneState('%9').sessionId).toBe('conv-next');
+    expect(service.getPaneState('%9').mainConversationId).toBe('conv-next');
+    expect(service.getPaneState('%9').subagentCount).toBe(0);
+
+    // Fresh pane after panel restart: known child hook must NOT create pane state bound to child
+    const freshService = new AgentEventService({ now: () => 60_000 });
+    const afterRestartChild = freshService.ingest({
+      agent: 'antigravity',
+      event: 'SessionStart',
+      paneId: '%9',
+      conversationId: 'conv-sub-1',
+      parentConversationId: 'conv-main',
+      rootConversationId: 'conv-main',
+    });
+    expect(afterRestartChild.ignored).toBe(true);
+    expect(freshService.getPaneState('%9')).toBeNull();
+  });
+
+  it('agent-events plugin skips binding/emitting ignored Antigravity subagents and hydrates tmux root binding across restarts', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'anymux-ag-plugin-'));
+    const configDir = mkdtempSync(join(tmpdir(), 'anymux-ag-cfg-'));
+    const subDir = join(tmpHome, '.gemini', 'antigravity-cli', 'brain', 'conv-main', '.system_generated', 'subagents');
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(subDir, 'conv-sub.json'), JSON.stringify({ conversationId: 'conv-sub' }));
+
+    const paneOpts = { '%9': { '@anymux_agent_type': 'antigravity', '@anymux_agent_session': 'conv-main' } };
+    const setOptionCalls = [];
+    const emitted = [];
+    const listeners = new Map();
+    let mountedRouter = null;
+
+    const fakeTmux = {
+      getServerInstance: async () => '64933:1797491532',
+      run: vi.fn(async (args) => {
+        if (args[0] === 'display-message' && args[3] === '%9') {
+          const o = paneOpts['%9'] || {};
+          return `${o['@anymux_agent_type'] || ''}\t${o['@anymux_agent_session'] || ''}\n`;
+        }
+        if (args[0] === 'set-option') {
+          setOptionCalls.push(args);
+          let cur = [];
+          for (const tok of [...args, ';']) {
+            if (tok === ';') {
+              if (cur[0] === 'set-option' && cur[1] === '-p' && cur[2] === '-t') {
+                paneOpts[cur[3]] = paneOpts[cur[3]] || {};
+                paneOpts[cur[3]][cur[4]] = cur[5];
+              }
+              cur = [];
+            } else cur.push(tok);
+          }
+          return '';
+        }
+        return '';
+      }),
+    };
+
+    // Pre-populate spool with a child hook and verify replay skips binding and status/agent-state
+    writeFileSync(
+      join(configDir, 'agent-hook-spool.jsonl'),
+      JSON.stringify({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%9',
+        tmuxServerPid: '64933',
+        conversationId: 'conv-sub',
+      }) + '\n',
+    );
+
+    const ctx = {
+      http: { mount: (_path, router) => { mountedRouter = router; } },
+      inject: (deps, fn) => {
+        if (deps.includes('tmux')) fn({ tmux: fakeTmux, effect: () => {} });
+        if (deps.includes('status')) {
+          fn({
+            status: {
+              getLivePaneDescriptors: () => [{ paneId: '%9', agentType: 'antigravity', sessionName: 'DataAnt', windowId: '@0', windowIndex: 1, path: '/repo' }],
+            },
+            effect: () => {},
+          });
+        }
+        if (deps.includes('launch')) fn({ launch: { configDir }, effect: () => {} });
+      },
+      on: (name, fn) => listeners.set(name, fn),
+      emit: (name, payload) => emitted.push({ name, payload }),
+      provide: () => {},
+    };
+
+    applyAgentEventsPlugin(ctx, { home: tmpHome });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/agent-events', mountedRouter);
+    const { server, port } = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve({ server: s, port: s.address().port }));
+    });
+
+    try {
+      // Wait for startup spool drain
+      await new Promise((r) => setTimeout(r, 80));
+      expect(paneOpts['%9']['@anymux_agent_session']).toBe('conv-main');
+      expect(setOptionCalls).toHaveLength(0);
+      expect(emitted.filter((e) => e.name === 'status/agent-state')).toHaveLength(0);
+
+      // Subagent SessionStart + PreToolUse + Stop (including one without disk file via hydrated tmux root binding)
+      for (const body of [
+        { agent: 'antigravity', event: 'SessionStart', paneId: '%9', tmuxServerPid: '64933', conversationId: 'conv-sub' },
+        { agent: 'antigravity', event: 'PreToolUse', paneId: '%9', tmuxServerPid: '64933', conversationId: 'conv-sub', lastUserInput: 'inherited' },
+        { agent: 'antigravity', event: 'Stop', paneId: '%9', tmuxServerPid: '64933', conversationId: 'conv-sub' },
+        { agent: 'antigravity', event: 'PreToolUse', paneId: '%9', tmuxServerPid: '64933', conversationId: 'conv-unindexed-sub' },
+      ]) {
+        const res = await request(port, 'POST', '/api/agent-events', body);
+        expect(res.status).toBe(200);
+      }
+      expect(paneOpts['%9']['@anymux_agent_session']).toBe('conv-main');
+      expect(setOptionCalls).toHaveLength(0);
+      expect(emitted.filter((e) => e.name === 'status/agent-state')).toHaveLength(0);
+
+      // Spoofed knownMainConversationId in HTTP body must not let an unindexed sidechain hijack %9
+      await request(port, 'POST', '/api/agent-events', {
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%9',
+        tmuxServerPid: '64933',
+        conversationId: 'conv-spoof',
+        knownMainConversationId: 'conv-spoof',
+      });
+      expect(paneOpts['%9']['@anymux_agent_session']).toBe('conv-main');
+
+      // New root conversation with explicit user input updates tmux binding
+      await request(port, 'POST', '/api/agent-events', {
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%9',
+        tmuxServerPid: '64933',
+        conversationId: 'conv-root-2',
+        lastUserInput: 'New root thread',
+      });
+      await vi.waitFor(() => expect(paneOpts['%9']['@anymux_agent_session']).toBe('conv-root-2'));
+      expect(emitted.some((e) => e.name === 'status/agent-state' && e.payload.sessionId === 'conv-root-2')).toBe(true);
+    } finally {
+      server.closeIdleConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(tmpHome, { recursive: true, force: true });
+      rmSync(configDir, { recursive: true, force: true });
+    }
   });
 });

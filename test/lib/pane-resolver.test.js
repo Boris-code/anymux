@@ -94,4 +94,71 @@ describe('pane-resolver stale TMUX_PANE re-attribution', () => {
     }, livePanes, sessionMap);
     expect(ambiguous).toBeNull();
   });
+
+  it('keeps Antigravity child and unresolved sidechain hooks pinned to their live pane instead of jumping by cwd', () => {
+    const livePanes = [
+      {
+        paneId: '%12',
+        sessionName: 'DataAnt',
+        windowId: '@0',
+        windowIndex: 1,
+        windowName: 'Windows',
+        command: 'agy',
+        title: 'agy',
+        path: '/Users/me/workspace/dataant',
+        agentType: 'antigravity',
+        processCommandLine: 'agy --conversation main-A',
+        sessionAgentId: 'main-A',
+      },
+      {
+        paneId: '%13',
+        sessionName: 'DataAnt',
+        windowId: '@0',
+        windowIndex: 1,
+        windowName: 'Windows',
+        command: 'agy',
+        title: 'agy',
+        path: '/Users/me/workspace/dataant/windows',
+        agentType: 'antigravity',
+        processCommandLine: 'agy --conversation main-B',
+        sessionAgentId: 'main-B',
+      },
+    ];
+    const sessionMap = new Map([['main-A', '%12'], ['main-B', '%13']]);
+
+    // Child conversation running inside %13's subdir stays on %12 via rootConversationId and does not pollute sessionMap
+    const childPatch = resolveHookPaneAttribution({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%12',
+      conversationId: 'sub-A1',
+      rootConversationId: 'main-A',
+      cwd: '/Users/me/workspace/dataant/windows',
+    }, livePanes, sessionMap);
+    expect(childPatch?.paneId).toBeUndefined();
+    expect(childPatch?.session).toBe('DataAnt');
+    expect(sessionMap.has('sub-A1')).toBe(false);
+
+    // Child SessionEnd must not evict main-A from sessionMap
+    resolveHookPaneAttribution({
+      agent: 'antigravity',
+      event: 'SessionEnd',
+      paneId: '%12',
+      conversationId: 'sub-A1',
+      rootConversationId: 'main-A',
+    }, livePanes, sessionMap);
+    expect(sessionMap.get('main-A')).toBe('%12');
+
+    // Unresolved Antigravity sidechain on live %12 must not jump to %13 solely on cwd
+    const unresolved = resolveHookPaneAttribution({
+      agent: 'antigravity',
+      event: 'SessionStart',
+      paneId: '%12',
+      conversationId: 'sub-A2',
+      cwd: '/Users/me/workspace/dataant/windows',
+    }, livePanes, sessionMap);
+    expect(unresolved?.paneId).toBeUndefined();
+    expect(unresolved?.session).toBe('DataAnt');
+    expect(sessionMap.has('sub-A2')).toBe(false);
+  });
 });

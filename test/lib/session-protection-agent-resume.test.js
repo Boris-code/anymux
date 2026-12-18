@@ -98,6 +98,23 @@ describe('syncPaneAgentBinding', () => {
       'set-option', '-p', '-u', '-t', '%1', '@anymux_agent_type', ';',
       'set-option', '-p', '-u', '-t', '%1', '@anymux_agent_session',
     ]);
+
+    // Child conversation events must neither overwrite nor unset pane binding
+    expect(await syncPaneAgentBinding(tmux, {
+      paneId: '%1',
+      agentType: 'antigravity',
+      state: 'agent_running',
+      sessionId: 'sub-conv-1',
+      rootConversationId: 'root-conv-1',
+    }, bound)).toBe(false);
+    expect(await syncPaneAgentBinding(tmux, {
+      paneId: '%1',
+      agentType: 'antigravity',
+      state: 'session_ended',
+      sessionId: 'sub-conv-1',
+      parentConversationId: 'root-conv-1',
+    }, bound)).toBe(false);
+    expect(calls).toHaveLength(2);
   });
 });
 
@@ -395,5 +412,87 @@ describe('SessionProtection agent persistence and external continuum mode', () =
       'list-panes', '-t', 'demo-restored', '-F', '#{@anymux_agent_type}|#{@anymux_agent_session}',
     ])).stdout.trim();
     expect(restoredOpts).toBe('antigravity|real-conv-99');
+  });
+
+  it('promotes poisoned Antigravity child conversation IDs to their root conversation on save and restore', async () => {
+    const home = tempDir();
+    const resDir = join(home, '.local', 'share', 'tmux', 'resurrect');
+    mkdirSync(resDir, { recursive: true });
+    const subDir = join(home, '.gemini', 'antigravity-cli', 'brain', 'root-conv-1', '.system_generated', 'subagents');
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(subDir, 'child-conv-1.json'), JSON.stringify({ conversationId: 'child-conv-1' }));
+
+    const snapFile = join(resDir, 'tmux_resurrect_20261217T150200.txt');
+    writeFileSync(snapFile, [
+      'pane\tDataAnt\t1\t1\t:*\t1\tagy\t:/repo/win\t1\tagy\t:/opt/homebrew/bin/fish -l',
+      'window\tDataAnt\t1\t:Windows\t1\t:*\tlay\t:',
+      'state\tDataAnt\tDataAnt',
+    ].join('\n') + '\n');
+    symlinkSync('tmux_resurrect_20261217T150200.txt', join(resDir, 'last'));
+
+    const sentKeys = [];
+    const setOpts = [];
+    const svc = new SessionProtection({
+      configDir: tempDir(),
+      projectDir: resolve('.'),
+      windows: false,
+      home,
+      now: () => 1_700_000_020_000,
+      exec: async (_file, args) => {
+        const joined = args.join(' ');
+        if (args[0] === 'display-message') {
+          return {
+            stdout: [
+              '9999', '1700000000', '/opt/homebrew/bin/fish', '',
+              '', '', '',
+              '/Users/me/.tmux/plugins/tmux-resurrect/scripts/save.sh', resDir, 'on',
+              '', '', '', '',
+            ].join('=:=') + `\nHOME=${home}\n\n`,
+            stderr: '',
+          };
+        }
+        if (args[0] === 'list-sessions') return { stdout: 'DataAnt\n', stderr: '' };
+        if (args[0] === 'list-panes' && joined.includes('#{@anymux_agent_session}')) {
+          return { stdout: 'DataAnt\t1\t1\tagy\tantigravity\tchild-conv-1\n', stderr: '' };
+        }
+        if (args[0] === 'list-panes' && joined.includes('#{@anymux_agent_resumed}')) {
+          return { stdout: 'DataAnt\t1\t1\t%9\tfish\t/repo/win\t\n', stderr: '' };
+        }
+        if (args[0] === 'new-session') return { stdout: '$2\t@2\t%20\n', stderr: '' };
+        if (args[0] === 'send-keys') {
+          sentKeys.push(args);
+          return { stdout: '', stderr: '' };
+        }
+        if (args[0] === 'set-option') {
+          setOpts.push(args);
+          return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+
+    // Save-time promotion: poisoned @anymux_agent_session=child-conv-1 is saved as root-conv-1
+    await svc._appendAgentPanes({ dir: resDir, home });
+    const saved = parseSnapshot(readFileSync(snapFile, 'utf8'));
+    expect(saved.sessions[0].windows[0].panes[0].agent).toEqual({
+      type: 'antigravity',
+      sessionId: 'root-conv-1',
+    });
+
+    // Restore-time promotion (external continuum mode): legacy snapshot holding child-conv-1 resumes root-conv-1
+    writeFileSync(snapFile, [
+      'pane\tDataAnt\t1\t1\t:*\t1\tagy\t:/repo/win\t1\tagy\t:/opt/homebrew/bin/fish -l',
+      'window\tDataAnt\t1\t:Windows\t1\t:*\tlay\t:',
+      'agent_pane\tDataAnt\t1\t1\tantigravity\t:child-conv-1',
+      'state\tDataAnt\tDataAnt',
+    ].join('\n') + '\n');
+    await svc._resumeExternalAgents({ dir: resDir, home, pid: '9999', defaultShell: 'fish' });
+    expect(sentKeys).toContainEqual(['send-keys', '-t', '%9', '-l', 'agy --conversation root-conv-1']);
+    expect(setOpts.some((a) => a.includes('@anymux_agent_session') && a.includes('root-conv-1'))).toBe(true);
+
+    // Restore-time promotion (manual/managed restore): also resumes root-conv-1
+    sentKeys.length = 0;
+    await svc.restore('tmux_resurrect_20261217T150200.txt', 'DataAnt');
+    expect(sentKeys).toContainEqual(['send-keys', '-t', '%20', '-l', 'agy --conversation root-conv-1']);
   });
 });
