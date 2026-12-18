@@ -1938,3 +1938,365 @@ describe('Wave M2-B Markdown editor Cmd/Ctrl+S stay-in-edit, focus scoping, and 
     preview.closeDocked();
   });
 });
+
+describe('GitHub Flavored Markdown & safe HTML preview', () => {
+  it('renders GitHub HTML layout, inline elements, rich details, comments, anchors, linked badges, and theme-aware images', async () => {
+    const mdDoc = [
+      '<!-- top secret drafting comment',
+      'spanning multiple lines -->',
+      '',
+      '<h1 align="center"><img src="assets/logo.png" alt="Logo" width="60" valign="middle" /> Anymux</h1>',
+      '',
+      '<p align="center">',
+      '  <a href="package.json"><img src="https://img.shields.io/badge/license-ISC-0F2228" alt="ISC" /></a>',
+      '  <kbd><picture><source media="(prefers-color-scheme: dark)" srcset="assets/icon-dark.svg" /><img src="assets/icon-light.svg" alt="" width="14" height="14" valign="middle" /></picture> Codex</kbd>',
+      '</p>',
+      '',
+      '<p align="center"><sub>中文 · <a href="README.en.md">English</a></sub></p>',
+      '',
+      '<p align="center"><strong>Bold</strong><br /><ins>Under</ins> <sup>2</sup> <abbr title="HyperText Markup Language">HTML</abbr></p>',
+      '',
+      '<p align="center">',
+      '  <picture>',
+      '    <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.webp" />',
+      '    <img src="assets/hero-dark.webp" alt="Hero" width="960" />',
+      '  </picture>',
+      '</p>',
+      '',
+      '![Dark only](assets/d.png#gh-dark-mode-only)',
+      '![Light only](assets/l.png#gh-light-mode-only)',
+      '',
+      '<table>',
+      '<tr>',
+      '<td width="46%" valign="middle" align="left" colspan="1">',
+      '',
+      '### Cell Heading',
+      '',
+      'Body with **strong** and [doc](docs/guide.md).',
+      '',
+      '</td>',
+      '<td width="54%" valign="middle">',
+      '  <picture>',
+      '    <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo.poster.webp" />',
+      '    <img src="assets/demo.webp" alt="Demo" width="100%" />',
+      '  </picture>',
+      '</td>',
+      '</tr>',
+      '</table>',
+      '',
+      '<details>',
+      '<summary><strong>macOS Client</strong></summary>',
+      '',
+      '```html',
+      '</details>',
+      '```',
+      '',
+      'Still inside details.',
+      '',
+      '</details>',
+      '',
+      '<details open>',
+      '',
+      '<summary>',
+      '<em>Multi-line</em> summary',
+      '</summary>',
+      '',
+      'Visible body.',
+      '</details>',
+      '',
+      '<a id="FilePreview" name="legacy-anchor"></a>',
+      '<p><a href="#FilePreview">Jump custom</a> · <a href="#user-content-FilePreview">Jump prefixed</a> · <a href="#top">Back top</a></p>',
+      '',
+      '<dl><dt>Term</dt><dd>Definition</dd></dl>',
+      '<figure><figcaption>Caption</figcaption></figure>',
+      '',
+      '<img src="assets/standalone.png" width="200px" alt="Standalone" />',
+      '',
+      '<!-- inline comment -->Visible after comment.',
+    ].join('\n');
+
+    const env = setupMarkdownEnv({ initialContent: mdDoc, filePath: '/repo/README.md' });
+    const { window, preview } = env;
+    window.document.documentElement.setAttribute('data-color-scheme', 'dark');
+
+    await preview.openFile('/repo/README.md', '%1');
+    const wrap = window.document.querySelector('.fp-md-wrap');
+    expect(wrap).not.toBeNull();
+
+    // HTML comments hidden
+    expect(wrap.textContent).not.toContain('top secret drafting comment');
+    expect(wrap.textContent).not.toContain('inline comment');
+    expect(wrap.textContent).toContain('Visible after comment.');
+
+    // Aligned heading & inline image attrs
+    const h1 = wrap.querySelector('h1[align="center"]');
+    expect(h1).not.toBeNull();
+    const logo = h1.querySelector('img');
+    expect(logo.getAttribute('width')).toBe('60');
+    expect(logo.getAttribute('valign')).toBe('middle');
+    expect(new URL(logo.src).searchParams.get('path')).toBe('/repo/assets/logo.png');
+
+    // Standalone block <img>
+    const standaloneImg = wrap.querySelector('img[alt="Standalone"]');
+    expect(standaloneImg).not.toBeNull();
+    expect(standaloneImg.getAttribute('width')).toBe('200');
+
+    // Inline HTML semantics
+    expect(wrap.querySelector('sub a[href="README.en.md"]')).not.toBeNull();
+    expect(wrap.querySelector('ins')?.textContent).toBe('Under');
+    expect(wrap.querySelector('sup')?.textContent).toBe('2');
+    expect(wrap.querySelector('abbr[title="HyperText Markup Language"]')?.textContent).toBe('HTML');
+    expect(wrap.querySelector('dl dt')?.textContent).toBe('Term');
+    expect(wrap.querySelector('figure figcaption')?.textContent).toBe('Caption');
+
+    // <picture><source> local srcset rewriting + live theme sync
+    const lightSource = wrap.querySelector('source[data-fp-color-scheme="light"]');
+    const darkSource = wrap.querySelector('source[data-fp-color-scheme="dark"]');
+    const motionSource = wrap.querySelector('source[media="(prefers-reduced-motion: reduce)"]');
+    expect(lightSource).not.toBeNull();
+    expect(darkSource).not.toBeNull();
+    expect(motionSource).not.toBeNull();
+    expect(new URL(lightSource.getAttribute('srcset'), window.location.href).searchParams.get('path')).toBe('/repo/assets/hero-light.webp');
+    expect(new URL(motionSource.getAttribute('srcset'), window.location.href).searchParams.get('path')).toBe('/repo/assets/demo.poster.webp');
+    expect(lightSource.getAttribute('media')).toBe('not all');
+    expect(darkSource.getAttribute('media')).toBe('all');
+
+    window.document.documentElement.setAttribute('data-color-scheme', 'light');
+    window.document.dispatchEvent(new window.Event('tmux-theme-change'));
+    expect(lightSource.getAttribute('media')).toBe('all');
+    expect(darkSource.getAttribute('media')).toBe('not all');
+
+    // #gh-dark-mode-only / #gh-light-mode-only fragments
+    expect(wrap.querySelector('img[alt="Dark only"]')?.getAttribute('data-fp-color-scheme-only')).toBe('dark');
+    expect(wrap.querySelector('img[alt="Light only"]')?.getAttribute('data-fp-color-scheme-only')).toBe('light');
+
+    // HTML <table> with Markdown rendered inside <td> and percentage width on <td> & <img>
+    const cells = wrap.querySelectorAll('.fp-md-table-wrap td');
+    expect(cells).toHaveLength(2);
+    expect(cells[0].style.width).toBe('46%');
+    expect(cells[0].getAttribute('valign')).toBe('middle');
+    expect(cells[0].querySelector('h3')?.textContent).toBe('Cell Heading');
+    expect(cells[0].querySelector('strong')?.textContent).toBe('strong');
+    expect(cells[1].querySelector('img[alt="Demo"]')?.style.width).toBe('100%');
+
+    // <details> with rich <summary>, fenced </details> inside, and blank-line + multi-line <summary>
+    const detailsList = wrap.querySelectorAll('details.fp-md-details');
+    expect(detailsList).toHaveLength(2);
+    expect(detailsList[0].querySelector('summary strong')?.textContent).toBe('macOS Client');
+    expect(detailsList[0].textContent).toContain('Still inside details.');
+    expect(detailsList[1].hasAttribute('open')).toBe(true);
+    expect(detailsList[1].querySelector('summary em')?.textContent).toBe('Multi-line');
+    expect(detailsList[1].textContent).toContain('Visible body.');
+
+    // Custom anchor stored as data-fp-anchor (no DOM clobbering of id/name) and navigable
+    const anchor = wrap.querySelector('a[data-fp-anchor="FilePreview"]');
+    expect(anchor).not.toBeNull();
+    expect(anchor.hasAttribute('id')).toBe(false);
+    expect(anchor.hasAttribute('name')).toBe(false);
+    expect(window.document.getElementById('FilePreview')).toBeNull();
+    expect(preview._test.scrollMarkdownHeading(wrap, 'FilePreview')).toBe(true);
+    expect(preview._test.scrollMarkdownHeading(wrap, 'user-content-FilePreview')).toBe(true);
+    wrap.scrollTop = 240;
+    expect(preview._test.scrollMarkdownHeading(wrap, 'top')).toBe(true);
+    expect(wrap.scrollTop).toBe(0);
+
+    // <kbd> icon ignores lightbox; linked badge opens target instead of lightbox
+    const kbdImg = wrap.querySelector('kbd img');
+    expect(kbdImg).not.toBeNull();
+    kbdImg.click();
+    expect(window.document.querySelector('.fp-md-img-dialog')).toBeNull();
+
+    const badgeLink = wrap.querySelector('a[href="package.json"]');
+    expect(badgeLink).not.toBeNull();
+    badgeLink.querySelector('img').click();
+    expect(window.document.querySelector('.fp-md-img-dialog')).toBeNull();
+    expect(env.fetchMock.mock.calls.some(([u]) => String(u).includes(encodeURIComponent('/repo/package.json')))).toBe(true);
+  });
+
+  it('escapes disallowed HTML, strips unsafe attributes/protocols, and blocks DOM clobbering and raw token leaks in export', async () => {
+    const mdDoc = [
+      '<script>window.__xss = 1;</script>',
+      '',
+      '<div align="center" onclick="alert(1)" style="position:fixed" class="fp-modal" id="Auth">',
+      '  <iframe src="https://evil.test"></iframe>',
+      '  <style>body{display:none}</style>',
+      '  <noscript><img src="assets/x.png" onerror="alert(2)"></noscript>',
+      '  <a href="jav&#x61;script:alert(3)" onclick="bad()">Blocked</a>',
+      '  <a href="java&#x09;script:alert(4)">TabBlocked</a>',
+      '  <img src="javascript:alert(5)" alt="bad" />',
+      '  <source media="(min-width: 1px)" srcset="assets/evil.png" />',
+      '  <source media="(prefers-color-scheme: dark)" srcset="assets/fail-dark.png" />',
+      '  <source media="(prefers-color-scheme: light)" srcset="assets/ok-light.png" />',
+      '  <td colspan="999999" rowspan="0"></td>',
+      '</div>',
+      '',
+      '![Dark](assets/d.png#gh-dark-mode-only)',
+      '![Light](assets/l.png#gh-light-mode-only)',
+      '',
+      'Generic type Set<WebSocket> stays visible.',
+      '<!-- unclosed comment should not eat following text',
+      '',
+      'After unclosed.',
+    ].join('\n');
+
+    const env = setupMarkdownEnv({ initialContent: mdDoc, filePath: '/repo/sec.md' });
+    const { window, preview } = env;
+    window.document.documentElement.setAttribute('data-color-scheme', 'dark');
+    const origFetch = env.fetchMock.getMockImplementation();
+    env.fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/api/files/raw')) {
+        return { ok: false, status: 404, blob: async () => new window.Blob([]) };
+      }
+      return origFetch(url, init);
+    });
+
+    await preview.openFile('/repo/sec.md', '%1');
+    const wrap = window.document.querySelector('.fp-md-wrap');
+    expect(window.__xss).toBeUndefined();
+    expect(wrap.querySelector('script, iframe, style, noscript')).toBeNull();
+    expect(wrap.textContent).toContain('<script>window.__xss = 1;</script>');
+    expect(wrap.textContent).toContain('<iframe src="https://evil.test"></iframe>');
+    expect(wrap.textContent).toContain('Set<WebSocket>');
+    expect(wrap.textContent).toContain('After unclosed.');
+
+    const div = wrap.querySelector('div[align="center"]');
+    expect(div).not.toBeNull();
+    expect(div.hasAttribute('onclick')).toBe(false);
+    expect(div.hasAttribute('style')).toBe(false);
+    expect(div.hasAttribute('class')).toBe(false);
+    expect(div.hasAttribute('id')).toBe(false);
+    expect(div.getAttribute('data-fp-anchor')).toBe('Auth');
+
+    wrap.querySelectorAll('a').forEach((a) => expect(a.hasAttribute('href')).toBe(false));
+    wrap.querySelectorAll('*').forEach((el) => {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.name.startsWith('on')).toBe(false);
+      }
+    });
+    // Unsupported media query source is escaped, not kept as live <source>
+    expect(wrap.querySelector('source[media="(min-width: 1px)"]')).toBeNull();
+
+    // Standalone export removes inactive light source/image and drops failed raw dark source (no token leak)
+    const exported = await preview._test.buildStandaloneDoc();
+    expect(exported).not.toBeNull();
+    const expDom = new JSDOM(exported.html);
+    expect(expDom.window.document.documentElement.getAttribute('data-color-scheme')).toBe('dark');
+    expect(expDom.window.document.querySelector('img[alt="Light"]')).toBeNull();
+    expect(expDom.window.document.querySelector('source[srcset*="/api/files/raw"]')).toBeNull();
+    expect(exported.html).not.toContain('fail-dark.png');
+    expect(exported.html).not.toContain('ok-light.png');
+    expDom.window.close();
+  });
+
+  it('supports GitHub alert classes/nesting/<br>, ```math and $`...`$, and preserves <table>/<details>/<!-- --> in progressive splits', async () => {
+    const mdDoc = [
+      '> [!IMPORTANT]<br>',
+      '> Purple alert body.',
+      '',
+      '> [!CAUTION]',
+      '> Red alert body.',
+      '',
+      '> > [!NOTE]',
+      '> > Nested note stays inside outer blockquote.',
+      '',
+      'Inline $`x^2 + y^2`$ formula.',
+      '',
+      '```math',
+      'E = mc^2',
+      '```',
+    ].join('\n');
+
+    const env = setupMarkdownEnv({ initialContent: mdDoc, filePath: '/repo/alerts-math.md' });
+    const { window, preview } = env;
+    window.katex = {
+      renderToString: vi.fn((expr, opts) => `<span class="katex-mock" data-display="${!!opts.displayMode}">${expr}</span>`),
+    };
+    window.markdownitKatex = (md) => {
+      // Simulate real markdown-it-katex registering math_inline right after escape.
+      md.inline.ruler.after('escape', 'math_inline', (state, silent) => {
+        if (state.src.charAt(state.pos) !== '$') return false;
+        const end = state.src.indexOf('$', state.pos + 1);
+        if (end < 0) return false;
+        if (!silent) {
+          const tok = state.push('html_inline', '', 0);
+          tok.content = 'GREEDY_MATH:' + state.src.slice(state.pos + 1, end);
+        }
+        state.pos = end + 1;
+        return true;
+      });
+    };
+
+    await preview.openFile('/repo/alerts-math.md', '%1');
+    const wrap = window.document.querySelector('.fp-md-wrap');
+
+    const important = wrap.querySelector('.fp-callout.fp-callout-important');
+    expect(important).not.toBeNull();
+    expect(important.querySelector('.fp-callout-titletext')?.textContent).toBe('Important');
+    expect(important.querySelector('.fp-callout-title')?.innerHTML).not.toContain('<br');
+    expect(important.textContent).toContain('Purple alert body.');
+
+    const caution = wrap.querySelector('.fp-callout.fp-callout-caution');
+    expect(caution).not.toBeNull();
+
+    const nestedNote = wrap.querySelector('blockquote:not(.fp-callout) > blockquote.fp-callout-note');
+    expect(nestedNote).not.toBeNull();
+
+    const inlineMath = wrap.querySelector('.katex-mock[data-display="false"]');
+    const blockMath = wrap.querySelector('.fp-md-math-block .katex-mock[data-display="true"]');
+    expect(inlineMath?.textContent).toBe('x^2 + y^2');
+    expect(blockMath?.textContent.trim()).toBe('E = mc^2');
+    expect(window.katex.renderToString).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ trust: false }));
+
+    // Callout palette matches GitHub: IMPORTANT=purple, CAUTION=red
+    expect(editorialCss).toMatch(/\.fp-md-wrap \.fp-callout-important,[\s\S]*?--co-color:\s*var\(--accent-purple/);
+    expect(editorialCss).toMatch(/\.fp-md-wrap \.fp-callout-caution,[\s\S]*?--co-color:\s*var\(--accent-red/);
+
+    // Progressive split does not tear open <table>, <details>, or multi-line <!-- -->
+    const bigDoc = [
+      '<!--',
+      '## Commented Heading',
+      '-->',
+      '',
+      '<table>',
+      '<tr><td>',
+      '',
+      '## Inside Table',
+      '',
+      'x'.repeat(13000),
+      '',
+      '</td></tr>',
+      '</table>',
+      '',
+      '<details>',
+      '<summary>Open</summary>',
+      '',
+      '## Inside Details',
+      '',
+      'y'.repeat(13000),
+      '',
+      '</details>',
+      '',
+      '## After All',
+      '',
+      'Done.',
+    ].join('\n');
+    const split = preview._test.splitMarkdownSections(bigDoc, 0);
+    const tableSec = split.sections.find((s) => s.text.includes('<table>'));
+    const detailsSec = split.sections.find((s) => s.text.includes('<details>'));
+    expect(tableSec.text).toContain('</table>');
+    expect(detailsSec.text).toContain('</details>');
+    expect(split.sections.flatMap((s) => s.headings).some((h) => h.text === 'Commented Heading')).toBe(false);
+  });
+
+  it('keeps sanitization safe when the markdown plugin is absent (FilePreview standalone)', () => {
+    const env = setupMarkdownEnv({ initialContent: '# x', filePath: '/repo/x.md' });
+    const { window, preview } = env;
+    window.eval(VENDOR_FILES['/vendor/markdown/markdown-it.min.js']);
+    const md = window.markdownit({ html: true });
+    md.use(preview._test.installMarkdownGithubHtml);
+    const html = md.render('<p align="center" onclick="alert(1)">ok</p>\n\n<script>bad()</script>');
+    expect(html).toContain('<p align="center">ok</p>');
+    expect(html).not.toContain('onclick');
+    expect(html).toContain('&lt;script&gt;bad()&lt;/script&gt;');
+  });
+});

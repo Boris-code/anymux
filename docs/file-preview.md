@@ -43,7 +43,7 @@ dock tabs remain intact when the viewport becomes too narrow for a split.
 |------|--------------|
 | Source code | Syntax highlighting with `:line` jump |
 | HTML / HTM | Rendered page in a sandboxed frame, with a source/preview toggle in **More**; inline scripts work without access to panel credentials. Use self-contained HTML or absolute HTTP(S) asset URLs; relative local assets are not resolved. A `:line` link opens source view. |
-| Markdown | markdown-it + KaTeX, plus Obsidian flavor: `[[wikilinks]]` (file and heading targets, clickable), `![[embeds]]`, `> [!note]` callouts, YAML frontmatter property cards |
+| Markdown | markdown-it + KaTeX (including `` ```math `` fences and `` $`...`$ ``), GitHub-safe HTML subset (`<details>`, `<picture>`/`<source>` theme & reduced-motion switching, `<table>`, `<kbd>`, `<sub>`/`<sup>`, `<ins>`, `<abbr>`, `<dl>`, `<figure>`, `align`/`valign`, custom anchors, hidden `<!-- -->` comments), `#gh-dark-mode-only` / `#gh-light-mode-only` images, GitHub alerts (`NOTE`/`TIP`/`IMPORTANT`/`WARNING`/`CAUTION`), plus Obsidian flavor: `[[wikilinks]]`, `![[embeds]]`, YAML frontmatter property cards |
 | Mermaid | Theme-synced diagrams, scrollable embeds, zoom dialog, PNG export and copy-to-clipboard |
 | Archives | Entry tree for zip/jar/apk/epub/docx/pptx and tar/tgz/bz2/xz/zst |
 | Tables | CSV and XLSX rendered as tables |
@@ -56,17 +56,22 @@ Personal information pages can opt into live panel colors with the
 **Settings → 管理中心 → Agent 文档分窗与主题适配**. The engine supplies semantic
 colors and theme-change events; layout and interaction remain the page's choice.
 
-Markdown images support `![Description](images/example.png)` and image tags such
-as `<img src="images/example.png" width="200" alt="Description">`. Tags retain
-`src`, `alt`, `title` and integer `width`/`height` values from 1 to 4096 pixels.
-Local image paths resolve relative to the document; HTTP(S) images also work.
-Event handlers and other attributes are discarded.
+Markdown images support `![Description](images/example.png)`,
+`<img src="images/example.png" width="200" alt="Description">`, and `<picture>` with
+`<source media="(prefers-color-scheme: light|dark)" srcset="...">` or
+`(prefers-reduced-motion: reduce)` (color-scheme sources and
+`#gh-dark-mode-only` / `#gh-light-mode-only` fragments follow the active panel theme).
+`<img>` tags retain `src`, `alt`, `title`, `align`, `valign`, `loading`, pixel
+`width`/`height` from 1 to 4096 (with optional `px`), and percentage `width`/`height`
+from `1%` to `100%`. Local image paths resolve relative to the document; HTTP(S)
+images also work. Event handlers and disallowed HTML tags (such as `<script>`,
+`<iframe>`, `<style>`, `<form>`) are discarded or kept escaped.
 
 Markdown video embeds use `![Demo](clips/demo.mp4)` or Obsidian syntax
 `![[clips/demo.mp4]]`. Video links such as `[Demo](clips/demo.mp4)` also show an
 inline player and keep the original link. Relative paths resolve from the
 Markdown file; absolute paths and HTTP(S) video URLs also work. Links to local
-videos open in the file preview. Other raw HTML remains disabled. Local videos stream
+videos open in the file preview. Other non-allowlisted raw HTML remains escaped. Local videos stream
 with byte-range support
 without the text preview size limit. Closing or hiding a preview, or switching
 dock tabs, pauses playback. Standalone HTML exports and shares keep a label for

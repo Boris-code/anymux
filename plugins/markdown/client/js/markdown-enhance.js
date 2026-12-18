@@ -31,9 +31,9 @@
     info: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6.2"/><path d="M8 7v4.2M8 4.8h.01"/></svg>',
     tip: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2a4.3 4.3 0 0 0-2.6 7.7c.5.4.8 1 .9 1.6h3.4c.1-.6.4-1.2.9-1.6A4.3 4.3 0 0 0 8 2.2ZM6.4 13.8h3.2"/></svg>',
     hint: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2a4.3 4.3 0 0 0-2.6 7.7c.5.4.8 1 .9 1.6h3.4c.1-.6.4-1.2.9-1.6A4.3 4.3 0 0 0 8 2.2ZM6.4 13.8h3.2"/></svg>',
-    important: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.4 14 13H2L8 2.4ZM8 6.4v3.4M8 11.4h.01"/></svg>',
+    important: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 3.2A1.2 1.2 0 0 1 3.7 2h8.6a1.2 1.2 0 0 1 1.2 1.2v6.6a1.2 1.2 0 0 1-1.2 1.2H6.6L3.6 13.8V11a1.1 1.1 0 0 1-1.1-1.2V3.2ZM8 4.8v3.1M8 9.7h.01"/></svg>',
     warning: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2 14.3 13.3H1.7L8 2.2ZM8 6.2v3.6M8 11.5h.01"/></svg>',
-    caution: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2 14.3 13.3H1.7L8 2.2ZM8 6.2v3.6M8 11.5h.01"/></svg>',
+    caution: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5L5.5 2ZM8 5.2v3.6M8 11.1h.01"/></svg>',
     attention: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2.2 14.3 13.3H1.7L8 2.2ZM8 6.2v3.6M8 11.5h.01"/></svg>',
     danger: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5L5.5 2ZM6 6l4 4M10 6l-4 4"/></svg>',
     error: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5L5.5 2ZM6 6l4 4M10 6l-4 4"/></svg>',
@@ -196,30 +196,43 @@
     if (!md || md.__anymuxMdExtInstalled) return md;
     md.__anymuxMdExtInstalled = true;
 
-    // 1a. Safe <details> / <summary> block rule (supports html: false environments)
+    // 1a. Safe <details> / <summary> block rule (supports Markdown body + rich inline summary)
     if (md.block && md.block.ruler) {
       md.block.ruler.before('fence', 'fp_details', function fpDetailsRule(state, startLine, endLine, silent) {
         var pos = state.bMarks[startLine] + state.tShift[startLine];
         var max = state.eMarks[startLine];
         if (state.sCount[startLine] - state.blkIndent >= 4) return false;
         var line = state.src.slice(pos, max).trim();
-        var openMatch = /^<details(\s+open(?:\s*=\s*(?:"[^"]*"|'[^']*'|true))?)?\s*>/i.exec(line);
+        var openMatch = /^<details(\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*>/i.exec(line);
         if (!openMatch) return false;
         if (silent) return true;
 
-        var isOpen = !!openMatch[1];
+        var rawAttrs = openMatch[1] || '';
+        var isOpen = /(?:^|\s)open(?=\s|$|=)/i.test(rawAttrs);
+        var alignMatch = /(?:^|\s)align\s*=\s*(?:"(left|center|right|justify)"|'(left|center|right|justify)'|(left|center|right|justify))/i.exec(rawAttrs);
+        var detailsAlign = alignMatch ? (alignMatch[1] || alignMatch[2] || alignMatch[3]).toLowerCase() : '';
         var afterOpen = line.slice(openMatch[0].length).trim();
         var summaryText = '';
+        var summaryAlign = '';
+        var inlineSingleBody = '';
         var inlineSingleClose = false;
         var summaryConsumedOnStart = false;
 
         if (afterOpen) {
-          var smSameLine = /^<summary>([\s\S]*?)<\/summary>/i.exec(afterOpen);
+          var smSameLine = /^<summary(\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*>([\s\S]*?)<\/summary>/i.exec(afterOpen);
           if (smSameLine) {
-            summaryText = smSameLine[1].trim();
+            var smAlignSame = /(?:^|\s)align\s*=\s*(?:"(left|center|right|justify)"|'(left|center|right|justify)'|(left|center|right|justify))/i.exec(smSameLine[1] || '');
+            summaryAlign = smAlignSame ? (smAlignSame[1] || smAlignSame[2] || smAlignSame[3]).toLowerCase() : '';
+            summaryText = smSameLine[2].trim();
             summaryConsumedOnStart = true;
             var rem = afterOpen.slice(smSameLine[0].length).trim();
-            if (/^<\/details>$/i.test(rem)) inlineSingleClose = true;
+            var remClose = /^([\s\S]*?)<\/details>$/i.exec(rem);
+            if (remClose) {
+              inlineSingleClose = true;
+              inlineSingleBody = remClose[1].trim();
+            }
+          } else if (/^<\/details>$/i.test(afterOpen)) {
+            inlineSingleClose = true;
           }
         }
 
@@ -227,12 +240,28 @@
         if (!inlineSingleClose) {
           var depth = 1;
           var found = false;
+          var fenceChar = '';
+          var fenceLen = 0;
           for (var ln = startLine + 1; ln < endLine; ln++) {
             var p = state.bMarks[ln] + state.tShift[ln];
             var m = state.eMarks[ln];
             var txt = state.src.slice(p, m).trim();
-            if (/^<details(?:\s+open)?\s*>/i.test(txt) && !/<\/details>/i.test(txt)) depth++;
-            if (/<\/details>\s*$/i.test(txt)) {
+            var fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(txt);
+            if (fenceChar) {
+              if (fenceMatch && fenceMatch[1].charAt(0) === fenceChar && fenceMatch[1].length >= fenceLen && !fenceMatch[2].trim()) {
+                fenceChar = '';
+                fenceLen = 0;
+              }
+              continue;
+            }
+            if (fenceMatch && (fenceMatch[1].charAt(0) !== '`' || fenceMatch[2].indexOf('`') < 0)) {
+              fenceChar = fenceMatch[1].charAt(0);
+              fenceLen = fenceMatch[1].length;
+              continue;
+            }
+            var stripped = txt.replace(/`+[^`\n]*`+/g, '');
+            if (/^<details(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*>/i.test(stripped) && !/<\/details>/i.test(stripped)) depth++;
+            if (/<\/details>\s*$/i.test(stripped)) {
               depth--;
               if (depth <= 0) {
                 closeLine = ln;
@@ -245,14 +274,38 @@
         }
 
         var bodyStart = startLine + 1;
-        if (!summaryConsumedOnStart && bodyStart < closeLine) {
-          var nextPos = state.bMarks[bodyStart] + state.tShift[bodyStart];
-          var nextMax = state.eMarks[bodyStart];
-          var nextLine = state.src.slice(nextPos, nextMax).trim();
-          var smNext = /^<summary>([\s\S]*?)<\/summary>$/i.exec(nextLine);
-          if (smNext) {
-            summaryText = smNext[1].trim();
-            bodyStart += 1;
+        if (!summaryConsumedOnStart && !inlineSingleClose) {
+          var probe = bodyStart;
+          while (probe < closeLine && !state.src.slice(state.bMarks[probe] + state.tShift[probe], state.eMarks[probe]).trim()) {
+            probe++;
+          }
+          if (probe < closeLine) {
+            var nextLine = state.src.slice(state.bMarks[probe] + state.tShift[probe], state.eMarks[probe]).trim();
+            var smNext = /^<summary(\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*>([\s\S]*?)<\/summary>$/i.exec(nextLine);
+            if (smNext) {
+              var smAlignNext = /(?:^|\s)align\s*=\s*(?:"(left|center|right|justify)"|'(left|center|right|justify)'|(left|center|right|justify))/i.exec(smNext[1] || '');
+              summaryAlign = smAlignNext ? (smAlignNext[1] || smAlignNext[2] || smAlignNext[3]).toLowerCase() : '';
+              summaryText = smNext[2].trim();
+              bodyStart = probe + 1;
+            } else {
+              var smOpen = /^<summary(\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*>(.*)$/i.exec(nextLine);
+              if (smOpen) {
+                var smParts = [smOpen[2]];
+                for (var sl = probe + 1; sl < closeLine; sl++) {
+                  var sLine = state.src.slice(state.bMarks[sl] + state.tShift[sl], state.eMarks[sl]).trim();
+                  var smEnd = /^([\s\S]*?)<\/summary>$/i.exec(sLine);
+                  if (smEnd) {
+                    smParts.push(smEnd[1]);
+                    var smAlignMulti = /(?:^|\s)align\s*=\s*(?:"(left|center|right|justify)"|'(left|center|right|justify)'|(left|center|right|justify))/i.exec(smOpen[1] || '');
+                    summaryAlign = smAlignMulti ? (smAlignMulti[1] || smAlignMulti[2] || smAlignMulti[3]).toLowerCase() : '';
+                    summaryText = smParts.join('\n').trim();
+                    bodyStart = sl + 1;
+                    break;
+                  }
+                  smParts.push(sLine);
+                }
+              }
+            }
           }
         }
 
@@ -265,16 +318,24 @@
         openTok.block = true;
         openTok.attrSet('class', 'fp-md-details');
         if (isOpen) openTok.attrSet('open', '');
+        if (detailsAlign) openTok.attrSet('align', detailsAlign);
         openTok.map = [startLine, closeLine + 1];
 
         var sumOpen = state.push('fp_summary_open', 'summary', 1);
         sumOpen.block = true;
+        if (summaryAlign) sumOpen.attrSet('align', summaryAlign);
         var sumInline = state.push('inline', '', 0);
         sumInline.content = summaryText || '详细信息';
         sumInline.children = [];
         state.push('fp_summary_close', 'summary', -1);
 
-        if (!inlineSingleClose && bodyStart < closeLine) {
+        if (inlineSingleClose && inlineSingleBody) {
+          state.push('paragraph_open', 'p', 1);
+          var bodyInline = state.push('inline', '', 0);
+          bodyInline.content = inlineSingleBody;
+          bodyInline.children = [];
+          state.push('paragraph_close', 'p', -1);
+        } else if (!inlineSingleClose && bodyStart < closeLine) {
           state.md.block.tokenize(state, bodyStart, closeLine);
         }
 
@@ -283,7 +344,7 @@
         state.lineMax = oldLineMax;
         state.line = closeLine + 1;
         return true;
-      });
+      }, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
     }
 
     // 1b. Footnote definition + reference rules ([^id]: text / [^id])
@@ -749,7 +810,7 @@
   function bindRasterImages(root) {
     root.querySelectorAll('img').forEach(function (img) {
       if (img.classList.contains('fp-svg-embed-img')) return;
-      if (img.closest('.fp-mermaid-card, .fp-svg-inline, svg')) return;
+      if (img.closest('.fp-mermaid-card, .fp-svg-inline, svg, a[href], kbd')) return;
       if (img.dataset.fpImgBound === '1') return;
       img.dataset.fpImgBound = '1';
       img.addEventListener('click', function (e) {

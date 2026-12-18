@@ -2405,11 +2405,33 @@ describe('Markdown image HTML tags', () => {
     }
   });
 
-  it('ignores invalid or excessive dimensions', () => {
-    for (const width of ['0', '-1', '4097', '99999999999999999', '48px', '100%', '1.5', '48;position:fixed']) {
+  it('supports px/percentage dimensions plus align/valign/loading and ignores invalid sizes', () => {
+    const pct = parse('<img src="a.png" width="100%" height="50%" align="left" valign="middle" loading="lazy">');
+    expect(pct.matched).toBe(true);
+    const pctImg = pct.wrap.querySelector('img');
+    expect(pctImg.hasAttribute('width')).toBe(false);
+    expect(pctImg.style.width).toBe('100%');
+    expect(pctImg.style.height).toBe('50%');
+    expect(pctImg.getAttribute('align')).toBe('left');
+    expect(pctImg.getAttribute('valign')).toBe('middle');
+    expect(pctImg.getAttribute('loading')).toBe('lazy');
+    pct.dom.window.close();
+
+    const px = parse('<img src="a.png" width="48px" height="24PX" align="evil" valign="evil" loading="evil">');
+    expect(px.matched).toBe(true);
+    const pxImg = px.wrap.querySelector('img');
+    expect(pxImg.getAttribute('width')).toBe('48');
+    expect(pxImg.getAttribute('height')).toBe('24');
+    expect(pxImg.hasAttribute('align')).toBe(false);
+    expect(pxImg.hasAttribute('valign')).toBe(false);
+    expect(pxImg.hasAttribute('loading')).toBe(false);
+    px.dom.window.close();
+
+    for (const width of ['0', '-1', '4097', '99999999999999999', '0%', '101%', '48em', '1.5', '48;position:fixed']) {
       const ctx = parse('<img src="a.png" width="' + width + '" height="48">');
       expect(ctx.matched).toBe(true);
       expect(ctx.wrap.querySelector('img').hasAttribute('width')).toBe(false);
+      expect(ctx.wrap.querySelector('img').style.width).toBe('');
       expect(ctx.wrap.querySelector('img').height).toBe(48);
       ctx.dom.window.close();
     }

@@ -649,14 +649,19 @@ body.fp-side-resizing { cursor: col-resize; user-select: none; }
 .fp-md-wrap .fp-callout-tip, .fp-md-wrap .fp-callout-hint, .fp-md-wrap .fp-callout-success,
 .fp-md-wrap .fp-callout-check, .fp-md-wrap .fp-callout-done { --co-color: var(--accent-green); }
 
-.fp-md-wrap .fp-callout-warning, .fp-md-wrap .fp-callout-caution, .fp-md-wrap .fp-callout-attention,
-.fp-md-wrap .fp-callout-important { --co-color: var(--accent-yellow); }
+.fp-md-wrap .fp-callout-warning, .fp-md-wrap .fp-callout-attention { --co-color: var(--accent-yellow); }
 
-.fp-md-wrap .fp-callout-danger, .fp-md-wrap .fp-callout-error, .fp-md-wrap .fp-callout-bug,
+.fp-md-wrap .fp-callout-caution, .fp-md-wrap .fp-callout-danger, .fp-md-wrap .fp-callout-error, .fp-md-wrap .fp-callout-bug,
 .fp-md-wrap .fp-callout-failure, .fp-md-wrap .fp-callout-fail, .fp-md-wrap .fp-callout-missing { --co-color: var(--accent-red); }
 
-.fp-md-wrap .fp-callout-question, .fp-md-wrap .fp-callout-help, .fp-md-wrap .fp-callout-faq,
+.fp-md-wrap .fp-callout-important, .fp-md-wrap .fp-callout-question, .fp-md-wrap .fp-callout-help, .fp-md-wrap .fp-callout-faq,
 .fp-md-wrap .fp-callout-example { --co-color: var(--accent-purple); }
+
+.fp-md-wrap center, .fp-md-wrap [align="center"] { text-align: center; }
+.fp-md-wrap [align="right"] { text-align: right; }
+.fp-md-wrap [align="left"] { text-align: left; }
+html[data-color-scheme="light"] .fp-md-wrap [data-fp-color-scheme-only="dark"],
+html:not([data-color-scheme="light"]) .fp-md-wrap [data-fp-color-scheme-only="light"] { display: none !important; }
 
 /* xlsx preview (ExcelJS → styled tables) */
 

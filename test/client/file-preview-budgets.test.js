@@ -1139,6 +1139,10 @@ describe('Wave 7F-5 runtime perf, offline resilience & listener cleanup', () => 
     expect(hasMath('$$\n\\sum_{i=1}^n i\n$$')).toBe(true);
     expect(hasMath('Escaped paren \\(a + b\\) math')).toBe(true);
     expect(hasMath('Display \\[a + b\\] math')).toBe(true);
+    expect(hasMath('```math\nE = mc^2\n```')).toBe(true);
+    expect(hasMath('Inline $`a_1 + a_2`$ math')).toBe(true);
+    expect(hasMath('Code `` $`a_1 + a_2`$ `` span')).toBe(false);
+    expect(hasMath('Escaped \\$`x`$ literal')).toBe(false);
   });
 
   it('resolves _loadCSS on timeout when a firewalled CDN never responds', async () => {
