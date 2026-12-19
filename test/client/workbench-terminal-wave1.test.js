@@ -94,11 +94,27 @@ describe('Wave 1: Paste safety & UTF-8 byte chunking (Item 1)', () => {
     expect(sent).toEqual(['ls -la']);
     expect(term.options.ignoreBracketedPasteMode).toBe(false);
 
-    // Multi-line paste and forceBracketedPaste stay bracketed
+    // Multi-line paste, forceBracketedPaste, and preserveBracketedPaste stay bracketed when ?2004 is on
     pasteTerminalText(term, 'echo 1\necho 2');
     expect(sent.at(-1)).toBe(`${BRACKETED_PASTE_START}echo 1\necho 2${BRACKETED_PASTE_END}`);
     pasteTerminalText(term, '/tmp/shot.png', { forceBracketedPaste: true });
     expect(sent.at(-1)).toBe(`${BRACKETED_PASTE_START}/tmp/shot.png${BRACKETED_PASTE_END}`);
+    pasteTerminalText(term, '/tmp/agy.png', { preserveBracketedPaste: true });
+    expect(sent.at(-1)).toBe(`${BRACKETED_PASTE_START}/tmp/agy.png${BRACKETED_PASTE_END}`);
+
+    // preserveBracketedPaste does not inject ^[[200~ into a plain shell with bracketedPasteMode=false
+    const plainSent = [];
+    const plainTerm = {
+      modes: { bracketedPasteMode: false },
+      options: { ignoreBracketedPasteMode: false },
+      paste(str) {
+        plainSent.push(this.modes.bracketedPasteMode && !this.options.ignoreBracketedPasteMode
+          ? `${BRACKETED_PASTE_START}${str}${BRACKETED_PASTE_END}`
+          : str);
+      },
+    };
+    pasteTerminalText(plainTerm, '/tmp/plain.png', { preserveBracketedPaste: true });
+    expect(plainSent).toEqual(['/tmp/plain.png']);
 
     // Once PTY emits DECSET ?2004h, normal single-line bracketed paste resumes
     observeTerminalBracketedPasteModeOutput(term, '\x1b[?2004');

@@ -520,7 +520,7 @@ body.terminal-fullscreen .terminal-exit-fullscreen-btn {
   border-radius: 999px;
   box-shadow: var(--ui-shadow-md, 0 8px 24px rgba(0, 0, 0, 0.28));
   font-size: 0.85rem;
-  z-index: 200;
+  z-index: 260;
   opacity: 0;
   transition: opacity 0.3s, transform 0.3s;
   max-width: 90vw;

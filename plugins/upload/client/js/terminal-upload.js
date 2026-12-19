@@ -10,6 +10,8 @@
 
   // The image types the agents attach; anything else is converted to PNG first.
   var AGENT_IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+  var NON_AGENT_IMAGE_EXT = /\.(?:heic|heif|avif|bmp|tiff?)$/i;
+  var PNG_TO_JPEG_THRESHOLD = 10 * 1024 * 1024;
   var MAX_FILES = 10;
   var GENERIC_NAMES = /^(?:image|images|blob|clipboard|pasted|untitled|upload|file)$/i;
   var installed = new WeakMap();
@@ -76,21 +78,41 @@
     return false;
   }
 
-  /** What the agents can read: PNG when the browser can draw the image, else as given. */
+  /** What the agents can read: PNG (or JPEG when PNG would be huge) when drawable, else as given. */
   function agentReadable(file) {
     var type = String(file.type || '').toLowerCase();
-    if (!/^image\//.test(type) || AGENT_IMAGE_TYPES[type]) return Promise.resolve(file);
+    var isImageByType = /^image\//.test(type);
+    var isNonStandardByExt = !isImageByType && NON_AGENT_IMAGE_EXT.test(String(file.name || ''));
+    if ((!isImageByType && !isNonStandardByExt) || AGENT_IMAGE_TYPES[type]) return Promise.resolve(file);
     var doc = global.document;
     if (typeof global.createImageBitmap !== 'function' || !doc) return Promise.resolve(file);
-    var name = String(file.name || 'image').replace(/\.[^.]*$/, '') + '.png';
+    var stem = String(file.name || 'image').replace(/\.[^.]*$/, '') || 'image';
     return global.createImageBitmap(file).then(function (bitmap) {
       var canvas = doc.createElement('canvas');
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      var ctx = canvas.getContext && canvas.getContext('2d');
+      if (!ctx) {
+        if (bitmap.close) bitmap.close();
+        return file;
+      }
+      ctx.drawImage(bitmap, 0, 0);
       if (bitmap.close) bitmap.close();
       return new Promise(function (resolve) {
-        canvas.toBlob(function (blob) { resolve(blob ? new global.File([blob], name, { type: 'image/png' }) : file); }, 'image/png');
+        canvas.toBlob(function (blob) {
+          if (!blob) { resolve(file); return; }
+          if (blob.size > PNG_TO_JPEG_THRESHOLD) {
+            canvas.toBlob(function (jpegBlob) {
+              if (jpegBlob && jpegBlob.size < blob.size) {
+                resolve(new global.File([jpegBlob], stem + '.jpg', { type: 'image/jpeg' }));
+              } else {
+                resolve(new global.File([blob], stem + '.png', { type: 'image/png' }));
+              }
+            }, 'image/jpeg', 0.92);
+            return;
+          }
+          resolve(new global.File([blob], stem + '.png', { type: 'image/png' }));
+        }, 'image/png');
       });
     }).catch(function () { return file; });
   }
@@ -131,7 +153,10 @@
       return res.json().catch(function () { return {}; }).then(function (body) {
         var data = body && body.data;
         if (!res.ok || !data || typeof data.path !== 'string') {
-          throw new Error((body && body.error) || ('HTTP ' + res.status));
+          var errMsg = body && body.error
+            ? (typeof body.error === 'string' ? body.error : (body.error.message || JSON.stringify(body.error)))
+            : ('HTTP ' + res.status);
+          throw new Error(errMsg);
         }
         // A Node from before nativePath reports only the shell's path.
         return typeof data.nativePath === 'string' ? data.nativePath : data.path;
@@ -177,15 +202,27 @@
           notify('终端已切换，路径已复制', 3000);
           return;
         }
-        for (var i = 0; i < texts.length; i++) {
-          // One paste per path: Claude Code reads a paste of several Windows
-          // paths as one path. The space keeps them apart in a shell.
-          if (options.paste(texts[i] + (i < texts.length - 1 ? ' ' : ''), ...pane) === false) {
-            if (options.copy) options.copy(texts.join(' '));
-            notify('终端未连接，路径已复制', 3000);
+        var pasteNext = function (index) {
+          if (index >= texts.length) {
+            notify('已发送' + what + '路径', 1800);
             return;
           }
-        }
+          // One paste per path: Claude Code reads a paste of several Windows
+          // paths as one path. The space keeps them apart in a shell.
+          var piece = texts[index] + (index < texts.length - 1 ? ' ' : '');
+          var res = options.paste(piece, ...pane);
+          var finish = function (ok) {
+            if (ok === false) {
+              if (options.copy) options.copy(texts.join(' '));
+              notify(options.isCurrent(...pane) ? '终端未连接，路径已复制' : '终端已切换，路径已复制', 3000);
+              return;
+            }
+            return pasteNext(index + 1);
+          };
+          if (res && typeof res.then === 'function') return res.then(finish);
+          return finish(res);
+        };
+        return pasteNext(0);
       }).catch(function (error) {
         notify('上传失败：' + ((error && error.message) || error), 3500);
       });

@@ -93,22 +93,30 @@ function _createFabPanel(container) {
   var fileInput = document.createElement('input');
   fileInput.type = 'file';
   fileInput.multiple = true;
-  fileInput.style.display = 'none';
+  fileInput.tabIndex = -1;
+  fileInput.setAttribute('aria-hidden', 'true');
+  fileInput.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
   container.appendChild(fileInput);
   var uploadEnabled = typeof PanelSlots === 'undefined' || typeof Api === 'undefined' || PanelSlots.hasPlugin('upload', Api.activeServerId());
   function openFilePicker() {
-    fileInput.value = '';
+    if (fileInput.value) {
+      try { fileInput.value = ''; } catch (_e) { /* ignore */ }
+    }
     fileInput.click();
   }
 
   fileInput.addEventListener('change', function () {
     var files = Array.prototype.slice.call(fileInput.files || []);
+    try { fileInput.value = ''; } catch (_e) { /* ignore */ }
     if (!files.length) return;
+    toggleDrawer(false);
     if (!TerminalTarget.hasNode()) {
       _showToast('该服务器未安装面板服务，暂不支持上传');
       return;
     }
-    var kind = files.every(function (file) { return /^image\//i.test(file.type || ''); }) ? 'image' : 'file';
+    var kind = files.every(function (file) {
+      return /^image\//i.test(file.type || '') || /\.(?:png|jpe?g|gif|webp|heic|heif|bmp|avif|tiff?)$/i.test(file.name || '');
+    }) ? 'image' : 'file';
     var targetEl = (terminalState.term && terminalState.term.element) || terminalState.termContainer || container;
     if (window.TerminalUpload && window.TerminalUpload.submit && window.TerminalUpload.submit(targetEl, files, kind)) {
       return;

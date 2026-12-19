@@ -228,6 +228,29 @@ describe('pasting an image into a terminal', () => {
     expect(options.notify).toHaveBeenLastCalledWith('上传失败：File too large (max 20MB)', 3500);
   });
 
+  it('formats structured error objects and supports async paste waiting for reconnect', async () => {
+    const window = setup();
+    window.fetch = vi.fn(() => respond({ code: 'FORBIDDEN_ORIGIN', message: 'Cross-origin request rejected' }, false, 403));
+    const first = mount(window);
+    first.textarea.dispatchEvent(pasteEvent(window, clipboard(window, { files: [image(window)] })));
+    await settle(window);
+    expect(first.options.notify).toHaveBeenLastCalledWith('上传失败：Cross-origin request rejected', 3500);
+    first.cleanup();
+
+    let releasePaste;
+    const pastePromise = new Promise((resolve) => { releasePaste = resolve; });
+    window.fetch = vi.fn(() => respond({ path: '/tmp/anymux-uploads/1_paste.png' }));
+    const second = mount(window, { paste: vi.fn(() => pastePromise) });
+    second.textarea.dispatchEvent(pasteEvent(window, clipboard(window, { files: [image(window)] })));
+    await settle(window);
+    expect(second.options.paste).toHaveBeenCalledWith('/tmp/anymux-uploads/1_paste.png');
+    expect(second.options.copy).not.toHaveBeenCalled();
+    releasePaste(true);
+    await settle(window);
+    expect(second.options.notify).toHaveBeenLastCalledWith('已发送图片路径', 1800);
+    second.cleanup();
+  });
+
   it('does not upload to a server without a Node, and still keeps the empty paste from xterm', async () => {
     const window = setup();
     window.fetch = vi.fn();

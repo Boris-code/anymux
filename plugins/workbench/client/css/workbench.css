@@ -1103,6 +1103,7 @@ html:is([data-native-transparency], [data-wallpaper-active]) .seam-tile-bar {
   background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 18%, transparent);
 }
 .wb-stage .fab-drawer-mount { z-index: 90; }
+.wb-upload-input { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 html[data-native-transparency] .wb-stage.terminal-view,
 html[data-native-transparency] .wb-window-terminal,
 html[data-native-transparency] .seam-pane,

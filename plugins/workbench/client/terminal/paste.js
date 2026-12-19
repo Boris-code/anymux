@@ -93,7 +93,8 @@ export function observeTerminalBracketedPasteModeOutput(term, data) {
  * Paste text safely into an xterm instance:
  * - Sanitize embedded ESC bytes.
  * - After Ctrl+C with stale bracketedPasteMode, omit ^[[200~ wrappers on single-line text so shells do not leak `^[[200~`.
- * - Multi-line text or `forceBracketedPaste` (image/file path injection) always retains bracketed paste.
+ * - Multi-line text, `preserveBracketedPaste` (keep ?2004 framing when active even after Ctrl+C), or
+ *   `forceBracketedPaste` (unconditional bracketed paste) retains bracketed paste for image/file path injection.
  */
 export function pasteTerminalText(term, text, options = {}) {
   if (!term || typeof text !== 'string') return false;
@@ -102,15 +103,22 @@ export function pasteTerminalText(term, text, options = {}) {
     term.input(wrapTerminalBracketedPasteText(sanitized));
     return true;
   }
-  if (!interruptedTerms.has(term) || !term.modes?.bracketedPasteMode || LINE_BREAK_RE.test(sanitized)) {
+  if (
+    options.preserveBracketedPaste
+    || !interruptedTerms.has(term)
+    || !term.modes?.bracketedPasteMode
+    || LINE_BREAK_RE.test(sanitized)
+  ) {
     if (interruptedTerms.has(term) && !term.modes?.bracketedPasteMode) {
       interruptedTerms.delete(term);
       outputTails.delete(term);
     }
     if (typeof term.paste === 'function') {
       term.paste(sanitized);
-    } else if (typeof options.sendFallback === 'function') {
-      options.sendFallback(wrapTerminalBracketedPasteText(sanitized));
+      return true;
+    }
+    if (typeof options.sendFallback === 'function') {
+      return options.sendFallback(wrapTerminalBracketedPasteText(sanitized)) !== false;
     }
     return true;
   }
@@ -121,8 +129,10 @@ export function pasteTerminalText(term, text, options = {}) {
   try {
     if (typeof term.paste === 'function') {
       term.paste(sanitized);
-    } else if (typeof options.sendFallback === 'function') {
-      options.sendFallback(normalizeTerminalPasteLineEndings(sanitized));
+      return true;
+    }
+    if (typeof options.sendFallback === 'function') {
+      return options.sendFallback(normalizeTerminalPasteLineEndings(sanitized)) !== false;
     }
   } finally {
     if (term.options) term.options.ignoreBracketedPasteMode = prevIgnore;

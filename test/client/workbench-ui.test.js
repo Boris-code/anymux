@@ -57,7 +57,7 @@ describe('native workbench UI', () => {
     expect(options.serverId()).toBe('dev');
     expect(options.isCurrent()).toBe(true);
     expect(options.paste('C:/u/1_paste.png')).toBe(true);
-    expect(session.paste).toHaveBeenCalledWith('C:/u/1_paste.png');
+    expect(session.paste).toHaveBeenCalledWith('C:/u/1_paste.png', undefined, { preserveBracketedPaste: true });
     f.win.PanelSlots = { hasPlugin: (id) => id !== 'upload' };
     expect(options.serverId()).toBeNull();
     f.api.unmount();
@@ -1052,7 +1052,7 @@ describe('native workbench UI', () => {
       Object.defineProperty(fileInput, 'files', { value: [{ name: '1.png' }], configurable: true });
       fileInput.dispatchEvent(new f.win.Event('change'));
       await vi.advanceTimersByTimeAsync(10);
-      expect(session.paste).toHaveBeenCalledWith('C:/msys64/tmp/u/1.png');
+      expect(session.paste).toHaveBeenCalledWith('C:/msys64/tmp/u/1.png', '%1', { preserveBracketedPaste: true });
       expect(copied).toEqual(['C:/msys64/tmp/u/1.png']);
       const notice = f.host.querySelector('.wb-notice');
       expect(notice.hidden).toBe(false);
@@ -1308,4 +1308,73 @@ describe('native workbench UI', () => {
     }
   });
 
+  it('closes mobile drawer and uploads even when photo picker returns during reconnect, then pastes once live', async () => {
+    const f = fixture({ mobile: true });
+    Object.defineProperty(f.win.document, 'hidden', { configurable: true, get: () => false });
+    let capturedInstall = null;
+    f.win.TerminalUpload = {
+      install: vi.fn((el, opts) => { capturedInstall = { el, opts }; return () => {}; }),
+      submit: vi.fn((el, files, kind, paneId) => {
+        if (!capturedInstall || capturedInstall.el !== el) return false;
+        void Promise.resolve(capturedInstall.opts.paste('/tmp/anymux-uploads/1_paste.png', paneId));
+        return true;
+      }),
+    };
+    const drawerMount = vi.fn((container, opts) => {
+      const btn = f.win.document.createElement('button');
+      btn.className = 'fab-drawer-upload-btn';
+      btn.addEventListener('click', () => opts.onUpload?.());
+      container.append(btn);
+      return { setScene() {}, destroy() { container.replaceChildren(); } };
+    });
+    f.win.FabDrawer = { mount: drawerMount };
+    const view = await f.api.create({ serverId: 'dev', ...remote });
+    await f.api.render('dev', view.id, { container: f.host });
+    const session = f.sessions[0];
+    session.setVisible = vi.fn();
+    session.setActivity = vi.fn();
+
+    // Open tool drawer, tap upload button, and simulate mobile WS reconnecting while picker was open
+    f.host.querySelector('.fab-tool').click();
+    const drawerEl = f.host.querySelector('#workbench-key-drawer');
+    expect(drawerEl.classList.contains('open')).toBe(true);
+    const fileInput = f.host.querySelector('input[type="file"]');
+    expect(fileInput.hidden).toBe(false);
+    const clickSpy = vi.spyOn(fileInput, 'click');
+    drawerEl.querySelector('.fab-drawer-upload-btn').click();
+    expect(clickSpy).toHaveBeenCalledOnce();
+
+    vi.useFakeTimers();
+    try {
+      session.status = 'connecting';
+      session.paste = vi.fn(() => session.status === 'live');
+      const shot = new f.win.File(['png'], 'IMG_0001.HEIC', { type: '' });
+      Object.defineProperty(fileInput, 'files', { value: [shot], configurable: true });
+      fileInput.dispatchEvent(new f.win.Event('change'));
+
+      // Drawer collapses immediately and upload proceeds despite transient connecting state
+      expect(drawerEl.classList.contains('open')).toBe(false);
+      expect(session.setVisible).toHaveBeenCalledWith(true);
+      expect(session.setActivity).toHaveBeenCalledWith('active');
+      expect(f.win.TerminalUpload.submit).toHaveBeenCalledWith(
+        f.host.querySelector('.wb-window-terminal'),
+        [shot],
+        'image',
+        '%1',
+      );
+      expect(session.paste).not.toHaveBeenCalled();
+
+      // Reconnect completes after 150ms -> queued upload paste succeeds with preserveBracketedPaste
+      await vi.advanceTimersByTimeAsync(120);
+      session.status = 'live';
+      await vi.advanceTimersByTimeAsync(80);
+      expect(session.paste).toHaveBeenCalledOnce();
+      expect(session.paste).toHaveBeenLastCalledWith('/tmp/anymux-uploads/1_paste.png', '%1', { preserveBracketedPaste: true });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    f.api.unmount();
+    f.close();
+  });
 });

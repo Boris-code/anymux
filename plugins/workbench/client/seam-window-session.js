@@ -3419,9 +3419,16 @@ export class SeamWindowSession {
       term.attachCustomKeyEventHandler(keyHandler);
     }
 
+    entry._hasInputHandler = true;
+    cleanups.push(() => { entry._hasInputHandler = false; });
     cleanups.push(installInputHandler(term, (data, user) => {
       if (entry.linkMouseSuppressor?.shouldSuppressReport?.(data)) return;
       if (user) {
+        if (entry._programmaticPaste > 0) {
+          this.inputVersion++;
+          if (this._sendInput(paneId, data, false)) entry._programmaticPasteSent = true;
+          return;
+        }
         if (!entry.composing && !this._duplicateComposition(entry, data)) {
           this.send(data, !entry.pointerDispatch, paneId);
         }
@@ -7425,21 +7432,46 @@ export class SeamWindowSession {
     return this._sendInput(paneId, data, false);
   }
 
+  canSendInput(paneId = this.activePaneId) {
+    const entry = paneId && this.panes.get(paneId);
+    if (!this._canSendPaneInput(entry)) return false;
+    if (this.ws && this.ws.readyState !== 1) return false;
+    if (entry.nativePlaceholder) return !this.nativeBlocked;
+    return !entry.term?.options?.disableStdin;
+  }
+
   paste(text, paneId = this.activePaneId, options = {}) {
     const entry = paneId && this.panes.get(paneId);
     if (!this._canSendPaneInput(entry) || typeof text !== 'string') return false;
+    if (this.ws && this.ws.readyState !== 1) return false;
     if (entry.nativePlaceholder) {
-      if (this.ws?.readyState !== 1) return false;
       this._syncNativeGeometry();
       if (this.nativeBlocked) return false;
       this.ws.native('paste', { paneId, text, forceBracketedPaste: options.forceBracketedPaste === true });
       this.inputVersion++;
       return true;
     }
-    return pasteTerminalText(entry.term, text, {
-      ...options,
-      sendFallback: (payload) => this.send(payload, true, paneId),
-    });
+    if (entry.term?.options?.disableStdin) return false;
+    const usesTermData = (options.forceBracketedPaste && typeof entry.term?.input === 'function')
+      || typeof entry.term?.paste === 'function';
+    entry._programmaticPaste = (entry._programmaticPaste || 0) + 1;
+    entry._programmaticPasteSent = false;
+    try {
+      const ok = pasteTerminalText(entry.term, text, {
+        ...options,
+        sendFallback: (payload) => {
+          this.inputVersion++;
+          return this._sendInput(paneId, payload, false);
+        },
+      });
+      if (!ok) return false;
+      if (usesTermData && entry._hasInputHandler && text.length > 0 && !entry._programmaticPasteSent) {
+        return false;
+      }
+      return true;
+    } finally {
+      entry._programmaticPaste = Math.max(0, (entry._programmaticPaste || 1) - 1);
+    }
   }
 
   selectPane(paneId, { focusNative = true } = {}) {
@@ -8915,6 +8947,7 @@ export class SeamWindowSession {
       sendInput: (seq) => this.send(seq, true, entry.paneId),
     });
     const onBlur = () => {
+      entry.composing = false;
       if (this._isMobile()) area.setAttribute('inputmode', 'none');
     };
     const onStart = () => { entry.composing = true; entry.imeSent = false; entry.imeText = ''; };

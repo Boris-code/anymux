@@ -4346,4 +4346,59 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     session.dispose();
     f.close();
   });
+
+  it('delivers programmatic upload paste even after blur/stuck IME composition or Ctrl+C, and rejects closed sockets', async () => {
+    const f = fixture({ mobile: true });
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    await session.ready;
+    const socket = f.sockets[0];
+    socket.readyState = 1;
+    socket.onopen();
+    socket.onmessage({ data: JSON.stringify({ type: 'ready', protocol: 1 }) });
+    sendLayout(socket, {
+      windowCols: 48, windowRows: 24, zoomed: false, activePaneId: '%1',
+      panes: [{ id: '%1', index: 0, active: true, width: 48, height: 24, command: 'agy' }],
+      tree: { type: 'pane', paneId: '%1', width: 48, height: 24 },
+    });
+    socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', cols: 48, rows: 24, text: 'ready' }) });
+    await Promise.resolve();
+
+    const term = f.terminals[0];
+    const entry = session.panes.get('%1');
+    term.modes.bracketedPasteMode = true;
+    term.paste = (str) => {
+      const wrapped = term.modes.bracketedPasteMode && !term.options.ignoreBracketedPasteMode
+        ? `\x1b[200~${str}\x1b[201~`
+        : str;
+      term._core.coreService.triggerDataEvent(wrapped, true);
+    };
+
+    // 1. Stuck IME composing state (mobile blur without compositionend) must be cleared on blur and never swallow upload paste
+    term.textarea.dispatchEvent(new f.win.Event('compositionstart'));
+    expect(entry.composing).toBe(true);
+    term.textarea.dispatchEvent(new f.win.Event('blur'));
+    expect(entry.composing).toBe(false);
+
+    entry.composing = true;
+    socket.sent.length = 0;
+    expect(session.paste('/tmp/anymux-uploads/1_paste.png', '%1', { preserveBracketedPaste: true })).toBe(true);
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: 'input',
+      paneId: '%1',
+      data: '\x1b[200~/tmp/anymux-uploads/1_paste.png\x1b[201~',
+    });
+
+    // 2. Closed WebSocket or disabled stdin must report false instead of silently claiming success
+    socket.readyState = 3;
+    expect(session.canSendInput('%1')).toBe(false);
+    expect(session.paste('/tmp/anymux-uploads/2_paste.png', '%1', { preserveBracketedPaste: true })).toBe(false);
+
+    socket.readyState = 1;
+    term.options.disableStdin = true;
+    expect(session.canSendInput('%1')).toBe(false);
+    expect(session.paste('/tmp/anymux-uploads/3_paste.png', '%1', { preserveBracketedPaste: true })).toBe(false);
+
+    session.dispose();
+    f.close();
+  });
 });

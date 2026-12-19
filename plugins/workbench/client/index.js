@@ -298,6 +298,7 @@ export function createWorkbench(global, options = {}) {
       '.wb-notice-close{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer;font-size:15px;line-height:1;opacity:.72;}',
       '.wb-notice-close:hover{opacity:1;background:var(--workspace-hover,var(--bg-hover));}',
       '.wb-notice-close:focus-visible{outline:2px solid var(--workspace-accent,var(--accent-blue));outline-offset:-1px;}',
+      '.wb-upload-input{position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;}',
     ].join('\n');
     doc.head.appendChild(style);
   }
@@ -401,9 +402,46 @@ export function createWorkbench(global, options = {}) {
     if (!mobile()) { owner.closeDrawer(); if (owner.smartKeysBar) owner.smartKeysBar.hidden = true; }
     else owner.refreshSmartKeys?.();
   }
+  const isImageUploadFile = (file) => /^image\//i.test(file?.type || '')
+    || /\.(?:png|jpe?g|gif|webp|heic|heif|bmp|avif|tiff?)$/i.test(file?.name || '');
+  function pasteUploadedText(owner, session, text, paneId) {
+    const tryOnce = () => {
+      if (mounted !== owner || owner.session !== session) return null;
+      if (paneId && session.activePaneId && paneId !== session.activePaneId) return null;
+      if (paneId && !session.activePaneId && session.status !== 'live') return false;
+      const result = paneId
+        ? session.paste(text, paneId, { preserveBracketedPaste: true })
+        : session.paste(text, undefined, { preserveBracketedPaste: true });
+      return result !== false;
+    };
+    const immediate = tryOnce();
+    if (immediate === true) return true;
+    if (immediate === null) return false;
+    const shouldWait = session.status === 'connecting'
+      || (session.status === 'live' && typeof session.canSendInput === 'function' && !session.canSendInput(paneId || session.activePaneId));
+    if (!shouldWait) return false;
+    return new Promise((resolve) => {
+      const deadline = Date.now() + 4500;
+      const poll = () => {
+        if (mounted !== owner || owner.session !== session || ['exited', 'invalid', 'detached'].includes(session.status)) {
+          resolve(false);
+          return;
+        }
+        const res = tryOnce();
+        if (res === true) { resolve(true); return; }
+        if (res === null || Date.now() >= deadline) { resolve(false); return; }
+        global.setTimeout(poll, 60);
+      };
+      global.setTimeout(poll, 60);
+    });
+  }
   function installTools(owner) {
     const tools = element('div', 'mobile-terminal-controls wb-mobile-tools');
-    const upload = element('input'); upload.type = 'file'; upload.multiple = true; upload.hidden = true;
+    const upload = element('input', 'wb-upload-input');
+    upload.type = 'file';
+    upload.multiple = true;
+    upload.tabIndex = -1;
+    upload.setAttribute('aria-hidden', 'true');
     const drawer = element('div', 'fab-drawer-mount'); drawer.id = 'workbench-key-drawer'; drawer.inert = true;
     let drawerApi;
     let drawerOpen = false;
@@ -411,20 +449,33 @@ export function createWorkbench(global, options = {}) {
       if (mounted !== owner) return;
       if (!hasPlugin('upload', owner.serverId)) { notify('此服务器未启用上传插件'); return; }
       // Keep synchronous inside the trusted click gesture for iOS Safari.
-      upload.value = '';
+      if (upload.value) {
+        try { upload.value = ''; } catch { /* ignore */ }
+      }
       upload.click();
     };
     const handleFiles = async (fileList, kind) => {
       const files = Array.from(fileList || []).filter(Boolean);
-      const source = context().source;
-      if (!files.length || !source || !hasPlugin('upload', source.serverId)) return;
-      const uploadKind = kind || (files.every((file) => /^image\//i.test(file.type || '')) ? 'image' : 'file');
-      if (global.TerminalUpload?.submit?.(owner.terminal, files, uploadKind, source.paneId)) return;
+      if (!files.length || mounted !== owner) return;
+      toggleDrawer(false);
+      if (!doc.hidden) {
+        owner.session?.setVisible?.(true);
+        owner.session?.setActivity?.('active');
+      }
+      const ctx = context();
+      const serverId = ctx.source?.serverId || owner.serverId;
+      const paneId = ctx.source?.paneId || owner.session?.activePaneId || owner.session?.context?.paneId || viewNow()?.paneId || null;
+      if (!serverId || !hasPlugin('upload', serverId)) {
+        notify('此服务器未启用上传插件');
+        return;
+      }
+      const uploadKind = kind || (files.every(isImageUploadFile) ? 'image' : 'file');
+      if (global.TerminalUpload?.submit?.(owner.terminal, files, uploadKind, paneId)) return;
       try {
         const uploadedPaths = [];
         for (const file of files) {
           const form = new global.FormData(); form.append('file', file);
-          const response = await global.fetch(nodeUrl(source.serverId, '/api/upload'), { method: 'POST', headers: global.Auth?.headers?.() || {}, body: form });
+          const response = await global.fetch(nodeUrl(serverId, '/api/upload'), { method: 'POST', headers: global.Auth?.headers?.() || {}, body: form });
           if (!response.ok) throw new Error('上传失败');
           const result = await response.json();
           const uploadedPath = typeof result.data?.nativePath === 'string' && result.data.nativePath
@@ -434,10 +485,10 @@ export function createWorkbench(global, options = {}) {
         }
         if (uploadedPaths.length) {
           const joined = uploadedPaths.join(' ');
-          const currentSource = context().source;
-          const samePane = mounted === owner && currentSource && currentSource.serverId === source.serverId && currentSource.paneId === source.paneId;
+          const activeSession = owner.session;
+          const pasted = activeSession ? await pasteUploadedText(owner, activeSession, joined, paneId) : false;
           global._copyToClipboard?.(joined);
-          if (samePane && owner.session?.paste?.(joined)) {
+          if (pasted) {
             notify('已插入并复制路径：' + joined);
           } else {
             notify('路径已复制：' + joined);
@@ -691,7 +742,11 @@ export function createWorkbench(global, options = {}) {
     doc.addEventListener('focusin', sentinel);
     const onAgentStatusChanged = () => refreshSmartKeys();
     global.addEventListener?.('agent-status-changed', onAgentStatusChanged);
-    upload.addEventListener('change', () => { void handleFiles(upload.files); });
+    upload.addEventListener('change', () => {
+      const picked = Array.from(upload.files || []).filter(Boolean);
+      try { upload.value = ''; } catch { /* ignore */ }
+      void handleFiles(picked);
+    });
     owner.triggerUpload = triggerUpload;
     owner.tools = tools; owner.smartKeysBar = smartKeysBar; owner.closeDrawer = () => toggleDrawer(false);
     owner.toolsCleanup = () => {
@@ -902,8 +957,8 @@ export function createWorkbench(global, options = {}) {
     owner.uploadCleanup = global.TerminalUpload?.install(owner.terminal, {
       serverId: () => (hasPlugin('upload', owner.serverId) ? owner.serverId : null),
       resolvePaneId: (event) => event.target?.closest?.('.seam-pane')?.dataset.paneId || session.activePaneId,
-      isCurrent: (paneId) => mounted === owner && owner.session === session && (!paneId || paneId === session.activePaneId),
-      paste: (text, paneId) => paneId ? session.paste(text, paneId) : session.paste(text),
+      isCurrent: (paneId) => mounted === owner && owner.session === session && (!paneId || !session.activePaneId || paneId === session.activePaneId),
+      paste: (text, paneId) => pasteUploadedText(owner, session, text, paneId),
       copy: (text) => session.copy(text),
       notify: (message, duration) => global._showToast?.(message, duration),
     });
