@@ -403,24 +403,23 @@ export function createWorkbench(global, options = {}) {
   }
   function installTools(owner) {
     const tools = element('div', 'mobile-terminal-controls wb-mobile-tools');
-    const upload = element('input'); upload.type = 'file'; upload.multiple = true; upload.hidden = true; upload.dataset.wbUpload = 'file';
-    const imageUpload = element('input'); imageUpload.type = 'file'; imageUpload.accept = 'image/*'; imageUpload.multiple = true; imageUpload.hidden = true; imageUpload.dataset.wbUpload = 'image';
+    const upload = element('input'); upload.type = 'file'; upload.multiple = true; upload.hidden = true;
     const drawer = element('div', 'fab-drawer-mount'); drawer.id = 'workbench-key-drawer'; drawer.inert = true;
     let drawerApi;
     let drawerOpen = false;
-    const triggerUpload = (kind = 'file') => {
+    const triggerUpload = () => {
       if (mounted !== owner) return;
       if (!hasPlugin('upload', owner.serverId)) { notify('此服务器未启用上传插件'); return; }
-      const input = kind === 'image' ? imageUpload : upload;
       // Keep synchronous inside the trusted click gesture for iOS Safari.
-      input.value = '';
-      input.click();
+      upload.value = '';
+      upload.click();
     };
-    const handleFiles = async (fileList, kind = 'file') => {
+    const handleFiles = async (fileList, kind) => {
       const files = Array.from(fileList || []).filter(Boolean);
       const source = context().source;
       if (!files.length || !source || !hasPlugin('upload', source.serverId)) return;
-      if (global.TerminalUpload?.submit?.(owner.terminal, files, kind, source.paneId)) return;
+      const uploadKind = kind || (files.every((file) => /^image\//i.test(file.type || '')) ? 'image' : 'file');
+      if (global.TerminalUpload?.submit?.(owner.terminal, files, uploadKind, source.paneId)) return;
       try {
         const uploadedPaths = [];
         for (const file of files) {
@@ -448,8 +447,7 @@ export function createWorkbench(global, options = {}) {
     };
     const send = (data) => {
       if (mounted !== owner) return;
-      if (data === '__upload__') triggerUpload('file');
-      else if (data === '__upload_image__') triggerUpload('image');
+      if (data === '__upload__' || data === '__upload_image__') triggerUpload();
       else if (!owner.session?.send(data)) notify('终端尚未连接，按键未发送');
     };
     const toggleDrawer = (open) => {
@@ -464,7 +462,7 @@ export function createWorkbench(global, options = {}) {
         global.FabMigrate?.runOnce();
         drawerApi = global.FabDrawer.mount(drawer, {
           sendKey: send,
-          onUpload: hasPlugin('upload', owner.serverId) ? () => triggerUpload('file') : null,
+          onUpload: hasPlugin('upload', owner.serverId) ? () => triggerUpload() : null,
           onKeyboard: focusKeyboard,
           onClose: () => toggleDrawer(false),
         });
@@ -681,28 +679,19 @@ export function createWorkbench(global, options = {}) {
     dismissKbd.setAttribute('aria-label', '收起键盘');
     dismissKbd.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
     dismissKbd.addEventListener('click', () => { doc.activeElement?.blur?.(); });
-    const uploadBtn = element('button', 'wb-mobile-upload');
-    uploadBtn.type = 'button';
-    uploadBtn.title = '发送图片';
-    uploadBtn.setAttribute('aria-label', '发送图片');
-    uploadBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15.5-4.5-4.5L6 20"/></svg>';
-    uploadBtn.addEventListener('mousedown', (event) => event.preventDefault());
-    uploadBtn.addEventListener('click', () => triggerUpload('image'));
     const keyboard = element('button', 'mobile-terminal-keyboard', '输入'); keyboard.type = 'button'; keyboard.setAttribute('aria-label', '打开键盘输入'); keyboard.addEventListener('click', focusKeyboard);
     tools.append(
       dismissKbd,
       ...(hasPlugin('keypad', owner.serverId) ? [trigger] : []),
       keys,
-      ...(hasPlugin('upload', owner.serverId) ? [uploadBtn] : []),
       keyboard,
     );
-    owner.root.append(smartKeysBar, tools, upload, imageUpload, drawer);
+    owner.root.append(smartKeysBar, tools, upload, drawer);
     const sentinel = (event) => { if (drawerOpen && event.target.classList?.contains('xterm-helper-textarea')) toggleDrawer(false); };
     doc.addEventListener('focusin', sentinel);
     const onAgentStatusChanged = () => refreshSmartKeys();
     global.addEventListener?.('agent-status-changed', onAgentStatusChanged);
-    upload.addEventListener('change', () => { void handleFiles(upload.files, 'file'); });
-    imageUpload.addEventListener('change', () => { void handleFiles(imageUpload.files, 'image'); });
+    upload.addEventListener('change', () => { void handleFiles(upload.files); });
     owner.triggerUpload = triggerUpload;
     owner.tools = tools; owner.smartKeysBar = smartKeysBar; owner.closeDrawer = () => toggleDrawer(false);
     owner.toolsCleanup = () => {
@@ -1188,7 +1177,7 @@ export function createWorkbench(global, options = {}) {
         command('拆分富窗格: Git 变更', () => api.splitRich({ kind: 'diff' })),
         command('打开 Git 预览', () => api.openGitPreview({ mode: 'sidebar' })),
         command('重新连接', () => owner.session?.refresh()),
-        ...(hasPlugin('upload', serverId) ? [command('上传图片 / 文件', () => owner.triggerUpload?.('file'))] : []),
+        ...(hasPlugin('upload', serverId) ? [command('上传图片 / 文件', () => owner.triggerUpload?.())] : []),
         command('粘贴', async () => {
           const selected = context(); const text = await global.navigator.clipboard.readText();
           if (context().key !== selected.key) throw new Error('原生焦点已变化，请重新粘贴');

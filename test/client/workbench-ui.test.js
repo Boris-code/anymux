@@ -307,28 +307,21 @@ describe('native workbench UI', () => {
     expect(menuLabels).toContain('打开 Git 预览');
     expect(menuLabels).toContain('上传图片 / 文件');
 
-    // Dedicated 1-tap image button sits on the mobile bar and triggers the accept="image/*" multiple picker
-    const imgBtn = f.host.querySelector('.wb-mobile-upload');
-    expect(imgBtn).not.toBeNull();
-    const imgInput = f.host.querySelector('input[type="file"][data-wb-upload="image"]');
-    const fileInput = f.host.querySelector('input[type="file"][data-wb-upload="file"]');
-    expect(imgInput.accept).toBe('image/*');
-    expect(imgInput.multiple).toBe(true);
+    // Upload lives inside the expanded tool drawer & command menu (not cluttering the outer quick-key bar)
+    expect(f.host.querySelector('.wb-mobile-upload')).toBeNull();
+    const fileInput = f.host.querySelector('input[type="file"]');
     expect(fileInput.multiple).toBe(true);
-    const imgClickSpy = vi.spyOn(imgInput, 'click');
     const fileClickSpy = vi.spyOn(fileInput, 'click');
-    imgBtn.click();
-    expect(imgClickSpy).toHaveBeenCalledOnce();
     const menuUploadBtn = [...f.win.document.querySelectorAll('.wb-command-menu .wb-menu-item')].find((b) => b.textContent === '上传图片 / 文件');
     menuUploadBtn.click();
     expect(fileClickSpy).toHaveBeenCalledOnce();
 
-    // Selecting images delegates to TerminalUpload.submit when installed, and clipboard paste uploads images too
+    // Selecting images delegates to TerminalUpload.submit as 'image', and clipboard paste uploads images too
     const submitSpy = vi.fn(() => true);
     f.win.TerminalUpload = { submit: submitSpy };
     const shot = new f.win.File(['png'], 'shot.png', { type: 'image/png' });
-    Object.defineProperty(imgInput, 'files', { value: [shot], configurable: true });
-    imgInput.dispatchEvent(new f.win.Event('change'));
+    Object.defineProperty(fileInput, 'files', { value: [shot], configurable: true });
+    fileInput.dispatchEvent(new f.win.Event('change'));
     expect(submitSpy).toHaveBeenCalledWith(f.host.querySelector('.wb-window-terminal'), [shot], 'image', '%1');
 
     submitSpy.mockClear();

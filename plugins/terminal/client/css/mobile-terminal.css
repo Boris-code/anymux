@@ -53,15 +53,6 @@
   html.mobile-keyboard-open .mobile-terminal-controls .wb-mobile-kbd-dismiss {
     display: inline-flex;
   }
-  .mobile-terminal-controls .wb-mobile-upload,
-  .mobile-terminal-controls .mobile-terminal-upload {
-    flex: 0 0 44px;
-    width: 44px;
-    min-width: 44px;
-    min-height: 44px;
-    height: 44px;
-    padding: 0;
-  }
   .mobile-terminal-controls svg { width: 18px; height: 18px; flex-shrink: 0; }
   .mobile-terminal-controls .fab-tool {
     position: static;
