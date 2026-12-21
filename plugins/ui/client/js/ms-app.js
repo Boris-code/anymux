@@ -326,6 +326,7 @@
       this._hideSidebarContextMenu();
       const view = global.document.getElementById('ms-view');
       if (!view) return;
+      if (global.SshManager) global.SshManager.cleanup();
       if (this._panePickerObserver) {
         this._panePickerObserver.disconnect();
         this._panePickerObserver = null;
@@ -366,6 +367,13 @@
           { name: 'server', params: { serverId: target, section: global.AppShell.defaultStatusSection(target) } },
           { replace: true },
         );
+        return;
+      }
+
+      if (route.name === 'ssh') {
+        view.classList.remove('terminal-mode');
+        global.AppShell.setHeader('全局', 'SSH 管理', '');
+        await global.SshManager.render(view);
         return;
       }
 
@@ -523,6 +531,18 @@
       view.classList.add('terminal-mode');
       view.innerHTML = '<section class="section terminal-stage" id="ms-terminal-host"></section>';
       this._mountTerminal(serverId, workspace, params);
+    },
+
+    async openSshTerminal(connected) {
+      const generation = this._routeGeneration;
+      const workspace = await this.refreshWorkspace('local');
+      if (generation !== this._routeGeneration) return;
+      const session = workspace && (workspace.sessions || []).find(item => item.name === connected.session);
+      const win = session && (session.windows || []).find(item => Number(item.index) === Number(connected.window));
+      if (!win) throw new Error('SSH 终端已创建，工作区暂未加载，请重试');
+      global.Router.go({ name: 'terminal', params: {
+        serverId: 'local', sessionId: session.id, windowId: win.id, paneId: connected.pane,
+      } });
     },
 
     _mountKeyFor(serverId, workspace, params) {

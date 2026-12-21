@@ -677,6 +677,26 @@ describe('AppShell window bar', () => {
     ctx.win.close();
   });
 
+  it('keeps SSH group labels and stable targets through breadcrumb title-only updates', () => {
+    const ctx = loadShell();
+    seedLocalTmux(ctx.Store);
+    const workspace = ctx.Store.getState().entities.workspaceByServerId.local;
+    workspace.sessions[0].name = 'ssh-group-encoded-target';
+    workspace.sessions[0].sshGroup = '开发环境';
+    ctx.win._copyToClipboard = vi.fn();
+    const params = { sessionId: '$0', windowId: '@0', paneId: '%95' };
+    ctx.Shell.setTerminalHeader('local', workspace, params);
+    const trigger = ctx.document.querySelector('#ms-page-title .crumb-trigger');
+    expect(trigger.dataset.session).toBe('$0');
+    expect(ctx.document.getElementById('ms-crumb').textContent).toContain('开发环境');
+    ctx.Shell.setTerminalHeader('local', workspace, { ...params, titleOnly: true, paneTitle: '新标题' });
+    expect(ctx.document.querySelector('#ms-page-title .crumb-trigger')).toBe(trigger);
+    ctx.document.getElementById('ms-window-context-copy').click();
+    expect(ctx.win._copyToClipboard).toHaveBeenLastCalledWith('本机 / 开发环境 / 三绿 / 新标题');
+    expect(ctx.document.getElementById('ms-window-context-copy').title).not.toContain('ssh-group-encoded-target');
+    ctx.win.close();
+  });
+
   it('supports keyboard copying on the copy icon and hides it when the target is missing or not a terminal', () => {
     const ctx = loadShell();
     seedLocalTmux(ctx.Store);

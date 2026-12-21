@@ -12,7 +12,9 @@
     "test:macos": "bash scripts/test-macos-shell.sh",
     "build:macos": "bash scripts/build-macos-app.sh",
     "install:macos": "bash scripts/install-macos-app.sh",
-    "build:android": "bash scripts/build-android-app.sh"
+    "build:android": "bash scripts/build-android-app.sh",
+    "test:ssh": "vitest run test/ssh-store.test.js test/ssh-connect.test.js test/ssh-process.test.js test/ssh-ui.test.js test/api/ssh.test.js test/client/ssh-manager-workbench.test.js",
+    "test:ssh:coverage": "npm run test:ssh -- --coverage --coverage.include=lib/ssh-store.js --coverage.include=lib/ssh-connect.js --coverage.include=lib/api/ssh.js --coverage.thresholds.lines=80 --coverage.thresholds.statements=80 --coverage.thresholds.branches=80 --coverage.thresholds.functions=80"
   },
   "keywords": [],
   "author": "",
@@ -42,7 +44,8 @@
     "jsdom": "^29.0.1",
     "subset-font": "^2.4.0",
     "supertest": "^7.2.2",
-    "vitest": "^4.1.0"
+    "vitest": "^4.1.0",
+    "@vitest/coverage-v8": "^4.1.0"
   },
   "allowScripts": {
     "node-pty@1.2.0-beta.14": true

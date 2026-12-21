@@ -1,0 +1,83 @@
+/* SSH management uses the panel theme; addresses carry the terminal typography. */
+.ssh-view { width: 100%; padding: 28px 32px 48px; }
+.ssh-header, .ssh-tabbar, .ssh-toolbar, .ssh-card-heading, .ssh-card-footer, .ssh-actions { display: flex; align-items: center; }
+.ssh-header { justify-content: space-between; gap: 20px; margin-bottom: 28px; }
+.ssh-eyebrow { color: var(--accent-blue); font: 500 11px 'Tmux Panel Mono', monospace; letter-spacing: .12em; margin-bottom: 6px; }
+.ssh-header h1 { font-size: 27px; font-weight: 650; line-height: 1.3; }
+.ssh-count { margin-top: 6px; font-size: 13px; }
+.ssh-muted { color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
+.ssh-actions { gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
+.ssh-tabbar { justify-content: space-between; border-bottom: 1px solid var(--border-subtle); gap: 12px; margin-bottom: 22px; }
+.ssh-tabs { display: flex; gap: 24px; }
+.ssh-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--text-secondary); font: inherit; font-size: 14px; padding: 10px 0 13px; cursor: pointer; }
+.ssh-tabs button.active { color: var(--accent-blue); border-bottom-color: var(--accent-blue); }
+.ssh-encryption { font-size: 11px; color: var(--text-secondary); }
+.ssh-toolbar { justify-content: space-between; gap: 16px; }
+.ssh-toolbar .ssh-search { margin: 0; max-width: 440px; font-size: 13px; }
+.ssh-status { min-height: 24px; margin: 8px 0 12px; color: var(--accent-green); font-size: 13px; overflow-wrap: anywhere; }
+.ssh-error { color: var(--accent-red); }
+.ssh-group { margin-bottom: 24px; }
+.ssh-group summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; padding: 6px 0 12px; user-select: none; }
+.ssh-group-count { display: inline-block; margin-left: 10px; border: 1px solid var(--border-subtle); padding: 0 7px; border-radius: 5px; font-size: 11px; }
+.ssh-connections { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 14px; }
+.ssh-connection { min-width: 0; border: 1px solid var(--border-subtle); border-radius: var(--ui-radius-md, 10px); background: var(--bg-card); padding: 18px; }
+.ssh-connection:hover { border-color: var(--border); }
+.ssh-card-heading { gap: 12px; margin-bottom: 15px; }
+.ssh-host-mark { color: var(--accent-blue); font: 600 16px 'Tmux Panel Mono', monospace; }
+.ssh-card-heading h2 { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.ssh-address { display: flex; align-items: baseline; margin-bottom: 20px; font-size: 13px; }
+.ssh-address code { color: var(--text-primary); overflow-wrap: anywhere; min-width: 0; }
+.ssh-view code { font-family: 'Tmux Panel Mono', monospace; }
+.ssh-port { color: var(--text-secondary); font: 12px 'Tmux Panel Mono', monospace; white-space: nowrap; }
+.ssh-card-footer { flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.ssh-key-label { overflow-wrap: anywhere; }
+.ssh-view .btn { min-height: 34px; font-size: 12px; }
+.ssh-view .ssh-delete { color: var(--text-secondary); }
+.ssh-view .ssh-delete:hover, .ssh-view .ssh-confirm-delete { color: var(--accent-red); border-color: var(--accent-red); }
+.ssh-keychains { width: 100%; border: 1px solid var(--border-subtle); border-radius: var(--ui-radius-md, 10px); overflow: hidden; }
+.ssh-keychain { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: 20px; padding: 18px 20px; background: var(--bg-card); border-bottom: 1px solid var(--border-subtle); }
+.ssh-keychain:last-child { border-bottom: 0; }
+.ssh-keychain code { font-size: 13px; overflow-wrap: anywhere; }
+.ssh-row-title { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.ssh-row-title strong { font-size: 14px; font-weight: 600; }
+.ssh-empty { text-align: center; padding: 60px 16px; border: 1px dashed var(--border-subtle); border-radius: var(--ui-radius-md, 10px); }
+.ssh-empty-mark { display: block; color: var(--accent-blue); font: 24px 'Tmux Panel Mono', monospace; margin-bottom: 16px; }
+.ssh-empty h2 { font-size: 17px; margin-bottom: 8px; }
+.ssh-empty p { color: var(--text-secondary); font-size: 13px; }
+.ssh-dialog { width: min(560px, calc(100vw - 32px)); max-width: 560px; max-height: calc(100dvh - 48px); overflow-y: auto; padding: 26px; }
+.ssh-dialog h2 { font-size: 19px; margin: 0 0 24px; }
+.ssh-dialog fieldset { border: 0; min-width: 0; }
+.ssh-dialog .ssh-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.ssh-field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 17px; min-width: 0; color: var(--text-secondary); font-size: 12px; }
+.ssh-field .modal-input { margin: 0; width: 100%; min-width: 0; font-size: 14px; }
+.ssh-credential-block { border-top: 1px solid var(--border-subtle); padding-top: 20px; margin-top: 5px; }
+.ssh-keychain-hint { margin: -6px 0 17px; }
+.ssh-password-field { position: relative; }
+.ssh-password-field input { padding-right: 54px; }
+.ssh-dialog .ssh-show-password { position: absolute; right: 6px; top: 27px; padding: 2px 6px; min-height: 28px; background: transparent; border: 0; color: var(--text-secondary); }
+.ssh-form-error, .ssh-form-status { font-size: 12px; margin-top: 10px; overflow-wrap: anywhere; }
+.ssh-form-status { color: var(--accent-green); }
+.ssh-form-error:empty, .ssh-form-status:empty { display: none; }
+.ssh-dialog .modal-actions { margin-top: 24px; }
+.ssh-dialog[aria-busy="true"] { cursor: progress; }
+.ssh-dialog[aria-busy="true"] [data-action="save"]::after { content: '…'; }
+.ssh-view button:disabled, .ssh-dialog fieldset:disabled { opacity: .65; }
+.ssh-replace { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; margin-top: 20px; }
+.ssh-replace input { margin-top: 3px; }
+@media (max-width: 767px) {
+  .ssh-view { padding: 20px 16px 36px; }
+  .ssh-header { align-items: flex-start; gap: 12px; margin-bottom: 20px; }
+  .ssh-header h1 { font-size: 24px; }
+  .ssh-header .ssh-actions { gap: 5px; }
+  .ssh-header .btn { padding: 6px 10px; }
+  .ssh-tabbar { flex-wrap: wrap; gap: 0; }
+  .ssh-encryption { margin: 4px 0 12px; width: 100%; }
+  .ssh-toolbar { flex-wrap: wrap; gap: 12px; }
+  .ssh-toolbar .ssh-search { max-width: none; width: 100%; }
+  .ssh-toolbar > button { margin-left: auto; }
+  .ssh-keychain { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 16px; }
+  .ssh-keychain code { grid-column: 1; grid-row: 2; }
+  .ssh-keychain .ssh-actions { grid-column: 2; grid-row: 1 / 3; }
+  .ssh-dialog { padding: 22px; }
+  .ssh-dialog .ssh-form-grid { grid-template-columns: 1fr; }
+}

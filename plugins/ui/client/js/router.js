@@ -77,6 +77,7 @@
     if (head === 'workbench' && rest.length === 2) return { name: 'workbench', params: { serverId: rest[0], viewId: rest[1] } };
     if (head === 'servers' || head === 'server') return parseServers(rest);
     if (head === 'settings' && rest.length === 0) return { name: 'settings', params: {} };
+    if (head === 'ssh' && rest.length === 0) return { name: 'ssh', params: {} };
     return defaultRoute();
   }
 
@@ -102,6 +103,7 @@
       return '#/servers/' + enc(p.serverId) + '/' + section;
     }
     if (r.name === 'settings') return '#/settings';
+    if (r.name === 'ssh') return '#/ssh';
     return '#/terminal/' + enc(DEFAULT_SERVER_ID);
   }
 
