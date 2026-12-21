@@ -201,8 +201,11 @@ describe('AgentQuotaTelemetry frontend twin telemetry layer', () => {
           status: 'error',
           stale: true,
           usageMetadata: { failureKind: 'delegated-refresh-required' },
-          tightestWindow: { id: 'g', label: '3.0 Pro', usedPercent: 50, resetsAt: resetAt },
-          buckets: [{ id: 'gemini-3-pro', label: '3.0 Pro', usedPercent: 50, resetsAt: resetAt }],
+          tightestWindow: { id: 'gemini-3-pro', label: '3.0 Pro', usedPercent: 50, windowMinutes: 1440, resetsAt: resetAt },
+          buckets: [
+            { id: 'gemini-3-pro', label: '3.0 Pro', usedPercent: 50, windowMinutes: 1440, resetsAt: resetAt },
+            { id: 'gemini-2-5-flash', label: '2.5 Flash', usedPercent: 10, windowMinutes: 1440, resetsAt: resetAt },
+          ],
         },
       },
     });
@@ -213,8 +216,13 @@ describe('AgentQuotaTelemetry frontend twin telemetry layer', () => {
     expect(pop.textContent).toContain('待 CLI 刷新');
     expect(setIntervalSpy.mock.calls.length).toBe(intervalsBeforePopover);
 
-    pop.querySelector('[data-qp-toggle="gemini"]').click();
-    expect(pop.textContent).toContain('3.0 Pro');
+    const toggleBtn = pop.querySelector('[data-qp-toggle="gemini"]');
+    expect(toggleBtn.textContent).toBe('更多');
+    toggleBtn.click();
+    expect(pop.querySelector('[data-qp-toggle="gemini"]').textContent).toBe('收起');
+    const expandedBody = pop.querySelector('[data-qp-provider="gemini"] .qp-accordion-body');
+    expect(expandedBody.textContent).toContain('2.5 Flash');
+    expect(expandedBody.textContent).not.toContain('3.0 Pro');
 
     pop.querySelector('[data-qp-action="open-console"]').click();
     expect(w.Router.go).toHaveBeenCalledWith({ name: 'server', params: { serverId: 'local', section: 'agents' } });

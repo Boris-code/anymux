@@ -787,19 +787,31 @@
       }
     }
 
-    var hasBuckets = Array.isArray(entry.buckets) && entry.buckets.length > 0;
+    var primaryKeys = new Set();
+    primaryWindows.forEach(function (w) {
+      if (!w) return;
+      if (w.id) primaryKeys.add('id:' + w.id);
+      if (w.label) primaryKeys.add('lbl:' + w.label + ':' + (Number(w.windowMinutes) || 0));
+    });
+    var extraBuckets = (Array.isArray(entry.buckets) ? entry.buckets : []).filter(function (b) {
+      if (!b) return false;
+      if (b.id && primaryKeys.has('id:' + b.id)) return false;
+      if (b.label && primaryKeys.has('lbl:' + b.label + ':' + (Number(b.windowMinutes) || 0))) return false;
+      return true;
+    });
+    var hasBuckets = extraBuckets.length > 0;
     var canSwitch = pid === 'claude' || pid === 'codex';
     var expanded = expandedSet.has(pid);
     var toggleHtml = (hasBuckets || canSwitch)
       ? '<button type="button" class="qp-accordion-btn" data-qp-toggle="' + esc(pid) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">'
-        + (hasBuckets ? (entry.buckets.length + ' 个模型') : '切换身份')
+        + (hasBuckets ? (expanded ? '收起' : '更多') : '切换身份')
         + '</button>'
       : '';
 
     var detailHtml = '';
     if (expanded && hasBuckets) {
       detailHtml = '<div class="qp-accordion-body">'
-        + entry.buckets.map(function (b) { return renderPopoverWindow(b, metric, now); }).join('')
+        + extraBuckets.map(function (b) { return renderPopoverWindow(b, metric, now); }).join('')
         + '</div>';
     } else if (expanded && canSwitch) {
       detailHtml = '<div class="qp-accordion-body" data-qp-profiles="' + esc(pid) + '">'

@@ -750,9 +750,25 @@ var AgentHub = (function () {
   function renderBucketsCard(agent) {
     var buckets = agent.quotaEntry && Array.isArray(agent.quotaEntry.buckets) ? agent.quotaEntry.buckets : [];
     if (!buckets.length) return '';
+    var profile = currentProfile(agent);
+    var shownKeys = new Set();
+    ((profile && Array.isArray(profile.quota)) ? profile.quota : []).forEach(function (item) {
+      if (!item || !item.value) return;
+      if (item.value.id) shownKeys.add('id:' + item.value.id);
+      var lbl = item.label || item.value.label;
+      if (lbl) shownKeys.add('lbl:' + lbl + ':' + (Number(item.value.windowMinutes) || 0));
+    });
+    var extraBuckets = buckets.filter(function (b) {
+      if (!b) return false;
+      if (b.id && shownKeys.has('id:' + b.id)) return false;
+      var lbl = b.label || b.id;
+      if (lbl && shownKeys.has('lbl:' + lbl + ':' + (Number(b.windowMinutes) || 0))) return false;
+      return true;
+    });
+    if (!extraBuckets.length) return '';
     return '<article class="ah-usage-card ah-buckets-card">'
-      + '<div class="ah-usage-title"><strong>模型配额明细</strong><span>' + buckets.length + ' 个模型</span></div>'
-      + buckets.map(function (b) { return quotaBar(b.label || b.id, b); }).join('')
+      + '<div class="ah-usage-title"><strong>更多配额</strong><span>' + extraBuckets.length + ' 项</span></div>'
+      + extraBuckets.map(function (b) { return quotaBar(b.label || b.id, b); }).join('')
       + '</article>';
   }
 

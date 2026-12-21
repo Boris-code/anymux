@@ -777,8 +777,14 @@ describe('AgentHub', () => {
           antigravity: {
             status: 'ok',
             planType: 'agy 1.6.1',
-            session: { label: 'Gemini · 5h', usedPercent: 15, windowMinutes: 300 },
-            buckets: [{ id: 'gemini-5h', label: 'Gemini · 5h', usedPercent: 15, windowMinutes: 300 }],
+            session: { id: 'gemini-5h', label: 'Gemini · 5h', usedPercent: 15, windowMinutes: 300 },
+            weekly: { id: 'gemini-weekly', label: 'Gemini · 7d', usedPercent: 47, windowMinutes: 10080 },
+            buckets: [
+              { id: 'gemini-weekly', label: 'Gemini · 7d', usedPercent: 47, windowMinutes: 10080 },
+              { id: 'gemini-5h', label: 'Gemini · 5h', usedPercent: 15, windowMinutes: 300 },
+              { id: '3p-weekly', label: 'Claude and GPT · 7d', usedPercent: 0, windowMinutes: 10080 },
+              { id: '3p-5h', label: 'Claude and GPT · 5h', usedPercent: 0, windowMinutes: 300 },
+            ],
           },
         },
       },
@@ -810,9 +816,17 @@ describe('AgentHub', () => {
     expect(win.document.querySelector('.ah-statusline-card').textContent).not.toContain('very long shell script');
     expect(win.document.getElementById('agent-hub').textContent).not.toContain('¥0.00');
 
-    // Antigravity tab must NOT show Enterprise / Qoder pool cards
+    // Antigravity tab must NOT show Enterprise / Qoder pool cards and deduplicates buckets against primary windows
     win.document.querySelector('[data-agent-id="antigravity"]').click();
     expect(win.document.querySelector('.ah-enterprise-pool')).toBeNull();
+    const bucketsCard = win.document.querySelector('.ah-buckets-card');
+    expect(bucketsCard).not.toBeNull();
+    expect(bucketsCard.textContent).toContain('更多配额');
+    expect(bucketsCard.textContent).toContain('2 项');
+    expect(bucketsCard.textContent).toContain('Claude and GPT · 7d');
+    expect(bucketsCard.textContent).toContain('Claude and GPT · 5h');
+    expect(bucketsCard.textContent).not.toContain('Gemini · 5h');
+    expect(bucketsCard.textContent).not.toContain('Gemini · 7d');
     hub.stop();
 
     // Progressive paint renders quota summary before slow /api/agent-hub resolves
