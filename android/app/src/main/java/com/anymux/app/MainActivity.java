@@ -61,7 +61,6 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -286,7 +285,7 @@ public final class MainActivity extends Activity {
                 if (!primary || !endpoint.contains(view.getUrl())) { callback.onReceiveValue(null); return true; }
                 if (fileChooser != null) fileChooser.onReceiveValue(null);
                 fileChooser = callback;
-                try { startActivityForResult(params.createIntent(), PICK_FILE); }
+                try { startActivityForResult(FileChooserSupport.createChooserIntent(params), PICK_FILE); }
                 catch (Exception e) { fileChooser.onReceiveValue(null); fileChooser = null; toast("没有可用的文件选择器"); }
                 return true;
             }
@@ -414,17 +413,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request == PICK_FILE && fileChooser != null) {
-            Uri[] picked = null;
-            if (result == RESULT_OK && data != null && data.getClipData() != null) {
-                ClipData clip = data.getClipData();
-                ArrayList<Uri> uris = new ArrayList<>(clip.getItemCount());
-                for (int i = 0; i < clip.getItemCount(); i++) {
-                    Uri itemUri = clip.getItemAt(i).getUri();
-                    if (itemUri != null) uris.add(itemUri);
-                }
-                if (!uris.isEmpty()) picked = uris.toArray(new Uri[0]);
-            }
-            if (picked == null) picked = WebChromeClient.FileChooserParams.parseResult(result, data);
+            Uri[] picked = FileChooserSupport.extractResultUris(result, data);
             fileChooser.onReceiveValue(picked);
             fileChooser = null;
         }
@@ -578,7 +567,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
     @Override protected void onStop() {
         super.onStop();
-        publishActivityState("hidden", true);
+        if (fileChooser == null) publishActivityState("hidden", true);
     }
     @Override protected void onDestroy() {
         if (fileChooser != null) { fileChooser.onReceiveValue(null); fileChooser = null; }

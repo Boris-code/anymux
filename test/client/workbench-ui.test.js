@@ -1377,4 +1377,49 @@ describe('native workbench UI', () => {
     f.api.unmount();
     f.close();
   });
+
+  it('wakes a disconnected mobile session and waits to paste when returning from a long photo picker', async () => {
+    const f = fixture({ mobile: true });
+    let capturedInstall = null;
+    f.win.TerminalUpload = {
+      install: vi.fn((el, opts) => { capturedInstall = { el, opts }; return () => {}; }),
+      submit: vi.fn((el, files, kind, paneId) => {
+        if (!capturedInstall || capturedInstall.el !== el) return false;
+        void Promise.resolve(capturedInstall.opts.paste('/tmp/anymux-uploads/2_gallery.jpg', paneId));
+        return true;
+      }),
+    };
+    const view = await f.api.create({ serverId: 'dev', ...remote });
+    await f.api.render('dev', view.id, { container: f.host });
+    const session = f.sessions[0];
+    session.setVisible = vi.fn();
+    session.setActivity = vi.fn();
+    session.refresh = vi.fn(() => { session.status = 'connecting'; });
+    session.paste = vi.fn(() => session.status === 'live');
+
+    Object.defineProperty(f.win.document, 'hidden', { value: true, configurable: true });
+    session.status = 'disconnected';
+
+    vi.useFakeTimers();
+    try {
+      const fileInput = f.host.querySelector('input[type="file"]');
+      const photo = new f.win.File(['jpg'], 'gallery.jpg', { type: 'image/jpeg' });
+      Object.defineProperty(fileInput, 'files', { value: [photo], configurable: true });
+      fileInput.dispatchEvent(new f.win.Event('change'));
+
+      expect(session.setVisible).toHaveBeenCalledWith(true);
+      expect(session.setActivity).toHaveBeenCalledWith('active');
+      expect(session.refresh).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(120);
+      session.status = 'live';
+      await vi.advanceTimersByTimeAsync(80);
+      expect(session.paste).toHaveBeenLastCalledWith('/tmp/anymux-uploads/2_gallery.jpg', '%1', { preserveBracketedPaste: true });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    f.api.unmount();
+    f.close();
+  });
 });

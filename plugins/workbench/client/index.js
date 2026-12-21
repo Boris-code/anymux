@@ -404,6 +404,16 @@ export function createWorkbench(global, options = {}) {
   }
   const isImageUploadFile = (file) => /^image\//i.test(file?.type || '')
     || /\.(?:png|jpe?g|gif|webp|heic|heif|bmp|avif|tiff?)$/i.test(file?.name || '');
+  function wakeSessionForUpload(owner, session) {
+    if (!session) return;
+    if (owner?.hideTimer != null) {
+      global.clearTimeout(owner.hideTimer);
+      owner.hideTimer = null;
+    }
+    session.setVisible?.(true);
+    session.setActivity?.('active');
+    if (session.status === 'disconnected') session.refresh?.();
+  }
   function pasteUploadedText(owner, session, text, paneId) {
     const tryOnce = () => {
       if (mounted !== owner || owner.session !== session) return null;
@@ -417,7 +427,9 @@ export function createWorkbench(global, options = {}) {
     const immediate = tryOnce();
     if (immediate === true) return true;
     if (immediate === null) return false;
+    if (session.status === 'disconnected') wakeSessionForUpload(owner, session);
     const shouldWait = session.status === 'connecting'
+      || session.status === 'disconnected'
       || (session.status === 'live' && typeof session.canSendInput === 'function' && !session.canSendInput(paneId || session.activePaneId));
     if (!shouldWait) return false;
     return new Promise((resolve) => {
@@ -458,10 +470,7 @@ export function createWorkbench(global, options = {}) {
       const files = Array.from(fileList || []).filter(Boolean);
       if (!files.length || mounted !== owner) return;
       toggleDrawer(false);
-      if (!doc.hidden) {
-        owner.session?.setVisible?.(true);
-        owner.session?.setActivity?.('active');
-      }
+      wakeSessionForUpload(owner, owner.session);
       const ctx = context();
       const serverId = ctx.source?.serverId || owner.serverId;
       const paneId = ctx.source?.paneId || owner.session?.activePaneId || owner.session?.context?.paneId || viewNow()?.paneId || null;
