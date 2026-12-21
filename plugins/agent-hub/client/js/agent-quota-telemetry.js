@@ -773,9 +773,18 @@
       prepaidHtml = '<div class="qp-spend-line"><strong>' + esc(prepText) + '</strong></div>';
     }
     var extraHtml = '';
-    if (entry.extraUsage && entry.extraUsage.enabled && Number.isFinite(Number(entry.extraUsage.balance))) {
-      var sym = entry.extraUsage.currencyCode === 'CNY' ? '¥' : '$';
-      extraHtml = '<div class="qp-spend-line">额外余额 <strong>' + sym + Number(entry.extraUsage.balance).toFixed(2) + '</strong></div>';
+    if (entry.extraUsage && entry.extraUsage.enabled) {
+      var extraBal = Number(entry.extraUsage.balance);
+      if (entry.extraUsage.unlimited) {
+        extraHtml = '<div class="qp-spend-line">额外额度 <strong>不限量</strong></div>';
+      } else if (Number.isFinite(extraBal) && extraBal > 0) {
+        if (entry.extraUsage.unit === 'credits') {
+          extraHtml = '<div class="qp-spend-line">额外额度 <strong>' + Math.round(extraBal).toLocaleString() + ' Credits</strong></div>';
+        } else {
+          var sym = entry.extraUsage.currencyCode === 'CNY' ? '¥' : '$';
+          extraHtml = '<div class="qp-spend-line">额外余额 <strong>' + sym + extraBal.toFixed(2) + '</strong></div>';
+        }
+      }
     }
 
     var hasBuckets = Array.isArray(entry.buckets) && entry.buckets.length > 0;

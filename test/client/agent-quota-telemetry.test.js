@@ -288,4 +288,31 @@ describe('AgentQuotaTelemetry frontend twin telemetry layer', () => {
     await Promise.resolve();
     expect(w.AgentQuotaTelemetry.getSnapshot('local').providers.claude.tightestWindow.usedPercent).toBe(75);
   });
+
+  it('formats Codex credits with Credits unit (never $) and hides zero extra balance', () => {
+    const w = createDom();
+    w.AgentQuotaTelemetry.setSnapshot('local', {
+      providers: {
+        codex: {
+          provider: 'codex',
+          name: 'Codex',
+          status: 'ok',
+          monthly: { id: 'monthly', label: '月', usedPercent: 66 },
+          extraUsage: { unit: 'credits', enabled: true, unlimited: false, balance: 58991.62 },
+        },
+        claude: {
+          provider: 'claude',
+          name: 'Claude',
+          status: 'ok',
+          session: { id: 'session', label: '5h', usedPercent: 28 },
+          extraUsage: { unit: 'currency', currencyCode: 'CNY', enabled: true, unlimited: false, balance: 0 },
+        },
+      },
+    });
+    w.document.querySelector('.topbar-quota-chip').click();
+    const pop = w.document.querySelector('.quota-popover');
+    expect(pop.textContent).toContain('58,992 Credits');
+    expect(pop.textContent).not.toContain('$58991.62');
+    expect(pop.textContent).not.toContain('¥0.00');
+  });
 });

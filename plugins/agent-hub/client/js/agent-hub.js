@@ -292,16 +292,28 @@ var AgentHub = (function () {
     var claudeOfficialDetected = Boolean(claude.subscription || claude.utilization
       || (activeClaudeProvider && activeClaudeProvider.category === 'official'));
 
+    var claudeOfficialEntryWindows = claudeQuotaEntry && claudeQuotaEntry.activeProfile && claudeQuotaEntry.activeProfile.mode === 'official'
+      ? windowsFromQuotaEntry(claudeQuotaEntry)
+      : [];
     var storedClaudeOfficial = claudeProviders.find(function (provider) { return provider.category === 'official'; });
     var claudeProfiles = (!storedClaudeOfficial && claudeOfficialDetected ? [{
       id: 'claude-official', name: 'Anthropic 官方订阅',
-      detail: (claude.subscription && claude.subscription.type) || (claudeQuotaEntry && claudeQuotaEntry.planType) || '已检测到官方登录',
+      detail: (claude.subscription && claude.subscription.type) || (claudeQuotaEntry && claudeQuotaEntry.activeProfile && claudeQuotaEntry.activeProfile.mode === 'official' && claudeQuotaEntry.planType) || '已检测到官方登录',
       kind: 'subscription', current: claudeDetected && !activeClaudeProvider, switchable: false,
       message: claude.quotaUnavailable || (claudeQuotaEntry && claudeQuotaEntry.error) || null,
       quota: claude.utilization ? [
         { label: '5 小时', value: claudeWindow(claude.utilization && claude.utilization.five_hour, 300) },
         { label: '7 天', value: claudeWindow(claude.utilization && claude.utilization.seven_day, 10080) },
-      ] : windowsFromQuotaEntry(claudeQuotaEntry),
+      ] : claudeOfficialEntryWindows,
+    }] : []).concat(!claudeProviders.length && !claudeOfficialDetected && isQuotaConfigured(claudeQuotaEntry) ? [{
+      id: 'claude-live',
+      name: (claudeQuotaEntry.activeProfile && claudeQuotaEntry.activeProfile.name) || 'Claude',
+      detail: claudeQuotaEntry.planType || '在线配额',
+      kind: 'subscription',
+      current: true,
+      switchable: false,
+      message: claudeQuotaEntry.error || null,
+      quota: windowsFromQuotaEntry(claudeQuotaEntry),
     }] : []).concat(claudeProviders.filter(function (provider) {
       return !(provider.embeddedEnterprise && groupIds.includes(provider.enterpriseModelId)) && !(provider.enterpriseRelay && !provider.active);
     }).map(function (provider) {
@@ -316,24 +328,35 @@ var AgentHub = (function () {
         quota: official ? (claude.utilization ? [
           { label: '5 小时', value: claudeWindow(claude.utilization && claude.utilization.five_hour, 300) },
           { label: '7 天', value: claudeWindow(claude.utilization && claude.utilization.seven_day, 10080) },
-        ] : windowsFromQuotaEntry(claudeQuotaEntry))
+        ] : claudeOfficialEntryWindows)
           : (provider.enterpriseRelay && enterprisePool && enterprisePool.usage ? [{ label: '集团 Credits', value: enterprisePool.usage }] : quotaItems(provider.usage, ['短周期', '长周期'])),
       };
     }));
 
+    var codexOfficialFallback = codexQuotaEntry && codexQuotaEntry.status === 'ok'
+      && codexQuotaEntry.activeProfile && codexQuotaEntry.activeProfile.mode === 'official'
+      ? windowsFromQuotaEntry(codexQuotaEntry)
+      : [];
+
     var codexProfiles = accounts.map(function (account) {
       var usage = account.usage || {};
+      var isCurrentOfficial = Boolean(account.active && codexOfficial);
+      var acctQuota = quotaItems(usage, ['5 小时', '7 天']);
+      var hasAcctQuota = acctQuota.some(function (q) {
+        return q.value && q.value.usedPercent != null && Number.isFinite(Number(q.value.usedPercent));
+      });
+      var useFallback = isCurrentOfficial && !hasAcctQuota && codexOfficialFallback.length > 0;
       return {
         id: account.id, name: account.name,
-        detail: account.authKind === 'api_key' ? 'OpenAI API Key' : (account.planType || 'ChatGPT'),
+        detail: account.authKind === 'api_key' ? 'OpenAI API Key' : (account.planType || (useFallback && codexQuotaEntry.planType) || 'ChatGPT'),
         secondary: !account.masked && account.email && account.email !== account.name ? account.email : null,
         kind: account.authKind === 'api_key' ? 'api' : 'subscription',
-        current: Boolean(account.active && codexOfficial), switchable: true, switchAction: 'activate-account',
+        current: isCurrentOfficial, switchable: true, switchAction: 'activate-account',
         warmupAction: account.authKind === 'chatgpt', lastWarmupAt: account.lastWarmupAt,
         lastWarmupMode: account.lastWarmupMode, autoWarmupEnabled: Boolean(account.autoWarmupEnabled),
         lastUsedAt: account.lastUsedAt, expiresAt: account.subscriptionExpiresAt,
-        message: usage.error || usage.unavailable || null,
-        quota: quotaItems(usage, ['5 小时', '7 天']),
+        message: useFallback ? null : (usage.error || usage.unavailable || null),
+        quota: useFallback ? codexOfficialFallback : acctQuota,
       };
     }).concat(codexProviders.filter(function (provider) {
       return !(accounts.length && provider.category === 'official') && !(provider.embeddedEnterprise && groupIds.includes(provider.enterpriseModelId));
@@ -495,8 +518,8 @@ var AgentHub = (function () {
     });
     if (quota) {
       var usedPct = Math.round(Number(quota.value.usedPercent));
-      if (prefs.metric === 'remaining') return quota.label + '剩余 ' + Math.max(0, 100 - usedPct) + '%';
-      return quota.label + '已用 ' + usedPct + '%';
+      if (prefs.metric === 'remaining') return quota.label + ' 剩余 ' + Math.max(0, 100 - usedPct) + '%';
+      return quota.label + ' 已用 ' + usedPct + '%';
     }
     if (entry && entry.prepaidBalance && entry.prepaidBalance.available && entry.prepaidBalance.entries?.length) {
       var e0 = entry.prepaidBalance.entries[0];
@@ -534,6 +557,7 @@ var AgentHub = (function () {
   }
 
   function renderEnterprisePools(agent) {
+    if (['claude', 'codex', 'dsh', 'qoder', 'enterprise'].indexOf(agent.id) < 0) return '';
     var enterprise = state.hub && state.hub.enterprise;
     if (!enterprise || !enterprise.available) return '';
     return (enterprise.pools || []).filter(function (pool) {
@@ -558,9 +582,18 @@ var AgentHub = (function () {
         parts.push('<span>账户余额 <strong>' + sym + Number(item.total).toFixed(2) + '</strong></span>');
       });
     }
-    if (quotaEntry.extraUsage && quotaEntry.extraUsage.enabled && Number.isFinite(Number(quotaEntry.extraUsage.balance))) {
-      var esym = quotaEntry.extraUsage.currencyCode === 'CNY' ? '¥' : '$';
-      parts.push('<span>额外用量余额 <strong>' + esym + Number(quotaEntry.extraUsage.balance).toFixed(2) + '</strong></span>');
+    if (quotaEntry.extraUsage && quotaEntry.extraUsage.enabled) {
+      var extraBal = Number(quotaEntry.extraUsage.balance);
+      if (quotaEntry.extraUsage.unlimited) {
+        parts.push('<span>额外额度 <strong>不限量</strong></span>');
+      } else if (Number.isFinite(extraBal) && extraBal > 0) {
+        if (quotaEntry.extraUsage.unit === 'credits') {
+          parts.push('<span>额外额度 <strong>' + Math.round(extraBal).toLocaleString() + ' Credits</strong></span>');
+        } else {
+          var esym = quotaEntry.extraUsage.currencyCode === 'CNY' ? '¥' : '$';
+          parts.push('<span>额外用量余额 <strong>' + esym + extraBal.toFixed(2) + '</strong></span>');
+        }
+      }
     }
     if (quotaEntry.apiSpend && Number.isFinite(Number(quotaEntry.apiSpend.tokens)) && quotaEntry.apiSpend.tokens > 0) {
       var spendTxt = fmt(quotaEntry.apiSpend.tokens) + ' tokens';
@@ -696,12 +729,21 @@ var AgentHub = (function () {
         + (state.statusLineBusy ? ' disabled' : '') + '>'
         + (state.statusLineBusy ? '保存中…' : (sl.enabled ? '关闭上报' : '开启 statusLine 上报'))
         + '</button>');
+    var cmdText = '';
+    if (sl.conflict && sl.existingCommand) {
+      if (/\.orca\/agent-hooks\/claude-statusline/i.test(sl.existingCommand)) {
+        cmdText = '<p class="ah-enterprise-status">检测到 Orca statusLine Hook（已自动退让保留，不会覆盖）</p>';
+      } else {
+        var snippet = sl.existingCommand.length > 90 ? (sl.existingCommand.slice(0, 90) + '…') : sl.existingCommand;
+        cmdText = '<p class="ah-enterprise-status">当前 command：<code class="mono ah-cmd-snippet">' + esc(snippet) + '</code>（已自动退让保留）</p>';
+      }
+    } else {
+      cmdText = '<p class="ah-enterprise-status">通过 Claude CLI hooks 被动接收实时窗口百分比，无需轮询官方接口。</p>';
+    }
     return '<article class="ah-usage-card ah-statusline-card">'
       + '<div class="ah-usage-title"><strong>Claude statusLine 实时上报</strong>'
       + '<span class="ms-badge ' + badgeCls + '">' + esc(badgeLabel) + '</span></div>'
-      + (sl.conflict && sl.existingCommand
-        ? '<p class="ah-enterprise-status">当前 command：<code class="mono">' + esc(sl.existingCommand) + '</code>（已自动退让保留）</p>'
-        : '<p class="ah-enterprise-status">通过 Claude CLI hooks 被动接收实时窗口百分比，无需轮询官方接口。</p>')
+      + cmdText
       + actionBtn + '</article>';
   }
 
@@ -814,7 +856,7 @@ var AgentHub = (function () {
 
   function paint() {
     if (!root || !root.isConnected) return;
-    if (!state.hub && state.loading) {
+    if (!state.hub && !state.quota && state.loading) {
       root.innerHTML = '<div class="ah-loading">正在汇总 Agent、运行身份与用量…</div>';
       return;
     }
@@ -874,11 +916,24 @@ var AgentHub = (function () {
     if (!prefs.showClaude) query.push('claude=0');
     if (!prefs.showCodex) query.push('codex=0');
 
+    var summaryPromise = machineApi.get('/api/agent-quota/summary').then(function (resp) {
+      if (seq !== mountSeq || token !== loadToken || reqServerId !== currentServerId()) return resp;
+      var qPayload = unwrapData(resp);
+      if (qPayload && qPayload.providers) {
+        state.quota = qPayload;
+        if (window.AgentQuotaTelemetry && typeof window.AgentQuotaTelemetry.setSnapshot === 'function') {
+          window.AgentQuotaTelemetry.setSnapshot(reqServerId, qPayload);
+        }
+        if (!state.hub) paint();
+      }
+      return resp;
+    });
+
     return Promise.allSettled([
       machineApi.get('/api/agent-hub' + (query.length ? '?' + query.join('&') : '')),
       prefs.showClaude ? machineApi.get('/api/claude-usage') : Promise.resolve({}),
       prefs.showCodex ? machineApi.get('/api/codex-usage') : Promise.resolve({}),
-      machineApi.get('/api/agent-quota/summary'),
+      summaryPromise,
       machineApi.get('/api/agent-quota/readings?days=14'),
       machineApi.get('/api/agent-quota/credentials'),
       machineApi.get('/api/agent-quota/claude-statusline'),

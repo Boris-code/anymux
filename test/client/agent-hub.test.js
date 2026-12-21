@@ -740,4 +740,103 @@ describe('AgentHub', () => {
     expect(win.document.getElementById('agent-hub').textContent).toContain('BetaAcct');
     hub.stop();
   });
+
+  it('prevents Claude official quota leak, falls back Codex to summary quota, summarizes Orca hook, scopes pools, and paints progressively', async () => {
+    let resolveHub;
+    const { win, hub } = loadHub({
+      hub: {
+        codexSwitcher: { accounts: [{ id: 'c1', name: 'CodexAcct', active: true, usage: { error: '读取超时' } }] },
+        ccSwitch: {
+          providers: [
+            { id: 'official', agent: 'claude', name: 'Claude Official', category: 'official', active: false },
+            { id: 'zhipu', agent: 'claude', name: 'Zhipu GLM', category: 'cn_official', active: true, usage: { primary: { usedPercent: 28, windowMinutes: 300 }, secondary: { usedPercent: 19, windowMinutes: 10080 } } },
+          ],
+        },
+        qoder: { installed: true, taskCount: 1 },
+        enterprise: {
+          available: true,
+          pools: [{ id: 'enterprise', name: '集团 AI 资源包', usage: { usedPercent: 0 } }],
+        },
+      },
+      quota: {
+        providers: {
+          claude: {
+            status: 'ok',
+            activeProfile: { id: 'zhipu-glm', name: 'Zhipu GLM', mode: 'zhipu' },
+            session: { usedPercent: 28, windowMinutes: 300 },
+            weekly: { usedPercent: 19, windowMinutes: 10080 },
+            extraUsage: { unit: 'currency', currencyCode: 'CNY', enabled: true, balance: 0 },
+          },
+          codex: {
+            status: 'ok',
+            planType: 'free',
+            activeProfile: { id: 'c1', name: 'CodexAcct', mode: 'official' },
+            session: { id: 'session', label: '月', usedPercent: 66, windowMinutes: 43200 },
+            extraUsage: { unit: 'credits', enabled: true, balance: 58991.62 },
+          },
+          antigravity: {
+            status: 'ok',
+            planType: 'agy 1.6.1',
+            session: { label: 'Gemini · 5h', usedPercent: 15, windowMinutes: 300 },
+            buckets: [{ id: 'gemini-5h', label: 'Gemini · 5h', usedPercent: 15, windowMinutes: 300 }],
+          },
+        },
+      },
+      statusLine: {
+        supported: true,
+        enabled: false,
+        conflict: true,
+        existingCommand: 'if [ -x "$HOME/.orca/agent-hooks/claude-statusline.sh" ]; then ... very long shell script ... fi',
+      },
+    });
+
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+
+    // Codex card falls back to summary quota without stale error notice
+    const codexProfileText = win.document.querySelector('.ah-profile-card').textContent;
+    expect(codexProfileText).toContain('66%');
+    expect(codexProfileText).not.toContain('读取超时');
+    expect(win.document.getElementById('agent-hub').textContent).toContain('58,992 Credits');
+
+    // Claude Official card does NOT inherit Zhipu 28% / 19% bars, and Orca statusLine shows concise notice
+    win.document.querySelector('[data-agent-id="claude"]').click();
+    const profileCards = [...win.document.querySelectorAll('.ah-profile-card')];
+    const officialCard = profileCards.find((el) => el.textContent.includes('Claude Official'));
+    expect(officialCard).toBeTruthy();
+    expect(officialCard.textContent).not.toContain('28%');
+    expect(officialCard.textContent).not.toContain('19%');
+    expect(win.document.querySelector('.ah-statusline-card').textContent).toContain('检测到 Orca statusLine Hook（已自动退让保留，不会覆盖）');
+    expect(win.document.querySelector('.ah-statusline-card').textContent).not.toContain('very long shell script');
+    expect(win.document.getElementById('agent-hub').textContent).not.toContain('¥0.00');
+
+    // Antigravity tab must NOT show Enterprise / Qoder pool cards
+    win.document.querySelector('[data-agent-id="antigravity"]').click();
+    expect(win.document.querySelector('.ah-enterprise-pool')).toBeNull();
+    hub.stop();
+
+    // Progressive paint renders quota summary before slow /api/agent-hub resolves
+    win.Api.get = vi.fn((path) => {
+      if (path.startsWith('/api/agent-hub')) return new Promise((r) => { resolveHub = r; });
+      if (path === '/api/agent-quota/summary') {
+        return Promise.resolve({
+          success: true,
+          data: {
+            providers: {
+              codex: { status: 'ok', planType: 'free', activeProfile: { mode: 'official', name: 'FastCodex' }, session: { label: '月', usedPercent: 66, windowMinutes: 43200 } },
+            },
+          },
+        });
+      }
+      return Promise.resolve({});
+    });
+    win.document.getElementById('host').innerHTML = hub.renderSkeleton();
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    expect(win.document.querySelector('.ah-source-card')).not.toBeNull();
+    expect(win.document.getElementById('agent-hub').textContent).toContain('66%');
+    resolveHub({ codexSwitcher: { accounts: [] }, ccSwitch: { providers: [] }, qoder: {} });
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    hub.stop();
+  });
 });

@@ -198,14 +198,18 @@ describe('Claude, Antigravity, Gemini & Copilot collectors', () => {
           command: {
             name: 'usage',
             data: {
+              description: 'Within each group, models share a weekly limit and a 5-hour limit.',
               groups: [
                 {
                   name: 'Claude',
-                  buckets: [{ id: 'claude-5h', name: '5h', window: '5h', remaining_fraction: 0.25, reset_time: '2026-12-22T01:00:00Z' }],
+                  buckets: [{ id: 'claude-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.25, reset_time: '2026-12-22T01:00:00Z' }],
                 },
                 {
                   name: 'Gemini',
-                  buckets: [{ id: 'gemini-weekly', name: 'Weekly', window: 'weekly', remaining_fraction: 0.8, reset_time: '2026-12-28T01:00:00Z' }],
+                  buckets: [
+                    { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.85, reset_time: '2026-12-22T01:00:00Z' },
+                    { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.8, reset_time: '2026-12-28T01:00:00Z' },
+                  ],
                 },
               ],
             },
@@ -221,9 +225,13 @@ describe('Claude, Antigravity, Gemini & Copilot collectors', () => {
       statFile: async () => ({ mtimeMs: 2, size: 20 }),
     });
     expect(okRes.status).toBe('ok');
+    expect(okRes.planType).toBe('agy 1.6.1');
+    expect(okRes.usageMetadata.description).toContain('Within each group');
     expect(okRes.session.usedPercent).toBe(75);
     expect(okRes.weekly.usedPercent).toBe(20);
-    expect(okRes.buckets).toHaveLength(2);
+    expect(okRes.buckets).toHaveLength(3);
+    expect(okRes.buckets[1].label).toBe('Gemini · 5h');
+    expect(okRes.buckets[2].label).toBe('Gemini · 7d');
 
     const execTurn = vi.fn(async (_cmd, args) => (
       args[0] === '--version'
