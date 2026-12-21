@@ -54,6 +54,7 @@ import androidx.webkit.WebViewFeature;
 import com.google.zxing.integration.android.IntentIntegrator;
 import com.google.zxing.integration.android.IntentResult;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -66,7 +67,9 @@ import java.security.MessageDigest;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -82,9 +85,11 @@ public final class MainActivity extends Activity {
     private FrameLayout root, browser, childContainer;
     private WebView main;
     private PanelEndpoint endpoint, entry;
-    private EditText lanField, dnsField, portField, externalField;
-    private View externalSection;
-    private Button externalToggle;
+    private EditText lanField, dnsField, portField, allowCidrsField, externalField;
+    private View builtinSection, externalSection;
+    private Button builtinModeBtn, externalModeBtn;
+    private ConnectionConfig.Mode selectedMode = ConnectionConfig.Mode.BUILTIN;
+    private String pendingCaFingerprint = "";
     private ValueCallback<Uri[]> fileChooser;
     private ProgressBar progress;
     private View connection, errorView, customView;
@@ -218,12 +223,15 @@ public final class MainActivity extends Activity {
         header.addView(titleWrap);
         body.addView(header);
 
-        // Compact status card: offline readiness + CA bundle + saved LAN IP
+        // Compact status card: offline readiness + CA bundle + saved LAN IP + allowCidrs
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
         statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
         statusCard.setBackground(shape(R.color.panel, 14));
-        statusCard.addView(text("内置离线引导页：就绪", 13, R.color.ink, true));
+        String modeSummary = (config != null && !config.isBuiltin())
+            ? "当前模式：外部跳转页（建议切换为内置离线引导页）"
+            : "内置离线引导页：就绪";
+        statusCard.addView(text(modeSummary, 13, R.color.ink, true));
         String caSummary = hasBundledCa
             ? ("本地 CA 证书：已内置" + (bundledCaFingerprint.length() >= 11 ? " (" + bundledCaFingerprint.substring(0, 11) + "…)" : ""))
             : "本地 CA 证书：未内置（请在系统安全设置安装 CA）";
@@ -232,6 +240,10 @@ public final class MainActivity extends Activity {
         if (config != null && !config.lanUrl.isEmpty()) {
             TextView lanLine = text("已保存局域网地址：" + config.lanUrl, 12, R.color.muted, false);
             spaceAbove(lanLine, 4); statusCard.addView(lanLine);
+        }
+        if (config != null && !config.allowCidrs.isEmpty()) {
+            TextView cidrLine = text("允许的内网网段：" + PanelEndpoint.formatAllowCidrsCsv(config.allowCidrs), 12, R.color.muted, false);
+            spaceAbove(cidrLine, 4); statusCard.addView(cidrLine);
         }
         spaceAbove(statusCard, 18); body.addView(statusCard);
 
@@ -243,63 +255,94 @@ public final class MainActivity extends Activity {
         scan.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color(R.color.accent)));
         spaceAbove(scan, 8); body.addView(scan);
 
-        // Step 2: Structured LAN & DuckDNS config
-        TextView step2 = text("2. 局域网与漫游配置", 13, R.color.ink, true);
+        // Step 2: Mode selector + network config
+        TextView step2 = text("2. 连接模式与网络配置", 13, R.color.ink, true);
         spaceAbove(step2, 22); body.addView(step2);
 
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        builtinModeBtn = button("内置离线跳转页（推荐）", () -> selectConnectionMode(ConnectionConfig.Mode.BUILTIN));
+        externalModeBtn = button("外部跳转页", () -> selectConnectionMode(ConnectionConfig.Mode.EXTERNAL));
+        LinearLayout.LayoutParams leftMode = new LinearLayout.LayoutParams(0, -2, 1.35f);
+        leftMode.rightMargin = dp(8);
+        LinearLayout.LayoutParams rightMode = new LinearLayout.LayoutParams(0, -2, 1f);
+        modeRow.addView(builtinModeBtn, leftMode);
+        modeRow.addView(externalModeBtn, rightMode);
+        spaceAbove(modeRow, 8); body.addView(modeRow);
+
+        // Built-in offline jump page inputs
+        LinearLayout builtinBox = new LinearLayout(this);
+        builtinBox.setOrientation(LinearLayout.VERTICAL);
         TextView lanLabel = text("局域网地址（支持无外网直连）", 12, R.color.muted, false);
-        spaceAbove(lanLabel, 8); body.addView(lanLabel);
+        spaceAbove(lanLabel, 12); builtinBox.addView(lanLabel);
         lanField = field("https://192.168.x.x:7681 或粘贴配对链接",
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "局域网地址");
-        spaceAbove(lanField, 6); body.addView(lanField);
+        spaceAbove(lanField, 6); builtinBox.addView(lanField);
 
         TextView dnsLabel = text("动态域名（可选 · DuckDNS）", 12, R.color.muted, false);
-        spaceAbove(dnsLabel, 12); body.addView(dnsLabel);
+        spaceAbove(dnsLabel, 12); builtinBox.addView(dnsLabel);
         dnsField = field("mybox 或 mybox.duckdns.org",
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "动态域名");
-        spaceAbove(dnsField, 6); body.addView(dnsField);
+        spaceAbove(dnsField, 6); builtinBox.addView(dnsField);
 
         TextView portLabel = text("面板端口", 12, R.color.muted, false);
-        spaceAbove(portLabel, 12); body.addView(portLabel);
+        spaceAbove(portLabel, 12); builtinBox.addView(portLabel);
         portField = field("7681", InputType.TYPE_CLASS_NUMBER, "面板端口");
-        spaceAbove(portField, 6); body.addView(portField);
+        spaceAbove(portField, 6); builtinBox.addView(portField);
+        builtinSection = builtinBox;
+        body.addView(builtinSection);
 
-        // Step 3: Collapsible legacy external relay URL
-        externalSection = new LinearLayout(this);
-        ((LinearLayout) externalSection).setOrientation(LinearLayout.VERTICAL);
-        TextView extLabel = text("自定义外部跳转页（可选 · 仅兼容旧版）", 12, R.color.muted, false);
-        spaceAbove(extLabel, 8); ((LinearLayout) externalSection).addView(extLabel);
+        // Legacy external relay URL inputs
+        LinearLayout externalBox = new LinearLayout(this);
+        externalBox.setOrientation(LinearLayout.VERTICAL);
+        TextView extLabel = text("外部跳转页地址（兼容旧版 GitHub Pages）", 12, R.color.muted, false);
+        spaceAbove(extLabel, 12); externalBox.addView(extLabel);
         externalField = field("https://example.github.io/relay/",
-            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "自定义外部跳转页");
-        spaceAbove(externalField, 6); ((LinearLayout) externalSection).addView(externalField);
-
-        externalToggle = button("高级选项：自定义外部跳转页 ▸", () -> toggleExternalSection(externalSection.getVisibility() != View.VISIBLE));
-        externalToggle.setMinHeight(dp(44));
-        externalToggle.setTextSize(13);
-        externalToggle.setTextColor(color(R.color.muted));
-        spaceAbove(externalToggle, 14); body.addView(externalToggle);
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "外部跳转页地址");
+        spaceAbove(externalField, 6); externalBox.addView(externalField);
+        externalSection = externalBox;
         body.addView(externalSection);
+
+        // Corporate/VPN custom LAN CIDRs (applies to both built-in and external modes)
+        TextView cidrLabel = text("允许的内网网段（CIDR，可选）", 12, R.color.muted, false);
+        spaceAbove(cidrLabel, 12); body.addView(cidrLabel);
+        allowCidrsField = field("如 198.51.100.0/24，逗号分隔",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "允许的内网网段");
+        spaceAbove(allowCidrsField, 6); body.addView(allowCidrsField);
 
         ConnectionConfig initial = config != null && config.isConfigured() ? config : defaultInitialConfig();
         fillConnectionForm(initial);
 
         Button connect = button("连接工作台", () -> {
+            clearFormErrors();
             try {
-                String existingFp = config != null ? config.caFingerprint : "";
+                String existingFp = !pendingCaFingerprint.isEmpty()
+                    ? pendingCaFingerprint
+                    : (config != null ? config.caFingerprint : "");
                 ConnectionConfig next = ConnectionConfig.fromFormInputs(
+                    selectedMode,
                     lanField.getText().toString(),
                     dnsField.getText().toString(),
                     portField.getText().toString(),
+                    allowCidrsField.getText().toString(),
                     externalField.getText().toString(),
                     existingFp
                 );
                 config = next;
+                pendingCaFingerprint = "";
                 config.save(configStore);
                 root.removeView(connection); connection = null;
                 openFromConfig();
             } catch (IllegalArgumentException e) {
-                lanField.setError(e.getMessage());
-                toast(e.getMessage());
+                String msg = e.getMessage() != null ? e.getMessage() : "配置格式不正确";
+                if (msg.contains("网段") || msg.contains("CIDR")) {
+                    allowCidrsField.setError(msg);
+                } else if (selectedMode == ConnectionConfig.Mode.EXTERNAL) {
+                    externalField.setError(msg);
+                } else {
+                    lanField.setError(msg);
+                }
+                toast(msg);
             }
         });
         connect.setTextColor(color(R.color.surface));
@@ -308,6 +351,7 @@ public final class MainActivity extends Activity {
 
         if (main != null) {
             Button cancel = button("返回当前工作台", () -> {
+                pendingCaFingerprint = "";
                 root.removeView(connection); connection = null;
                 if (errorView == null) restorePanelTheme();
             });
@@ -331,15 +375,36 @@ public final class MainActivity extends Activity {
         if (lanField != null) lanField.setText(source.lanUrl);
         if (dnsField != null) dnsField.setText(source.duckdnsDomain);
         if (portField != null) portField.setText(String.valueOf(source.panelPort));
+        if (allowCidrsField != null) allowCidrsField.setText(PanelEndpoint.formatAllowCidrsCsv(source.allowCidrs));
         if (externalField != null) externalField.setText(source.externalRelayUrl);
-        toggleExternalSection(!source.externalRelayUrl.isEmpty() || !source.isBuiltin());
+        pendingCaFingerprint = source.caFingerprint;
+        selectConnectionMode(source.mode);
     }
 
-    private void toggleExternalSection(boolean expanded) {
-        if (externalSection != null) externalSection.setVisibility(expanded ? View.VISIBLE : View.GONE);
-        if (externalToggle != null) {
-            externalToggle.setText(expanded ? "高级选项：自定义外部跳转页 ▾" : "高级选项：自定义外部跳转页 ▸");
-        }
+    private void selectConnectionMode(ConnectionConfig.Mode mode) {
+        selectedMode = mode == null ? ConnectionConfig.Mode.BUILTIN : mode;
+        boolean builtin = selectedMode == ConnectionConfig.Mode.BUILTIN;
+        if (builtinSection != null) builtinSection.setVisibility(builtin ? View.VISIBLE : View.GONE);
+        if (externalSection != null) externalSection.setVisibility(builtin ? View.GONE : View.VISIBLE);
+        if (builtinModeBtn != null) styleModeButton(builtinModeBtn, builtin);
+        if (externalModeBtn != null) styleModeButton(externalModeBtn, !builtin);
+    }
+
+    private void styleModeButton(Button btn, boolean active) {
+        btn.setMinHeight(dp(44));
+        btn.setTextSize(13);
+        btn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        btn.setBackgroundTintList(null);
+        btn.setTextColor(color(active ? R.color.surface : R.color.muted));
+        btn.setBackground(shape(active ? R.color.accent : R.color.panel, 12));
+    }
+
+    private void clearFormErrors() {
+        if (lanField != null) lanField.setError(null);
+        if (dnsField != null) dnsField.setError(null);
+        if (portField != null) portField.setError(null);
+        if (allowCidrsField != null) allowCidrsField.setError(null);
+        if (externalField != null) externalField.setError(null);
     }
 
     private EditText field(String hint, int inputType, String contentDescription) {
@@ -452,7 +517,8 @@ public final class MainActivity extends Activity {
                 }
                 PanelEndpoint resolved = primary && endpoint.sameOrigin(entry.url())
                     ? entry.bootstrapTarget(view.getUrl(), url, request.hasGesture(),
-                        config != null ? config.allowedDirectHost() : null)
+                        config != null ? config.allowedDirectHost() : null,
+                        config != null ? config.allowCidrs : Collections.emptyList())
                     : null;
                 if (resolved != null) { endpoint = resolved; installBridge(view); return false; }
                 openExternal(url);
@@ -573,11 +639,13 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     case "saveConnectionConfig": {
+                        List<String> incomingAllowCidrs = extractAllowCidrsFromMessage(value);
                         ConnectionConfig next = config.withManualBuiltinUpdate(
                             value.optString("lanUrl"),
                             value.optString("duckdnsDomain"),
                             value.optInt("port", config.panelPort),
-                            value.optString("caFingerprint")
+                            value.optString("caFingerprint"),
+                            incomingAllowCidrs
                         );
                         config = next;
                         config.save(configStore);
@@ -646,6 +714,29 @@ public final class MainActivity extends Activity {
         } catch (Exception e) { toast("这次操作未完成，请重试"); }
     }
 
+    private static List<String> extractAllowCidrsFromMessage(JSONObject value) {
+        if (value == null || !value.has("allowCidrs") || value.isNull("allowCidrs")) {
+            return null;
+        }
+        Object raw = value.opt("allowCidrs");
+        if (raw instanceof JSONArray) {
+            JSONArray array = (JSONArray) raw;
+            List<String> items = new ArrayList<>(array.length());
+            for (int i = 0; i < array.length(); i++) {
+                Object item = array.opt(i);
+                if (!(item instanceof String)) {
+                    throw new IllegalArgumentException("允许的内网网段格式无效");
+                }
+                items.add((String) item);
+            }
+            return PanelEndpoint.parseAllowCidrsStrict(items);
+        }
+        if (raw instanceof String) {
+            return PanelEndpoint.parseAllowCidrsCsvStrict((String) raw);
+        }
+        throw new IllegalArgumentException("允许的内网网段格式无效");
+    }
+
     private void applyThemeMessage(JSONObject value) {
         String themeId = value.optString("id");
         if (themeId.matches("[a-z0-9-]{1,64}")) preferences.edit().putString("theme", themeId).apply();
@@ -686,7 +777,19 @@ public final class MainActivity extends Activity {
             scannerFromRelay = false;
             if (scan.getContents() != null) {
                 try {
-                    ConnectionConfig scanned = PairingUri.parseInput(scan.getContents());
+                    List<String> existingAllowCidrs = config != null ? config.allowCidrs : Collections.emptyList();
+                    if (connection != null && allowCidrsField != null) {
+                        String draftCidrs = allowCidrsField.getText().toString().replace('，', ',').trim();
+                        if (!draftCidrs.isEmpty()) {
+                            List<String> parsedDraft = PanelEndpoint.parseAllowCidrsCsv(draftCidrs);
+                            if (!parsedDraft.isEmpty()) existingAllowCidrs = parsedDraft;
+                        }
+                    }
+                    PairingUri parsed = PairingUri.parse(scan.getContents(), existingAllowCidrs);
+                    ConnectionConfig base = config != null
+                        ? new ConnectionConfig(config.mode, config.lanUrl, config.duckdnsDomain, config.panelPort, config.caFingerprint, config.externalRelayUrl, existingAllowCidrs)
+                        : new ConnectionConfig(ConnectionConfig.Mode.BUILTIN, "", "", PairingUri.DEFAULT_PORT, "", "", existingAllowCidrs);
+                    ConnectionConfig scanned = base.applyPairingUri(parsed);
                     if (fromRelay || connection == null) {
                         config = scanned;
                         config.save(configStore);
@@ -795,6 +898,7 @@ public final class MainActivity extends Activity {
         if (connection != null) {
             if (main == null) finish();
             else {
+                pendingCaFingerprint = "";
                 root.removeView(connection); connection = null;
                 if (errorView == null) restorePanelTheme();
             }

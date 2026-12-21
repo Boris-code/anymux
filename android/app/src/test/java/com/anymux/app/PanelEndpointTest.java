@@ -1,6 +1,9 @@
 package com.anymux.app;
 
 import org.junit.Test;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import static org.junit.Assert.*;
 
 public class PanelEndpointTest {
@@ -131,5 +134,116 @@ public class PanelEndpointTest {
                 panel,
                 PanelEndpoint.BUILTIN_RELAY_URL
             ));
+    }
+
+    @Test public void validatesAndNormalizesAllowCidrsAndRejectsDangerousRanges() {
+        assertEquals("198.51.100.0/24", PanelEndpoint.parseValidCidr("198.51.100.0/24"));
+        assertEquals("198.51.100.0/24", PanelEndpoint.parseValidCidr(" 198.51.100.42/24 "));
+        assertEquals("203.0.0.0/8", PanelEndpoint.parseValidCidr("203.0.0.0/8"));
+        assertEquals("203.0.0.0/8", PanelEndpoint.parseValidCidr("203.0.113.5/8"));
+        assertEquals("198.51.100.10/32", PanelEndpoint.parseValidCidr("198.51.100.10/32"));
+        assertEquals("128.0.0.0/8", PanelEndpoint.parseValidCidr("128.0.0.0/8"));
+        assertEquals("223.0.0.0/8", PanelEndpoint.parseValidCidr("223.0.0.0/8"));
+
+        String[] rejected = {
+            null, "", "   ", "198.51.100.0", "198.51.100.0/", "/24",
+            "198.51.100.0/24/1", "198.51.100.0/7", "203.0.0.0/7", "203.0.0.0/0",
+            "198.51.100.0/33", "198.51.100.0/08", "010.0.0.0/8", "198.51.100.00/24",
+            "0.0.0.0/8", "0.1.2.0/24",
+            "127.0.0.0/8", "127.0.0.1/32",
+            "169.254.0.0/16", "169.254.1.0/24", "169.0.0.0/8",
+            "224.0.0.0/4", "224.0.0.0/8", "239.255.0.0/16", "240.0.0.0/8", "255.255.255.255/32",
+        };
+        for (String cidr : rejected) {
+            assertNull("Must reject invalid/forbidden CIDR: " + cidr, PanelEndpoint.parseValidCidr(cidr));
+        }
+
+        List<String> normalized = PanelEndpoint.parseAllowCidrsCsv(
+            "198.51.100.42/24, 127.0.0.0/8, 203.0.0.0/7, 203.0.113.5/8, 198.51.100.1/24"
+        );
+        assertEquals(Arrays.asList("198.51.100.0/24", "203.0.0.0/8"), normalized);
+        assertEquals("198.51.100.0/24,203.0.0.0/8", PanelEndpoint.formatAllowCidrsCsv(normalized));
+        try {
+            normalized.add("192.0.2.0/24");
+            fail("normalizeAllowCidrs must return an immutable list");
+        } catch (UnsupportedOperationException expected) {
+            // expected
+        }
+    }
+
+    @Test public void matchesCustomCidrsInIsAllowedPanelIpAndBootstrapTarget() {
+        List<String> cidrs = Arrays.asList("198.51.100.0/24", "203.0.0.0/8");
+
+        assertFalse(PanelEndpoint.isAllowedPanelIp("198.51.100.10"));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("203.0.113.5"));
+
+        assertTrue(PanelEndpoint.isAllowedPanelIp("198.51.100.1", cidrs));
+        assertTrue(PanelEndpoint.isAllowedPanelIp("198.51.100.254", cidrs));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("198.51.101.1", cidrs));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("198.51.99.255", cidrs));
+
+        assertTrue(PanelEndpoint.isAllowedPanelIp("203.0.113.5", cidrs));
+        assertTrue(PanelEndpoint.isAllowedPanelIp("203.255.255.254", cidrs));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("204.0.0.1", cidrs));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("202.255.255.255", cidrs));
+
+        // Default private/Tailscale ranges stay allowed alongside custom CIDRs.
+        assertTrue(PanelEndpoint.isAllowedPanelIp("192.168.1.10", cidrs));
+        assertTrue(PanelEndpoint.isAllowedPanelIp("100.64.10.2", cidrs));
+
+        // Unvalidated dangerous CIDRs passed directly must never unlock forbidden or /7 ranges.
+        List<String> dangerous = Arrays.asList("0.0.0.0/0", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "202.0.0.0/7");
+        assertFalse(PanelEndpoint.isAllowedPanelIp("127.0.0.1", dangerous));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("169.254.1.1", dangerous));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("224.0.0.1", dangerous));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("203.0.113.5", dangerous));
+        assertFalse(PanelEndpoint.isAllowedPanelIp("8.8.8.8", dangerous));
+
+        // parseAllowedLanUrl honors allowCidrs and still enforces https://.
+        assertNull(PanelEndpoint.parseAllowedLanUrl("https://198.51.100.10:7681/"));
+        assertEquals("https://198.51.100.10:7681/",
+            PanelEndpoint.parseAllowedLanUrl("https://198.51.100.10:7681/", cidrs).url());
+        assertNull(PanelEndpoint.parseAllowedLanUrl("http://198.51.100.10:7681/", cidrs));
+
+        // bootstrapTarget honors allowCidrs with userGesture=true and still blocks arbitrary domains.
+        PanelEndpoint builtin = PanelEndpoint.BUILTIN_ENTRY;
+        assertNull(builtin.bootstrapTarget(
+            PanelEndpoint.BUILTIN_RELAY_URL,
+            "https://198.51.100.10:7681/#handoff=tok&relay=1",
+            true
+        ));
+        assertEquals("https://198.51.100.10:7681/", builtin.bootstrapTarget(
+            PanelEndpoint.BUILTIN_RELAY_URL,
+            "https://198.51.100.10:7681/#handoff=tok&relay=1",
+            true,
+            cidrs
+        ).url());
+        assertEquals("https://203.0.113.5:7681/", builtin.bootstrapTarget(
+            PanelEndpoint.BUILTIN_RELAY_URL,
+            "https://203.0.113.5:7681/login.html?relay=1",
+            true,
+            cidrs
+        ).url());
+        assertNull(builtin.bootstrapTarget(
+            PanelEndpoint.BUILTIN_RELAY_URL,
+            "https://elsewhere.example/",
+            true,
+            cidrs
+        ));
+        assertNull(builtin.bootstrapTarget(
+            PanelEndpoint.BUILTIN_RELAY_URL,
+            "https://198.51.100.10:7681/other/path",
+            true,
+            cidrs
+        ));
+
+        // External relay entry also honors allowCidrs.
+        PanelEndpoint extEntry = PanelEndpoint.parse("https://example.github.io/panel/");
+        assertEquals("https://198.51.100.10:7681/", extEntry.bootstrapTarget(
+            extEntry.url(),
+            "https://198.51.100.10:7681/#handoff=tok",
+            true,
+            Collections.singletonList("198.51.100.0/24")
+        ).url());
     }
 }

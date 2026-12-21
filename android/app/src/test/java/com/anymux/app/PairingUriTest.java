@@ -2,6 +2,9 @@ package com.anymux.app;
 
 import org.junit.Test;
 import java.net.URLEncoder;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import static org.junit.Assert.*;
 
 public class PairingUriTest {
@@ -89,6 +92,69 @@ public class PairingUriTest {
             try {
                 PairingUri.parseInput(input);
                 fail("Should have rejected invalid input: " + input);
+            } catch (IllegalArgumentException expected) {
+                // expected
+            }
+        }
+    }
+
+    @Test public void parsesPairingUriWithCustomAllowCidrsAndBareCorporateLanInputs() throws Exception {
+        PairingUri parsed = PairingUri.parse(
+            "anymux://connect?ip=198.51.100.10&port=7681&dns=mybox&allow=198.51.100.0/24"
+        );
+        assertEquals(ConnectionConfig.Mode.BUILTIN, parsed.mode);
+        assertEquals("https://198.51.100.10:7681/", parsed.lanUrl);
+        assertEquals("mybox.duckdns.org", parsed.duckdnsDomain);
+        assertEquals(7681, parsed.panelPort);
+        assertEquals(Collections.singletonList("198.51.100.0/24"), parsed.allowCidrs);
+
+        String encodedAllow = URLEncoder.encode("198.51.100.42/24,203.0.0.0/8", "UTF-8");
+        ConnectionConfig multiCfg = PairingUri.parseInput(
+            "anymux://connect?ip=203.0.113.5&port=8443&dns=mybox&allow=" + encodedAllow
+        );
+        assertEquals(ConnectionConfig.Mode.BUILTIN, multiCfg.mode);
+        assertEquals("https://203.0.113.5:8443/", multiCfg.lanUrl);
+        assertEquals(Arrays.asList("198.51.100.0/24", "203.0.0.0/8"), multiCfg.allowCidrs);
+
+        // Bare corporate IP & direct HTTPS URL succeed when existingAllowCidrs covers them.
+        List<String> existing = Collections.singletonList("198.51.100.0/24");
+        PairingUri bare = PairingUri.parse("198.51.100.10:7681", existing);
+        assertEquals(ConnectionConfig.Mode.BUILTIN, bare.mode);
+        assertEquals("https://198.51.100.10:7681/", bare.lanUrl);
+        assertTrue(bare.allowCidrs.isEmpty());
+
+        PairingUri directHttps = PairingUri.parse("https://198.51.100.10:7681/", existing);
+        assertEquals(ConnectionConfig.Mode.BUILTIN, directHttps.mode);
+        assertEquals("https://198.51.100.10:7681/", directHttps.lanUrl);
+
+        // Without existingAllowCidrs, bare/direct corporate LAN IP is rejected.
+        for (String uncovered : new String[]{"198.51.100.10:7681", "https://198.51.100.10:7681/"}) {
+            try {
+                PairingUri.parse(uncovered);
+                fail("Should reject uncovered corporate IP: " + uncovered);
+            } catch (IllegalArgumentException expected) {
+                // expected
+            }
+        }
+    }
+
+    @Test public void rejectsInvalidOrDangerousAllowCidrsInPairingUri() {
+        String[] invalidAllowUris = {
+            "anymux://connect?ip=198.51.100.10&allow=198.0.0.0/7",
+            "anymux://connect?ip=203.0.113.5&allow=203.0.0.0/7",
+            "anymux://connect?ip=192.168.1.10&allow=0.0.0.0/8",
+            "anymux://connect?ip=192.168.1.10&allow=127.0.0.0/8",
+            "anymux://connect?ip=192.168.1.10&allow=169.254.0.0/16",
+            "anymux://connect?ip=192.168.1.10&allow=224.0.0.0/4",
+            "anymux://connect?ip=192.168.1.10&allow=not-a-cidr",
+            "anymux://connect?ip=198.51.100.10&allow=203.0.0.0/8",
+            "anymux://connect?ip=198.51.100.10&allow=127.0.0.0/8&allow=198.51.100.0/24",
+            "anymux://connect?allow=198.51.100.0/24",
+        };
+        for (String uri : invalidAllowUris) {
+            try {
+                PairingUri.parse(uri);
+                fail("Should have rejected invalid/dangerous allow= URI: " + uri);
             } catch (IllegalArgumentException expected) {
                 // expected
             }
