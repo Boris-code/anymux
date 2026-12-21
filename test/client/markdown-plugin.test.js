@@ -1236,6 +1236,242 @@ describe('Wave 7F-1 Markdown runtime performance & listener hygiene', () => {
     expect(rafQueue.size).toBe(0);
   });
 
+  it('tracks active minimap heading across content-visibility: auto sections when scrolling to bottom and back up', () => {
+    const env = setupMarkdownEnv({ initialContent: '', filePath: '/repo/progressive-minimap.md' });
+    const { window } = env;
+
+    const rafQueue = [];
+    window.requestAnimationFrame = vi.fn((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+    const flushRaf = () => {
+      while (rafQueue.length) {
+        const cb = rafQueue.shift();
+        cb(16);
+      }
+    };
+
+    const shell = window.document.createElement('div');
+    shell.className = 'fp-md-shell';
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    wrap.style.overflowY = 'auto';
+    Object.defineProperty(wrap, 'clientHeight', { value: 600, configurable: true });
+    Object.defineProperty(wrap, 'scrollHeight', { value: 4000, configurable: true });
+    wrap.scrollTop = 0;
+    wrap.getBoundingClientRect = () => ({ top: 100, bottom: 700, height: 600, width: 800, left: 0, right: 800 });
+
+    const sectionSpecs = [
+      { top: 0, height: 900, pending: false, headings: [{ title: 'Intro', docTop: 20 }, { title: 'Scope', docTop: 320 }] },
+      { top: 900, height: 1000, pending: false, headings: [{ title: 'Section 1', docTop: 920 }, { title: 'Detail 1.1', docTop: 1250 }] },
+      { top: 1900, height: 1100, pending: true, headings: [{ title: 'Section 2', docTop: 1920 }] },
+      { top: 3000, height: 1000, pending: true, headings: [{ title: 'Section 5', docTop: 3020 }] },
+    ];
+
+    const sectionEls = [];
+    const outlineItems = [];
+
+    sectionSpecs.forEach((spec, sIdx) => {
+      const sec = window.document.createElement('section');
+      sec.className = spec.pending ? 'fp-md-section is-pending' : 'fp-md-section';
+      sec.setAttribute('data-fp-section-index', String(sIdx));
+      Object.defineProperty(sec, 'offsetTop', { value: spec.top, configurable: true });
+      Object.defineProperty(sec, 'offsetParent', { value: wrap, configurable: true });
+      sec.getBoundingClientRect = () => {
+        const top = 100 + spec.top - wrap.scrollTop;
+        return { top, bottom: top + spec.height, height: spec.height, width: 740, left: 0, right: 740 };
+      };
+      wrap.appendChild(sec);
+      sectionEls.push(sec);
+
+      spec.headings.forEach((hSpec, hIdx) => {
+        const h = window.document.createElement('h2');
+        h.id = 'sec-' + sIdx + '-' + hIdx;
+        h.textContent = hSpec.title;
+        // Simulate content-visibility: auto (contain: layout) making <section> the offsetParent
+        Object.defineProperty(h, 'offsetParent', { value: sec, configurable: true });
+        Object.defineProperty(h, 'offsetTop', { value: hSpec.docTop - spec.top, configurable: true });
+        h.getBoundingClientRect = () => {
+          const top = 100 + hSpec.docTop - wrap.scrollTop;
+          return { top, bottom: top + 30, height: 30, width: 740, left: 0, right: 740 };
+        };
+        sec.appendChild(h);
+
+        outlineItems.push({
+          title: hSpec.title,
+          level: 2,
+          id: h.id,
+          sectionIndex: sIdx,
+          getElement: () => (sec.classList.contains('is-pending') ? sec : h),
+        });
+      });
+    });
+
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({
+      shell,
+      wrap,
+      outlineItems,
+      filePath: '/repo/progressive-minimap.md',
+    });
+
+    const activeBarIndex = () => [...shell.querySelectorAll('.fp-md-minimap-bar')].findIndex((b) => b.classList.contains('is-active'));
+    const activeFlyIndex = () => [...shell.querySelectorAll('.fp-md-minimap-item')].findIndex((b) => b.classList.contains('is-active'));
+
+    // Initial state at top: bar 0 active (not bar 2 whose h.offsetTop is also 20)
+    expect(activeBarIndex()).toBe(0);
+    expect(activeFlyIndex()).toBe(0);
+
+    // Scroll to bottom and hydrate trailing sections (like IntersectionObserver mounting .fp-md-section)
+    sectionEls.forEach((sec) => sec.classList.remove('is-pending'));
+    wrap.scrollTop = 3400;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    flushRaf();
+    expect(activeBarIndex()).toBe(5);
+    expect(activeFlyIndex()).toBe(5);
+
+    // Scroll back up to Section 1 (docTop 920): must NOT stay pinned on bottom bar 5
+    wrap.scrollTop = 950;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    flushRaf();
+    expect(activeBarIndex()).toBe(2);
+    expect(activeFlyIndex()).toBe(2);
+
+    // Scroll slightly down to Detail 1.1 (docTop 1250)
+    wrap.scrollTop = 1260;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    flushRaf();
+    expect(activeBarIndex()).toBe(3);
+
+    // Scroll all the way back to top
+    wrap.scrollTop = 0;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    flushRaf();
+    expect(activeBarIndex()).toBe(0);
+    expect(activeFlyIndex()).toBe(0);
+
+    dispose();
+  });
+
+  it('falls back to offsetParent chain relative to scrollRoot when bounding rects are zero (JSDOM)', () => {
+    const env = setupMarkdownEnv({ initialContent: '', filePath: '/repo/offset-chain.md' });
+    const { window } = env;
+
+    const rafQueue = [];
+    window.requestAnimationFrame = (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    window.cancelAnimationFrame = () => {};
+    const flushRaf = () => {
+      while (rafQueue.length) {
+        const cb = rafQueue.shift();
+        cb(16);
+      }
+    };
+
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    wrap.scrollTop = 0;
+
+    const sectionTops = [0, 600, 1200];
+    const outlineItems = sectionTops.map((secTop, idx) => {
+      const sec = window.document.createElement('section');
+      sec.className = 'fp-md-section';
+      Object.defineProperty(sec, 'offsetParent', { value: wrap, configurable: true });
+      Object.defineProperty(sec, 'offsetTop', { value: secTop, configurable: true });
+
+      const h = window.document.createElement('h2');
+      h.id = 'chain-' + idx;
+      h.textContent = 'Chain ' + idx;
+      // Each heading reports offsetTop=20 relative to its containing section
+      Object.defineProperty(h, 'offsetParent', { value: sec, configurable: true });
+      Object.defineProperty(h, 'offsetTop', { value: 20, configurable: true });
+
+      sec.appendChild(h);
+      wrap.appendChild(sec);
+      return { title: h.textContent, level: 2, id: h.id, getElement: () => h };
+    });
+
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({
+      shell,
+      wrap,
+      outlineItems,
+      filePath: '/repo/offset-chain.md',
+    });
+
+    const activeIdx = () => [...shell.querySelectorAll('.fp-md-minimap-bar')].findIndex((b) => b.classList.contains('is-active'));
+    expect(activeIdx()).toBe(0);
+
+    wrap.scrollTop = 1220;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    flushRaf();
+    expect(activeIdx()).toBe(2);
+
+    wrap.scrollTop = 590;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    flushRaf();
+    expect(activeIdx()).toBe(1);
+
+    wrap.scrollTop = 0;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    flushRaf();
+    expect(activeIdx()).toBe(0);
+
+    dispose();
+  });
+
+  it('chains wrap.__fpSyncOutlineActive and restores the original handler on dispose', () => {
+    const env = setupMarkdownEnv({ initialContent: '', filePath: '/repo/chain-sync.md' });
+    const { window } = env;
+
+    const shell = window.document.createElement('div');
+    const wrap = window.document.createElement('div');
+    wrap.className = 'fp-md-wrap';
+    wrap.scrollTop = 0;
+
+    const outlineItems = [0, 300, 700].map((top, idx) => {
+      const h = window.document.createElement('h2');
+      h.id = 'sync-' + idx;
+      h.textContent = 'Sync ' + idx;
+      Object.defineProperty(h, 'offsetTop', { value: top, configurable: true });
+      wrap.appendChild(h);
+      return { title: h.textContent, level: 2, id: h.id, getElement: () => h };
+    });
+
+    const origSync = vi.fn();
+    wrap.__fpSyncOutlineActive = origSync;
+
+    shell.appendChild(wrap);
+    window.document.body.appendChild(shell);
+
+    const dispose = window.AnymuxMarkdown.mountShellEnhancements({
+      shell,
+      wrap,
+      outlineItems,
+      filePath: '/repo/chain-sync.md',
+    });
+
+    expect(wrap.__fpSyncOutlineActive).not.toBe(origSync);
+    wrap.scrollTop = 320;
+    wrap.__fpSyncOutlineActive();
+
+    expect(origSync).toHaveBeenCalledTimes(1);
+    const activeIdx = [...shell.querySelectorAll('.fp-md-minimap-bar')].findIndex((b) => b.classList.contains('is-active'));
+    expect(activeIdx).toBe(1);
+
+    dispose();
+    expect(wrap.__fpSyncOutlineActive).toBe(origSync);
+  });
+
   it('debounces Mod+F input (~120ms), flushes immediately on Enter, and selectively hydrates matching pending sections', () => {
     vi.useFakeTimers();
     const env = setupMarkdownEnv({ initialContent: '', filePath: '/repo/find-perf.md' });

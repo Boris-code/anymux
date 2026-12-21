@@ -915,6 +915,7 @@
 
     // 3b. Wide Minimap TOC rail
     var minimapEl = null;
+    var syncMinimapActive = null;
     if (outlineItems.length >= 2) {
       minimapEl = document.createElement('aside');
       minimapEl.className = 'fp-md-minimap';
@@ -928,6 +929,37 @@
       var capped = outlineItems.slice(0, 48);
       var barEls = [];
       var flyItems = [];
+
+      function resolveScrollRoot(el) {
+        if (!el) return null;
+        if (typeof window.getComputedStyle === 'function') {
+          var ov = window.getComputedStyle(el).overflowY;
+          if (ov === 'auto' || ov === 'scroll') return el;
+          var parent = el.parentElement;
+          if (parent) {
+            var pov = window.getComputedStyle(parent).overflowY;
+            if (pov === 'auto' || pov === 'scroll') return parent;
+          }
+        }
+        return el;
+      }
+
+      function getOffsetTopInScrollRoot(el, root) {
+        var y = 0;
+        var cur = el;
+        while (cur && cur !== root) {
+          y += cur.offsetTop || 0;
+          var next = cur.offsetParent;
+          if (!next) break;
+          if (root && next === root.offsetParent) {
+            y -= root.offsetTop || 0;
+            break;
+          }
+          if (root && next !== root && !root.contains(next)) break;
+          cur = next;
+        }
+        return y;
+      }
 
       function getOutlineItemEl(item) {
         if (!item) return null;
@@ -988,14 +1020,78 @@
       shell.appendChild(minimapEl);
       shell.classList.add('has-md-minimap');
 
+      var scrollRoot = resolveScrollRoot(wrap) || wrap;
       var lastActiveIdx = -1;
-      var syncMinimapActive = function () {
-        var top = wrap.scrollTop + 48;
-        var activeIdx = 0;
-        for (var i = 0; i < capped.length; i++) {
-          var hEl = getOutlineItemEl(capped[i]);
-          if (hEl && hEl.isConnected && hEl.offsetTop <= top) activeIdx = i;
+      syncMinimapActive = function () {
+        var activeScrollRoot = resolveScrollRoot(wrap) || scrollRoot || wrap;
+        var scrollTop = activeScrollRoot ? (activeScrollRoot.scrollTop || 0) : 0;
+        var scrollRect = (activeScrollRoot && typeof activeScrollRoot.getBoundingClientRect === 'function')
+          ? activeScrollRoot.getBoundingClientRect()
+          : null;
+        var useRects = !!(scrollRect && scrollRect.height > 0);
+        var anchorClientY = useRects ? (scrollRect.top + 48) : 0;
+        var top = scrollTop + 48;
+        var activeIdx = -1;
+
+        var atBottom = useRects
+          && scrollTop > 0
+          && activeScrollRoot.scrollHeight > activeScrollRoot.clientHeight + 2
+          && (scrollTop + activeScrollRoot.clientHeight) >= (activeScrollRoot.scrollHeight - 2);
+
+        if (atBottom) {
+          for (var b = capped.length - 1; b >= 0; b--) {
+            var bEl = getOutlineItemEl(capped[b]);
+            if (!bEl || !bEl.isConnected) continue;
+            var bSec = (typeof bEl.closest === 'function') ? bEl.closest('.fp-md-section') : null;
+            if (bSec && bSec !== bEl && activeScrollRoot.contains(bSec)) {
+              var bSecRect = bSec.getBoundingClientRect();
+              if (bSecRect.width > 0 || bSecRect.height > 0) {
+                activeIdx = b;
+                break;
+              }
+            }
+            var bRect = bEl.getBoundingClientRect();
+            if (bRect.width > 0 || bRect.height > 0) {
+              activeIdx = b;
+              break;
+            }
+          }
+        } else {
+          var lastSecEl = null;
+          var lastSecRect = null;
+          for (var i = 0; i < capped.length; i++) {
+            var hEl = getOutlineItemEl(capped[i]);
+            if (!hEl || !hEl.isConnected) continue;
+            if (useRects) {
+              var secEl = (typeof hEl.closest === 'function') ? hEl.closest('.fp-md-section') : null;
+              if (secEl && secEl !== hEl && activeScrollRoot.contains(secEl)) {
+                if (secEl !== lastSecEl) {
+                  lastSecEl = secEl;
+                  lastSecRect = secEl.getBoundingClientRect();
+                }
+                if (lastSecRect && (lastSecRect.height > 0 || lastSecRect.width > 0)) {
+                  if (lastSecRect.top > anchorClientY) {
+                    if (activeIdx >= 0) break;
+                    continue;
+                  }
+                  if (lastSecRect.bottom <= anchorClientY) {
+                    activeIdx = i;
+                    continue;
+                  }
+                }
+              }
+              var hRect = hEl.getBoundingClientRect();
+              if (hRect.width === 0 && hRect.height === 0) continue;
+              if (hRect.top <= anchorClientY) activeIdx = i;
+              else if (activeIdx >= 0) break;
+            } else {
+              if (getOffsetTopInScrollRoot(hEl, activeScrollRoot) <= top) activeIdx = i;
+              else if (activeIdx >= 0) break;
+            }
+          }
         }
+
+        if (activeIdx < 0) activeIdx = 0;
         if (activeIdx === lastActiveIdx) return;
         if (lastActiveIdx >= 0 && lastActiveIdx < barEls.length) {
           barEls[lastActiveIdx].classList.remove('is-active');
@@ -1030,23 +1126,34 @@
           minimapRafFallback = false;
           minimapRafId = window.requestAnimationFrame(function () {
             minimapRafId = null;
-            if (!minimapDisposed) syncMinimapActive();
+            if (!minimapDisposed && typeof syncMinimapActive === 'function') syncMinimapActive();
           });
         } else {
           minimapRafFallback = true;
           minimapRafId = setTimeout(function () {
             minimapRafId = null;
             minimapRafFallback = false;
-            if (!minimapDisposed) syncMinimapActive();
+            if (!minimapDisposed && typeof syncMinimapActive === 'function') syncMinimapActive();
           }, 16);
         }
       };
-      wrap.addEventListener('scroll', onMinimapScroll, { passive: true });
+      var prevSyncOutlineActive = typeof wrap.__fpSyncOutlineActive === 'function' ? wrap.__fpSyncOutlineActive : null;
+      var wrappedSyncOutlineActive = function () {
+        if (prevSyncOutlineActive) prevSyncOutlineActive();
+        if (!minimapDisposed && typeof syncMinimapActive === 'function') syncMinimapActive();
+      };
+      wrap.__fpSyncOutlineActive = wrappedSyncOutlineActive;
+      scrollRoot.addEventListener('scroll', onMinimapScroll, { passive: true });
       syncMinimapActive();
       cleanups.push(function () {
         minimapDisposed = true;
         cancelMinimapRaf();
-        wrap.removeEventListener('scroll', onMinimapScroll);
+        scrollRoot.removeEventListener('scroll', onMinimapScroll);
+        if (wrap.__fpSyncOutlineActive === wrappedSyncOutlineActive) {
+          if (prevSyncOutlineActive) wrap.__fpSyncOutlineActive = prevSyncOutlineActive;
+          else delete wrap.__fpSyncOutlineActive;
+        }
+        syncMinimapActive = null;
         shell.classList.remove('has-md-minimap');
         minimapEl.remove();
       });
@@ -1380,6 +1487,7 @@
       prefs.measure = mode;
       savePrefs(prefs);
       applyPrefs(wrap, prefs);
+      if (typeof syncMinimapActive === 'function') syncMinimapActive();
       if (notify && window.Blocks && window.Blocks.ui && typeof window.Blocks.ui.toast === 'function') {
         window.Blocks.ui.toast('阅读版心：' + (MEASURE_LABELS[mode] || mode));
       }
