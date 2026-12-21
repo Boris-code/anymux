@@ -4137,7 +4137,7 @@ var FilePreview = (function () {
         panel.appendChild(viewport);
         overlay.appendChild(panel);
         doc.body.appendChild(overlay);
-        doc.body.classList.add('fp-mermaid-open');
+        doc.body.classList.add('fp-mermaid-dialog-open');
 
         var scale = 1;
         var closed = false;
@@ -4247,7 +4247,7 @@ var FilePreview = (function () {
           }
           overlay.remove();
           if (doc.body && !doc.querySelector('.fp-mermaid-dialog, .fp-svg-dialog')) {
-            doc.body.classList.remove('fp-mermaid-open');
+            doc.body.classList.remove('fp-mermaid-dialog-open');
           }
           embed.__fpMermaidClose = null;
           if (doc.__fpActiveMermaidDialogClose === closeViewer) doc.__fpActiveMermaidDialogClose = null;
@@ -8387,7 +8387,7 @@ var FilePreview = (function () {
     panel.append(header, dialogBody);
     overlay.appendChild(panel);
     document.body.appendChild(overlay);
-    document.body.classList.add('fp-mermaid-open');
+    document.body.classList.add('fp-mermaid-dialog-open');
 
     var closed = false;
     function focusable() {
@@ -8403,7 +8403,7 @@ var FilePreview = (function () {
       _disposePreview(dialogBody);
       overlay.remove();
       if (document.body && !document.querySelector('.fp-mermaid-dialog, .fp-svg-dialog')) {
-        document.body.classList.remove('fp-mermaid-open');
+        document.body.classList.remove('fp-mermaid-dialog-open');
       }
       if (document.__fpActiveSvgDialogClose === closeDialog) {
         document.__fpActiveSvgDialogClose = null;

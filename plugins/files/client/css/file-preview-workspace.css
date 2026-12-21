@@ -703,7 +703,7 @@ html[data-wallpaper-active] .fp-svg-dialog {
   background: var(--ui-scrim, var(--ui-backdrop-scrim));
 }
 /* Reveal the window's glass, not a second copy of the chart underneath, while keeping toasts and top-level dialogs visible. */
-html[data-native-transparency] body.fp-mermaid-open > :not(.fp-mermaid-dialog):not(.fp-svg-dialog):not(#ms-toast):not(#ms-modal):not(.ms-modal-backdrop):not(.modal-overlay):not(.cmd-palette-overlay):not(.blk-dialog-overlay):not(.blk-picker-overlay):not(.seam-context-menu) { visibility: hidden; }
+html[data-native-transparency] body.fp-mermaid-dialog-open > :not(.fp-mermaid-dialog):not(.fp-svg-dialog):not(#ms-toast):not(#ms-modal):not(.ms-modal-backdrop):not(.modal-overlay):not(.cmd-palette-overlay):not(.blk-dialog-overlay):not(.blk-picker-overlay):not(.seam-context-menu) { visibility: hidden; }
 html[data-native-transparency] .fp-mermaid-dialog-panel,
 html[data-wallpaper-active] .fp-mermaid-dialog-panel,
 html[data-native-transparency] .fp-svg-dialog-panel,

@@ -2853,7 +2853,8 @@ describe('Wave M4-C Mermaid lightbox a11y, directory keyboard nav, share revoke 
 
     const dialog = doc.querySelector('.fp-mermaid-dialog');
     expect(dialog).not.toBeNull();
-    expect(doc.body.classList.contains('fp-mermaid-open')).toBe(true);
+    expect(doc.body.classList.contains('fp-mermaid-dialog-open')).toBe(true);
+    expect(doc.body.classList.contains('fp-mermaid-open')).toBe(false);
 
     // Close button is pinned directly in header outside scrollable tools strip
     const header = dialog.querySelector('.fp-mermaid-dialog-header');
@@ -2890,12 +2891,34 @@ describe('Wave M4-C Mermaid lightbox a11y, directory keyboard nav, share revoke 
     doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '-', bubbles: true, cancelable: true }));
     expect(pct.textContent).toBe('100%');
 
-    // Escape closes dialog, clears body.fp-mermaid-open, does not leak, and restores focus to opener
+    // Escape closes dialog, clears body.fp-mermaid-dialog-open, does not leak, and restores focus to opener
     doc.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     doc.body.removeEventListener('keydown', onLeak);
     expect(leaked).toEqual([]);
     expect(doc.querySelector('.fp-mermaid-dialog')).toBeNull();
+    expect(doc.body.classList.contains('fp-mermaid-dialog-open')).toBe(false);
+    expect(doc.activeElement).toBe(openBtn);
+
+    // Clicking close button closes dialog, clears body.fp-mermaid-dialog-open, and restores focus
+    openBtn.focus();
+    openBtn.click();
+    const reopenedByClose = doc.querySelector('.fp-mermaid-dialog');
+    expect(reopenedByClose).not.toBeNull();
+    expect(doc.body.classList.contains('fp-mermaid-dialog-open')).toBe(true);
     expect(doc.body.classList.contains('fp-mermaid-open')).toBe(false);
+    reopenedByClose.querySelector('.fp-mermaid-close').click();
+    expect(doc.querySelector('.fp-mermaid-dialog')).toBeNull();
+    expect(doc.body.classList.contains('fp-mermaid-dialog-open')).toBe(false);
+    expect(doc.activeElement).toBe(openBtn);
+
+    // Clicking overlay backdrop closes dialog, clears body.fp-mermaid-dialog-open, and restores focus
+    openBtn.focus();
+    openBtn.click();
+    const reopenedByBackdrop = doc.querySelector('.fp-mermaid-dialog');
+    expect(reopenedByBackdrop).not.toBeNull();
+    reopenedByBackdrop.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    expect(doc.querySelector('.fp-mermaid-dialog')).toBeNull();
+    expect(doc.body.classList.contains('fp-mermaid-dialog-open')).toBe(false);
     expect(doc.activeElement).toBe(openBtn);
     dom.window.close();
   });
@@ -3049,8 +3072,16 @@ describe('Wave M4-C Mermaid lightbox a11y, directory keyboard nav, share revoke 
     // Light-theme HLJS tokens & SVG lightbox glass contracts
     const wsCss = fs.readFileSync('plugins/files/client/css/file-preview-workspace.css', 'utf8');
     expect(wsCss).not.toContain('body:has(> .fp-mermaid-dialog)');
-    expect(wsCss).toContain('html[data-native-transparency] body.fp-mermaid-open > :not(.fp-mermaid-dialog):not(.fp-svg-dialog)');
+    expect(wsCss).not.toContain('body.fp-mermaid-open');
+    expect(wsCss).toContain('html[data-native-transparency] body.fp-mermaid-dialog-open > :not(.fp-mermaid-dialog):not(.fp-svg-dialog)');
     expect(wsCss).toContain('html[data-native-transparency] .fp-svg-dialog-panel');
+    for (const cssPath of [
+      'plugins/files/client/css/files.css',
+      'plugins/files/client/css/mobile-files.css',
+      'plugins/ui/client/css/style.css',
+    ]) {
+      expect(fs.readFileSync(cssPath, 'utf8')).not.toContain('fp-mermaid-dialog-open');
+    }
     for (const tok of ['.hljs-property', '.hljs-punctuation', '.hljs-tag', '.hljs-char', '.hljs-emphasis', '.hljs-strong', '.hljs-operator', '.hljs-attr', '.hljs-attribute', '.hljs-built_in', '.hljs-variable', '.hljs-symbol']) {
       expect(wsCss).toContain(tok);
     }

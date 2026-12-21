@@ -412,13 +412,26 @@ describe('Markdown SVG rendering', () => {
     await tick();
     const dialog = window.document.querySelector('.fp-svg-dialog');
     expect(dialog).not.toBeNull();
-    expect(window.document.body.classList.contains('fp-mermaid-open')).toBe(true);
+    expect(window.document.body.classList.contains('fp-mermaid-dialog-open')).toBe(true);
+    expect(window.document.body.classList.contains('fp-mermaid-open')).toBe(false);
     expect(dialog.querySelector('.fp-image-wrap img')).not.toBeNull();
 
-    // Escape closes lightbox without closing file preview modal and clears body.fp-mermaid-open
+    // Escape closes lightbox without closing file preview modal and clears body.fp-mermaid-dialog-open
     window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(window.document.querySelector('.fp-svg-dialog')).toBeNull();
+    expect(window.document.body.classList.contains('fp-mermaid-dialog-open')).toBe(false);
+    expect(window.document.querySelector('.fp-overlay')).not.toBeNull();
+
+    // Clicking the close button also closes SVG lightbox and clears body.fp-mermaid-dialog-open
+    zoomBtn.click();
+    await tick();
+    const dialog2 = window.document.querySelector('.fp-svg-dialog');
+    expect(dialog2).not.toBeNull();
+    expect(window.document.body.classList.contains('fp-mermaid-dialog-open')).toBe(true);
     expect(window.document.body.classList.contains('fp-mermaid-open')).toBe(false);
+    dialog2.querySelector('.fp-svg-dialog-close').click();
+    expect(window.document.querySelector('.fp-svg-dialog')).toBeNull();
+    expect(window.document.body.classList.contains('fp-mermaid-dialog-open')).toBe(false);
     expect(window.document.querySelector('.fp-overlay')).not.toBeNull();
 
     // _splitMarkdownSections ignores CSS #id selectors inside multiline <svg><style>
