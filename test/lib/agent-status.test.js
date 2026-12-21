@@ -850,6 +850,17 @@ describe('agent-status core detection and fusion', () => {
       staleSince: now - (35 * 60 * 1000),
     });
 
+    // Missing/zero updatedAt must not produce Infinity labels or bogus unconfirmed decay
+    const noTimestampHook = fusePaneAgentStatus({
+      pane: { id: '%91b', command: 'claude', title: 'claude', path: '/repo', windowId: '@9' },
+      processMatch: { agentType: 'claude', pid: 901, command: 'claude' },
+      hookState: { status: 'working', agentType: 'claude', toolName: 'Bash', updatedAt: 0 },
+      screenMatch: null,
+      now,
+    });
+    expect(noTimestampHook.status).toBe('working');
+    expect(noTimestampHook.reason).not.toContain('Infinity');
+
     // Held working pane with live subagent MUST NOT flip to done on 15s idle screen
     const heldWorking = fusePaneAgentStatus({
       pane: { id: '%92', command: 'claude', title: 'claude', path: '/repo', windowId: '@9' },
