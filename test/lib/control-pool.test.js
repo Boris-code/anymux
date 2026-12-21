@@ -247,6 +247,17 @@ describe('shared pane streams', () => {
       contextPct: 80,
     });
 
+    // Squeezed background pane (<30 cols) suppresses broken wrapped text while preserving last known contextPct
+    ws.state.panes.find(p => p.id === '%4').width = 17;
+    hiddenScreen = '  7.md 并完成\n  同步（synced\n  ）。\n─────────────────\n● READY [AUTO] ╱\nctx █▓······ 22.1';
+    await pool._pollBackgroundPaneSummaries(entry, ws);
+    expect(summaryFrames()).toHaveLength(3);
+    expect(summaryFrames()[2].summaries['%4']).toMatchObject({
+      text: '',
+      kindHint: 'empty',
+      contextPct: 80,
+    });
+
     lease.close();
     pool.dispose();
   });

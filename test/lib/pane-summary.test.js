@@ -139,4 +139,63 @@ describe('pane summaries', () => {
       contextPct: null,
     });
   });
+
+  it('drops squeezed background pane captures (<30 cols), truncated READY/WORK bars, and fresh welcome splashes', () => {
+    // 5-6 col Antigravity panes (● REA / ● READ / > Au.. / ctx ██)
+    expect(cleanPaneExcerpt([
+      '026-', '12-', '21.m', 'd。', '─────', '>', '─────', '● REA', 'ctx █',
+    ])).toEqual({
+      text: '', lines: [], kindHint: 'empty', url: null, contextPct: null,
+    });
+    expect(cleanPaneExcerpt([
+      '', '  到', '  。', '──────', '> Au..', '──────', '● READ', 'ctx ██',
+    ])).toEqual({
+      text: '', lines: [], kindHint: 'empty', url: null, contextPct: null,
+    });
+
+    // 17-col wrapped fragment ('同步（synced') blocked by paneWidth while keeping real contextPct if present
+    expect(cleanPaneExcerpt([
+      '  7.md 并完成',
+      '  Git',
+      '  同步（synced',
+      '  ）。',
+      '─────────────────',
+      '>',
+      '─────────────────',
+      '● READY [AUTO] ╱',
+      'ctx █▓······ 22.1%',
+    ], { paneWidth: 17 })).toEqual({
+      text: '', lines: [], kindHint: 'empty', url: null, contextPct: 22,
+    });
+
+    // Fresh Antigravity CLI welcome splash produces an empty excerpt
+    expect(cleanPaneExcerpt([
+      'Antigravity CLI 1.6.1',
+      'user@example.com (Google AI Ultra)',
+      'Orchestrator (Neon)',
+      '~/projects/tmux-web-panel',
+      'Introducing Gemini Helium',
+      'The next evolution of Gemini models for efficient, fast tasks.',
+      'esc to dismiss',
+      '────────────────────────────────────',
+      '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+      '────────────────────────────────────',
+      '● READY [AUTO] / Orchestrator (Neon) / tmux-web-panel (master)',
+    ])).toEqual({
+      text: '', lines: [], kindHint: 'empty', url: null, contextPct: null,
+    });
+
+    // Normal bullets starting with English "Read"/"Work" remain intact
+    expect(cleanPaneExcerpt([
+      '• Read the migration guide',
+      '• Work on sidebar spacing',
+      '● READY [AUTO]',
+    ])).toEqual({
+      text: 'Read the migration guide\nWork on sidebar spacing',
+      lines: ['Read the migration guide', 'Work on sidebar spacing'],
+      kindHint: 'output',
+      url: null,
+      contextPct: null,
+    });
+  });
 });

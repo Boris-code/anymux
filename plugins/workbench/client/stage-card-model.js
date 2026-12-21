@@ -36,7 +36,15 @@ const STATUS_RANK = {
   done: 6,
   idle: 7,
 };
-const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|^\s*[◆●•]\s*(?:WORK|READY)\b|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+(?:\.\d+)?%|^\s*ctx\b[\s█▓░▒·]*\d+(?:\.\d+)?%|^\s*ctx\s+[█▓░▒·]+(?:\s|$)|·\s*Orchestrator\s*·|\b5h\s+\d+%\s*·|\besc\s+to\s+cancel\b|\bPress\s+up\s+to\s+edit(?:\s+queued\s+messages)?\b|\b\d+(?:\.\d+)?%\s*context\s+left\b|\btab\s+to\s+queue\b|\baccept\s+edits\s+on\b|\bplan\s+mode\s+on\b|\bauto-compact\b|^\s*❯\s*Try\s+"|^(?:ctx?|ready|work|wk|bg|art|[RW])$/i;
+const MIN_READABLE_SUMMARY_COLS = 30;
+const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|esc\s+to\s+dismiss\b|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+(?:\.\d+)?%|^\s*ctx\b[\s█▓░▒·]*\d+(?:\.\d+)?%|^\s*ctx\s+[█▓░▒·]+(?:[\s\d.]*$|\s)|·\s*Orchestrator\s*·|\b5h\s+\d+%\s*·|\besc\s+to\s+cancel\b|\bPress\s+up\s+to\s+edit(?:\s+queued\s+messages)?\b|\b\d+(?:\.\d+)?%\s*context\s+left\b|\btab\s+to\s+queue\b|\baccept\s+edits\s+on\b|\bplan\s+mode\s+on\b|\bauto-compact\b|^\s*❯\s*Try\s+"|^\s*>\s*Au(?:\.{2,}|to\s+mode:)|^\s*(?:Antigravity\s+CLI\s+v?\d|└\s*Tip\b)|^(?:ctx?|ready|work|wk|bg|art|[RW])$/i;
+const TRUNCATED_AGENT_STATUS_BAR = /^\s*[◆●•]\s*(?:WORK|WOR|WO|READY|READ|REA|RE)(?:\s*$|\s*\[(?:AUTO|MANUAL|PLAN)\b|\s*[╱/])/;
+const WELCOME_BANNER = /^\s*(?:Antigravity\s+CLI\s+v?\d|Claude\s+Code\s+v?\d)/i;
+const PURE_RULE_OR_SYMBOL = /^[\p{P}\p{S}\u2500-\u257f\s]+$/u;
+const INTERNAL_ENUM_TEXT = /^(?:NO_TOOL_CALL|END_TURN|MAX_TOKENS|STOP_SEQUENCE|TOOL_USE|USER_CANCELLED?|STOP|COMPLETED|OK)$/;
+const MAIL_WAKEUP_TEXT = /^You have \d+ unread messages?\.\s*Run\s+`?anymux\s+mail\s+check\b/i;
+const TRANSIENT_AUTH_TEXT = /^sign\s+in\s+required$/i;
+const TEMP_UPLOAD_PATH = /\/(?:tmp\/anymux-uploads|(?:private\/)?var\/folders\/\S*anymux-uploads)\/\S+/gi;
 const LEADING_DECORATION = /^[\s\u2800-\u28ff◐◓◑◒◴◵◶◷◆●•·✓✔✅✗✘❌✳✶✻✽✦✧›>]+/u;
 const BARE_PROMPT = /^[~\/\w.:\\\-()@\s]*[❯$%#]$/u;
 const SERVER_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?![\d\w])(?:[/?#][^\s'"<>\])│]*)?/i;
@@ -54,6 +62,55 @@ function stripAnsi(line) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 }
 
+function isTuiChromeLine(line) {
+  return TUI_FOOTER.test(line) || TRUNCATED_AGENT_STATUS_BAR.test(line);
+}
+
+function isFreshWelcomeSplash(recentRaw) {
+  if (!recentRaw.length) return false;
+  let bannerIdx = -1;
+  for (let i = recentRaw.length - 1; i >= 0; i -= 1) {
+    if (WELCOME_BANNER.test(recentRaw[i])) {
+      bannerIdx = i;
+      break;
+    }
+  }
+  if (bannerIdx < 0) return false;
+  const tail = recentRaw.slice(bannerIdx + 1);
+  const isChromeOrBare = (line) => {
+    if (PURE_RULE_OR_SYMBOL.test(line) || isTuiChromeLine(line)) return true;
+    const excerpt = line.replace(LEADING_DECORATION, '').trim();
+    return !excerpt || BARE_PROMPT.test(excerpt) || isTuiChromeLine(excerpt);
+  };
+  const dismissIdx = tail.findIndex((line) => /^\s*esc\s+to\s+dismiss\b/i.test(line));
+  if (dismissIdx >= 0) {
+    return tail.slice(dismissIdx + 1).every(isChromeOrBare);
+  }
+  const dividerIdx = tail.findIndex((line) => /^[─━═]{4,}$/.test(line));
+  if (dividerIdx >= 0 && dividerIdx <= 5) {
+    return tail.slice(dividerIdx + 1).every(isChromeOrBare);
+  }
+  return tail.every(isChromeOrBare);
+}
+
+function sanitizeCardText(raw, { status = 'idle' } = {}) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || MAIL_WAKEUP_TEXT.test(trimmed)) return '';
+  if (INTERNAL_ENUM_TEXT.test(trimmed)) return '';
+  if (status !== 'needs_you' && TRANSIENT_AUTH_TEXT.test(trimmed)) return '';
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.replace(TEMP_UPLOAD_PATH, ' ').replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => (
+      Boolean(line)
+      && !MAIL_WAKEUP_TEXT.test(line)
+      && !INTERNAL_ENUM_TEXT.test(line)
+      && (status === 'needs_you' || !TRANSIENT_AUTH_TEXT.test(line))
+    ));
+  return lines.join('\n');
+}
+
 function cleanLines(rawOrLines, maxLines) {
   const lines = typeof rawOrLines === 'string' ? rawOrLines.split(/\r?\n/) : rawOrLines;
   if (!Array.isArray(lines)) return [];
@@ -64,16 +121,24 @@ function cleanLines(rawOrLines, maxLines) {
     if (widths.filter((w) => w <= 3).length / recentRaw.length >= 0.85 && Math.max(...widths) <= 4) {
       return [];
     }
+    const nonRule = recentRaw.filter((l) => !PURE_RULE_OR_SYMBOL.test(l));
+    if (nonRule.length >= 4) {
+      const nonRuleWidths = nonRule.map((l) => [...l.replace(/\s+/gu, '')].length);
+      if (nonRuleWidths.filter((w) => w <= 5).length / nonRule.length >= 0.85 && Math.max(...nonRuleWidths) <= 6) {
+        return [];
+      }
+    }
   }
+  if (isFreshWelcomeSplash(recentRaw)) return [];
   const result = [];
   for (let index = lines.length - 1; index >= first && result.length < maxLines; index -= 1) {
     const rawLine = lines[index];
     if (typeof rawLine !== 'string') continue;
     const overwrite = rawLine.split('\r').filter(Boolean).at(-1) ?? '';
     const line = stripAnsi(overwrite).trim().replace(/^[│┃║]\s*|\s*[│┃║]$/g, '');
-    if (!line || TUI_FOOTER.test(line)) continue;
+    if (!line || isTuiChromeLine(line)) continue;
     const excerpt = line.replace(LEADING_DECORATION, '').replace(/^[）)】\].,;:。，；：、\s]+/, '').trim();
-    if (!excerpt || TUI_FOOTER.test(excerpt) || BARE_PROMPT.test(excerpt)) continue;
+    if (!excerpt || isTuiChromeLine(excerpt) || BARE_PROMPT.test(excerpt)) continue;
     const characters = [...excerpt.replace(/\s/gu, '')];
     if (characters.length <= 2) continue;
     const symbols = characters.filter((char) => /[\p{P}\p{S}\u2800-\u28ff]/u.test(char)).length;
@@ -132,7 +197,7 @@ function parseInteractivePromptMeta(info, rawStatusHint = '') {
   const tool = String(info?.toolName || '').trim();
   const normTool = tool.replace(/[^a-z0-9]+/gi, '').toLowerCase();
   const raw = typeof info?.interactivePrompt === 'string' ? info.interactivePrompt.trim() : '';
-  const cleanReason = typeof info?.reason === 'string' ? info.reason.trim() : '';
+  const cleanReason = sanitizeCardText(info?.reason, { status: 'needs_you' });
 
   if (raw && (raw[0] === '{' || raw[0] === '[')) {
     try {
@@ -300,10 +365,12 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const summaryLines = cleanLines(summary?.text ?? summary?.lines ?? summary, SCAN_LINES);
   const summaryText = excerptText(summaryLines.slice(-2)).join('\n');
   const rawTerminal = terminalRawLines(entry);
-  const terminal = cleanLines(rawTerminal, SCAN_LINES);
+  const termCols = Number(entry?.term?.cols || 0);
+  const isSqueezedTerminal = termCols > 0 && termCols < MIN_READABLE_SUMMARY_COLS;
+  const terminal = isSqueezedTerminal ? [] : cleanLines(rawTerminal, SCAN_LINES);
   const terminalText = excerptText(terminal.slice(-2)).join('\n');
-  const lastMessage = cleanTerminalLines(info?.lastMessage, SCAN_LINES).join('\n');
-  const prompt = cleanTerminalLines(info?.prompt, SCAN_LINES).join('\n');
+  const lastMessage = cleanTerminalLines(sanitizeCardText(info?.lastMessage, { status }), SCAN_LINES).join('\n');
+  const prompt = cleanTerminalLines(sanitizeCardText(info?.prompt, { status }), SCAN_LINES).join('\n');
   const isAgent = Boolean(info?.agentType || meta.agentType || icons?.isAgentKind?.(kind));
   const agentMeta = [shortModel, subagents, branch || shortCwd];
   const interactiveMeta = status === 'needs_you' ? parseInteractivePromptMeta(info, rawStatusInput) : { kind: '', verb: '', summary: '' };
@@ -343,45 +410,45 @@ export function buildPaneCardModel(entry, ctx = {}) {
   } else if (status === 'failed') {
     scenario = 'agent_failed';
     primaryTone = 'danger';
-    const reason = cleanTerminalLines(info?.reason, SCAN_LINES);
+    const reason = cleanTerminalLines(sanitizeCardText(info?.reason, { status }), SCAN_LINES);
     const error = [...summaryLines, ...terminal, ...reason, ...lastMessage.split('\n')].find((line) => ERROR_LINE.test(line));
     primaryText = error ? excerptText([error])[0] : reason.join('\n') || lastMessage || (summary?.kindHint === 'error' ? summaryText : '') || terminalText;
     metaItems = [shortModel, branch || shortCwd];
   } else if (status === 'working') {
     scenario = 'agent_working';
-    const checkpoint = cleanTerminalLines(ctx.teamWorker?.checkpoint_text, SCAN_LINES).join('\n');
-    const activity = checkpoint || lastMessage || prompt || summaryText || terminalText;
-    compact = !activity && !shortModel;
-    primaryText = activity || (compact ? '' : shortCwd);
+    const checkpoint = cleanTerminalLines(sanitizeCardText(ctx.teamWorker?.checkpoint_text, { status }), SCAN_LINES).join('\n');
+    const activity = checkpoint || prompt || lastMessage || summaryText || terminalText;
     if (Number.isFinite(info?.progress) && info.progress >= 0 && info.progress <= 100) progress = info.progress;
+    compact = !activity && !actionVerb && progress === null;
+    primaryText = activity;
     metaItems = agentMeta;
   } else if (status === 'monitoring') {
     scenario = 'agent_monitoring';
     primaryTone = 'monitoring';
-    const checkpoint = cleanTerminalLines(ctx.teamWorker?.checkpoint_text, SCAN_LINES).join('\n');
+    const checkpoint = cleanTerminalLines(sanitizeCardText(ctx.teamWorker?.checkpoint_text, { status }), SCAN_LINES).join('\n');
     const activity = checkpoint || lastMessage || prompt || summaryText || terminalText;
-    compact = !activity && !shortModel;
-    primaryText = activity || (compact ? '' : shortCwd);
+    compact = !activity && !actionVerb;
+    primaryText = activity;
     metaItems = agentMeta;
   } else if (status === 'unconfirmed') {
     scenario = 'agent_unconfirmed';
     primaryTone = 'attention';
-    const reason = cleanTerminalLines(info?.reason, SCAN_LINES).join('\n');
+    const reason = cleanTerminalLines(sanitizeCardText(info?.reason, { status }), SCAN_LINES).join('\n');
     const activity = reason || lastMessage || prompt || summaryText || terminalText;
-    compact = !activity && !shortModel;
-    primaryText = activity || (compact ? '' : shortCwd);
+    compact = !activity;
+    primaryText = activity;
     metaItems = agentMeta;
   } else if (status === 'interrupted') {
     scenario = 'agent_interrupted';
     primaryTone = 'muted';
-    const reason = cleanTerminalLines(info?.reason, SCAN_LINES).join('\n');
+    const reason = cleanTerminalLines(sanitizeCardText(info?.reason, { status }), SCAN_LINES).join('\n');
     primaryText = reason || lastMessage || summaryText || terminalText;
     compact = !primaryText;
     metaItems = [shortModel, branch || shortCwd];
   } else if (status === 'done') {
     scenario = 'agent_done';
     staleDone = Boolean(info?.updatedAt && (ctx.now ?? Date.now()) - info.updatedAt > DONE_FRESH_MS);
-    primaryText = lastMessage || summaryText || terminalText;
+    primaryText = lastMessage || summaryText || terminalText || prompt;
     compact = !primaryText;
     if (!compact && !staleDone) primaryTone = 'success';
     metaItems = [shortModel, branch || shortCwd];
@@ -458,7 +525,11 @@ function shortWorkerWorktree(wtPath) {
 }
 
 function workerMemberExcerpt(worker, gate) {
-  const raw = gate?.question || cleanTerminalLines(worker.checkpoint_text || worker.agentStatus?.prompt || worker.agentStatus?.lastMessage, 1).join(' ');
+  const status = defaultWorkerStatus(worker);
+  const candidate = sanitizeCardText(worker.checkpoint_text, { status })
+    || sanitizeCardText(worker.agentStatus?.prompt, { status })
+    || sanitizeCardText(worker.agentStatus?.lastMessage, { status });
+  const raw = gate?.question || cleanTerminalLines(candidate, 1).join(' ');
   const wt = shortWorkerWorktree(worker.worktree_path);
   return [wt && (!raw || !raw.includes(wt)) ? wt : '', raw].filter(Boolean).join(' · ');
 }

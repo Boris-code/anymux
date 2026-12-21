@@ -549,4 +549,131 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       '%perm', '%fail', '%work', '%mon', '%unconf', '%doneUnread', '%intUnread', '%doneRead', '%idle',
     ]);
   });
+
+  it('prioritizes current prompt while working and filters upload paths, wakeup commands, internal enums, stale auth, and welcome splashes', () => {
+    // Working prefers current turn prompt over stale previous lastMessage / Sign in required
+    const workingNewTurn = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'working',
+        toolName: 'run_command',
+        shortModel: 'gemini-4',
+        prompt: '还有没有其他类似东西可以一并移植优化',
+        lastMessage: '先拉取一下最新的orca的代码吧',
+      },
+    });
+    expect(workingNewTurn).toMatchObject({
+      status: 'working',
+      actionVerb: '执行',
+      primaryText: '还有没有其他类似东西可以一并移植优化',
+      compact: false,
+    });
+
+    // Stale Sign in required & raw /tmp/anymux-uploads path are stripped outside needs_you
+    const workingAuthLeak = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'working',
+        toolName: 'read_file',
+        shortModel: 'gemini-4',
+        prompt: '/tmp/anymux-uploads/1797825187831_81dea8b9_paste.png 看下这个页面状态',
+        lastMessage: 'Sign in required',
+      },
+    });
+    expect(workingAuthLeak.primaryText).toBe('看下这个页面状态');
+
+    // Bare temp upload path + Sign in required leaves body empty without falling back to redundant cwd
+    const workingBareUpload = buildPaneCardModel(entry({ command: 'agy', cwd: '/work/anymux' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'working',
+        toolName: 'run_command',
+        shortModel: 'gemini-4',
+        prompt: '/tmp/anymux-uploads/1797825187831_81dea8b9_paste.png',
+        lastMessage: 'Sign in required',
+      },
+    });
+    expect(workingBareUpload).toMatchObject({
+      primaryText: '',
+      actionVerb: '执行',
+      compact: false,
+    });
+
+    // Genuine needs_you keeps Sign in required visible
+    const realAuthWait = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'permission',
+        reason: 'Sign in required',
+      },
+    });
+    expect(realAuthWait).toMatchObject({
+      status: 'needs_you',
+      primaryText: 'Sign in required',
+    });
+
+    // Internal mail wakeup prompt & NO_TOOL_CALL enum are hidden
+    const mailWakeup = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'interrupted',
+        reason: 'NO_TOOL_CALL',
+        prompt: 'You have 1 unread message. Run `anymux mail check --pane %19`.',
+      },
+    });
+    expect(mailWakeup).toMatchObject({ primaryText: '', compact: true });
+
+    // Done with empty lastMessage & empty squeezed summary falls back cleanly to task prompt
+    const doneWithPrompt = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'done',
+        reason: 'NO_TOOL_CALL',
+        lastMessage: '',
+        prompt: '你可以直接用我的haotian手机测试',
+      },
+      serverSummary: { text: '', kindHint: 'empty' },
+    });
+    expect(doneWithPrompt).toMatchObject({
+      status: 'done',
+      primaryText: '你可以直接用我的haotian手机测试',
+      compact: false,
+    });
+
+    // Squeezed xterm (<30 cols) & fresh Antigravity welcome splash collapse to compact idle card
+    const squeezedXterm = {
+      ...withTerminal(['──────', '> Au..', '──────', '● READ', 'ctx ██'], { command: 'agy' }),
+      term: {
+        cols: 6,
+        buffer: { active: { length: 5, getLine: (i) => ({ translateToString: () => ['──────', '> Au..', '──────', '● READ', 'ctx ██'][i] }) } },
+      },
+    };
+    expect(buildPaneCardModel(squeezedXterm, {
+      agentInfo: { agentType: 'antigravity', status: 'idle', lastMessage: 'Sign in required' },
+    })).toMatchObject({
+      scenario: 'agent_idle',
+      primaryText: '',
+      compact: true,
+    });
+
+    const freshAgySplash = withTerminal([
+      'Antigravity CLI 1.6.1',
+      'user@example.com (Google AI Ultra)',
+      'Orchestrator (Neon)',
+      '~/projects/tmux-web-panel',
+      'Introducing Gemini Helium',
+      'The next evolution of Gemini models for efficient, fast tasks.',
+      'esc to dismiss',
+      '────────────────────────────────',
+      '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+      '● READY [AUTO] / Orchestrator (Neon)',
+    ], { command: 'agy' });
+    expect(buildPaneCardModel(freshAgySplash, {
+      agentInfo: { agentType: 'antigravity', status: 'idle' },
+    })).toMatchObject({
+      scenario: 'agent_idle',
+      primaryText: '',
+      compact: true,
+    });
+  });
 });
