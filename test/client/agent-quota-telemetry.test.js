@@ -342,4 +342,30 @@ describe('AgentQuotaTelemetry frontend twin telemetry layer', () => {
     expect(img).not.toBeNull();
     expect(img.getAttribute('src')).toBe('data:image/png;base64,ZCD');
   });
+
+  it('syncs disabled providers with dedupe and queries inline profiles with inactive=0', async () => {
+    const apiGet = vi.fn(async (url) => {
+      if (url.includes('/api/agent-hub')) return { codexSwitcher: { accounts: [] }, ccSwitch: { providers: [] } };
+      return { providers: {} };
+    });
+    const apiPost = vi.fn(async () => ({ disabledProviders: [] }));
+    const w = createDom({ apiGet, apiPost });
+
+    await w.AgentQuotaTelemetry.syncDisabledProviders('local', ['kimi', 'deepseek']);
+    await w.AgentQuotaTelemetry.syncDisabledProviders('local', ['deepseek', 'kimi']);
+    const prefPosts = apiPost.mock.calls.filter(([url]) => url === '/api/agent-quota/preferences');
+    expect(prefPosts).toHaveLength(1);
+    expect(prefPosts[0][1]).toEqual({ disabledProviders: ['deepseek', 'kimi'] });
+
+    w.AgentQuotaTelemetry.setSnapshot('local', {
+      providers: {
+        codex: { provider: 'codex', name: 'Codex', status: 'ok', session: { id: 'session', label: '5h', usedPercent: 30 } },
+      },
+    });
+    w.document.querySelector('.topbar-quota-chip').click();
+    w.document.querySelector('[data-qp-toggle="codex"]').click();
+    await vi.waitFor(() => {
+      expect(apiGet.mock.calls.some(([url]) => url === '/api/agent-hub?inactive=0')).toBe(true);
+    });
+  });
 });

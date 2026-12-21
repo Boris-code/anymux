@@ -1980,6 +1980,9 @@
           ? current.filter((id) => id !== pid)
           : [...new Set([...current, pid])];
         global.Store.setUi({ agentQuotaHiddenProviders: next });
+        if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.syncDisabledProviders === 'function') {
+          global.AgentQuotaTelemetry.syncDisabledProviders(serverId || undefined, next);
+        }
         await this._onRoute(global.Router.current());
         return;
       }

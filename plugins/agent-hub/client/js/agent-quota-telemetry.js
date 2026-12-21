@@ -104,6 +104,7 @@
   var _topbarElObserved = null;
   var _storeUnsub = null;
   var _localPrefs = { mode: null, metric: null };
+  var _lastSyncedDisabledByServer = new Map();
 
   function esc(value) {
     if (global.AppShell && typeof global.AppShell.escape === 'function') {
@@ -910,7 +911,7 @@
     if (!api || typeof api.get !== 'function') return;
     var token = state.token;
     var sid = state.serverId;
-    api.get(nodeUrl(sid, '/api/agent-hub')).then(function (hub) {
+    api.get(nodeUrl(sid, '/api/agent-hub?inactive=0')).then(function (hub) {
       if (!_popoverState || _popoverState.token !== token || _popoverState.serverId !== sid) return;
       var list = [];
       if (pid === 'codex') {
@@ -1211,9 +1212,40 @@
     return fetchSummary(serverId || getActiveServerId(), true);
   }
 
+  function syncDisabledProviders(serverId, hiddenProviders) {
+    var sid = String(serverId || getActiveServerId() || 'local');
+    var api = global.Api;
+    if (!api || typeof api.post !== 'function' || !canPollServer(sid)) return Promise.resolve(null);
+    var source = Array.isArray(hiddenProviders) ? hiddenProviders : getUiState().hiddenProviders;
+    var seen = new Set();
+    var list = [];
+    for (var i = 0; i < source.length; i += 1) {
+      var id = typeof source[i] === 'string' ? source[i].trim() : '';
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        list.push(id);
+      }
+    }
+    list.sort();
+    var serialized = list.join(',');
+    if (_lastSyncedDisabledByServer.get(sid) === serialized) {
+      return Promise.resolve(null);
+    }
+    _lastSyncedDisabledByServer.set(sid, serialized);
+    return Promise.resolve(
+      api.post(nodeUrl(sid, '/api/agent-quota/preferences'), { disabledProviders: list }),
+    ).catch(function () {
+      return null;
+    });
+  }
+
   function ensurePolling(serverId) {
     var sid = String(serverId || getActiveServerId() || 'local');
     if (_pollTimers.has(sid)) return;
+    var hidden = getUiState().hiddenProviders;
+    if (hidden.length > 0 && !_lastSyncedDisabledByServer.has(sid)) {
+      syncDisabledProviders(sid, hidden);
+    }
     var last = _fetchedAtByServer.get(sid) || 0;
     if (!isDocumentHidden() && Date.now() - last >= POLL_MS) {
       fetchSummary(sid, false);
@@ -1303,6 +1335,7 @@
       return function () { _listeners.delete(fn); };
     },
     refresh: refresh,
+    syncDisabledProviders: syncDisabledProviders,
     renderIcon: renderIconHtml,
     _reset: function () {
       closePopover();
@@ -1316,6 +1349,7 @@
       _explicitServerId = null;
       _lastServerRendered = null;
       _localPrefs = { mode: null, metric: null };
+      _lastSyncedDisabledByServer.clear();
       if (_topbarObserver && typeof _topbarObserver.disconnect === 'function') {
         _topbarObserver.disconnect();
       }

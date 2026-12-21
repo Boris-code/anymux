@@ -186,4 +186,288 @@ describe('agent-quota service & router', () => {
 
     await service.dispose();
   });
+
+  it('returns restored snapshot immediately via SWR and refreshes stale data in background', async () => {
+    const dir = await tempDir();
+    const nowMs = Date.now();
+    await writeFile(join(dir, 'agent-quota-snapshot.json'), JSON.stringify({
+      version: 1,
+      updatedAt: nowMs - 600_000,
+      providers: {
+        deepseek: {
+          provider: 'deepseek',
+          status: 'ok',
+          updatedAt: nowMs - 600_000,
+          prepaidBalance: { available: true, entries: [{ currencyCode: 'USD', total: 8, granted: 0, toppedUp: 8 }] },
+        },
+      },
+    }));
+
+    let releaseCollector;
+    const gate = new Promise((resolve) => { releaseCollector = resolve; });
+    let collectorCalls = 0;
+    const service = createAgentQuotaService({
+      configDir: dir,
+      home: dir,
+      providers: ['deepseek'],
+      minRefetchMs: 0,
+      collectors: {
+        deepseek: async () => {
+          collectorCalls += 1;
+          await gate;
+          return {
+            provider: 'deepseek',
+            status: 'ok',
+            updatedAt: Date.now(),
+            prepaidBalance: { available: true, entries: [{ currencyCode: 'USD', total: 15, granted: 0, toppedUp: 15 }] },
+          };
+        },
+      },
+    });
+
+    const swrSummary = await service.getSummary({ force: false });
+    expect(swrSummary.providers.deepseek.status).toBe('ok');
+    expect(swrSummary.providers.deepseek.stale).toBe(true);
+    expect(swrSummary.providers.deepseek.prepaidBalance.entries[0].total).toBe(8);
+    expect(swrSummary.refreshing).toBe(true);
+
+    releaseCollector();
+    await vi.waitFor(async () => {
+      const updated = await service.getSummary({ force: false });
+      expect(updated.refreshing).toBe(false);
+      expect(updated.providers.deepseek.stale).toBe(false);
+      expect(updated.providers.deepseek.prepaidBalance.entries[0].total).toBe(15);
+    });
+    expect(collectorCalls).toBe(1);
+
+    await service.dispose();
+  });
+
+  it('isolates antigravity in an independent slow lane so HTTP providers return immediately on cold start', async () => {
+    const dir = await tempDir();
+    let releaseAgy;
+    let agyGate = new Promise((resolve) => { releaseAgy = resolve; });
+    let agyCalls = 0;
+    const service = createAgentQuotaService({
+      configDir: dir,
+      home: dir,
+      providers: ['claude', 'antigravity'],
+      minRefetchMs: 0,
+      collectors: {
+        claude: async () => ({
+          provider: 'claude',
+          status: 'ok',
+          session: { id: 'session', label: '5h', usedPercent: 18, windowMinutes: 300 },
+        }),
+        antigravity: async () => {
+          agyCalls += 1;
+          const pct = agyCalls === 1 ? 42 : 55;
+          await agyGate;
+          return {
+            provider: 'antigravity',
+            status: 'ok',
+            session: { id: 'session', label: '5h', usedPercent: pct, windowMinutes: 300 },
+          };
+        },
+      },
+    });
+
+    // Cold start awaits main HTTP lane (`claude`) without waiting on slow `antigravity`.
+    const cold = await service.getSummary({ force: false });
+    expect(cold.providers.claude.status).toBe('ok');
+    expect(cold.providers.claude.session.usedPercent).toBe(18);
+    expect(cold.providers.antigravity.status).toBe('idle');
+    expect(cold.refreshing).toBe(true);
+
+    releaseAgy();
+    await vi.waitFor(async () => {
+      const settled = await service.getSummary({ force: false });
+      expect(settled.providers.antigravity.status).toBe('ok');
+      expect(settled.providers.antigravity.session.usedPercent).toBe(42);
+      expect(settled.refreshing).toBe(false);
+    });
+
+    // Explicit forced refresh awaits both main and slow lanes.
+    let releaseSecondAgy;
+    agyGate = new Promise((resolve) => { releaseSecondAgy = resolve; });
+    let forcedSettled = false;
+    const forcedPromise = service.refresh({ force: true }).then((res) => {
+      forcedSettled = true;
+      return res;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(forcedSettled).toBe(false);
+    releaseSecondAgy();
+    const forced = await forcedPromise;
+    expect(forced.providers.antigravity.session.usedPercent).toBe(55);
+
+    await service.dispose();
+  });
+
+  it('schedules single-provider retry timer on retryable errors without re-polling healthy or non-retryable providers', async () => {
+    const dir = await tempDir();
+    let claudeCalls = 0;
+    let deepseekCalls = 0;
+    let geminiCalls = 0;
+    const service = createAgentQuotaService({
+      configDir: dir,
+      home: dir,
+      providers: ['claude', 'deepseek', 'gemini'],
+      refreshMs: 60_000,
+      minRefetchMs: 0,
+      baseBackoffMs: 40,
+      collectors: {
+        claude: async () => {
+          claudeCalls += 1;
+          return { provider: 'claude', status: 'ok', session: { id: 'session', label: '5h', usedPercent: 10, windowMinutes: 300 } };
+        },
+        deepseek: async () => {
+          deepseekCalls += 1;
+          if (deepseekCalls === 1) {
+            return { provider: 'deepseek', status: 'error', error: 'net down', usageMetadata: { failureKind: 'network' } };
+          }
+          return { provider: 'deepseek', status: 'ok', prepaidBalance: { available: true, entries: [{ currencyCode: 'USD', total: 20 }] } };
+        },
+        gemini: async () => {
+          geminiCalls += 1;
+          return { provider: 'gemini', status: 'error', error: 'needs cli', usageMetadata: { failureKind: 'delegated-refresh-required' } };
+        },
+      },
+    });
+
+    await service.getSummary({ force: false });
+    expect(claudeCalls).toBe(1);
+    expect(deepseekCalls).toBe(1);
+    expect(geminiCalls).toBe(1);
+    expect(service._backoffByProvider.has('deepseek')).toBe(true);
+    expect(service._backoffByProvider.has('gemini')).toBe(false);
+
+    await vi.waitFor(() => {
+      expect(deepseekCalls).toBe(2);
+    }, { timeout: 1500 });
+    expect(claudeCalls).toBe(1);
+    expect(geminiCalls).toBe(1);
+    const afterRetry = await service.getSummary({ force: false });
+    expect(afterRetry.providers.deepseek.status).toBe('ok');
+
+    await service.dispose();
+  });
+
+  it('skips unconfigured missing-credentials providers on regular cycles and clears skip memory on credential/manual refresh', async () => {
+    const dir = await tempDir();
+    let claudeCalls = 0;
+    let deepseekCalls = 0;
+    let hasKey = false;
+    const service = createAgentQuotaService({
+      configDir: dir,
+      home: dir,
+      providers: ['claude', 'deepseek'],
+      minRefetchMs: 0,
+      missingSkipCooldownMs: 6 * 3600_000,
+      collectors: {
+        claude: async () => {
+          claudeCalls += 1;
+          return { provider: 'claude', status: 'ok', session: { id: 'session', label: '5h', usedPercent: 25, windowMinutes: 300 } };
+        },
+        deepseek: async ({ credentialsStore }) => {
+          deepseekCalls += 1;
+          const secret = await credentialsStore.getSecret('deepseek');
+          if (!secret && !hasKey) {
+            return { provider: 'deepseek', status: 'unavailable', usageMetadata: { failureKind: 'missing-credentials' } };
+          }
+          return { provider: 'deepseek', status: 'ok', prepaidBalance: { available: true, entries: [{ currencyCode: 'USD', total: 33 }] } };
+        },
+      },
+    });
+
+    await service.getSummary({ force: false });
+    expect(claudeCalls).toBe(1);
+    expect(deepseekCalls).toBe(1);
+    expect(service._skippedMissingByProvider.has('deepseek')).toBe(true);
+
+    // Subsequent non-forced cycle skips unconfigured deepseek.
+    await service.refresh({ force: false });
+    expect(claudeCalls).toBe(2);
+    expect(deepseekCalls).toBe(1);
+
+    // Forced manual refresh clears skip memory and re-probes.
+    await service.refresh({ force: true });
+    expect(claudeCalls).toBe(3);
+    expect(deepseekCalls).toBe(2);
+
+    // Setting credential immediately clears skip memory and refreshes deepseek.
+    hasKey = true;
+    await service.setCredential('deepseek', { apiKey: 'sk-restored-key' });
+    expect(deepseekCalls).toBe(3);
+    expect(service._skippedMissingByProvider.has('deepseek')).toBe(false);
+    const updated = await service.getSummary({ force: false });
+    expect(updated.providers.deepseek.status).toBe('ok');
+
+    await service.dispose();
+  });
+
+  it('persists disabled providers via /preferences and skips disabled collectors until re-enabled', async () => {
+    const dir = await tempDir();
+    let claudeCalls = 0;
+    let deepseekCalls = 0;
+    const service = createAgentQuotaService({
+      configDir: dir,
+      home: dir,
+      providers: ['claude', 'deepseek'],
+      minRefetchMs: 0,
+      collectors: {
+        claude: async () => {
+          claudeCalls += 1;
+          return { provider: 'claude', status: 'ok', session: { id: 'session', label: '5h', usedPercent: 12, windowMinutes: 300 } };
+        },
+        deepseek: async () => {
+          deepseekCalls += 1;
+          return { provider: 'deepseek', status: 'ok', prepaidBalance: { available: true, entries: [{ currencyCode: 'USD', total: 9 }] } };
+        },
+      },
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/agent-quota', createAgentQuotaRouter(service));
+
+    const initialPrefs = await requestApp(app, 'GET', '/api/agent-quota/preferences');
+    expect(initialPrefs.status).toBe(200);
+    expect(initialPrefs.body.data.disabledProviders).toEqual([]);
+
+    const crossOrigin = await requestApp(app, 'POST', '/api/agent-quota/preferences', { disabledProviders: ['deepseek'] }, {
+      Origin: 'https://evil.example',
+    });
+    expect(crossOrigin.status).toBe(403);
+
+    await service.getSummary({ force: false });
+    expect(claudeCalls).toBe(1);
+    expect(deepseekCalls).toBe(1);
+
+    const disableRes = await requestApp(app, 'POST', '/api/agent-quota/preferences', { disabledProviders: ['deepseek'] });
+    expect(disableRes.status).toBe(200);
+    expect(disableRes.body.data.disabledProviders).toEqual(['deepseek']);
+
+    await service.refresh({ force: false });
+    expect(claudeCalls).toBe(2);
+    expect(deepseekCalls).toBe(1);
+
+    // Re-enabling immediately triggers background refresh for active viewer.
+    const enableRes = await requestApp(app, 'POST', '/api/agent-quota/preferences', { disabledProviders: [] });
+    expect(enableRes.status).toBe(200);
+    await vi.waitFor(() => {
+      expect(deepseekCalls).toBe(2);
+    });
+
+    await service.dispose();
+
+    // New service instance loads persisted disabled list from disk.
+    await service.setDisabledProviders(['deepseek']);
+    const reloaded = createAgentQuotaService({
+      configDir: dir,
+      home: dir,
+      providers: ['claude', 'deepseek'],
+    });
+    expect(await reloaded.getPreferences()).toEqual({ disabledProviders: ['deepseek'] });
+    await reloaded.dispose();
+  });
 });

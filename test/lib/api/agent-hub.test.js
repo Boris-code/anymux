@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import http from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createAgentHubService } from '../../../lib/api/agent-hub.js';
+import { createAgentHubRouter, createAgentHubService } from '../../../lib/api/agent-hub.js';
 
 const roots = [];
 
@@ -418,6 +420,124 @@ describe('Agent hub service', () => {
     }));
     const s3 = await service.status();
     expect(s3.qoder.totalSessions).toBe(1);
+  });
+
+  it('fetches active Codex account immediately and probes inactive accounts with stagger & 60s debounce when includeInactive=false', async () => {
+    const paths = await fixture();
+    const accounts = {
+      version: 1,
+      active_account_id: 'acct-a',
+      masked_account_ids: [],
+      accounts: [
+        {
+          id: 'acct-a', name: 'Work', email: 'work@example.test', plan_type: 'team',
+          auth_data: { type: 'chat_g_p_t', account_id: 'chat-a', id_token: 'id-a', access_token: 'token-a', refresh_token: 'ref-a' },
+        },
+        {
+          id: 'acct-b', name: 'Inactive One', email: 'b@example.test', plan_type: 'plus',
+          auth_data: { type: 'chat_g_p_t', account_id: 'chat-b', id_token: 'id-b', access_token: 'token-b', refresh_token: 'ref-b' },
+        },
+        {
+          id: 'acct-c', name: 'Inactive Two', email: 'c@example.test', plan_type: 'plus',
+          auth_data: { type: 'chat_g_p_t', account_id: 'chat-c', id_token: 'id-c', access_token: 'token-c', refresh_token: 'ref-c' },
+        },
+      ],
+    };
+    await writeFile(paths.accountsPath, JSON.stringify(accounts));
+
+    let releaseB;
+    const gateB = new Promise((resolve) => { releaseB = resolve; });
+    const calls = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      if (!url.includes('/wham/usage')) return { ok: false, status: 404 };
+      const auth = init?.headers?.authorization || '';
+      calls.push(auth);
+      if (auth === 'Bearer token-b') {
+        await gateB;
+        return { ok: true, json: async () => ({ plan_type: 'plus', rate_limit: { primary_window: { used_percent: 60, limit_window_seconds: 18000 } } }) };
+      }
+      if (auth === 'Bearer token-c') {
+        return { ok: true, json: async () => ({ plan_type: 'plus', rate_limit: { primary_window: { used_percent: 80, limit_window_seconds: 18000 } } }) };
+      }
+      return { ok: true, json: async () => ({ plan_type: 'team', rate_limit: { primary_window: { used_percent: 15, limit_window_seconds: 18000 } } }) };
+    });
+
+    let nowMs = 1_700_000_000_000;
+    const sleepCalls = [];
+    const service = createAgentHubService({
+      ...paths,
+      fetchImpl,
+      runSQLite: vi.fn().mockResolvedValue('[]'),
+      now: () => nowMs,
+      inactiveDebounceMs: 60_000,
+      inactiveStaggerMs: 25,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+    });
+
+    // Returns immediately with active account usage and null for uncached inactive accounts, before token-b resolves.
+    const s1 = await service.status({ includeInactive: false, triggerBackgroundInactive: true });
+    expect(s1.codexSwitcher.accounts[0].usage.primary.usedPercent).toBe(15);
+    expect(s1.codexSwitcher.accounts[1].usage).toBeNull();
+    expect(s1.codexSwitcher.accounts[2].usage).toBeNull();
+    expect(calls).not.toContain('Bearer token-c');
+
+    // Unblock token-b and confirm token-c runs only after the stagger delay.
+    releaseB();
+    await vi.waitFor(() => {
+      expect(calls).toContain('Bearer token-c');
+    });
+    expect(sleepCalls).toEqual([25]);
+
+    // Subsequent call within debounce & TTL returns cached inactive usages with zero extra fetches.
+    const countBeforeCacheHit = calls.length;
+    nowMs += 10_000;
+    const s2 = await service.status({ includeInactive: false, triggerBackgroundInactive: true });
+    expect(s2.codexSwitcher.accounts[1].usage.primary.usedPercent).toBe(60);
+    expect(s2.codexSwitcher.accounts[2].usage.primary.usedPercent).toBe(80);
+    expect(calls.length).toBe(countBeforeCacheHit);
+
+    service.dispose();
+  });
+
+  it('routes GET /api/agent-hub with lazy inactive probing by default and respects ?inactive=0 / ?inactive=1', async () => {
+    const mockService = {
+      status: vi.fn(async () => ({ codexSwitcher: { available: false, accounts: [] } })),
+    };
+    const app = express();
+    app.use('/api/agent-hub', createAgentHubRouter(mockService));
+
+    const getReq = (path) => new Promise((resolve, reject) => {
+      const server = app.listen(0, '127.0.0.1', () => {
+        const port = server.address().port;
+        http.get({ hostname: '127.0.0.1', port, path, headers: { Host: `127.0.0.1:${port}` } }, (res) => {
+          let raw = '';
+          res.on('data', (c) => { raw += c; });
+          res.on('end', () => {
+            server.closeIdleConnections?.();
+            server.close(() => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+          });
+        }).on('error', (err) => {
+          server.closeIdleConnections?.();
+          server.close(() => reject(err));
+        });
+      });
+    });
+
+    await getReq('/api/agent-hub');
+    await getReq('/api/agent-hub?inactive=0');
+    await getReq('/api/agent-hub?inactive=1');
+
+    expect(mockService.status).toHaveBeenNthCalledWith(1, {
+      claude: true, codex: true, includeInactive: false, triggerBackgroundInactive: true,
+    });
+    expect(mockService.status).toHaveBeenNthCalledWith(2, {
+      claude: true, codex: true, includeInactive: false, triggerBackgroundInactive: false,
+    });
+    expect(mockService.status).toHaveBeenNthCalledWith(3, {
+      claude: true, codex: true, includeInactive: true, triggerBackgroundInactive: false,
+    });
   });
 
 });
