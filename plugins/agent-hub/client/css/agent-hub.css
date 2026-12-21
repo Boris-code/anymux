@@ -218,6 +218,21 @@
   font: 700 15px/1 var(--ms-mono, ui-monospace, monospace);
 }
 
+.ah-agent-mark svg,
+.ah-agent-mark .quota-provider-ico {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.ah-agent-mark .ah-agent-icon-img {
+  width: 22px;
+  height: 22px;
+  display: block;
+  object-fit: contain;
+  border-radius: 5px;
+}
+
 .ah-source-card.claude .ah-agent-mark {
   color: var(--accent-orange);
   border-color: color-mix(in srgb, var(--accent-orange) 42%, transparent);

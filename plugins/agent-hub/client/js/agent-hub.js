@@ -529,6 +529,24 @@ var AgentHub = (function () {
     return profile.kind === 'api' ? '供应商侧计费' : '额度暂不可用';
   }
 
+  function renderAgentMark(agent) {
+    var lib = window.AgentIconLibrary || null;
+    var svgKey = agent.id === 'opencode-go' ? 'opencode' : agent.id;
+    var imgKey = agent.id === 'deepseek' ? 'dsh' : agent.id;
+    if (lib && lib.img && lib.img[imgKey]) {
+      return '<img class="ah-agent-icon-img" src="' + esc(lib.img[imgKey]) + '" alt="" width="22" height="22" aria-hidden="true" draggable="false">';
+    }
+    if (lib && lib.svg && lib.svg[svgKey]) {
+      var spec = lib.svg[svgKey];
+      var body = String(spec.body || '').replace(/\{\{UID\}\}/g, 'ah-' + esc(agent.id));
+      return '<svg class="ah-agent-icon-svg" viewBox="' + esc(spec.viewBox || '0 0 24 24') + '" width="20" height="20" aria-hidden="true">' + body + '</svg>';
+    }
+    if (window.AgentQuotaTelemetry && typeof window.AgentQuotaTelemetry.renderIcon === 'function') {
+      return window.AgentQuotaTelemetry.renderIcon(agent.id === 'dsh' ? 'deepseek' : agent.id, false);
+    }
+    return esc(agent.mark);
+  }
+
   function renderAgentCards(agents) {
     return '<div class="ah-source-grid">' + agents.map(function (agent) {
       var profile = currentProfile(agent);
@@ -536,7 +554,7 @@ var AgentHub = (function () {
       var qEntry = agent.quotaEntry;
       var staleTag = qEntry && qEntry.stale ? ' · 缓存' : '';
       return '<button type="button" class="ah-source-card ' + agent.id + (selected ? ' selected' : '') + '" data-agent-id="' + agent.id + '" aria-pressed="' + (selected ? 'true' : 'false') + '">'
-        + '<div class="ah-source-head"><span class="ah-agent-mark">' + esc(agent.mark) + '</span><div><h3>' + esc(agent.name) + '</h3>'
+        + '<div class="ah-source-head"><span class="ah-agent-mark">' + renderAgentMark(agent) + '</span><div><h3>' + esc(agent.name) + '</h3>'
         + '<p>' + esc(profile ? profile.name : (agent.installed ? '未识别运行身份' : '尚未发现')) + esc(staleTag) + '</p></div>'
         + '<span class="ms-badge ' + (profile ? 'green' : (agent.installed ? 'yellow' : 'muted')) + '">' + (profile ? '当前' : (agent.installed ? '待配置' : '离线')) + '</span></div>'
         + '<div class="ah-card-route"><strong>' + esc(profile ? profileTypeLabel(profile) : '—') + '</strong><span>' + esc(primaryQuota(profile, agent)) + '</span></div>'

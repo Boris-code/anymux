@@ -323,4 +323,23 @@ describe('AgentQuotaTelemetry frontend twin telemetry layer', () => {
     expect(pop.textContent).not.toContain('$58991.62');
     expect(pop.textContent).not.toContain('¥0.00');
   });
+
+  it('uses AgentIconLibrary img icon for zcode when available', () => {
+    const w = createDom();
+    w.AgentIconLibrary.img.zcode = 'data:image/png;base64,ZCD';
+    w.AgentQuotaTelemetry.setSnapshot('local', {
+      providers: {
+        zcode: {
+          provider: 'zcode',
+          name: 'ZCode (GLM)',
+          status: 'ok',
+          session: { id: 'session', label: '5h', usedPercent: 12 },
+        },
+      },
+    });
+    w.document.querySelector('.topbar-quota-chip').click();
+    const img = w.document.querySelector('[data-qp-provider="zcode"] img.quota-provider-img');
+    expect(img).not.toBeNull();
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,ZCD');
+  });
 });

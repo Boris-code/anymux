@@ -58,7 +58,7 @@
     },
   };
 
-  var IMG_ICON_KEYS = ['gemini', 'antigravity', 'qoder', 'kimi', 'grok', 'mistral-vibe'];
+  var IMG_ICON_KEYS = ['gemini', 'antigravity', 'qoder', 'kimi', 'grok', 'mistral-vibe', 'zcode', 'dsh', 'muse'];
 
   var AGENT_COMMAND_MAP = {
     claude: 'claude',
@@ -234,8 +234,9 @@
     } else {
       svgSpec = INLINE_MONO_SVGS[key] || INLINE_MONO_SVGS.generic;
     }
+    var svgBody = String(svgSpec.body || '').replace(/\{\{UID\}\}/g, 'aq-' + esc(key));
     return '<svg class="quota-provider-ico" viewBox="' + esc(svgSpec.viewBox || '0 0 16 16')
-      + '" width="12" height="12" aria-hidden="true">' + svgSpec.body + '</svg>';
+      + '" width="12" height="12" aria-hidden="true">' + svgBody + '</svg>';
   }
 
   function collectEntryWindows(entry) {

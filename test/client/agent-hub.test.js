@@ -853,4 +853,43 @@ describe('AgentHub', () => {
     await new Promise((resolve) => win.setTimeout(resolve, 0));
     hub.stop();
   });
+
+  it('renders brand icons from AgentIconLibrary on AgentHub source cards', async () => {
+    const { win, hub } = loadHub({
+      hub: {
+        codexSwitcher: { accounts: [{ id: 'c1', name: 'Work', active: true, usage: {} }] },
+        ccSwitch: { providers: [] },
+        qoder: { installed: true, taskCount: 1 },
+        dsh: { installed: true, version: '0.20.2', backend: 'dsh', profiles: [] },
+      },
+      quota: {
+        providers: {
+          antigravity: { status: 'ok', planType: 'agy 1.6.1', session: { id: 'gemini-5h', label: 'Gemini · 5h', usedPercent: 10 } },
+          zcode: { status: 'ok', planType: 'max', session: { id: 'session', label: '5h', usedPercent: 5 } },
+        },
+      },
+    });
+    win.AgentIconLibrary = {
+      svg: {
+        claude: { viewBox: '0 0 24 24', body: '<path d="M0 0"/>' },
+        codex: { viewBox: '0 0 24 24', body: '<circle cx="12" cy="12" r="6"/>' },
+      },
+      img: {
+        dsh: 'data:image/png;base64,DSH',
+        qoder: 'data:image/png;base64,QDR',
+        antigravity: 'data:image/png;base64,AGY',
+        zcode: 'data:image/png;base64,ZCD',
+      },
+    };
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+
+    expect(win.document.querySelector('.ah-source-card.claude .ah-agent-mark svg.ah-agent-icon-svg')).not.toBeNull();
+    expect(win.document.querySelector('.ah-source-card.codex .ah-agent-mark svg.ah-agent-icon-svg')).not.toBeNull();
+    for (const id of ['dsh', 'qoder', 'antigravity', 'zcode']) {
+      const img = win.document.querySelector(`.ah-source-card.${id} .ah-agent-mark img.ah-agent-icon-img`);
+      expect(img, `missing img icon for ${id}`).not.toBeNull();
+    }
+    hub.stop();
+  });
 });
