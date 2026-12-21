@@ -163,4 +163,39 @@ describe('repository privacy hygiene', () => {
       expect(lines.has(pattern), `missing .gitignore rule: ${pattern}`).toBe(true);
     }
   });
+
+  it('build and setup scripts never write relay-config.js or ca.crt into the repository source tree', () => {
+    const setupRelay = readFileSync(join(REPO_ROOT, 'scripts/setup-relay.sh'), 'utf8');
+    const buildAndroid = readFileSync(join(REPO_ROOT, 'scripts/build-android-app.sh'), 'utf8');
+    const desktopRuntime = readFileSync(join(REPO_ROOT, 'scripts/desktop-runtime.mjs'), 'utf8');
+    const androidGradle = readFileSync(join(REPO_ROOT, 'android/app/build.gradle'), 'utf8');
+
+    for (const [relPath, source] of [
+      ['scripts/setup-relay.sh', setupRelay],
+      ['scripts/build-android-app.sh', buildAndroid],
+      ['scripts/desktop-runtime.mjs', desktopRuntime],
+    ]) {
+      expect(source, `${relPath} must not reference repo relay-config.js`).not.toMatch(
+        /(?:plugins\/ui\/client|public)\/js\/relay-config\.js|relay-config\.js/,
+      );
+      expect(source, `${relPath} must not write into android/app/src`).not.toMatch(
+        /android\/app\/src\/main\/(?:res|assets)/,
+      );
+    }
+
+    expect(setupRelay).toContain('ROAMING_JSON="${ROAMING_CONFIG:-$CONFIG_DIR/roaming.json}"');
+    expect(setupRelay).toContain('SITE_DIR="${RELAY_SITE_DIR:-$CONFIG_DIR/relay-site}"');
+    expect(setupRelay).not.toMatch(/\b(?:cp|install|tee|cat)\b[^\n]*\$PROJECT_DIR[^\n]*(?:relay-config\.js|ca\.crt)/);
+
+    expect(buildAndroid).not.toMatch(/\b(?:cp|install|tee|cat)\b[^\n]*(?:panel_ca\.crt|ca\.crt|relay-config)/);
+    expect(desktopRuntime).toContain("relaySite: join(this.root, 'relay-site')");
+    expect(desktopRuntime).not.toMatch(
+      /(?:writeFile|copyFile)\s*\([^\n]*(?:plugins|public|android\/app\/src)[^\n]*(?:relay-config\.js|ca\.crt)/,
+    );
+
+    expect(androidGradle).not.toMatch(/src\/main\/(?:res|assets)/);
+    expect(androidGradle).toContain("layout.buildDirectory.dir('generated/panelTrust/res')");
+    expect(androidGradle).toContain("layout.buildDirectory.dir('generated/relayAssets/assets')");
+    expect(androidGradle).toContain("'--builtin'");
+  });
 });
