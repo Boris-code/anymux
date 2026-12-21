@@ -74,6 +74,8 @@ describe('global UI system', () => {
     expect(styles).not.toMatch(/--glass-chrome-blur:\s*max\(/);
     expect(styles).not.toMatch(/--glass-float-blur:\s*max\(/);
     expect(styles).not.toMatch(/html\[data-backdrop-active\] :is\(\.appearance-section-card[^}]*overflow:\s*hidden/);
+    expect(styles.match(/\.ms-app \.ms-card:not\(\.kpi\):not\(\.server-hero\)/g)).toHaveLength(3);
+    expect(styles).not.toContain('.ms-app .ms-card:not(.kpi),');
   });
 
   it('keeps shell markup, topbar/sidebar cohesion, and mobile/macOS safe areas intact', () => {
