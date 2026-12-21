@@ -27,6 +27,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -46,22 +47,27 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.ScriptHandler;
+import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
-import androidx.webkit.ScriptHandler;
 import com.google.zxing.integration.android.IntentIntegrator;
 import com.google.zxing.integration.android.IntentResult;
 
 import org.json.JSONObject;
-import java.io.File;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -70,22 +76,38 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ArrayDeque<WebView> children = new ArrayDeque<>();
     private SharedPreferences preferences;
+    private ConnectionConfig.KeyValueStore configStore;
+    private ConnectionConfig config;
+    private WebViewAssetLoader assetLoader;
     private FrameLayout root, browser, childContainer;
     private WebView main;
     private PanelEndpoint endpoint, entry;
-    private EditText addressField;
+    private EditText lanField, dnsField, portField, externalField;
+    private View externalSection;
+    private Button externalToggle;
     private ValueCallback<Uri[]> fileChooser;
     private ProgressBar progress;
     private View connection, errorView, customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private byte[] pendingBytes;
     private String pendingUrl, nativeScript, panelThemeBg, panelThemeFg;
-    private boolean imeVisible, sslErrorShown;
+    private String bundledCaFingerprint = "";
+    private boolean imeVisible, sslErrorShown, hasBundledCa, scannerFromRelay;
     private ScriptHandler themeScript;
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         preferences = getSharedPreferences("connection", MODE_PRIVATE);
+        configStore = new ConnectionConfig.KeyValueStore() {
+            @Override public String getString(String key, String defValue) { return preferences.getString(key, defValue); }
+            @Override public int getInt(String key, int defValue) { return preferences.getInt(key, defValue); }
+            @Override public boolean contains(String key) { return preferences.contains(key); }
+            @Override public void putString(String key, String value) { preferences.edit().putString(key, value).apply(); }
+            @Override public void putInt(String key, int value) { preferences.edit().putInt(key, value).apply(); }
+        };
+        detectBundledCa();
+        assetLoader = buildRelayAssetLoader();
+
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         root = new FrameLayout(this);
         root.setBackgroundColor(color(R.color.surface));
@@ -108,13 +130,62 @@ public final class MainActivity extends Activity {
             while ((count = input.read(buffer)) != -1) script.write(buffer, 0, count);
             nativeScript = new String(script.toByteArray(), StandardCharsets.UTF_8);
         } catch (Exception e) { nativeScript = ""; }
-        String saved = preferences.getString("endpoint", "");
-        if (saved.isEmpty()) showConnection();
-        else {
+
+        config = ConnectionConfig.load(configStore);
+        if (!config.isConfigured()) {
+            showConnection();
+        } else {
             try {
-                entry = endpoint = PanelEndpoint.parse(saved);
-                openPanel(savedState == null ? endpoint.url() : savedState.getString("lastUrl", endpoint.url()));
-            } catch (IllegalArgumentException e) { showConnection(); }
+                entry = endpoint = config.entryEndpoint();
+                String initialUrl = config.isBuiltin()
+                    ? config.entryUrl()
+                    : (savedState == null
+                        ? config.entryUrl()
+                        : PanelEndpoint.sanitizeSavedStateUrl(savedState.getString("lastUrl"), endpoint, config.entryUrl()));
+                openPanel(initialUrl);
+            } catch (IllegalArgumentException e) {
+                showConnection();
+            }
+        }
+    }
+
+    private WebViewAssetLoader buildRelayAssetLoader() {
+        WebViewAssetLoader.AssetsPathHandler assetsHandler = new WebViewAssetLoader.AssetsPathHandler(this);
+        return new WebViewAssetLoader.Builder()
+            .setDomain(PanelEndpoint.BUILTIN_HOST)
+            .addPathHandler("/relay/", path -> {
+                String normalized = (path == null || path.isEmpty() || "/".equals(path)) ? "index.html" : path;
+                while (normalized.startsWith("/")) normalized = normalized.substring(1);
+                if (normalized.isEmpty()) normalized = "index.html";
+                if (normalized.contains("..") || normalized.contains("\\")) return null;
+                WebResourceResponse response = assetsHandler.handle("relay/" + normalized);
+                if (response != null && response.getEncoding() == null) {
+                    String mime = response.getMimeType();
+                    if (mime != null && (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json"))) {
+                        response.setEncoding("utf-8");
+                    }
+                }
+                return response;
+            })
+            .build();
+    }
+
+    @SuppressLint("DiscouragedApi")
+    private void detectBundledCa() {
+        int resId = getResources().getIdentifier("panel_ca", "raw", getPackageName());
+        hasBundledCa = BuildConfig.HAS_BUNDLED_CA || resId != 0;
+        if (resId == 0) return;
+        try (InputStream in = getResources().openRawResource(resId)) {
+            X509Certificate cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
+            StringBuilder fp = new StringBuilder(digest.length * 3);
+            for (int i = 0; i < digest.length; i++) {
+                if (i > 0) fp.append(':');
+                fp.append(String.format(Locale.ROOT, "%02X", digest[i] & 0xff));
+            }
+            bundledCaFingerprint = fp.toString();
+        } catch (Exception ignored) {
+            bundledCaFingerprint = "";
         }
     }
 
@@ -128,51 +199,113 @@ public final class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setGravity(Gravity.CENTER_VERTICAL);
-        body.setPadding(dp(28), dp(32), dp(28), dp(32));
+        body.setPadding(dp(24), dp(28), dp(24), dp(28));
         scroll.addView(body, new ScrollView.LayoutParams(-1, -1));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.drawable.app_icon);
         icon.setContentDescription("Anymux");
-        LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(dp(76), dp(76));
-        iconSize.bottomMargin = dp(28); body.addView(icon, iconSize);
-        body.addView(text("Anymux", 14, R.color.accent, true));
-        TextView title = text("连接你的工作台", 30, R.color.ink, true);
-        spaceAbove(title, 8); body.addView(title);
-        TextView subtitle = text("终端、会话与文件，随时接续。", 15, R.color.muted, false);
-        subtitle.setLineSpacing(dp(6), 1); spaceAbove(subtitle, 12); body.addView(subtitle);
-        TextView label = text("引导链接 / 服务器地址", 13, R.color.ink, true);
-        spaceAbove(label, 40); body.addView(label);
-        EditText address = new EditText(this);
-        addressField = address;
-        address.setSingleLine(true); address.setTextSize(16);
-        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setHint("粘贴引导链接或扫描电脑二维码"); address.setTextColor(color(R.color.ink));
-        address.setHintTextColor(color(R.color.muted));
-        address.setPadding(dp(16), dp(16), dp(16), dp(16));
-        address.setBackground(shape(R.color.panel, 16));
-        address.setText(preferences.getString("endpoint", BuildConfig.DEFAULT_ENDPOINT));
-        address.setContentDescription("服务器地址"); spaceAbove(address, 8); body.addView(address);
-        TextView hint = text("首次配置后自动保存。引导链接会解析电脑的新地址，登录状态保留在客户端内。", 13, R.color.muted, false);
-        hint.setLineSpacing(dp(4), 1); spaceAbove(hint, 12); body.addView(hint);
+        LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(dp(44), dp(44));
+        iconSize.rightMargin = dp(14);
+        header.addView(icon, iconSize);
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.VERTICAL);
+        titleWrap.addView(text("Anymux", 13, R.color.accent, true));
+        titleWrap.addView(text("连接工作台", 24, R.color.ink, true));
+        header.addView(titleWrap);
+        body.addView(header);
+
+        // Compact status card: offline readiness + CA bundle + saved LAN IP
+        LinearLayout statusCard = new LinearLayout(this);
+        statusCard.setOrientation(LinearLayout.VERTICAL);
+        statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        statusCard.setBackground(shape(R.color.panel, 14));
+        statusCard.addView(text("内置离线引导页：就绪", 13, R.color.ink, true));
+        String caSummary = hasBundledCa
+            ? ("本地 CA 证书：已内置" + (bundledCaFingerprint.length() >= 11 ? " (" + bundledCaFingerprint.substring(0, 11) + "…)" : ""))
+            : "本地 CA 证书：未内置（请在系统安全设置安装 CA）";
+        TextView caLine = text(caSummary, 12, R.color.muted, false);
+        spaceAbove(caLine, 4); statusCard.addView(caLine);
+        if (config != null && !config.lanUrl.isEmpty()) {
+            TextView lanLine = text("已保存局域网地址：" + config.lanUrl, 12, R.color.muted, false);
+            spaceAbove(lanLine, 4); statusCard.addView(lanLine);
+        }
+        spaceAbove(statusCard, 18); body.addView(statusCard);
+
+        // Step 1: QR pairing (fastest path)
+        TextView step1 = text("1. 扫码配对（推荐）", 13, R.color.ink, true);
+        spaceAbove(step1, 20); body.addView(step1);
+        Button scan = button("扫描电脑二维码", () -> launchScanner(false));
+        scan.setTextColor(color(R.color.surface));
+        scan.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color(R.color.accent)));
+        spaceAbove(scan, 8); body.addView(scan);
+
+        // Step 2: Structured LAN & DuckDNS config
+        TextView step2 = text("2. 局域网与漫游配置", 13, R.color.ink, true);
+        spaceAbove(step2, 22); body.addView(step2);
+
+        TextView lanLabel = text("局域网地址（支持无外网直连）", 12, R.color.muted, false);
+        spaceAbove(lanLabel, 8); body.addView(lanLabel);
+        lanField = field("https://192.168.x.x:7681 或粘贴配对链接",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "局域网地址");
+        spaceAbove(lanField, 6); body.addView(lanField);
+
+        TextView dnsLabel = text("动态域名（可选 · DuckDNS）", 12, R.color.muted, false);
+        spaceAbove(dnsLabel, 12); body.addView(dnsLabel);
+        dnsField = field("mybox 或 mybox.duckdns.org",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "动态域名");
+        spaceAbove(dnsField, 6); body.addView(dnsField);
+
+        TextView portLabel = text("面板端口", 12, R.color.muted, false);
+        spaceAbove(portLabel, 12); body.addView(portLabel);
+        portField = field("7681", InputType.TYPE_CLASS_NUMBER, "面板端口");
+        spaceAbove(portField, 6); body.addView(portField);
+
+        // Step 3: Collapsible legacy external relay URL
+        externalSection = new LinearLayout(this);
+        ((LinearLayout) externalSection).setOrientation(LinearLayout.VERTICAL);
+        TextView extLabel = text("自定义外部跳转页（可选 · 仅兼容旧版）", 12, R.color.muted, false);
+        spaceAbove(extLabel, 8); ((LinearLayout) externalSection).addView(extLabel);
+        externalField = field("https://example.github.io/relay/",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "自定义外部跳转页");
+        spaceAbove(externalField, 6); ((LinearLayout) externalSection).addView(externalField);
+
+        externalToggle = button("高级选项：自定义外部跳转页 ▸", () -> toggleExternalSection(externalSection.getVisibility() != View.VISIBLE));
+        externalToggle.setMinHeight(dp(44));
+        externalToggle.setTextSize(13);
+        externalToggle.setTextColor(color(R.color.muted));
+        spaceAbove(externalToggle, 14); body.addView(externalToggle);
+        body.addView(externalSection);
+
+        ConnectionConfig initial = config != null && config.isConfigured() ? config : defaultInitialConfig();
+        fillConnectionForm(initial);
+
         Button connect = button("连接工作台", () -> {
             try {
-                PanelEndpoint next = PanelEndpoint.parse(address.getText().toString());
-                entry = endpoint = next;
-                preferences.edit().putString("endpoint", next.url()).apply();
+                String existingFp = config != null ? config.caFingerprint : "";
+                ConnectionConfig next = ConnectionConfig.fromFormInputs(
+                    lanField.getText().toString(),
+                    dnsField.getText().toString(),
+                    portField.getText().toString(),
+                    externalField.getText().toString(),
+                    existingFp
+                );
+                config = next;
+                config.save(configStore);
                 root.removeView(connection); connection = null;
-                openPanel(next.url());
-            } catch (IllegalArgumentException e) { address.setError(e.getMessage()); }
+                openFromConfig();
+            } catch (IllegalArgumentException e) {
+                lanField.setError(e.getMessage());
+                toast(e.getMessage());
+            }
         });
-        connect.setTextColor(color(R.color.surface)); connect.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color(R.color.accent)));
-        spaceAbove(connect, 24); body.addView(connect);
-        Button scan = button("扫描电脑二维码", () -> {
-            hideIme();
-            new IntentIntegrator(this).setDesiredBarcodeFormats(Collections.singletonList(IntentIntegrator.QR_CODE))
-                .setCaptureActivity(ScanActivity.class)
-                .setPrompt("扫描电脑提供的工作台引导链接二维码")
-                .setBeepEnabled(false).setOrientationLocked(false).initiateScan();
-        });
-        spaceAbove(scan, 8); body.addView(scan);
+        connect.setTextColor(color(R.color.surface));
+        connect.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color(R.color.accent)));
+        spaceAbove(connect, 20); body.addView(connect);
+
         if (main != null) {
             Button cancel = button("返回当前工作台", () -> {
                 root.removeView(connection); connection = null;
@@ -181,8 +314,68 @@ public final class MainActivity extends Activity {
             spaceAbove(cancel, 8); body.addView(cancel);
         }
         TextView footer = text("Android 客户端 · " + BuildConfig.VERSION_NAME, 12, R.color.muted, false);
-        spaceAbove(footer, 32); body.addView(footer);
+        spaceAbove(footer, 24); body.addView(footer);
         connection = scroll; root.addView(scroll, fill());
+    }
+
+    private ConnectionConfig defaultInitialConfig() {
+        if (BuildConfig.DEFAULT_ENDPOINT != null && !BuildConfig.DEFAULT_ENDPOINT.trim().isEmpty()) {
+            try { return PairingUri.parseInput(BuildConfig.DEFAULT_ENDPOINT); }
+            catch (IllegalArgumentException ignored) {}
+        }
+        return ConnectionConfig.empty();
+    }
+
+    private void fillConnectionForm(ConnectionConfig source) {
+        if (source == null) return;
+        if (lanField != null) lanField.setText(source.lanUrl);
+        if (dnsField != null) dnsField.setText(source.duckdnsDomain);
+        if (portField != null) portField.setText(String.valueOf(source.panelPort));
+        if (externalField != null) externalField.setText(source.externalRelayUrl);
+        toggleExternalSection(!source.externalRelayUrl.isEmpty() || !source.isBuiltin());
+    }
+
+    private void toggleExternalSection(boolean expanded) {
+        if (externalSection != null) externalSection.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        if (externalToggle != null) {
+            externalToggle.setText(expanded ? "高级选项：自定义外部跳转页 ▾" : "高级选项：自定义外部跳转页 ▸");
+        }
+    }
+
+    private EditText field(String hint, int inputType, String contentDescription) {
+        EditText edit = new EditText(this);
+        edit.setSingleLine(true);
+        edit.setTextSize(15);
+        edit.setInputType(inputType);
+        edit.setHint(hint);
+        edit.setTextColor(color(R.color.ink));
+        edit.setHintTextColor(color(R.color.muted));
+        edit.setPadding(dp(14), dp(14), dp(14), dp(14));
+        edit.setBackground(shape(R.color.panel, 14));
+        edit.setContentDescription(contentDescription);
+        return edit;
+    }
+
+    private void launchScanner(boolean fromRelay) {
+        scannerFromRelay = fromRelay;
+        hideIme();
+        new IntentIntegrator(this).setDesiredBarcodeFormats(Collections.singletonList(IntentIntegrator.QR_CODE))
+            .setCaptureActivity(ScanActivity.class)
+            .setPrompt("扫描电脑提供的工作台二维码")
+            .setBeepEnabled(false).setOrientationLocked(false).initiateScan();
+    }
+
+    private void openFromConfig() {
+        entry = endpoint = config.entryEndpoint();
+        openPanel(config.entryUrl());
+    }
+
+    private void relocatePanel() {
+        if (config == null || !config.isConfigured()) {
+            showConnection();
+            return;
+        }
+        openFromConfig();
     }
 
     private void openPanel(String url) {
@@ -190,7 +383,10 @@ public final class MainActivity extends Activity {
         closeCustomView();
         if (fileChooser != null) { fileChooser.onReceiveValue(null); fileChooser = null; }
         closeChildren();
-        if (themeScript != null) { themeScript.remove(); themeScript = null; }
+        if (themeScript != null) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) themeScript.remove();
+            themeScript = null;
+        }
         if (main != null) { main.destroy(); main = null; }
         if (browser != null) root.removeView(browser);
         errorView = null;
@@ -203,7 +399,8 @@ public final class MainActivity extends Activity {
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         FrameLayout.LayoutParams bar = new FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP);
         browser.addView(progress, bar);
-        main.loadUrl(endpoint.contains(url) ? url : endpoint.url());
+        String targetUrl = (url != null && endpoint.contains(url)) ? url : config.entryUrl();
+        main.loadUrl(targetUrl);
     }
 
     private WebView createWebView(boolean primary) {
@@ -224,6 +421,21 @@ public final class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
         if (primary) installBridge(web);
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (assetLoader != null && request != null && request.getUrl() != null) {
+                    Uri uri = request.getUrl();
+                    if ("https".equalsIgnoreCase(uri.getScheme())
+                            && PanelEndpoint.BUILTIN_HOST.equalsIgnoreCase(uri.getHost())) {
+                        String path = uri.getPath();
+                        if ("/relay".equals(path) || "/relay/".equals(path)) {
+                            uri = uri.buildUpon().path("/relay/index.html").build();
+                        }
+                        WebResourceResponse local = assetLoader.shouldInterceptRequest(uri);
+                        if (local != null) return local;
+                    }
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame()) return false;
                 String url = request.getUrl().toString();
@@ -231,8 +443,17 @@ public final class MainActivity extends Activity {
                 if (primary && entry.contains(url)) {
                     endpoint = entry; installBridge(view); return false;
                 }
+                // Allow trusted panel origin to write #store= back to local built-in jump page.
+                if (primary && config != null && config.isBuiltin() && PanelEndpoint.BUILTIN_ENTRY.contains(url)) {
+                    entry = PanelEndpoint.BUILTIN_ENTRY;
+                    endpoint = entry;
+                    installBridge(view);
+                    return false;
+                }
                 PanelEndpoint resolved = primary && endpoint.sameOrigin(entry.url())
-                    ? entry.bootstrapTarget(view.getUrl(), url, request.hasGesture()) : null;
+                    ? entry.bootstrapTarget(view.getUrl(), url, request.hasGesture(),
+                        config != null ? config.allowedDirectHost() : null)
+                    : null;
                 if (resolved != null) { endpoint = resolved; installBridge(view); return false; }
                 openExternal(url);
                 if (!primary) closeChild(view);
@@ -250,8 +471,8 @@ public final class MainActivity extends Activity {
                 if (view == main && endpoint.contains(url)) {
                     android.webkit.WebBackForwardList history = view.copyBackForwardList();
                     int previous = history.getCurrentIndex() - 1;
-                    // Logging in uses location.href. Do not return to login and
-                    // immediately redirect back forever when pressing system Back.
+                    // Logging in may leave a previous /login.html entry; clear it so Back
+                    // never falls back into a login-redirect loop.
                     String currentPath = url != null ? Uri.parse(url).getPath() : null;
                     android.webkit.WebHistoryItem prevItem = previous >= 0 ? history.getItemAtIndex(previous) : null;
                     String prevUrl = prevItem != null ? prevItem.getUrl() : null;
@@ -266,14 +487,17 @@ public final class MainActivity extends Activity {
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (view == main && request.isForMainFrame()) {
                     if (sslErrorShown || (error != null && error.getErrorCode() == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE)) return;
-                    showError("暂时无法连接工作台", "请确认地址、网络和电脑上的面板服务。", view);
+                    showError("暂时无法连接工作台", "请确认手机与电脑在同一网络，且电脑上的面板服务已启动。", view);
                 }
             }
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel();
                 if (view == main && endpoint.sameOrigin(error.getUrl())) {
                     sslErrorShown = true;
-                    showError("连接证书未通过验证", "请安装电脑面板的本地 CA 证书，或使用带有效证书的 HTTPS 地址。", view);
+                    String hint = hasBundledCa
+                        ? "当前证书与内置 CA 不匹配或电脑 IP 刚刚变更，请重新定位工作台或重新安装最新 CA。"
+                        : "请安装电脑面板的本地 CA 证书，或使用带有效证书的 HTTPS 地址。";
+                    showError("连接证书未通过验证", hint, view);
                 }
             }
         });
@@ -304,47 +528,90 @@ public final class MainActivity extends Activity {
             @Override public void onHideCustomView() { closeCustomView(); }
         });
         web.setDownloadListener((url, userAgent, disposition, mime, length) -> {
-            if (endpoint.contains(url)) saveDownload(null, url, URLUtil.guessFileName(url, disposition, mime), mime);
+            if (endpoint.contains(url) && !endpoint.isBuiltinRelay()) saveDownload(null, url, URLUtil.guessFileName(url, disposition, mime), mime);
             else toast("请从文件预览的下载菜单保存文件");
         });
         return web;
     }
 
     private void installBridge(WebView web) {
-        if (themeScript != null) { themeScript.remove(); themeScript = null; }
+        if (themeScript != null) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) themeScript.remove();
+            themeScript = null;
+        }
+        String themeId = preferences.getString("theme", "misty-ink");
+        boolean isBuiltinOrigin = endpoint.isBuiltinRelay();
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            String theme = JSONObject.quote(preferences.getString("theme", "misty-ink"));
-            themeScript = WebViewCompat.addDocumentStartJavaScript(web,
-                "if(window.top===window){try{localStorage.setItem('tmux_theme'," + theme + ");}catch(e){}}",
-                Collections.singleton(endpoint.origin()));
+            String startScript = isBuiltinOrigin
+                ? config.buildBuiltinRelayStartScript(themeId, hasBundledCa, bundledCaFingerprint)
+                : config.buildPanelStartScript(themeId);
+            themeScript = WebViewCompat.addDocumentStartJavaScript(web, startScript, Collections.singleton(endpoint.origin()));
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
         WebViewCompat.removeWebMessageListener(web, "TmuxAndroid");
         WebViewCompat.addWebMessageListener(web, "TmuxAndroid", Collections.singleton(endpoint.origin()),
             (view, message, origin, isMainFrame, reply) -> {
                 if (view != main || !isMainFrame || !endpoint.sameOrigin(origin.toString()) || !endpoint.contains(view.getUrl())) return;
-                handleMessage(message.getData());
+                handleMessage(message.getData(), origin.toString());
             });
     }
 
-    private void handleMessage(String raw) {
+    private void handleMessage(String raw, String origin) {
         if (raw == null || raw.length() > 24 * 1024 * 1024) return;
+        boolean fromBuiltin = PanelEndpoint.BUILTIN_ENTRY.sameOrigin(origin);
         try {
             JSONObject value = new JSONObject(raw);
-            switch (value.optString("type")) {
-                case "settings": showClientMenu(); break;
-                case "notice": toast(value.optString("text").substring(0, Math.min(200, value.optString("text").length()))); break;
-                case "theme":
-                    String themeId = value.optString("id");
-                    if (themeId.matches("[a-z0-9-]{1,64}")) preferences.edit().putString("theme", themeId).apply();
-                    String bg = value.optString("background");
-                    String fg = value.optString("foreground");
-                    if (bg.matches("#[0-9a-fA-F]{6}") && fg.matches("#[0-9a-fA-F]{6}")) {
-                        panelThemeBg = bg;
-                        panelThemeFg = fg;
-                        if (connection == null && errorView == null) updateTheme(bg, fg);
+            String type = value.optString("type");
+            if (fromBuiltin) {
+                switch (type) {
+                    case "saveLastEndpoint": {
+                        ConnectionConfig next = config.withLastLanUrl(value.optString("url"));
+                        if (next != config) {
+                            config = next;
+                            config.save(configStore);
+                        }
+                        return;
                     }
-                    break;
+                    case "saveConnectionConfig": {
+                        ConnectionConfig next = config.withManualBuiltinUpdate(
+                            value.optString("lanUrl"),
+                            value.optString("duckdnsDomain"),
+                            value.optInt("port", config.panelPort),
+                            value.optString("caFingerprint")
+                        );
+                        config = next;
+                        config.save(configStore);
+                        entry = endpoint = config.entryEndpoint();
+                        if (main != null) {
+                            installBridge(main);
+                            main.loadUrl(config.entryUrl());
+                        }
+                        return;
+                    }
+                    case "openScanner":
+                        launchScanner(true);
+                        return;
+                    case "openNativeSettings":
+                    case "settings":
+                        showConnection();
+                        return;
+                    case "notice":
+                        toast(value.optString("text").substring(0, Math.min(200, value.optString("text").length())));
+                        return;
+                    case "theme":
+                        applyThemeMessage(value);
+                        return;
+                    default:
+                        return;
+                }
+            }
+
+            switch (type) {
+                case "settings": showClientMenu(); break;
+                case "openNativeSettings": showConnection(); break;
+                case "relocate": relocatePanel(); break;
+                case "notice": toast(value.optString("text").substring(0, Math.min(200, value.optString("text").length()))); break;
+                case "theme": applyThemeMessage(value); break;
                 case "clipboard":
                     ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     if (value.has("text") && value.optString("text").length() <= 1024 * 1024) {
@@ -379,6 +646,18 @@ public final class MainActivity extends Activity {
         } catch (Exception e) { toast("这次操作未完成，请重试"); }
     }
 
+    private void applyThemeMessage(JSONObject value) {
+        String themeId = value.optString("id");
+        if (themeId.matches("[a-z0-9-]{1,64}")) preferences.edit().putString("theme", themeId).apply();
+        String bg = value.optString("background");
+        String fg = value.optString("foreground");
+        if (bg.matches("#[0-9a-fA-F]{6}") && fg.matches("#[0-9a-fA-F]{6}")) {
+            panelThemeBg = bg;
+            panelThemeFg = fg;
+            if (connection == null && errorView == null) updateTheme(bg, fg);
+        }
+    }
+
     private byte[] decode(String data) {
         if (data.length() > 23 * 1024 * 1024) throw new IllegalArgumentException("File too large");
         byte[] bytes = Base64.decode(data, Base64.DEFAULT);
@@ -403,12 +682,23 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         IntentResult scan = IntentIntegrator.parseActivityResult(request, result, data);
         if (scan != null) {
-            if (scan.getContents() != null && addressField != null) {
+            boolean fromRelay = scannerFromRelay;
+            scannerFromRelay = false;
+            if (scan.getContents() != null) {
                 try {
-                    PanelEndpoint scanned = PanelEndpoint.parse(scan.getContents());
-                    addressField.setText(scanned.url());
-                    toast("已识别引导链接，点击连接工作台完成配置");
-                } catch (IllegalArgumentException e) { toast("二维码不是有效的工作台链接"); }
+                    ConnectionConfig scanned = PairingUri.parseInput(scan.getContents());
+                    if (fromRelay || connection == null) {
+                        config = scanned;
+                        config.save(configStore);
+                        toast("已识别配对信息，正在连接工作台");
+                        openFromConfig();
+                    } else {
+                        fillConnectionForm(scanned);
+                        toast("已识别配对信息，点击「连接工作台」完成配置");
+                    }
+                } catch (IllegalArgumentException e) {
+                    toast(e.getMessage() != null ? e.getMessage() : "二维码不是有效的工作台链接");
+                }
             }
             return;
         }
@@ -479,16 +769,23 @@ public final class MainActivity extends Activity {
         box.setPadding(dp(28), dp(24), dp(28), dp(24)); box.setBackgroundColor(color(R.color.surface));
         box.addView(text(title, 26, R.color.ink, true));
         TextView explanation = text(description, 15, R.color.muted, false); spaceAbove(explanation, 16); box.addView(explanation);
-        Button retry = button("重新连接", () -> { endpoint = entry; openPanel(entry.url()); }); spaceAbove(retry, 24); box.addView(retry);
+        Button retry = button(config != null && config.isBuiltin() ? "重新定位工作台" : "重新连接", this::relocatePanel);
+        spaceAbove(retry, 24); box.addView(retry);
         Button settingsBtn = button("连接设置", this::showConnection); spaceAbove(settingsBtn, 12); box.addView(settingsBtn);
         errorView = box; browser.addView(box, fill());
     }
 
     private void showClientMenu() {
         new AlertDialog.Builder(this).setTitle("Android 客户端")
-            .setItems(new String[]{"连接设置", "刷新工作台", "在浏览器打开"}, (dialog, which) -> {
-                if (which == 0) showConnection(); else if (which == 1 && main != null) main.reload();
-                else if (which == 2 && entry != null) openExternal(entry.url());
+            .setItems(new String[]{"重新定位工作台", "连接设置", "刷新当前页", "在浏览器打开"}, (dialog, which) -> {
+                if (which == 0) relocatePanel();
+                else if (which == 1) showConnection();
+                else if (which == 2 && main != null) main.reload();
+                else if (which == 3) {
+                    String browserUrl = config != null ? config.browserFallbackUrl() : "";
+                    if (browserUrl.isEmpty()) toast("请先配置局域网地址或外部跳转页");
+                    else openExternal(browserUrl);
+                }
             }).setNegativeButton("返回", null).show();
     }
 
@@ -505,7 +802,7 @@ public final class MainActivity extends Activity {
         }
         if (!children.isEmpty()) { closeChild(children.peek()); return; }
         if (main == null) { finish(); return; }
-        if (!endpoint.contains(main.getUrl())) { main.loadUrl(endpoint.url()); return; }
+        if (!endpoint.contains(main.getUrl())) { main.loadUrl(endpoint.isBuiltinRelay() ? config.entryUrl() : endpoint.url()); return; }
         main.evaluateJavascript("Boolean(window.__tmuxAndroidBack && window.__tmuxAndroidBack())", handled -> {
             if (isFinishing() || isDestroyed() || main == null) return;
             if ("true".equals(handled)) return;
@@ -524,8 +821,14 @@ public final class MainActivity extends Activity {
     private void closeCustomView() { if (customView != null) { root.removeView(customView); customView = null; customViewCallback.onCustomViewHidden(); customViewCallback = null; } }
 
     private void openExternal(String url) {
-        if (url == null || !(url.startsWith("https://") || url.startsWith("http://") || url.startsWith("mailto:"))) { toast("暂不支持打开这个链接"); return; }
-        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { toast("没有可用的浏览器"); }
+        String safe = PanelEndpoint.sanitizeExternalUrl(url);
+        if (safe == null) {
+            toast(PanelEndpoint.hasSensitiveFragment(url)
+                ? "已拦截包含登录凭据的外部跳转"
+                : "暂不支持打开这个链接");
+            return;
+        }
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safe))); } catch (Exception e) { toast("没有可用的浏览器"); }
     }
 
     private void restorePanelTheme() {
@@ -549,7 +852,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        if (main != null && endpoint.contains(main.getUrl())) out.putString("lastUrl", main.getUrl());
+        if (main != null && endpoint != null && config != null && config.isConfigured()) {
+            String safeUrl = PanelEndpoint.sanitizeSavedStateUrl(main.getUrl(), endpoint, config.entryUrl());
+            if (safeUrl != null) out.putString("lastUrl", safeUrl);
+        }
     }
     private void publishActivityState(String state, boolean immediate) {
         if (main == null || endpoint == null || !endpoint.contains(main.getUrl())) return;

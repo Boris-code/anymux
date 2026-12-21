@@ -8,14 +8,26 @@ if [[ ! -d "$ANDROID_HOME" ]]; then
   echo "Android SDK not found; set ANDROID_HOME." >&2
   exit 1
 fi
-if [[ -z "${ANYMUX_URL:-}" && -f "$PROJECT_DIR/plugins/ui/client/js/relay-config.js" ]]; then
-  ANYMUX_URL="$(node --input-type=module - "$PROJECT_DIR/plugins/ui/client/js/relay-config.js" <<'JS'
+if [[ -z "${ANYMUX_URL:-}" && "${ANYMUX_USE_LOCAL_RELAY:-0}" == "1" ]]; then
+  ROAMING_CFG="$(anymux_dir .config)/roaming.json"
+  if [[ -f "$ROAMING_CFG" ]]; then
+    ANYMUX_URL="$(node --input-type=module - "$ROAMING_CFG" <<'JS'
 import { readFileSync } from 'node:fs';
-const match = readFileSync(process.argv[2], 'utf8').match(/PANEL_RELAY_PAGE\s*=\s*['"]([^'"]+)['"]/);
-if (match) process.stdout.write(match[1]);
+try {
+  const data = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  const candidate = data?.relay?.pagesUrl || data?.relay?.pagesURL || data?.pagesUrl || data?.pagesURL || '';
+  if (typeof candidate === 'string' && candidate.startsWith('https://')) {
+    process.stdout.write(candidate);
+  }
+} catch {}
 JS
 )"
-  export ANYMUX_URL
+    export ANYMUX_URL
+  fi
+fi
+export ANYMUX_URL="${ANYMUX_URL:-}"
+if [[ -z "${NODE_BIN:-}" ]] && command -v node >/dev/null 2>&1; then
+  export NODE_BIN="$(command -v node)"
 fi
 if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
   export JAVA_HOME="$(/usr/libexec/java_home -v '17+')"

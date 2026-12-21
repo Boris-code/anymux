@@ -2,6 +2,10 @@ import groovy.json.JsonOutput
 
 plugins { id 'com.android.application' }
 
+def repoRoot = rootProject.projectDir.parentFile
+def relayAssetsDir = layout.buildDirectory.dir('generated/relayAssets/assets')
+def caCertEnv = providers.environmentVariable('ANYMUX_CA_CERT').getOrElse('')
+
 android {
     namespace 'com.anymux.app'
     compileSdk 36
@@ -12,10 +16,12 @@ android {
         versionCode 1
         versionName '1.0.0'
         buildConfigField 'String', 'DEFAULT_ENDPOINT', JsonOutput.toJson(providers.environmentVariable('ANYMUX_URL').getOrElse(''))
+        buildConfigField 'boolean', 'HAS_BUNDLED_CA', caCertEnv.isEmpty() ? 'false' : 'true'
     }
     buildFeatures { buildConfig true }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     sourceSets.main.res.srcDir(layout.buildDirectory.dir('generated/panelTrust/res'))
+    sourceSets.main.assets.srcDir(relayAssetsDir)
     buildTypes { release { minifyEnabled false } }
 }
 
@@ -46,7 +52,57 @@ def trustResources = tasks.register('generatePanelTrust') {
 </network-security-config>'''
     }
 }
-tasks.named('preBuild').configure { dependsOn trustResources }
+
+def relayAssets = tasks.register('generateRelayAssets') {
+    def builderScript = new File(repoRoot, 'lib/relay-builder.js')
+    def templateFile = new File(repoRoot, 'relay/index.template.html')
+    def relayScript = new File(repoRoot, 'relay/relay.js')
+    def themeScript = new File(repoRoot, 'plugins/ui/client/js/theme.js')
+    def nodeOverride = providers.environmentVariable('NODE_BIN').getOrElse('')
+    inputs.file(builderScript)
+    inputs.file(templateFile)
+    inputs.file(relayScript)
+    inputs.file(themeScript)
+    outputs.dir(relayAssetsDir)
+    doLast {
+        def outRoot = relayAssetsDir.get().asFile
+        delete outRoot
+        def relayOut = new File(outRoot, 'relay')
+        relayOut.mkdirs()
+
+        def candidates = [
+            nodeOverride,
+            '/opt/homebrew/bin/node',
+            '/usr/local/bin/node',
+            '/usr/bin/node',
+        ].findAll { it != null && !it.isEmpty() }
+        def nodeBin = candidates.find { new File(it).canExecute() } ?: 'node'
+
+        def pb = new ProcessBuilder(
+            nodeBin,
+            builderScript.absolutePath,
+            '--builtin',
+            '--out',
+            relayOut.absolutePath
+        )
+        pb.directory(repoRoot)
+        pb.redirectErrorStream(true)
+        def proc = pb.start()
+        def output = proc.inputStream.getText('UTF-8')
+        def exitCode = proc.waitFor()
+        if (exitCode != 0) {
+            throw new GradleException("generateRelayAssets failed (exit ${exitCode}): ${output}")
+        }
+        ['index.html', 'relay.js', 'theme.js', 'relay-config.js'].each { name ->
+            def artifact = new File(relayOut, name)
+            if (!artifact.isFile()) {
+                throw new GradleException("generateRelayAssets did not produce ${artifact}")
+            }
+        }
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn trustResources, relayAssets }
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.14.0'

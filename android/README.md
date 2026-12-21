@@ -2,26 +2,35 @@
 
 Android 8.0+ 的轻量原生客户端。使用与网页、Swift 客户端相同的服务和工作台，网页更新后下次刷新即可生效。应用采用项目的 K 方案图标。
 
-移动客户端首次默认使用白色 Oyster 主题，原生连接页保持浅色。手动切换的工作台主题会保存到应用配置，下次启动或服务 IP 变化后继续沿用，不影响网页和 Swift 客户端自己的主题设置。
+移动客户端首次默认使用浅色 `misty-ink`（云雾水墨）主题，原生连接页保持浅色。手动切换的工作台主题会保存到应用配置，下次启动或服务 IP 变化后继续沿用，不影响网页和 Swift 客户端自己的主题设置。
+
+## 内置离线跳转页与零公网依赖
+
+构建阶段由 `generateRelayAssets` 调用 `node ../lib/relay-builder.js --builtin` 将通用静态跳转页生成到 Gradle 构建输出目录（`build/generated/relayAssets/assets/relay/`），**不会向仓库源码树写入任何私有域名、个人跳转页链接或证书**。运行时通过 `androidx.webkit.WebViewAssetLoader` 挂载在本地安全源 `https://appassets.androidplatform.net/relay/index.html`：
+
+- **无外网可用**：直接从 APK 本地资产加载引导页，探活上次可达局域网地址并把登录态写回本地资产源，不依赖 GitHub Pages 或公网 DoH。
+- **有外网自动漫游**：配置 DuckDNS 动态域名后，冷启动并行探活上次局域网地址与双 DoH 竞速，IP 变更时自动切换并保存新地址。
+- **兼容外部跳转页**：仍可在连接设置的「自定义外部跳转页」中填写已有 HTTPS 引导页。
 
 ## 构建与安装
 
-需要 JDK 17+、Android SDK Platform 36 / Build Tools 36，以及可访问 Maven 仓库的网络。Gradle Wrapper 固定为 8.13。
+需要 JDK 17+、Node.js、Android SDK Platform 36 / Build Tools 36，以及可访问 Maven 仓库的网络。Gradle Wrapper 固定为 8.13。
 
 ```bash
-# 可选：预填首次连接地址
+# 默认构建：不包含个人链接，启动走内置离线引导页与扫码/分步设置
+npm run build:android
+# 可选：显式预填默认地址，或从 ~/.config/anymux/roaming.json 读取个人跳转页
 ANYMUX_URL=https://192.168.1.10:7681 npm run build:android
+ANYMUX_USE_LOCAL_RELAY=1 npm run build:android
 # APK: dist/android/Anymux.apk
 adb -s YOUR_DEVICE_SERIAL install -r dist/android/Anymux.apk
 ```
 
 构建脚本依次运行 Java 单元测试、Android Lint 和 APK 构建，产物使用本机 Android debug key 签名，可以直接安装。同一签名可以覆盖升级；面向应用商店分发时需要另行配置正式签名，不要提交密钥。SDK 非默认路径时设置 `ANDROID_HOME`；非 macOS 系统自行配置 `JAVA_HOME`。
 
-首次启动填写手机可访问的服务地址，随后在原有登录页登录。地址和登录状态分别保存在应用私有配置与 WebView 存储中。手机里的 `localhost` 指手机自身，通常需要填写电脑的局域网、公网或 VPN 地址。
+首次启动可点击「扫描电脑二维码」或按步骤填写局域网地址与可选 DuckDNS 动态域名。地址与连接偏好保存在应用私有 `SharedPreferences`，登录状态保存在本地安全源与面板 WebView 存储中。手机里的 `localhost` 指手机自身，请填写电脑的局域网或 VPN 地址。
 
-优先使用项目的引导页链接。构建时未设置 `ANYMUX_URL`，脚本会从本机 `plugins/ui/client/js/relay-config.js` 读取引导页作为首次默认值；该部署文件不会提交。应用持久化保存引导链接，每次冷启动重新解析当前服务地址，保留引导页自身的登录存储和会话交接，不把临时 IP 或交接 Token 写入连接配置。
-
-也可点击“扫描电脑二维码”完成配置。PC 端二维码内容约定为**原始 HTTP(S) 引导页 URL**，不包含密码、Token、查询参数或页面片段。识别后显示地址，点击“连接工作台”保存；以后启动无需再扫。取消扫码或无效二维码不覆盖已有配置。二维码展示功能可在 PC 端后续接入同一链接。
+PC 端设置页生成的二维码采用 `anymux://connect?ip=<局域网IP>&port=<端口>&dns=<可选DuckDNS>&fp=<可选CA指纹>` 结构化配对链接（同时也兼容原始 `https://` 直连地址或外部引导页链接），不包含账号、密码、会话 Token 或 DuckDNS API Token。扫码后自动填入对应字段，确认即可保存；从内置跳转页点击「扫描二维码」则会直接保存并重连。取消扫码或无效二维码不覆盖已有配置。
 
 ## HTTPS
 
