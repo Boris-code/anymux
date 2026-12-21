@@ -16,7 +16,7 @@ ROAMING_JSON="${ROAMING_CONFIG:-$CONFIG_DIR/roaming.json}"
 SITE_DIR="${RELAY_SITE_DIR:-$CONFIG_DIR/relay-site}"
 CA_CRT="$CONFIG_DIR/ca/ca.crt"
 PORT="${PANEL_PORT:-7681}"
-ALLOW_CIDRS="${RELAY_ALLOW_CIDRS:-}"
+ALLOW_CIDRS="${RELAY_ALLOW_CIDRS:-${ALLOW_CIDRS:-}}"
 PUBLISH=0
 
 usage() {
@@ -67,7 +67,6 @@ fi
 : "${PAGES_URL:?set PAGES_URL, e.g. https://relay.example.com/ or https://YOU.github.io/relay/}"
 
 ALL_CIDRS=()
-EXTRA_CIDR_ARGS=()
 if [[ -n "$ALLOW_CIDRS" ]]; then
   IFS=',' read -r -a _env_cidrs <<< "$ALLOW_CIDRS"
   for _c in "${_env_cidrs[@]}"; do
@@ -79,14 +78,75 @@ if [[ ${#CLI_CIDRS[@]} -gt 0 ]]; then
     [[ -n "$_c" ]] && ALL_CIDRS+=("$_c")
   done
 fi
-if [[ ${#ALL_CIDRS[@]} -gt 0 ]]; then
-  for _c in "${ALL_CIDRS[@]}"; do
-    EXTRA_CIDR_ARGS+=(--allow-cidr "$_c")
-  done
-fi
+HAS_EXPLICIT_CIDRS=0
 MERGED_ALLOW_CIDRS=""
 if [[ ${#ALL_CIDRS[@]} -gt 0 ]]; then
+  HAS_EXPLICIT_CIDRS=1
   MERGED_ALLOW_CIDRS="$(IFS=','; printf '%s' "${ALL_CIDRS[*]}")"
+fi
+
+# Persist runtime roaming config in user config dir (0600) BEFORE rendering
+# relay-site so index.html mtime >= roaming.json updatedAt, and preserve any
+# existing relay.allowCidrs when neither env nor CLI overrides them.
+ROAMING_STORE="$PROJECT_DIR/lib/roaming-config.js"
+ROAMING_SAVED="$(node --input-type=module - "$BUILDER" "$ROAMING_STORE" "$CONFIG_DIR" "$ROAMING_JSON" "$DUCKDNS_DOMAIN" "$PORT" "$PAGES_URL" "$HAS_EXPLICIT_CIDRS" "$MERGED_ALLOW_CIDRS" <<'JS'
+import { pathToFileURL } from 'node:url';
+
+const [
+  builderPath,
+  storePath,
+  configDir,
+  roamingPath,
+  domain,
+  port,
+  pagesUrl,
+  hasExplicitCidrs,
+  allowCidrsRaw,
+] = process.argv.slice(2);
+const { validateRelayInputs } = await import(pathToFileURL(builderPath).href);
+const { writeRoamingConfig } = await import(pathToFileURL(storePath).href);
+const explicit = hasExplicitCidrs === '1';
+const validated = validateRelayInputs({
+  domain,
+  port,
+  pagesUrl,
+  allowCidrs: explicit ? allowCidrsRaw : [],
+});
+
+const relayPatch = {
+  pagesUrl: validated.pagesUrl,
+  port: validated.port,
+};
+if (explicit) {
+  relayPatch.allowCidrs = validated.allowCidrs;
+}
+
+const saved = writeRoamingConfig(
+  { configDir, roamingPath, env: {} },
+  {
+    duckdns: { domain: validated.fqdn },
+    relay: relayPatch,
+  },
+);
+const outUrl = saved.relay.pagesUrl || validated.pagesUrl;
+const outCidrs = Array.isArray(saved.relay.allowCidrs) ? saved.relay.allowCidrs.join(',') : '';
+process.stdout.write(`${outUrl}\n${outCidrs}\n`);
+JS
+)"
+
+NORMALIZED_URL=""
+EFFECTIVE_ALLOW_CIDRS=""
+{
+  IFS= read -r NORMALIZED_URL
+  IFS= read -r EFFECTIVE_ALLOW_CIDRS || true
+} <<< "$ROAMING_SAVED"
+
+EXTRA_CIDR_ARGS=()
+if [[ -n "$EFFECTIVE_ALLOW_CIDRS" ]]; then
+  IFS=',' read -r -a _effective_cidrs <<< "$EFFECTIVE_ALLOW_CIDRS"
+  for _c in "${_effective_cidrs[@]}"; do
+    [[ -n "$_c" ]] && EXTRA_CIDR_ARGS+=(--allow-cidr "$_c")
+  done
 fi
 
 BUILD_ARGS=(
@@ -106,33 +166,8 @@ fi
 
 BUILD_JSON="$(node "$BUILDER" "${BUILD_ARGS[@]}")"
 
-# Persist runtime roaming config in user config dir (0600), never inside the repo.
-ROAMING_STORE="$PROJECT_DIR/lib/roaming-config.js"
-NORMALIZED_URL="$(node --input-type=module - "$BUILDER" "$ROAMING_STORE" "$CONFIG_DIR" "$ROAMING_JSON" "$DUCKDNS_DOMAIN" "$PORT" "$PAGES_URL" "$MERGED_ALLOW_CIDRS" <<'JS'
-import { pathToFileURL } from 'node:url';
-
-const [builderPath, storePath, configDir, roamingPath, domain, port, pagesUrl, allowCidrsRaw] = process.argv.slice(2);
-const { validateRelayInputs } = await import(pathToFileURL(builderPath).href);
-const { writeRoamingConfig } = await import(pathToFileURL(storePath).href);
-const validated = validateRelayInputs({ domain, port, pagesUrl, allowCidrs: allowCidrsRaw });
-
-const saved = writeRoamingConfig(
-  { configDir, roamingPath, env: {} },
-  {
-    duckdns: { domain: validated.fqdn },
-    relay: {
-      pagesUrl: validated.pagesUrl,
-      port: validated.port,
-      allowCidrs: validated.allowCidrs,
-    },
-  },
-);
-process.stdout.write(saved.relay.pagesUrl || validated.pagesUrl);
-JS
-)"
-
-echo "✓ Rendered relay site → $SITE_DIR"
 echo "✓ Saved runtime roaming config → $ROAMING_JSON ($NORMALIZED_URL)"
+echo "✓ Rendered relay site → $SITE_DIR"
 if [[ -n "$BUILD_JSON" ]]; then
   :
 fi

@@ -52,7 +52,8 @@
 
   function stepDone(status) {
     if (!status) return { 1: false, 2: false, 3: false, 4: false };
-    var step1 = Boolean(status.listen && status.listen.lanEnabled && status.listen.tlsEnabled && status.ca && status.ca.exists && status.ca.leafValidForIp);
+    var ipAllowed = !status.network || status.network.primaryIpAllowed !== false;
+    var step1 = Boolean(status.listen && status.listen.lanEnabled && status.listen.tlsEnabled && status.ca && status.ca.exists && status.ca.leafValidForIp && ipAllowed);
     var step2 = Boolean(status.duckdns && status.duckdns.enabled && status.duckdns.domain && status.duckdns.hasToken);
     var step3 = Boolean(status.pairingUri || (status.relay && status.relay.pagesUrl));
     var step4 = Boolean(state.checks && Array.isArray(state.checks.items) && state.checks.items.every(function (i) { return i.status === 'pass' || i.status === 'skip'; }));
@@ -95,7 +96,7 @@
       ? (status.network.primaryIp ? status.network.primaryIp + ':' + status.listen.port : '0.0.0.0:' + status.listen.port)
       : '仅本机 (' + status.listen.host + ')';
     var listenBadge = status.listen.lanEnabled && status.listen.tlsEnabled
-      ? badgeHtml('pass', 'HTTPS')
+      ? (status.network && status.network.primaryIpAllowed === false ? badgeHtml('warn', '需放行网段') : badgeHtml('pass', 'HTTPS'))
       : status.listen.lanEnabled
         ? badgeHtml('warn', 'HTTP')
         : badgeHtml('fail', '未开放');
@@ -119,6 +120,36 @@
       + '<div class="ms-card roam-kpi"><span class="roam-kpi-label">动态域名</span><div class="roam-actions"><span class="roam-kpi-value">' + esc(dnsText) + '</span>' + dnsBadge + '</div></div>'
       + '<div class="ms-card roam-kpi"><span class="roam-kpi-label">接入入口</span><div class="roam-actions"><span class="roam-kpi-value">' + esc(entryText) + '</span>' + entryBadge + '</div></div>'
       + '</div>';
+  }
+
+  function renderAllowlistBanner(status) {
+    var net = status && status.network;
+    if (!net || net.primaryIpAllowed !== false || !Array.isArray(net.suggestedCidrs) || !net.suggestedCidrs.length) {
+      return '';
+    }
+    var cidr8 = '';
+    var cidr16 = '';
+    var others = [];
+    net.suggestedCidrs.forEach(function (cidr) {
+      if (!cidr8 && /\/8$/.test(cidr)) cidr8 = cidr;
+      else if (!cidr16 && /\/16$/.test(cidr)) cidr16 = cidr;
+      else others.push(cidr);
+    });
+    var ordered = [];
+    if (cidr8) ordered.push({ cidr: cidr8, label: '放行 ' + cidr8 + '（整个企业网段）', primary: true });
+    if (cidr16) ordered.push({ cidr: cidr16, label: '放行 ' + cidr16, primary: !cidr8 });
+    others.forEach(function (cidr) {
+      ordered.push({ cidr: cidr, label: '放行 ' + cidr, primary: ordered.length === 0 });
+    });
+    var busy = state.busyAction === 'allow-cidr';
+    return '<div class="roam-banner roam-banner-alert" role="alert" data-roam-cidr-banner="1">'
+      + '<div class="roam-banner-text">当前局域网地址 <code>' + esc(net.primaryIp) + '</code> 不在默认私有网段（RFC 1918 / 100.64/10）内，手机跳转页与 Android 客户端会拒绝连接。点击下方按钮一键放行并更新配对码：</div>'
+      + '<div class="roam-actions">'
+      + ordered.map(function (btn) {
+        return '<button type="button" class="ms-btn' + (btn.primary ? ' primary' : '') + '" data-roam-action="allow-cidr" data-roam-cidr="' + esc(btn.cidr) + '"' + (busy ? ' disabled' : '') + '>'
+          + esc(btn.label) + '</button>';
+      }).join('')
+      + '</div></div>';
   }
 
   function renderStepCard(num, title, done, summary, optionalLabel, bodyHtml) {
@@ -215,19 +246,34 @@
       + (d.lastError ? ' · 最近异常：' + esc(d.lastError) : '') + '</p>';
   }
 
+  function renderAllowCidrsEditor(status) {
+    var current = (status.relay && Array.isArray(status.relay.allowCidrs)) ? status.relay.allowCidrs.join(', ') : '';
+    return '<div class="roam-cidr-section">'
+      + '<label class="roam-field"><span>额外允许的内网网段（CIDR，可选）</span>'
+      + '<input id="roam-allow-cidrs" type="text" autocapitalize="none" spellcheck="false" placeholder="如 198.51.100.0/24" value="' + esc(current) + '">'
+      + '</label>'
+      + '<div class="roam-actions">'
+      + '<button type="button" class="ms-btn" data-roam-action="save-allow-cidrs"' + (state.busyAction === 'save-allow-cidrs' ? ' disabled' : '') + '>'
+      + (state.busyAction === 'save-allow-cidrs' ? '保存中…' : '保存允许网段') + '</button>'
+      + '<span class="roam-inline-note">多个网段用英文逗号分隔，支持 /8–/32（默认已放行 RFC 1918 与 100.64/10）。</span>'
+      + '</div></div>';
+  }
+
   function renderStep3Body(status) {
     var mode = state.accessMode;
     var seg = '<div class="appearance-segmented" role="tablist" aria-label="手机接入方式" style="margin-top:14px">'
       + '<button type="button" class="appearance-seg-btn' + (mode === 'android' ? ' active' : '') + '" data-roam-access="android" aria-pressed="' + (mode === 'android' ? 'true' : 'false') + '">Android App（推荐 · 离线可用）</button>'
       + '<button type="button" class="appearance-seg-btn' + (mode === 'browser' ? ' active' : '') + '" data-roam-access="browser" aria-pressed="' + (mode === 'browser' ? 'true' : 'false') + '">浏览器静态跳转页（可选）</button>'
       + '</div>';
+    var cidrEditor = renderAllowCidrsEditor(status);
 
     if (mode === 'android') {
       return seg
         + '<p class="roam-inline-note">Android App 已内置离线跳转页：无需 GitHub Pages，公网断开时也能自动按上次局域网地址直连。</p>'
         + '<div class="roam-actions">'
         + '<button type="button" class="ms-btn primary" data-roam-goto-step="4">前往步骤 4 扫码配对</button>'
-        + '</div>';
+        + '</div>'
+        + cidrEditor;
     }
 
     var exportedNote = state.exportResult
@@ -246,12 +292,14 @@
       + '<button type="button" class="ms-btn" data-roam-action="export-relay"' + (state.busyAction === 'export-relay' ? ' disabled' : '') + '>'
       + (state.busyAction === 'export-relay' ? '生成中…' : '生成跳转页到配置目录') + '</button>'
       + '</div>'
-      + exportedNote;
+      + exportedNote
+      + cidrEditor;
   }
 
   function renderStep4Body(status) {
     var items = (state.checks && Array.isArray(state.checks.items)) ? state.checks.items : [
       { id: 'lanHttps', label: '局域网监听与 HTTPS', status: 'skip', detail: '点击下方按钮运行自检' },
+      { id: 'ipAllowlist', label: '局域网网段白名单', status: 'skip', detail: '—' },
       { id: 'certSanMatch', label: '证书 SAN 匹配当前 IP', status: 'skip', detail: '—' },
       { id: 'pingEndpoint', label: '探活接口 /api/auth/ping', status: 'skip', detail: '—' },
       { id: 'duckdnsMatch', label: 'DuckDNS 解析一致', status: 'skip', detail: '—' },
@@ -323,6 +371,7 @@
       + '<div class="intro roam-head"><h2>手机与漫游</h2>'
       + '<button type="button" class="ms-btn" data-roam-action="refresh"' + (state.loading ? ' disabled' : '') + '>刷新状态</button></div>'
       + renderStatusStrip(s)
+      + renderAllowlistBanner(s)
       + '<div class="roam-steps">'
       + renderStepCard(1, '1. 本机 HTTPS 与证书', done[1], s.network.directUrl || s.listen.host, '', renderStep1Body(s))
       + renderStepCard(2, '2. 局域网动态域名（DuckDNS）', done[2], s.duckdns.fqdn || '未启用', '可选', renderStep2Body(s))
@@ -433,6 +482,33 @@
         return;
       }
 
+      var dnsDraft = null;
+      if (action === 'save-dns') {
+        var enabledEl = host.querySelector('#roam-duck-enabled');
+        var domainEl = host.querySelector('#roam-duck-domain');
+        var tokenEl = host.querySelector('#roam-duck-token');
+        dnsDraft = {
+          enabled: Boolean(enabledEl && enabledEl.checked),
+          domain: domainEl ? domainEl.value.trim() : '',
+          token: tokenEl ? tokenEl.value.trim() : '',
+        };
+      }
+      var clickedCidr = action === 'allow-cidr' ? (act.dataset.roamCidr || '').trim() : '';
+      var allowCidrsDraft = '';
+      var hasAllowCidrsInput = false;
+      var pagesUrlDraft = '';
+      if (action === 'save-allow-cidrs' || action === 'save-relay') {
+        var cidrInputEl = host.querySelector('#roam-allow-cidrs');
+        if (cidrInputEl) {
+          hasAllowCidrsInput = true;
+          allowCidrsDraft = cidrInputEl.value.trim();
+        }
+      }
+      if (action === 'save-relay') {
+        var urlInputEl = host.querySelector('#roam-pages-url');
+        pagesUrlDraft = urlInputEl ? urlInputEl.value.trim() : '';
+      }
+
       state.busyAction = action;
       renderInto(host);
       try {
@@ -441,16 +517,13 @@
           if (caRes && caRes.status) state.status = caRes.status;
           toast(caRes && caRes.reloaded ? '证书已更新并热重载' : '本地 CA 证书已就绪');
         } else if (action === 'save-dns') {
-          var enabledEl = host.querySelector('#roam-duck-enabled');
-          var domainEl = host.querySelector('#roam-duck-domain');
-          var tokenEl = host.querySelector('#roam-duck-token');
           var payload = {
             duckdns: {
-              enabled: Boolean(enabledEl && enabledEl.checked),
-              domain: domainEl ? domainEl.value.trim() : '',
+              enabled: dnsDraft.enabled,
+              domain: dnsDraft.domain,
             },
           };
-          if (tokenEl && tokenEl.value.trim()) payload.duckdns.token = tokenEl.value.trim();
+          if (dnsDraft.token) payload.duckdns.token = dnsDraft.token;
           state.status = await global.Api.put('/api/roaming/config', payload);
           if (payload.duckdns.enabled) {
             var syncRes = await global.Api.post('/api/roaming/sync', {});
@@ -464,10 +537,29 @@
             duckdns: { enabled: false, clearToken: true },
           });
           toast('DuckDNS Token 已清除');
-        } else if (action === 'save-relay') {
-          var urlEl = host.querySelector('#roam-pages-url');
+        } else if (action === 'allow-cidr') {
+          if (clickedCidr) {
+            var existingCidrs = (state.status && state.status.relay && Array.isArray(state.status.relay.allowCidrs))
+              ? state.status.relay.allowCidrs.slice()
+              : [];
+            if (existingCidrs.indexOf(clickedCidr) === -1) existingCidrs.push(clickedCidr);
+            state.status = await global.Api.put('/api/roaming/config', {
+              relay: { allowCidrs: existingCidrs },
+            });
+            state.checks = null;
+            toast('已放行网段 ' + clickedCidr + '，配对码已更新');
+          }
+        } else if (action === 'save-allow-cidrs') {
           state.status = await global.Api.put('/api/roaming/config', {
-            relay: { pagesUrl: urlEl ? urlEl.value.trim() : '' },
+            relay: { allowCidrs: allowCidrsDraft },
+          });
+          state.checks = null;
+          toast(allowCidrsDraft ? '允许网段已保存' : '已清空额外允许网段');
+        } else if (action === 'save-relay') {
+          var relayPayload = { pagesUrl: pagesUrlDraft };
+          if (hasAllowCidrsInput) relayPayload.allowCidrs = allowCidrsDraft;
+          state.status = await global.Api.put('/api/roaming/config', {
+            relay: relayPayload,
           });
           toast('跳转页地址已实时生效');
         } else if (action === 'export-relay') {

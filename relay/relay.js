@@ -295,16 +295,82 @@
     return false;
   }
 
-  function matchesCidr(ipNum, cidr) {
-    if (typeof cidr !== 'string') return false;
-    var idx = cidr.indexOf('/');
-    if (idx <= 0) return false;
-    var net = parseStrictIpv4(cidr.slice(0, idx));
-    var pStr = cidr.slice(idx + 1);
-    if (!net || !/^(?:[1-9]|[12]\d|3[0-2])$/.test(pStr)) return false;
+  var FORBIDDEN_RANGES = [
+    [0x00000000, 0x00ffffff], // 0.0.0.0/8
+    [0x7f000000, 0x7fffffff], // 127.0.0.0/8 loopback
+    [0xa9fe0000, 0xa9feffff], // 169.254.0.0/16 link-local
+    [0xe0000000, 0xffffffff], // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved/broadcast
+  ];
+
+  function uint32ToIpv4(num) {
+    var n = num >>> 0;
+    return ((n >>> 24) & 255) + '.' + ((n >>> 16) & 255) + '.' + ((n >>> 8) & 255) + '.' + (n & 255);
+  }
+
+  function parseValidCidr(raw) {
+    if (typeof raw !== 'string') return null;
+    var trimmed = raw.trim();
+    var idx = trimmed.indexOf('/');
+    if (idx <= 0 || trimmed.indexOf('/', idx + 1) !== -1) return null;
+    var net = parseStrictIpv4(trimmed.slice(0, idx));
+    var pStr = trimmed.slice(idx + 1);
+    if (!net || !/^(?:[89]|[12]\d|3[0-2])$/.test(pStr)) return null;
     var prefix = Number(pStr);
     var mask = prefix === 32 ? 0xffffffff : ((0xffffffff << (32 - prefix)) >>> 0);
-    return ((ipNum & mask) >>> 0) === ((net.num & mask) >>> 0);
+    var start = (net.num & mask) >>> 0;
+    var end = (start | ((~mask) >>> 0)) >>> 0;
+    for (var i = 0; i < FORBIDDEN_RANGES.length; i++) {
+      if (start <= FORBIDDEN_RANGES[i][1] && end >= FORBIDDEN_RANGES[i][0]) return null;
+    }
+    return {
+      cidr: uint32ToIpv4(start) + '/' + prefix,
+      start: start,
+      mask: mask,
+      prefix: prefix,
+    };
+  }
+
+  function parseAllowCidrsStrict(raw) {
+    var list = Array.isArray(raw) ? raw : String(raw || '').split(',');
+    var out = [];
+    var seen = Object.create(null);
+    for (var i = 0; i < list.length; i++) {
+      var item = String(list[i] || '').trim();
+      if (!item) continue;
+      var parsed = parseValidCidr(item);
+      if (!parsed) return null;
+      if (!seen[parsed.cidr]) {
+        seen[parsed.cidr] = true;
+        out.push(parsed.cidr);
+      }
+    }
+    return out;
+  }
+
+  function sanitizeAllowCidrs(raw) {
+    var list = Array.isArray(raw) ? raw : String(raw || '').split(',');
+    var out = [];
+    var seen = Object.create(null);
+    for (var i = 0; i < list.length; i++) {
+      var item = String(list[i] || '').trim();
+      if (!item) continue;
+      var parsed = parseValidCidr(item);
+      if (parsed && !seen[parsed.cidr]) {
+        seen[parsed.cidr] = true;
+        out.push(parsed.cidr);
+      }
+    }
+    return out;
+  }
+
+  function mergeAllowCidrs(baseList, extraList) {
+    return sanitizeAllowCidrs((baseList || []).concat(extraList || []));
+  }
+
+  function matchesCidr(ipNum, cidr) {
+    var parsed = parseValidCidr(cidr);
+    if (!parsed) return false;
+    return ((ipNum & parsed.mask) >>> 0) === parsed.start;
   }
 
   function isAllowedPanelIp(ipStr, extraCidrs) {
@@ -331,7 +397,6 @@
     ? window.PANEL_RELAY_CONFIG
     : {};
   var isBuiltin = Boolean(rawConfig.builtin);
-  var allowCidrs = Array.isArray(rawConfig.allowCidrs) ? rawConfig.allowCidrs.slice() : [];
   var caFingerprint = typeof rawConfig.caFingerprint === 'string' ? rawConfig.caFingerprint.trim() : '';
 
   var BUILTIN_CFG_KEY = 'panel_relay_builtin_config';
@@ -352,6 +417,7 @@
   }
 
   var builtinSaved = loadBuiltinSaved();
+  var allowCidrs = mergeAllowCidrs(rawConfig.allowCidrs, builtinSaved.allowCidrs);
   var activeName = String(rawConfig.name || builtinSaved.name || '').trim().toLowerCase();
   var activePort = parseValidPort(rawConfig.port || builtinSaved.port, 7681);
 
@@ -513,6 +579,7 @@
       if (payload.Status !== 0) return { ok: false, reason: 'network' };
       var answers = Array.isArray(payload.Answer) ? payload.Answer : [];
       var sawTypeA = false;
+      var firstRejectedIp = '';
       for (var i = 0; i < answers.length; i++) {
         var a = answers[i];
         if (!a || a.type !== 1 || typeof a.data !== 'string') continue;
@@ -520,8 +587,11 @@
         if (isAllowedPanelIp(a.data, allowCidrs)) {
           return { ok: true, ip: a.data };
         }
+        if (!firstRejectedIp) firstRejectedIp = a.data;
       }
-      return { ok: false, reason: sawTypeA ? 'invalid' : 'nxdomain' };
+      return sawTypeA
+        ? { ok: false, reason: 'invalid', rejectedIp: firstRejectedIp }
+        : { ok: false, reason: 'nxdomain' };
     } catch (err) {
       var isTimeout = Boolean(req.controller.signal.aborted || (err && err.name === 'AbortError'));
       return { ok: false, reason: isTimeout ? 'timeout' : 'network' };
@@ -535,6 +605,7 @@
       var settled = false;
       var remaining = DOH_ENDPOINTS.length;
       var reasons = [];
+      var rejectedIp = '';
       var secondStarted = false;
       var hedgeTimer = null;
 
@@ -561,6 +632,7 @@
             return;
           }
           reasons.push(r.reason);
+          if (!rejectedIp && r.rejectedIp) rejectedIp = r.rejectedIp;
           remaining--;
           if (idx === 0 && !secondStarted) {
             secondStarted = true;
@@ -569,7 +641,10 @@
             return;
           }
           if (remaining <= 0) {
-            finish({ ok: false, reason: pickReason() });
+            var reason = pickReason();
+            finish(reason === 'invalid' && rejectedIp
+              ? { ok: false, reason: reason, rejectedIp: rejectedIp }
+              : { ok: false, reason: reason });
           }
         });
       }
@@ -634,7 +709,7 @@
     if (caBox && !isBuiltin) caBox.hidden = false;
   }
 
-  function showFailure(reason) {
+  function showFailure(reason, details) {
     revealNow();
     var messages = {
       offline: '当前未连接网络，请检查 Wi-Fi 或局域网连接',
@@ -647,8 +722,12 @@
     if (goBtn) goBtn.hidden = true;
     if (retryBtn) retryBtn.hidden = false;
 
+    var rejectedIp = details && typeof details.rejectedIp === 'string' ? details.rejectedIp.trim() : '';
     var last = readLastEndpoint();
-    if (last && useLastBtn) {
+    if (reason === 'invalid' && rejectedIp) {
+      if (useLastBtn) useLastBtn.hidden = !last;
+      setTarget(rejectedIp, '该地址不在允许的内网网段内，可在电脑端「设置 → 手机与漫游」添加允许网段后重试');
+    } else if (last && useLastBtn) {
       useLastBtn.hidden = false;
       setTarget(last.ip + ':' + last.port, '可尝试直接连接上次可用地址');
     } else {
@@ -741,7 +820,7 @@
             enterReachable(last.ip, last.port, savedToken, '正在进入工作台…', false);
             return;
           }
-          showFailure(dohRes.reason);
+          showFailure(dohRes.reason, dohRes);
           return;
         }
         var dohOrigin = 'https://' + dohRes.ip + ':' + activePort + '/';
@@ -759,7 +838,7 @@
     var resolved = await dohPromise;
     if (mySeq !== runSeq) return;
     if (!resolved.ok) {
-      showFailure(resolved.reason);
+      showFailure(resolved.reason, resolved);
       return;
     }
     var targetOrigin = 'https://' + resolved.ip + ':' + activePort + '/';
@@ -785,7 +864,16 @@
         var port = parseValidPort(uri.searchParams.get('port'), activePort);
         var fp = (uri.searchParams.get('fp') || '').trim();
         var relay = (uri.searchParams.get('relay') || '').trim();
-        if (ip && !isAllowedPanelIp(ip, allowCidrs)) return { error: '配对链接中的 IP 不在允许的内网范围内' };
+        var rawAllow = (uri.searchParams.get('allow') || '').trim();
+        var parsedAllow = [];
+        if (rawAllow) {
+          parsedAllow = parseAllowCidrsStrict(rawAllow);
+          if (!parsedAllow || !parsedAllow.length) {
+            return { error: '配对链接中的允许网段格式无效' };
+          }
+        }
+        var effectiveAllowCidrs = mergeAllowCidrs(allowCidrs, parsedAllow);
+        if (ip && !isAllowedPanelIp(ip, effectiveAllowCidrs)) return { error: '配对链接中的 IP 不在允许的内网范围内' };
         var fqdn = dns ? (dns.indexOf('.') >= 0 ? dns : dns + '.duckdns.org') : '';
         if (fqdn && !DNS_FQDN_RE.test(fqdn)) return { error: '配对链接中的域名格式无效' };
         if (fp && !/^[0-9A-Fa-f:]{8,95}$/.test(fp)) return { error: '配对链接中的证书指纹格式无效' };
@@ -798,7 +886,14 @@
           relayUrl = parsedRelay.href;
         }
         if (!ip && !fqdn && !relayUrl) return { error: '配对链接缺少服务器地址或域名' };
-        return { ip: ip, fqdn: fqdn, port: port, fp: fp ? fp.toUpperCase() : '', relayUrl: relayUrl };
+        return {
+          ip: ip,
+          fqdn: fqdn,
+          port: port,
+          fp: fp ? fp.toUpperCase() : '',
+          relayUrl: relayUrl,
+          allowCidrs: parsedAllow,
+        };
       } catch (_e) {
         return { error: '配对链接格式无效' };
       }
@@ -885,12 +980,17 @@
         return;
       }
 
+      if (parsed.allowCidrs && parsed.allowCidrs.length) {
+        allowCidrs = mergeAllowCidrs(allowCidrs, parsed.allowCidrs);
+      }
       activePort = parsed.port;
       if (parsed.fqdn) activeName = parsed.fqdn;
       var lanUrl = parsed.ip ? ('https://' + parsed.ip + ':' + parsed.port + '/') : '';
 
       if (isBuiltin && (parsed.ip || parsed.fqdn)) {
-        saveBuiltinConfig({ name: activeName, port: activePort, lastUrl: lanUrl || undefined });
+        var builtinPatch = { name: activeName, port: activePort, lastUrl: lanUrl || undefined };
+        if (allowCidrs.length) builtinPatch.allowCidrs = allowCidrs.slice();
+        saveBuiltinConfig(builtinPatch);
         var bridgePayload = {
           type: 'saveConnectionConfig',
           lanUrl: lanUrl,
@@ -898,6 +998,7 @@
           port: activePort,
           caFingerprint: parsed.fp || '',
         };
+        if (allowCidrs.length) bridgePayload.allowCidrs = allowCidrs.slice();
         if (parsed.relayUrl) bridgePayload.externalRelayUrl = parsed.relayUrl;
         postAndroid(bridgePayload);
       }

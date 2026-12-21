@@ -8,7 +8,11 @@ import { repoPath } from '../../lib/paths.js';
 import {
   computeCertSha256,
   extractRelayThemeScript,
+  isAllowedPanelIp,
+  isDefaultPrivateIpv4,
   renderRelaySite,
+  suggestAllowCidrsForIp,
+  validateCidr,
   validateRelayInputs,
 } from '../../lib/relay-builder.js';
 import { readRoamingConfig, writeRoamingConfig } from '../../lib/roaming-config.js';
@@ -190,6 +194,64 @@ describe('lib/relay-builder', () => {
     expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['0.0.0.0/0'] })).toThrow();
     expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['010.0.0.0/8'] })).toThrow();
     expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['999.1.1.1/24'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['198.51.100.0/7'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['198.51.100.0/33'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['198.51.100.0/08'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['0.0.0.0/8'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['127.0.0.0/8'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['127.0.0.1/32'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['169.254.0.0/16'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['169.0.0.0/8'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['224.0.0.0/8'] })).toThrow();
+    expect(() => validateRelayInputs({ domain: 'mybox', allowCidrs: ['240.0.0.0/8'] })).toThrow();
+  });
+
+  it('canonicalizes CIDRs and evaluates isDefaultPrivateIpv4, isAllowedPanelIp, and suggestAllowCidrsForIp accurately', () => {
+    expect(validateCidr('198.51.100.42/24')).toBe('198.51.100.0/24');
+    expect(validateCidr('203.0.113.5/8')).toBe('203.0.0.0/8');
+    expect(validateCidr('198.51.100.20/32')).toBe('198.51.100.20/32');
+    expect(() => validateCidr('203.0.0.0/7')).toThrow();
+    expect(() => validateCidr('127.0.0.0/8')).toThrow();
+    expect(() => validateCidr('169.0.0.0/8')).toThrow();
+    expect(() => validateCidr('224.0.0.0/4')).toThrow();
+
+    expect(isDefaultPrivateIpv4('10.1.2.3')).toBe(true);
+    expect(isDefaultPrivateIpv4('172.16.0.1')).toBe(true);
+    expect(isDefaultPrivateIpv4('172.31.255.254')).toBe(true);
+    expect(isDefaultPrivateIpv4('192.168.1.10')).toBe(true);
+    expect(isDefaultPrivateIpv4('100.64.1.2')).toBe(true);
+    expect(isDefaultPrivateIpv4('100.127.255.1')).toBe(true);
+    expect(isDefaultPrivateIpv4('198.51.100.20')).toBe(false);
+    expect(isDefaultPrivateIpv4('203.0.113.10')).toBe(false);
+    expect(isDefaultPrivateIpv4('172.15.0.1')).toBe(false);
+    expect(isDefaultPrivateIpv4('172.32.0.1')).toBe(false);
+    expect(isDefaultPrivateIpv4('127.0.0.1')).toBe(false);
+    expect(isDefaultPrivateIpv4('010.0.0.1')).toBe(false);
+
+    expect(isAllowedPanelIp('192.168.1.10', [])).toBe(true);
+    expect(isAllowedPanelIp('100.64.10.20', [])).toBe(true);
+    expect(isAllowedPanelIp('198.51.100.20', [])).toBe(false);
+    expect(isAllowedPanelIp('198.51.100.20', ['198.51.100.0/24'])).toBe(true);
+    expect(isAllowedPanelIp('198.51.101.20', ['198.51.100.0/24'])).toBe(false);
+    expect(isAllowedPanelIp('203.0.113.55', ['203.0.0.0/8'])).toBe(true);
+    expect(isAllowedPanelIp('203.255.255.254', ['203.0.0.0/8'])).toBe(true);
+    expect(isAllowedPanelIp('204.0.0.1', ['203.0.0.0/8'])).toBe(false);
+    expect(isAllowedPanelIp('198.51.100.42', ['198.51.100.42/32'])).toBe(true);
+    expect(isAllowedPanelIp('198.51.100.43', ['198.51.100.42/32'])).toBe(false);
+    expect(isAllowedPanelIp('127.0.0.1', ['127.0.0.0/8'])).toBe(false);
+    expect(isAllowedPanelIp('169.254.1.1', ['169.254.0.0/16'])).toBe(false);
+    expect(isAllowedPanelIp('224.0.0.1', ['224.0.0.0/8'])).toBe(false);
+
+    expect(suggestAllowCidrsForIp('192.168.1.20')).toEqual([]);
+    expect(suggestAllowCidrsForIp('10.0.0.5')).toEqual([]);
+    expect(suggestAllowCidrsForIp('100.64.5.6')).toEqual([]);
+    expect(suggestAllowCidrsForIp('127.0.0.1')).toEqual([]);
+    expect(suggestAllowCidrsForIp('169.254.1.1')).toEqual([]);
+    expect(suggestAllowCidrsForIp('invalid')).toEqual([]);
+    expect(suggestAllowCidrsForIp('198.51.100.20')).toEqual(['198.51.0.0/16', '198.0.0.0/8']);
+    expect(suggestAllowCidrsForIp('203.0.113.42')).toEqual(['203.0.0.0/16', '203.0.0.0/8']);
+    // 169.0.0.0/8 overlaps forbidden 169.254.0.0/16 so only /16 is suggested
+    expect(suggestAllowCidrsForIp('169.10.20.30')).toEqual(['169.10.0.0/16']);
   });
 
   it('renders a CSP-safe Web site with zero inline scripts, hashed assets, preview.html, and CA SHA-256', () => {
@@ -327,12 +389,55 @@ describe('lib/relay-builder', () => {
     expect(existsSync(join(siteDir, 'relay-config.js'))).toBe(true);
     expect(readFileSync(join(siteDir, 'relay-config.js'), 'utf8')).toContain('10.20.0.0/16');
 
+    // index.html must be rendered AFTER roaming.json updatedAt so siteStale is never falsely true
+    const indexMtimeMs = Math.round(statSync(join(siteDir, 'index.html')).mtimeMs);
+    expect(indexMtimeMs).toBeGreaterThanOrEqual(roaming.updatedAt);
+
     // Must not have created or touched repo-tree relay-config.js
     if (!existedBefore) {
       expect(existsSync(repoRelayConfig)).toBe(false);
     } else {
       expect(readFileSync(repoRelayConfig, 'utf8')).toBe(beforeContent);
     }
+  });
+
+  it('setup-relay.sh preserves existing roaming.json allowCidrs when neither env nor CLI specifies any', () => {
+    const workDir = makeTempDir('anymux-setup-relay-preserve-');
+    const cfgDir = join(workDir, 'config');
+    const siteDir = join(workDir, 'site');
+
+    writeRoamingConfig({ configDir: cfgDir, env: {} }, {
+      duckdns: { enabled: true, domain: 'mybox', token: 'keep-secret-token' },
+      relay: {
+        pagesUrl: 'https://relay.example.com/anymux/',
+        allowCidrs: ['198.51.100.0/24', '203.0.0.0/8'],
+      },
+    });
+
+    const cleanEnv = {
+      ...process.env,
+      HOME: workDir,
+      ANYMUX_CONFIG_DIR: cfgDir,
+      RELAY_SITE_DIR: siteDir,
+      DUCKDNS_DOMAIN: 'mybox',
+      PANEL_PORT: '7681',
+      PAGES_URL: 'https://relay.example.com/anymux/',
+    };
+    delete cleanEnv.RELAY_ALLOW_CIDRS;
+    delete cleanEnv.ALLOW_CIDRS;
+
+    execFileSync('bash', [repoPath('scripts/setup-relay.sh')], {
+      env: cleanEnv,
+      encoding: 'utf8',
+    });
+
+    const roaming = JSON.parse(readFileSync(join(cfgDir, 'roaming.json'), 'utf8'));
+    expect(roaming.relay.allowCidrs).toEqual(['198.51.100.0/24', '203.0.0.0/8']);
+    const renderedConfig = readFileSync(join(siteDir, 'relay-config.js'), 'utf8');
+    expect(renderedConfig).toContain('"allowCidrs":["198.51.100.0/24","203.0.0.0/8"]');
+
+    const indexMtimeMs = Math.round(statSync(join(siteDir, 'index.html')).mtimeMs);
+    expect(indexMtimeMs).toBeGreaterThanOrEqual(roaming.updatedAt);
   });
 
   it('local-ca.sh uses 365-day leaf default and exact IP boundary matching in SAN check', () => {

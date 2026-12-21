@@ -184,7 +184,21 @@ struct RoamingAndPinTests {
             duckdnsDomain: nil,
             caFingerprint: nil
         )
-        try expect(minimalURI == "anymux://connect?ip=10.0.0.8&port=7681", "minimal pairing URI should omit empty dns and fp")
+        try expect(minimalURI == "anymux://connect?ip=10.0.0.8&port=7681", "minimal pairing URI should omit empty dns, fp, and allow")
+
+        let cidrURI = DesktopRemotePairing.pairingURI(
+            lanEndpoint: "https://198.51.100.20:17681/",
+            port: 17681,
+            duckdnsDomain: "mybox",
+            caFingerprint: actualFP,
+            allowCidrs: [" 198.51.100.0/24 ", "", "203.0.0.0/8"]
+        )
+        try expect(cidrURI != nil, "pairing URI with allowCidrs must succeed")
+        let cidrComps = URLComponents(string: cidrURI!)
+        let cidrQuery = Dictionary(uniqueKeysWithValues: (cidrComps?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        try expect(cidrQuery["ip"] == "198.51.100.20", "cidr pairing URI ip mismatch")
+        try expect(cidrQuery["allow"] == "198.51.100.0/24,203.0.0.0/8", "cidr pairing URI allow mismatch")
+
         try expect(
             DesktopRemotePairing.pairingURI(lanEndpoint: nil, port: 7681, duckdnsDomain: "box", caFingerprint: nil) == nil,
             "missing LAN endpoint must not synthesize pairing URI"

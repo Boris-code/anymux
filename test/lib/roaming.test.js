@@ -340,18 +340,113 @@ describe('plugins/roaming HTTP endpoints & Hub-only boundary', () => {
     expect(expJson.data.files).toContain('relay-config.js');
     expect(readFileSync(join(dir, 'relay-site', 'relay-config.js'), 'utf8')).toContain('mybox.duckdns.org');
 
-    // Run 5-item connectivity self-check
+    // Run 6-item connectivity self-check (including ipAllowlist)
     const checkRes = await fetch(`${base}/api/roaming/check`, { method: 'POST' });
     const checkJson = await checkRes.json();
     expect(checkJson.data.items.map((i) => i.id)).toEqual([
       'lanHttps',
+      'ipAllowlist',
       'certSanMatch',
       'pingEndpoint',
       'duckdnsMatch',
       'relayPageReachable',
     ]);
+    expect(checkJson.data.items.find((i) => i.id === 'ipAllowlist').status).toBe('pass');
     expect(checkJson.data.items.find((i) => i.id === 'duckdnsMatch').status).toBe('pass');
     expect(checkJson.data.items.find((i) => i.id === 'relayPageReachable').status).toBe('pass');
+  });
+
+  it('detects non-RFC1918 primary IP, exposes suggestedCidrs, validates/persists allowCidrs, updates pairingUri, and verifies ipAllowlist check', async () => {
+    const dir = makeTempDir();
+    const app = express();
+    app.use(express.json());
+    const reloadConfig = vi.fn();
+
+    app.use('/api/roaming', createRoamingRouter({
+      launch: {
+        configDir: dir,
+        host: '0.0.0.0',
+        port: 7681,
+        tls: { cert: join(dir, 'tls/cert.pem'), key: join(dir, 'tls/key.pem'), ca: join(dir, 'ca/ca.crt') },
+        managedRuntime: false,
+      },
+      http: { port: 7681, config: { host: '0.0.0.0', tls: { cert: join(dir, 'tls/cert.pem'), key: join(dir, 'tls/key.pem') } } },
+      auth: { loginOnly: (_req, _res, next) => next() },
+      lanIpSync: { reloadConfig, getStatus: () => ({ running: false }) },
+      detectNetwork: async () => ({ primaryIp: '198.51.100.20', allLanIps: ['198.51.100.20'], signature: '198.51.100.20|198.51.100.20' }),
+      probePing: async () => true,
+    }));
+    const server = createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise((r) => server.close(r)));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    // Initially blocked with clear suggestedCidrs and pairingUri omitting allow=
+    const initialStatus = (await (await fetch(`${base}/api/roaming/status`)).json()).data;
+    expect(initialStatus.network.primaryIpAllowed).toBe(false);
+    expect(initialStatus.network.suggestedCidrs).toEqual(['198.51.0.0/16', '198.0.0.0/8']);
+    expect(initialStatus.pairingUri).toBe('anymux://connect?ip=198.51.100.20&port=7681');
+
+    // Self-check reports ipAllowlist fail with exact suggested CIDRs
+    const failCheck = (await (await fetch(`${base}/api/roaming/check`, { method: 'POST' })).json()).data;
+    const failItem = failCheck.items.find((i) => i.id === 'ipAllowlist');
+    expect(failItem.status).toBe('fail');
+    expect(failItem.detail).toContain('198.51.0.0/16');
+    expect(failItem.detail).toContain('198.0.0.0/8');
+
+    // Rejects invalid / dangerous CIDRs with 400
+    for (const bad of ['198.51.100.0/7', '127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/4', 'not-a-cidr']) {
+      const badRes = await fetch(`${base}/api/roaming/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowCidrs: bad }),
+      });
+      expect(badRes.status, bad).toBe(400);
+    }
+
+    // Accepts top-level comma-separated string, canonicalizes, persists to roaming.json, updates pairingUri
+    const okRes = await fetch(`${base}/api/roaming/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowCidrs: '198.51.100.42/24, 203.0.113.5/8' }),
+    });
+    expect(okRes.status).toBe(200);
+    const updated = (await okRes.json()).data;
+    expect(updated.relay.allowCidrs).toEqual(['198.51.100.0/24', '203.0.0.0/8']);
+    expect(updated.network.primaryIpAllowed).toBe(true);
+    expect(updated.network.suggestedCidrs).toEqual([]);
+    expect(updated.pairingUri).toBe('anymux://connect?ip=198.51.100.20&port=7681&allow=198.51.100.0/24,203.0.0.0/8');
+    expect(readRoamingConfig({ configDir: dir, env: {} }).relay.allowCidrs).toEqual(['198.51.100.0/24', '203.0.0.0/8']);
+
+    // Self-check now passes ipAllowlist
+    const passCheck = (await (await fetch(`${base}/api/roaming/check`, { method: 'POST' })).json()).data;
+    const passItem = passCheck.items.find((i) => i.id === 'ipAllowlist');
+    expect(passItem.status).toBe('pass');
+    expect(passItem.detail).toContain('198.51.100.0/24');
+
+    // Also verifies managed settings.json persistence via PUT /api/roaming/config
+    const managedDir = makeTempDir('anymux-roaming-managed-');
+    const settingsPath = join(managedDir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ schemaVersion: 1, initialized: true, relay: { enabled: false } }));
+    const managedApp = express();
+    managedApp.use(express.json());
+    managedApp.use('/api/roaming', createRoamingRouter({
+      launch: { configDir: managedDir, settingsPath, managedRuntime: true, host: '0.0.0.0', port: 17681, tls: null },
+      http: { port: 17681, config: { host: '0.0.0.0', tls: null } },
+      auth: { loginOnly: (_req, _res, next) => next() },
+      detectNetwork: async () => ({ primaryIp: '203.0.113.10', allLanIps: ['203.0.113.10'], signature: '203.0.113.10|203.0.113.10' }),
+    }));
+    const managedServer = createServer(managedApp);
+    await new Promise((r) => managedServer.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise((r) => managedServer.close(r)));
+    const mBase = `http://127.0.0.1:${managedServer.address().port}`;
+    const mPut = await fetch(`${mBase}/api/roaming/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relay: { allowCidrs: ['203.0.0.0/8'] } }),
+    });
+    expect(mPut.status).toBe(200);
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).relay.allowCidrs).toEqual(['203.0.0.0/8']);
   });
 
   it('delegates POST /api/roaming/ca/ensure to dynamic lanIpSync.ensureCertificatesNow and falls back to managed state sync + refreshPairing', async () => {

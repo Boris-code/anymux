@@ -303,10 +303,15 @@ describe('zero-login-flash, preflight reachability, and DoH security', () => {
     await vi.waitFor(() => expect(win.document.body.dataset.state).toBe('failed'));
     expect(win.__navigateReplace).not.toHaveBeenCalled();
     expect(win.document.getElementById('status-text').textContent).toContain('内网范围');
+    expect(win.document.getElementById('target-box').hidden).toBe(false);
+    expect(win.document.getElementById('target-addr').textContent).toBe(badIp);
+    expect(win.document.getElementById('target-note').textContent).toBe(
+      '该地址不在允许的内网网段内，可在电脑端「设置 → 手机与漫游」添加允许网段后重试',
+    );
     expect(win.document.getElementById('retry').hidden).toBe(false);
   });
 
-  it('accepts Tailscale CGNAT (100.64.x.x) and explicit allowCidrs', async () => {
+  it('accepts Tailscale CGNAT (100.64.x.x) and explicit /8 and /24 allowCidrs while ignoring dangerous CIDRs', async () => {
     setup({ fetch: createFetchRouter({ doh: async () => dohAnswer('100.64.12.34') }) });
     await vi.waitFor(() => expect(win.__navigateReplace).toHaveBeenCalledOnce());
     expect(win.__navigateReplace.mock.calls[0][0]).toContain('https://100.64.12.34:7681/');
@@ -318,6 +323,24 @@ describe('zero-login-flash, preflight reachability, and DoH security', () => {
     });
     await vi.waitFor(() => expect(win.__navigateReplace).toHaveBeenCalledOnce());
     expect(win.__navigateReplace.mock.calls[0][0]).toContain('https://198.51.100.22:7681/');
+    win.close();
+
+    setup({
+      config: { builtin: false, name: 'example.duckdns.org', port: 7681, allowCidrs: ['203.0.0.0/8'] },
+      fetch: createFetchRouter({ doh: async () => dohAnswer('203.0.113.45') }),
+    });
+    await vi.waitFor(() => expect(win.__navigateReplace).toHaveBeenCalledOnce());
+    expect(win.__navigateReplace.mock.calls[0][0]).toContain('https://203.0.113.45:7681/');
+    win.close();
+
+    // Dangerous /7 or loopback CIDRs in config must be ignored
+    setup({
+      config: { builtin: false, name: 'example.duckdns.org', port: 7681, allowCidrs: ['198.51.100.0/7', '127.0.0.0/8'] },
+      fetch: createFetchRouter({ doh: async () => dohAnswer('198.51.100.22') }),
+    });
+    await vi.waitFor(() => expect(win.document.body.dataset.state).toBe('failed'));
+    expect(win.__navigateReplace).not.toHaveBeenCalled();
+    expect(win.document.getElementById('target-addr').textContent).toBe('198.51.100.22');
   });
 
   it('hedges dual DoH resolvers in parallel and fails well within 5s when both stall', async () => {
@@ -486,6 +509,61 @@ describe('#store= deposit security, offline fallback, setup, and resilience', ()
       caFingerprint: 'AABBCCDDEEFF0011',
       externalRelayUrl: 'https://relay.example.com/',
     }));
+  });
+
+  it('parses allow= in anymux://connect before validating ip=, saves allowCidrs locally and via Android bridge, and rejects dangerous allow= CIDRs', async () => {
+    const bridge = { postMessage: vi.fn() };
+    setup({
+      config: { builtin: true, name: '', port: 7681, allowCidrs: [] },
+      androidBridge: bridge,
+      fetch: createFetchRouter({ ping: async () => pingOk() }),
+    });
+
+    for (const badUri of [
+      'anymux://connect?ip=198.51.100.20&port=7681&allow=198.51.100.0/7',
+      'anymux://connect?ip=127.0.0.1&port=7681&allow=127.0.0.0/8',
+      'anymux://connect?ip=169.254.1.10&port=7681&allow=169.254.0.0/16',
+      'anymux://connect?ip=224.0.0.5&port=7681&allow=224.0.0.0/4',
+      'anymux://connect?ip=198.51.100.20&port=7681&allow=not-a-cidr',
+      'anymux://connect?ip=203.0.113.10&port=7681&allow=198.51.100.0/24',
+    ]) {
+      win.document.getElementById('manual-input').value = badUri;
+      win.document.getElementById('manual-form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+      expect(win.document.getElementById('manual-error').hidden, badUri).toBe(false);
+    }
+    expect(bridge.postMessage).not.toHaveBeenCalled();
+
+    win.document.getElementById('manual-input').value =
+      'anymux://connect?ip=198.51.100.20&port=7681&dns=mybox&fp=AABBCCDDEEFF0011&allow=198.51.100.42/24,203.0.113.9/8';
+    win.document.getElementById('manual-form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(win.__navigateReplace).toHaveBeenCalledOnce());
+    expect(win.__navigateReplace.mock.calls[0][0]).toContain('https://198.51.100.20:7681/#');
+    expect(bridge.postMessage).toHaveBeenCalledWith(JSON.stringify({
+      type: 'saveConnectionConfig',
+      lanUrl: 'https://198.51.100.20:7681/',
+      duckdnsDomain: 'mybox.duckdns.org',
+      port: 7681,
+      caFingerprint: 'AABBCCDDEEFF0011',
+      allowCidrs: ['198.51.100.0/24', '203.0.0.0/8'],
+    }));
+
+    const savedLocal = JSON.parse(win.localStorage.getItem('panel_relay_builtin_config'));
+    expect(savedLocal.allowCidrs).toEqual(['198.51.100.0/24', '203.0.0.0/8']);
+    expect(savedLocal.lastUrl).toBe('https://198.51.100.20:7681/');
+
+    // Reloading builtin page with empty PANEL_RELAY_CONFIG.allowCidrs still honors saved local allowCidrs
+    const savedRaw = win.localStorage.getItem('panel_relay_builtin_config');
+    win.close();
+    setup({
+      config: { builtin: true, name: '', port: 7681, allowCidrs: [] },
+      stored: { panel_relay_builtin_config: savedRaw },
+      fetch: createFetchRouter({
+        doh: async () => dohAnswer('203.0.113.88'),
+        ping: async (url) => (url.startsWith('https://203.0.113.88:7681/') ? pingOk() : Promise.reject(new Error('nope'))),
+      }),
+    });
+    await vi.waitFor(() => expect(win.__navigateReplace).toHaveBeenCalledOnce());
+    expect(win.__navigateReplace.mock.calls[0][0]).toContain('https://203.0.113.88:7681/#');
   });
 
   it('survives missing theme.js without throwing and never emits theme=undefined', async () => {

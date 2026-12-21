@@ -45,7 +45,8 @@ enum DesktopRemotePairing {
         lanEndpoint: String?,
         port: Int?,
         duckdnsDomain: String?,
-        caFingerprint: String?
+        caFingerprint: String?,
+        allowCidrs: [String] = []
     ) -> String? {
         guard let rawEndpoint = lanEndpoint?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawEndpoint.isEmpty,
@@ -73,6 +74,12 @@ enum DesktopRemotePairing {
         }
         if let fp = caFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines), !fp.isEmpty {
             items.append(URLQueryItem(name: "fp", value: fp))
+        }
+        let cleanedCidrs = allowCidrs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanedCidrs.isEmpty {
+            items.append(URLQueryItem(name: "allow", value: cleanedCidrs.joined(separator: ",")))
         }
         components.queryItems = items
         return components.url?.absoluteString

@@ -111,4 +111,89 @@ describe('roaming-settings.js progressive 4-step wizard', () => {
     view.querySelector('[data-roam-qr="https"]').click();
     expect(view.querySelector('.roam-qr-url').textContent).toBe('https://192.168.1.20:7681/');
   });
+
+  it('shows non-RFC1918 warning banner with one-click allow buttons and editable allowCidrs input', async () => {
+    win = new JSDOM('<div id="view"></div>', { url: 'https://198.51.100.20:7681/', runScripts: 'outside-only' }).window;
+    const blockedStatus = sampleStatus({
+      network: {
+        primaryIp: '198.51.100.20',
+        allLanIps: ['198.51.100.20'],
+        directUrl: 'https://198.51.100.20:7681/',
+        primaryIpAllowed: false,
+        suggestedCidrs: ['198.51.0.0/16', '198.0.0.0/8'],
+      },
+      relay: { pagesUrl: '', allowCidrs: [], siteDir: '/tmp/relay-site', siteRenderedAt: 0, siteStale: false },
+      pairingUri: 'anymux://connect?ip=198.51.100.20&port=7681&dns=mybox',
+    });
+    const allowedStatus = sampleStatus({
+      network: {
+        primaryIp: '198.51.100.20',
+        allLanIps: ['198.51.100.20'],
+        directUrl: 'https://198.51.100.20:7681/',
+        primaryIpAllowed: true,
+        suggestedCidrs: [],
+      },
+      relay: { pagesUrl: '', allowCidrs: ['198.0.0.0/8'], siteDir: '/tmp/relay-site', siteRenderedAt: 0, siteStale: false },
+      pairingUri: 'anymux://connect?ip=198.51.100.20&port=7681&dns=mybox&allow=198.0.0.0/8',
+    });
+    const editedStatus = sampleStatus({
+      network: {
+        primaryIp: '198.51.100.20',
+        allLanIps: ['198.51.100.20'],
+        directUrl: 'https://198.51.100.20:7681/',
+        primaryIpAllowed: true,
+        suggestedCidrs: [],
+      },
+      relay: { pagesUrl: '', allowCidrs: ['198.51.100.0/24', '203.0.0.0/8'], siteDir: '/tmp/relay-site', siteRenderedAt: 0, siteStale: false },
+      pairingUri: 'anymux://connect?ip=198.51.100.20&port=7681&dns=mybox&allow=198.51.100.0/24,203.0.0.0/8',
+    });
+
+    const api = {
+      get: vi.fn(async () => blockedStatus),
+      put: vi.fn(async (_path, body) => {
+        if (Array.isArray(body?.relay?.allowCidrs)) return allowedStatus;
+        return editedStatus;
+      }),
+      post: vi.fn(async () => ({})),
+    };
+    win.Api = api;
+    win.AppShell = { toast: vi.fn() };
+    win.eval(slotsSource);
+    win.eval(qrSource);
+    win.eval(settingsSource);
+
+    const section = win.PanelSlots.settingsSections.get('roaming');
+    const view = win.document.getElementById('view');
+    view.innerHTML = section.render();
+    await section.mount(view);
+
+    // Warning banner appears with one-click /8 and /16 buttons
+    const banner = view.querySelector('[data-roam-cidr-banner]');
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('198.51.100.20');
+    const btn8 = view.querySelector('[data-roam-action="allow-cidr"][data-roam-cidr="198.0.0.0/8"]');
+    const btn16 = view.querySelector('[data-roam-action="allow-cidr"][data-roam-cidr="198.51.0.0/16"]');
+    expect(btn8).not.toBeNull();
+    expect(btn8.textContent).toBe('放行 198.0.0.0/8（整个企业网段）');
+    expect(btn16).not.toBeNull();
+    expect(btn16.textContent).toBe('放行 198.51.0.0/16');
+
+    // Clicking /8 saves via PUT /api/roaming/config, removes banner, and updates QR pairingUri
+    btn8.click();
+    await vi.waitFor(() => expect(view.querySelector('[data-roam-cidr-banner]')).toBeNull());
+    expect(api.put).toHaveBeenCalledWith('/api/roaming/config', { relay: { allowCidrs: ['198.0.0.0/8'] } });
+    expect(view.querySelector('.roam-qr-url').textContent).toContain('allow=198.0.0.0/8');
+
+    // Step 3 editable CIDR input saves comma-separated allowCidrs
+    view.querySelector('[data-roam-toggle="3"]').click();
+    const input = view.querySelector('#roam-allow-cidrs');
+    expect(input).not.toBeNull();
+    expect(input.value).toBe('198.0.0.0/8');
+    expect(input.placeholder).toBe('如 198.51.100.0/24');
+    input.value = '198.51.100.0/24, 203.0.0.0/8';
+    view.querySelector('[data-roam-action="save-allow-cidrs"]').click();
+    await vi.waitFor(() => expect(view.querySelector('#roam-allow-cidrs').value).toBe('198.51.100.0/24, 203.0.0.0/8'));
+    expect(api.put).toHaveBeenCalledWith('/api/roaming/config', { relay: { allowCidrs: '198.51.100.0/24, 203.0.0.0/8' } });
+    expect(view.querySelector('.roam-qr-url').textContent).toContain('allow=198.51.100.0/24,203.0.0.0/8');
+  });
 });

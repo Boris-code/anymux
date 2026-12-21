@@ -144,6 +144,27 @@
   line-height: 1.55;
 }
 
+.roam-banner-alert {
+  margin-top: 0;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.roam-banner-text {
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.roam-cidr-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--workspace-line, var(--border-subtle));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .roam-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -13,7 +13,14 @@ import { requireSameOrigin } from '../../lib/api/same-origin.js';
 import { persistManagedTlsState } from '../../lib/lan-ip-sync/service.js';
 import { detectLanNetwork } from '../../lib/net/lan-ip.js';
 import { REPO_ROOT } from '../../lib/paths.js';
-import { computeCertSha256, renderRelaySite } from '../../lib/relay-builder.js';
+import {
+  computeCertSha256,
+  isAllowedPanelIp,
+  isDefaultPrivateIpv4,
+  renderRelaySite,
+  suggestAllowCidrsForIp,
+  validateRelayInputs,
+} from '../../lib/relay-builder.js';
 import { readRoamingConfig, writeRoamingConfig } from '../../lib/roaming-config.js';
 import { loadTotpSecret, totpFilePath } from '../../lib/totp.js';
 import { ensureDesktopCertificates } from '../../scripts/desktop-certificates.mjs';
@@ -59,14 +66,25 @@ function inspectLeafCertificate(certPath, primaryIp) {
   }
 }
 
-function buildPairingUri({ primaryIp, port, duckdnsDomain, caFingerprint }) {
+function buildPairingUri({ primaryIp, port, duckdnsDomain, caFingerprint, allowCidrs = [] }) {
   if (!primaryIp && !duckdnsDomain) return '';
   const params = new URLSearchParams();
   if (primaryIp) params.set('ip', primaryIp);
   if (port) params.set('port', String(port));
   if (duckdnsDomain) params.set('dns', duckdnsDomain);
   if (caFingerprint) params.set('fp', caFingerprint.replace(/:/g, '').slice(0, 16));
-  return `anymux://connect?${params.toString()}`;
+  const queryParts = [];
+  const baseQuery = params.toString();
+  if (baseQuery) queryParts.push(baseQuery);
+  if (Array.isArray(allowCidrs) && allowCidrs.length > 0) {
+    const safeCidrs = allowCidrs
+      .map((c) => String(c || '').trim())
+      .filter((c) => /^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(c));
+    if (safeCidrs.length > 0) {
+      queryParts.push(`allow=${safeCidrs.join(',')}`);
+    }
+  }
+  return `anymux://connect?${queryParts.join('&')}`;
 }
 
 function inspectRelaySite(siteDir, expected) {
@@ -87,6 +105,9 @@ function inspectRelaySite(siteDir, expected) {
       if (expected.fqdn && !content.includes(JSON.stringify(expected.fqdn))) siteStale = true;
       if (expected.port && !content.includes(`"port":${expected.port}`)) siteStale = true;
       if (expected.caFingerprint && !content.includes(JSON.stringify(expected.caFingerprint))) siteStale = true;
+      if (Array.isArray(expected.allowCidrs) && !content.includes(`"allowCidrs":${JSON.stringify(expected.allowCidrs)}`)) {
+        siteStale = true;
+      }
     } catch { /* ignore */ }
   }
   return { siteDir, siteRenderedAt, siteStale };
@@ -153,6 +174,9 @@ export function createRoamingRouter({
     const leaf = inspectLeafCertificate(activeTls?.cert || '', primaryIp);
 
     const roaming = readRoamingConfig(configContext());
+    const allowCidrs = roaming.relay.allowCidrs;
+    const primaryIpAllowed = Boolean(primaryIp && isAllowedPanelIp(primaryIp, allowCidrs));
+    const suggestedCidrs = primaryIpAllowed ? [] : suggestAllowCidrsForIp(primaryIp);
     const syncSvc = getLanIpSync();
     const syncStatus = syncSvc?.getStatus?.() || null;
     const directUrl = primaryIp ? `${tlsEnabled ? 'https' : 'http'}://${primaryIp}:${port}/` : '';
@@ -162,6 +186,7 @@ export function createRoamingRouter({
           port,
           duckdnsDomain: roaming.duckdns.enabled ? roaming.duckdns.domain : '',
           caFingerprint,
+          allowCidrs,
         })
       : '';
     const siteDir = join(launch.configDir, 'relay-site');
@@ -170,6 +195,7 @@ export function createRoamingRouter({
       fqdn: roaming.duckdns.fqdn,
       port,
       caFingerprint,
+      allowCidrs,
     });
     const totpEnabled = Boolean(loadTotpSecret(totpFilePath(launch.configDir)));
 
@@ -184,6 +210,8 @@ export function createRoamingRouter({
         primaryIp,
         allLanIps,
         directUrl,
+        primaryIpAllowed,
+        suggestedCidrs,
       },
       ca: {
         exists: caExists,
@@ -310,7 +338,18 @@ export function createRoamingRouter({
   router.put('/config', async (req, res) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      writeRoamingConfig(configContext(), body);
+      const patch = { ...body };
+      const rawAllowCidrs = body.relay?.allowCidrs !== undefined
+        ? body.relay.allowCidrs
+        : body.allowCidrs;
+      if (rawAllowCidrs !== undefined) {
+        const validated = validateRelayInputs({ builtin: true, allowCidrs: rawAllowCidrs });
+        patch.relay = {
+          ...(body.relay && typeof body.relay === 'object' ? body.relay : {}),
+          allowCidrs: validated.allowCidrs,
+        };
+      }
+      writeRoamingConfig(configContext(), patch);
       getLanIpSync()?.reloadConfig?.();
       const status = await buildStatus();
       res.json({ success: true, data: status, error: null });
@@ -438,7 +477,37 @@ export function createRoamingRouter({
         });
       }
 
-      // 2. Certificate SAN matches current IP
+      // 2. IP allowlist coverage (RFC 1918 + 100.64/10 + configured allowCidrs)
+      if (!status.network.primaryIp) {
+        items.push({
+          id: 'ipAllowlist',
+          label: '局域网网段白名单',
+          status: 'warn',
+          detail: '无当前局域网 IP 可校验',
+        });
+      } else if (status.network.primaryIpAllowed) {
+        const defaultPrivate = isDefaultPrivateIpv4(status.network.primaryIp);
+        items.push({
+          id: 'ipAllowlist',
+          label: '局域网网段白名单',
+          status: 'pass',
+          detail: defaultPrivate
+            ? `${status.network.primaryIp} 属于默认允许的私有网段（RFC 1918 / 100.64/10）`
+            : `${status.network.primaryIp} 已在自定义允许网段内（${status.relay.allowCidrs.join(', ')}）`,
+        });
+      } else {
+        const suggested = status.network.suggestedCidrs || [];
+        items.push({
+          id: 'ipAllowlist',
+          label: '局域网网段白名单',
+          status: 'fail',
+          detail: suggested.length
+            ? `当前地址 ${status.network.primaryIp} 不在默认允许的 RFC 1918 / 100.64/10 网段内，手机端会拒绝连接；建议添加 ${suggested.join(' 或 ')}`
+            : `当前地址 ${status.network.primaryIp} 属于受限地址，手机端将拒绝连接`,
+        });
+      }
+
+      // 3. Certificate SAN matches current IP
       if (!status.ca.exists) {
         items.push({
           id: 'certSanMatch',
