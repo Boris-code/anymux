@@ -2,22 +2,25 @@ import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { apply } from '../../plugins/control-terminal/index.js';
+import { AgentEventService } from '../../lib/agent-events.js';
 
-function setup() {
+function setup(extraCtx = {}) {
   const app = express(), cleanups = [], capabilities = new Map();
-  const calls = [], sockets = new Map();
+  const calls = [], sockets = new Map(), emitted = [];
   const ctx = {
     launch: { configDir: '/unused-control-test' },
     tmux: { run: async args => { calls.push(args); return ''; } },
     workspace: { getWorkspace: async () => ({ instanceId: '1:2', complete: true, sessions: [] }) },
     http: { websocket: (path, handler) => sockets.set(path, handler), mount: (prefix, router) => app.use(prefix, express.json(), router) },
     node: { setCapability: (name, probe) => { capabilities.set(name, probe); return () => capabilities.delete(name); } },
+    emit: (event, payload) => emitted.push({ event, payload }),
     effect: effect => { const cleanup = effect(); if (cleanup) cleanups.push(cleanup); },
     inject: (names, callback) => { if (names.every(name => ctx[name])) callback(ctx); },
     provide: (name, service) => { ctx[name] = service; },
+    ...extraCtx,
   };
   apply(ctx);
-  return { app, calls, ctx, sockets, capabilities, dispose: () => cleanups.reverse().forEach(fn => fn()) };
+  return { app, calls, ctx, sockets, capabilities, emitted, dispose: () => cleanups.reverse().forEach(fn => fn()) };
 }
 describe('control terminal plugin HTTP boundary', () => {
   it('advertises native snapshot unavailability and never creates anything on a cross-origin write or unsupported target', async () => {
@@ -54,5 +57,77 @@ describe('control terminal plugin HTTP boundary', () => {
     } finally { dispose(); }
     expect(capabilities.size).toBe(0);
     expect(rawDispose).toHaveBeenCalledOnce();
+  });
+
+  it('debounces transient OSC 7501 auth notifications and only notifies when auth persists past 1.5s', async () => {
+    vi.useFakeTimers();
+    const now = () => Date.now();
+    const added = [];
+    const markReadByPane = vi.fn();
+    const agentEvents = new AgentEventService({
+      notificationStore: { add: (n) => { added.push(n); return n; }, markReadByPane },
+      now,
+    });
+    const { ctx, dispose } = setup({ agentEvents });
+    try {
+      // Transient startup auth followed by idle 200ms later -> 0 persistent notifications
+      ctx.controlTerminals.pool._emitProgramStatus({
+        source: 'osc7501',
+        origin: 'terminal',
+        agent: 'antigravity',
+        event: 'waiting_attention',
+        state: 'waiting_attention',
+        blockKind: 'auth',
+        reason: 'Sign in required',
+        paneId: '%51',
+      });
+      expect(added).toHaveLength(0);
+      expect(agentEvents.getPaneState('%51')).toMatchObject({ status: 'permission', blockKind: 'auth', lastMessage: '' });
+
+      vi.advanceTimersByTime(200);
+      ctx.controlTerminals.pool._emitProgramStatus({
+        source: 'osc7501',
+        origin: 'terminal',
+        agent: 'antigravity',
+        event: 'session_start',
+        state: 'session_started',
+        paneId: '%51',
+      });
+      expect(agentEvents.getPaneState('%51')).toMatchObject({ status: 'idle', blockKind: '', reason: '', lastMessage: '' });
+
+      vi.advanceTimersByTime(2_000);
+      expect(added).toHaveLength(0);
+
+      // Persistent unauthenticated auth (> 1.5s, even with heartbeat re-emission) -> 1 persistent notification
+      ctx.controlTerminals.pool._emitProgramStatus({
+        source: 'osc7501',
+        origin: 'terminal',
+        agent: 'antigravity',
+        event: 'waiting_attention',
+        state: 'waiting_attention',
+        blockKind: 'auth',
+        reason: 'Sign in required',
+        paneId: '%52',
+      });
+      vi.advanceTimersByTime(500);
+      ctx.controlTerminals.pool._emitProgramStatus({
+        source: 'osc7501',
+        origin: 'terminal',
+        agent: 'antigravity',
+        event: 'waiting_attention',
+        state: 'waiting_attention',
+        blockKind: 'auth',
+        reason: 'Sign in required',
+        paneId: '%52',
+      });
+      expect(added).toHaveLength(0);
+
+      vi.advanceTimersByTime(1_100);
+      expect(added).toHaveLength(1);
+      expect(added[0]).toMatchObject({ paneId: '%52', state: 'waiting_attention', reason: 'Sign in required' });
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
   });
 });

@@ -764,4 +764,68 @@ describe('agent-status core detection and fusion', () => {
     expect(qSnap.windows['@8'].interactiveKind).toBe('question');
     expect(qSnap.sessions['$8'].interactiveKind).toBe('question');
   });
+
+  it('recovers transient auth wait quickly on READY screen and never carries stale lastMessage or blockKind into working/idle', () => {
+    const now = 2_000_000;
+    const authWait = fusePaneAgentStatus({
+      pane: { id: '%51', command: 'agy', title: 'agy', path: '/repo/app', windowId: '@5' },
+      processMatch: { agentType: 'antigravity', pid: 501, command: 'agy' },
+      hookState: {
+        status: 'permission',
+        agentType: 'antigravity',
+        origin: 'terminal',
+        blockKind: 'auth',
+        reason: 'Sign in required',
+        lastMessage: 'Sign in required',
+        updatedAt: now - 2_000,
+      },
+      screenMatch: { status: 'idle', model: 'Gemini', source: 'screen' },
+      now,
+    });
+    // auth wait recovers within 2s (no 15s stall) and clears reason/blockKind/lastMessage
+    expect(authWait).toMatchObject({
+      status: 'idle',
+      source: 'screen',
+      reason: '',
+      blockKind: '',
+      lastMessage: '',
+    });
+
+    // Non-auth permission still waits for the 15s recovery threshold
+    const permWait = fusePaneAgentStatus({
+      pane: { id: '%52', command: 'agy', title: 'agy', path: '/repo/app', windowId: '@5' },
+      processMatch: { agentType: 'antigravity', pid: 502, command: 'agy' },
+      hookState: {
+        status: 'permission',
+        agentType: 'antigravity',
+        blockKind: 'permission',
+        reason: 'Allow bash',
+        updatedAt: now - 2_000,
+      },
+      screenMatch: { status: 'idle', model: 'Gemini', source: 'screen' },
+      now,
+    });
+    expect(permWait.status).toBe('permission');
+    expect(permWait.blockKind).toBe('permission');
+
+    // Transitioning into a new working turn must NOT inherit prior prevStatus.lastMessage or blockKind
+    const nextWorking = fusePaneAgentStatus({
+      pane: { id: '%52', command: 'agy', title: 'agy', path: '/repo/app', windowId: '@5' },
+      processMatch: { agentType: 'antigravity', pid: 502, command: 'agy' },
+      hookState: {
+        status: 'working',
+        agentType: 'antigravity',
+        toolName: 'Read',
+        updatedAt: now,
+      },
+      prevStatus: { ...permWait, lastMessage: 'Sign in required' },
+      now,
+    });
+    expect(nextWorking).toMatchObject({
+      status: 'working',
+      lastMessage: '',
+      reason: '',
+      blockKind: '',
+    });
+  });
 });

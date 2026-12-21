@@ -932,4 +932,61 @@ describe('agent events API', () => {
       rmSync(configDir, { recursive: true, force: true });
     }
   });
+
+  it('strips internal termination enums, avoids polluting lastMessage with auth/reason text, and clears stale fields on recovery or new turn', () => {
+    const store = makeStore();
+    const service = new AgentEventService({ notificationStore: store, now: () => 80_000 });
+
+    service.ingest({
+      agent: 'antigravity',
+      event: 'waiting_attention',
+      blockKind: 'auth',
+      reason: 'Sign in required',
+      paneId: '%50',
+    });
+    expect(service.getPaneState('%50')).toMatchObject({
+      status: 'permission',
+      blockKind: 'auth',
+      reason: 'Sign in required',
+      lastMessage: '',
+    });
+
+    // Stale permission recovery clears reason, blockKind, and lastMessage
+    service.clearStalePermission('%50', 'idle');
+    expect(service.getPaneState('%50')).toMatchObject({
+      status: 'idle',
+      blockKind: '',
+      reason: '',
+      lastMessage: '',
+    });
+
+    // Stop with internal terminationReason NO_TOOL_CALL does not leak into reason or lastMessage
+    service.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%50',
+      terminationReason: 'NO_TOOL_CALL',
+      last_assistant_message: 'Completed patch',
+    });
+    expect(service.getPaneState('%50')).toMatchObject({
+      status: 'done',
+      reason: '',
+      lastMessage: 'Completed patch',
+    });
+
+    // Starting a new user turn clears previous turn's lastMessage
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreInvocation',
+      paneId: '%50',
+      lastUserInput: 'Next task',
+    });
+    expect(service.getPaneState('%50')).toMatchObject({
+      status: 'working',
+      prompt: 'Next task',
+      reason: '',
+      blockKind: '',
+      lastMessage: '',
+    });
+  });
 });

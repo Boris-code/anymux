@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   HOOK_SILENCE_BEFORE_PROGRAM_STATUS_FALLBACK_MS,
   PROGRAM_STATUS_QUERY_REPLY,
@@ -93,5 +93,81 @@ describe('wave 3 OSC 7501, OSC 133, standalone BEL scanner & hook precedence', (
     });
     expect(passiveLate.yielded).toBeUndefined();
     expect(svc.getPaneState('%19').status).toBe('done');
+  });
+
+  it('does not self-suppress subsequent OSC 7501 clear/idle after blocked auth and clears stale fields', () => {
+    let now = 50_000;
+    const markReadByPane = vi.fn();
+    const notificationStore = { add: vi.fn((x) => x), markReadByPane };
+    const svc = new AgentEventService({ notificationStore, now: () => now });
+
+    const authRep = parseProgramStatusBody(`state=blocked:kind=auth:app=antigravity:msg=${b64('Sign in required')}`);
+    const authEv = projectProgramStatusToAgentEvent(authRep.report, { paneId: '%51' });
+    expect(authEv).toMatchObject({
+      source: 'osc7501',
+      origin: 'terminal',
+      agent: 'antigravity',
+      state: 'waiting_attention',
+      blockKind: 'auth',
+      reason: 'Sign in required',
+    });
+    expect(authEv.lastMessage).toBeUndefined();
+
+    const first = svc.ingest(authEv, { notify: false, recordDedupe: false });
+    expect(first.yielded).toBeUndefined();
+    expect(svc.getPaneState('%51')).toMatchObject({
+      status: 'permission',
+      origin: 'terminal',
+      blockKind: 'auth',
+      reason: 'Sign in required',
+      lastMessage: '',
+    });
+
+    // 100ms later, agy finishes auth check and emits OSC 7501 idle -> must NOT yield to itself
+    now += 100;
+    const idleRep = parseProgramStatusBody('state=idle:app=antigravity');
+    const idleEv = projectProgramStatusToAgentEvent(idleRep.report, { paneId: '%51' });
+    expect(idleEv).toMatchObject({
+      source: 'osc7501',
+      origin: 'terminal',
+      event: 'session_start',
+      state: 'session_started',
+    });
+    const second = svc.ingest(idleEv, { notify: true });
+    expect(second.yielded).toBeUndefined();
+    expect(svc.getPaneState('%51')).toMatchObject({
+      status: 'idle',
+      origin: 'terminal',
+      blockKind: '',
+      reason: '',
+      lastMessage: '',
+    });
+    expect(markReadByPane).toHaveBeenCalledWith('%51');
+
+    // clear also maps to session_started(idle) and clears blocked state without yielding
+    now += 100;
+    svc.ingest(authEv, { notify: false, recordDedupe: false });
+    now += 100;
+    const clearRep = parseProgramStatusBody('state=clear:app=antigravity');
+    const clearEv = projectProgramStatusToAgentEvent(clearRep.report, { paneId: '%51' });
+    expect(clearEv).toMatchObject({
+      source: 'osc7501',
+      origin: 'terminal',
+      event: 'status_clear',
+      state: 'session_started',
+    });
+    const third = svc.ingest(clearEv, { notify: true });
+    expect(third.yielded).toBeUndefined();
+    expect(svc.getPaneState('%51')).toMatchObject({
+      status: 'idle',
+      blockKind: '',
+      reason: '',
+      lastMessage: '',
+    });
+
+    // Only done/error carries report.msg into lastMessage
+    const doneRep = parseProgramStatusBody(`state=done:app=antigravity:msg=${b64('Build succeeded')}`);
+    const doneEv = projectProgramStatusToAgentEvent(doneRep.report, { paneId: '%51' });
+    expect(doneEv).toMatchObject({ state: 'agent_stopped', reason: 'Build succeeded', lastMessage: 'Build succeeded' });
   });
 });

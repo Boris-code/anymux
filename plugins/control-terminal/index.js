@@ -113,13 +113,59 @@ export function apply(ctx) {
   ctx.effect(() => ctx.node.setCapability('richPane', () => pool.richPaneCapability()), 'control-terminal.rich-pane-capability');
   ctx.effect(() => ctx.node.setCapability('stageViews', () => ({ available: true, version: 1 })), 'control-terminal.stage-views-capability');
   ctx.inject(['agentEvents'], (innerCtx) => {
-    innerCtx.effect(() => pool.onProgramStatus((ev) => {
-      if (!ev || (ev.source !== 'osc7501' && ev.source !== 'osc133' && ev.source !== 'bel')) return;
-      const res = innerCtx.agentEvents.ingest(ev, { notify: ev.source === 'osc7501' });
-      if (res?.event && !res.duplicate && !res.yielded && !res.ignored) {
-        innerCtx.emit('status/agent-state', res.event);
+    const AUTH_NOTIFY_DEBOUNCE_MS = 1_500;
+    const pendingAuthTimers = new Map();
+    const clearPendingAuth = (paneId) => {
+      if (!paneId) return;
+      const timer = pendingAuthTimers.get(paneId);
+      if (timer) {
+        clearTimeout(timer);
+        pendingAuthTimers.delete(paneId);
       }
-    }), 'control-terminal.program-status');
+    };
+    innerCtx.effect(() => {
+      const dispose = pool.onProgramStatus((ev) => {
+        if (!ev || (ev.source !== 'osc7501' && ev.source !== 'osc133' && ev.source !== 'bel')) return;
+        const isTransientAuth = ev.source === 'osc7501'
+          && ev.state === 'waiting_attention'
+          && ev.blockKind === 'auth';
+        if (!isTransientAuth) {
+          clearPendingAuth(ev.paneId);
+        }
+        const res = innerCtx.agentEvents.ingest(ev, {
+          notify: ev.source === 'osc7501' && !isTransientAuth,
+          recordDedupe: !isTransientAuth,
+        });
+        if (res?.event && !res.duplicate && !res.yielded && !res.ignored) {
+          innerCtx.emit('status/agent-state', res.event);
+          if (isTransientAuth && ev.paneId && !pendingAuthTimers.has(ev.paneId)) {
+            const paneId = ev.paneId;
+            const timer = setTimeout(() => {
+              pendingAuthTimers.delete(paneId);
+              const current = innerCtx.agentEvents.getPaneState(paneId);
+              if (
+                current
+                && current.status === 'permission'
+                && current.blockKind === 'auth'
+                && current.origin === 'terminal'
+              ) {
+                const confirmed = innerCtx.agentEvents.ingest(ev, { notify: true });
+                if (confirmed?.event && !confirmed.duplicate && !confirmed.yielded && !confirmed.ignored) {
+                  innerCtx.emit('status/agent-state', confirmed.event);
+                }
+              }
+            }, AUTH_NOTIFY_DEBOUNCE_MS);
+            timer.unref?.();
+            pendingAuthTimers.set(paneId, timer);
+          }
+        }
+      });
+      return () => {
+        for (const timer of pendingAuthTimers.values()) clearTimeout(timer);
+        pendingAuthTimers.clear();
+        dispose?.();
+      };
+    }, 'control-terminal.program-status');
   });
   ctx.effect(() => () => { service.dispose(); pool.dispose(); }, 'control-terminal.sessions');
   ctx.provide('controlTerminals', Object.freeze({ pool, gateway, windowGateway, service, stageViewStore }));
