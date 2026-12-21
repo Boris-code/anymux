@@ -18,6 +18,7 @@ export function apply(ctx) {
     tmux: ctx.tmux,
     workspace: ctx.workspace,
     getOwnedClientPids: () => [],
+    summaryStorePath: ctx.launch?.configDir ? join(ctx.launch.configDir, 'pane-summaries.json') : null,
   });
   const service = new WorkbenchService({ pool, tmux: ctx.tmux, workspace: ctx.workspace, configDir: ctx.launch.configDir });
   const stageViewStore = new StageViewStore(join(ctx.launch.configDir, 'stage-views.json'));

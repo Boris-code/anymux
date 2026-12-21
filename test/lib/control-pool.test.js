@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { describe, it, expect } from 'vitest';
 import { ControlPool } from '../../lib/terminal/control-pool.js';
 import { tmuxLayoutChecksum } from '../../lib/terminal/tmux-layout.js';
@@ -247,18 +250,131 @@ describe('shared pane streams', () => {
       contextPct: 80,
     });
 
-    // Squeezed background pane (<30 cols) suppresses broken wrapped text while preserving last known contextPct
+    // Squeezed background pane (<30 cols) suppresses broken wrapped text while preserving prior readable excerpt & contextPct
     ws.state.panes.find(p => p.id === '%4').width = 17;
     hiddenScreen = '  7.md 并完成\n  同步（synced\n  ）。\n─────────────────\n● READY [AUTO] ╱\nctx █▓······ 22.1';
+    await pool._pollBackgroundPaneSummaries(entry, ws);
+    // Signature unchanged (clean prior text + contextPct preserved), so no garbage update is emitted
+    expect(summaryFrames()).toHaveLength(2);
+    expect(ws.lastPaneSummaries.get('%4')).toMatchObject({
+      text: 'Running tests',
+      kindHint: 'output',
+      contextPct: 80,
+    });
+
+    // A squeezed pane with NO prior readable summary stays empty (never emits '同步（synced')
+    ws.lastPaneSummaries.delete('%4');
+    for (const sub of ws.subscribers) sub.summarySent.delete('%4');
     await pool._pollBackgroundPaneSummaries(entry, ws);
     expect(summaryFrames()).toHaveLength(3);
     expect(summaryFrames()[2].summaries['%4']).toMatchObject({
       text: '',
       kindHint: 'empty',
-      contextPct: 80,
+      contextPct: null,
     });
 
     lease.close();
     pool.dispose();
+  });
+
+  it('persists readable pane summaries across ControlPool restarts, replays them on subscribe, and resets on tmux instance change', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anymux-summary-persist-'));
+    const summaryStorePath = join(dir, 'pane-summaries.json');
+    const SEP = '=:=';
+    const makePool = ({ instanceId = '99:100', pane4Width = 79, screen = 'Server listening on :3000\nReady' } = {}) => {
+      const layoutBody = `160x48,0,0{80x48,0,0,3,${pane4Width}x48,81,0,4}`;
+      const layout = `${tmuxLayoutChecksum(layoutBody)},${layoutBody}`;
+      const listOutput = [
+        ['P', instanceId, '$1', '@2', '0', '160', '48', '0', layout, '%3', '0', '0', '0', '80', '48', '1', 'zsh', 'left'].join(SEP),
+        ['P', instanceId, '$1', '@2', '0', '160', '48', '0', layout, '%4', '1', '81', '0', String(pane4Width), '48', '0', 'node', 'right'].join(SEP),
+        ['D', '%3', '/repo/a'].join(SEP),
+        ['D', '%4', '/repo/b'].join(SEP),
+      ].join('\n') + '\n';
+      return new ControlPool({
+        summaryStorePath,
+        summaryPersistDebounceMs: 0,
+        paneSummaryIntervalMs: 60_000,
+        tmux: {
+          run: async argv => {
+            if (argv[0] === 'list-panes') return listOutput;
+            if (argv[0] === 'display-message') return '2|1|1';
+            if (argv[0] === 'list-clients') return '$1|441\n';
+            throw new Error(`unexpected: ${argv.join(' ')}`);
+          },
+        },
+        workspace: { invalidate() {} },
+        createControl: () => new (class extends EventEmitter {
+          constructor() { super(); this.child = { pid: 991 }; }
+          async command(text, { onResult } = {}) {
+            if (text.includes('#{client_pid}')) {
+              const b = Buffer.from(`${instanceId}|$1|441`);
+              onResult?.(b);
+              return b;
+            }
+            if (text.startsWith('capture-pane -p -J -t %4')) return [Buffer.from(screen)];
+            if (text.includes('capture-pane -Q -p -t ')) {
+              const snap = Buffer.from(JSON.stringify({
+                version: 1, instanceId, windowId: '@2', paneId: '%3',
+                cols: 80, rows: 48, dataBase64: Buffer.from('\x1bc').toString('base64'),
+              }));
+              onResult?.(snap);
+              return snap;
+            }
+            return Buffer.alloc(0);
+          }
+          dispose() {}
+        })(),
+      });
+    };
+
+    try {
+      // First run: wide hidden pane produces a readable summary and flushes to disk on dispose
+      const pool1 = makePool({ instanceId: '99:100', pane4Width: 79, screen: 'Listening on :3000\nCompiled ok' });
+      const lease1 = await pool1.subscribeWindow(
+        { instanceId: '99:100', sessionId: '$1', windowId: '@2', visiblePaneIds: ['%3'] },
+        () => {},
+      );
+      const entry1 = [...pool1.entries.values()][0];
+      await pool1._pollBackgroundPaneSummaries(entry1, entry1.windowSources.get('@2'));
+      lease1.close();
+      pool1.dispose();
+
+      // Second run (same tmux instance, even though %4 is now squeezed to 17 cols):
+      // immediately replays persisted summary on subscribe AND preserves it across squeezed polls
+      const pool2 = makePool({ instanceId: '99:100', pane4Width: 17, screen: '● READ\n同步（synced' });
+      const frames2 = [];
+      const lease2 = await pool2.subscribeWindow(
+        { instanceId: '99:100', sessionId: '$1', windowId: '@2', visiblePaneIds: ['%3'] },
+        frame => frames2.push(frame),
+      );
+      const replayed = frames2.filter(f => f && f.type === 'pane-summary');
+      expect(replayed).toHaveLength(1);
+      expect(replayed[0].summaries['%4']).toMatchObject({
+        text: 'Listening on :3000\nCompiled ok',
+        kindHint: 'server',
+        url: 'http://localhost:3000',
+      });
+      const entry2 = [...pool2.entries.values()][0];
+      await pool2._pollBackgroundPaneSummaries(entry2, entry2.windowSources.get('@2'));
+      expect(entry2.windowSources.get('@2').lastPaneSummaries.get('%4')).toMatchObject({
+        text: 'Listening on :3000\nCompiled ok',
+        url: 'http://localhost:3000',
+      });
+      lease2.close();
+      pool2.dispose();
+
+      // Third run (different tmux instanceId): stale summaries are discarded
+      const pool3 = makePool({ instanceId: '101:200', pane4Width: 17, screen: '● READ' });
+      const frames3 = [];
+      const lease3 = await pool3.subscribeWindow(
+        { instanceId: '101:200', sessionId: '$1', windowId: '@2', visiblePaneIds: ['%3'] },
+        frame => frames3.push(frame),
+      );
+      expect(frames3.filter(f => f && f.type === 'pane-summary')).toHaveLength(0);
+      lease3.close();
+      pool3.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

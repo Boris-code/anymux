@@ -1210,4 +1210,84 @@ describe('agent events API', () => {
     expect(settled.changed).toBe(true);
     expect(service.getPaneState('%85')).toMatchObject({ status: 'interrupted', interrupted: true });
   });
+
+  it('persists and restores rich pane states (prompt, lastMessage, subagents, monitoring, openFeedbackTools) across restarts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anymux-agent-events-persist-'));
+    const filePath = join(dir, 'agent-states.json');
+    try {
+      let now = 1_700_000_000_000;
+      const svc1 = new AgentEventService({ now: () => now, filePath, persistDebounceMs: 0 });
+      svc1.ingest({
+        agent: 'claude',
+        event: 'UserPromptSubmit',
+        paneId: '%12',
+        tmuxServerPid: '501',
+        serverInstance: '501:1699999000',
+        model: 'claude-opus-4-6',
+        prompt: 'Keep card data across restarts',
+      });
+      svc1.ingest({
+        agent: 'claude',
+        event: 'Stop',
+        paneId: '%12',
+        tmuxServerPid: '501',
+        serverInstance: '501:1699999000',
+        last_assistant_message: 'Watcher active',
+        background_tasks: [{ id: 'sh-1', type: 'shell', status: 'running', command: 'npm run dev' }],
+      });
+      svc1.ingest({
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%13',
+        tmuxServerPid: '501',
+        serverInstance: '501:1699999000',
+        conversationId: 'root-13',
+        lastUserInput: 'Check deploy',
+      });
+      svc1.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%13',
+        tmuxServerPid: '501',
+        serverInstance: '501:1699999000',
+        conversationId: 'root-13',
+        stepIdx: 2,
+        toolCall: { id: 'q-1', name: 'ask_question', args: { questions: [{ question: 'Proceed?' }] } },
+      });
+      expect(svc1.flush()).toBe(true);
+
+      // Fresh service loads everything back cleanly (Maps & Sets reconstructed)
+      const svc2 = new AgentEventService({ now: () => now + 5_000, filePath });
+      expect(svc2.getPaneState('%12')).toMatchObject({
+        status: 'monitoring',
+        mainStatus: 'done',
+        heldByChildWork: true,
+        workingMode: 'monitoring',
+        prompt: 'Keep card data across restarts',
+        lastMessage: 'Watcher active',
+        model: 'claude-opus-4-6',
+        backgroundCommands: ['npm run dev'],
+      });
+      expect(svc2.getPaneState('%13')).toMatchObject({
+        status: 'permission',
+        interactiveKind: 'question',
+        reason: 'Proceed?',
+        prompt: 'Check deploy',
+        mainConversationId: 'root-13',
+      });
+
+      // Reset for a different tmux server clears persisted entries cleanly
+      expect(svc2.resetForServer({ serverPid: '999', startedAtMs: now + 10_000, strict: true })).toBe(2);
+      svc2.flush();
+      const svc3 = new AgentEventService({ now: () => now + 12_000, filePath });
+      expect(svc3.getPaneStates()).toEqual({});
+
+      // Corrupt JSON on disk fails gracefully without throwing
+      writeFileSync(filePath, '{not-valid-json', 'utf8');
+      const svc4 = new AgentEventService({ now: () => now + 13_000, filePath });
+      expect(svc4.getPaneStates()).toEqual({});
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -163,7 +163,9 @@ function boundAntigravitySession(boundMap, paneId) {
 }
 
 export function apply(ctx, options = {}) {
-  const service = new AgentEventService();
+  const service = new AgentEventService({
+    filePath: typeof options.statePath === 'string' ? options.statePath : null,
+  });
   const inspectWorktree = options.inspectDirtyWorktree || inspectDirtyWorktree;
   const conversationResolver = options.conversationResolver
     || createAntigravityConversationResolver({ home: options.home || null });
@@ -394,6 +396,13 @@ export function apply(ctx, options = {}) {
     }, 'agent-events.notices');
   });
   ctx.inject(['launch'], (innerCtx) => {
+    const statePath = options.statePath !== undefined
+      ? options.statePath
+      : (innerCtx.launch?.configDir ? join(innerCtx.launch.configDir, 'agent-states.json') : null);
+    if (statePath) {
+      service.attachStoreFile(statePath);
+      innerCtx.effect(() => () => { service.flush(); }, 'agent-events.persist');
+    }
     const spoolPath = join(innerCtx.launch.configDir, 'agent-hook-spool.jsonl');
     let disposed = false;
     innerCtx.effect(() => () => { disposed = true; }, 'agent-events.spool');

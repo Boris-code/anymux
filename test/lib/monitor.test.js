@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { AgentEventService } from '../../lib/agent-events.js';
 import { StatusMonitor } from '../../lib/monitor.js';
 import { PerfTelemetryService } from '../../lib/perf-telemetry.js';
@@ -1511,6 +1514,132 @@ describe('StatusMonitor', () => {
 
       detach();
       m.stop();
+    });
+  });
+
+  describe('disk state persistence across service restarts', () => {
+    it('restores fused card status, contextPct, startedAt, and acked unread state across restarts for the same tmux server, and resets cleanly when tmux restarts', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'anymux-monitor-persist-'));
+      const statePath = join(dir, 'agent-status-cache.json');
+      const agentStatePath = join(dir, 'agent-states.json');
+      try {
+        let serverInstance = '777:1700000000';
+        let panePid = 4200;
+        let screenText = '● READY [AUTO]\nctx ██ 74%';
+        const makeSnapshot = () => ({
+          serverInstance,
+          sessions: [{ id: '$1', name: 'work', windows: 1, attached: true, lastActivity: '1' }],
+          windowsBySession: new Map([
+            ['$1', [{ id: '@1', index: 0, name: 'dev', active: true, width: 120, height: 40, bell: false, activity: 1 }]],
+          ]),
+          paneCommandsBySession: new Map([
+            ['$1', [
+              { windowIndex: 0, paneId: '%11', command: 'agy', title: 'agy', label: '任务卡', path: '/repo', pid: panePid, tty: '/dev/ttys001' },
+            ]],
+          ]),
+        });
+        const scanProcesses = async () => new Map([
+          [panePid, { pid: panePid, ppid: 1, stat: 'S+', command: 'agy' }],
+        ]);
+        const capturePaneTails = async () => new Map([['%11', screenText]]);
+
+        const events1 = new AgentEventService({ filePath: agentStatePath, persistDebounceMs: 0 });
+        const monitor1 = new StatusMonitor({
+          statePath,
+          persistDebounceMs: 0,
+          agentEvents: events1,
+          snapshotServerState: async () => makeSnapshot(),
+          scanProcesses,
+          capturePaneTails,
+        });
+
+        events1.ingest({
+          agent: 'antigravity',
+          event: 'PreInvocation',
+          paneId: '%11',
+          windowId: '@1',
+          tmuxServerPid: '777',
+          serverInstance,
+          model: 'gemini-4-neon-xhigh',
+          lastUserInput: '重构持久化缓存',
+        });
+        await monitor1.poll();
+        events1.ingest({
+          agent: 'antigravity',
+          event: 'Stop',
+          paneId: '%11',
+          windowId: '@1',
+          tmuxServerPid: '777',
+          serverInstance,
+          last_assistant_message: '已完成落盘与验证',
+        });
+        await monitor1.poll();
+        monitor1.acknowledgePane({ paneId: '%11' });
+
+        const beforeRestart = monitor1.getAgentStatus().panes['%11'];
+        expect(beforeRestart).toMatchObject({
+          status: 'done',
+          prompt: '重构持久化缓存',
+          lastMessage: '已完成落盘与验证',
+          shortModel: 'gemini-4',
+          contextPct: 74,
+          unread: false,
+        });
+
+        // Graceful shutdown flushes both stores to disk
+        monitor1.stop();
+        events1.flush();
+
+        // Simulate service restart while tmux stays alive (even when pane screen is now squeezed without %)
+        screenText = '● READ\nctx ██';
+        const addedNotices = [];
+        const events2 = new AgentEventService({
+          filePath: agentStatePath,
+          notificationStore: { add: (n) => { addedNotices.push(n); return n; }, markReadByPane: vi.fn() },
+        });
+        const monitor2 = new StatusMonitor({
+          statePath,
+          agentEvents: events2,
+          snapshotServerState: async () => makeSnapshot(),
+          scanProcesses,
+          capturePaneTails,
+        });
+
+        // Immediately available BEFORE poll #1 finishes
+        expect(monitor2.getAgentStatus().panes['%11']).toMatchObject({
+          status: 'done',
+          prompt: '重构持久化缓存',
+          lastMessage: '已完成落盘与验证',
+          contextPct: 74,
+          unread: false,
+        });
+
+        // Survives live poll with zero unread resurrection and zero duplicate notifications
+        await monitor2.poll();
+        expect(monitor2.getAgentStatus().panes['%11']).toMatchObject({
+          status: 'done',
+          prompt: '重构持久化缓存',
+          lastMessage: '已完成落盘与验证',
+          shortModel: 'gemini-4',
+          contextPct: 74,
+          unread: false,
+        });
+        expect(addedNotices).toHaveLength(0);
+
+        // If tmux server itself restarts with a new serverInstance, stale cached state is wiped cleanly
+        serverInstance = '888:1700009999';
+        panePid = 9900;
+        await monitor2.poll();
+        expect(monitor2.getAgentStatus().panes['%11']).toMatchObject({
+          status: 'idle',
+          prompt: '',
+          lastMessage: '',
+          contextPct: null,
+        });
+        monitor2.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

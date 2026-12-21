@@ -7,6 +7,7 @@
 //   status/notifications (notifications)  new notices from agent events
 //   status/event (event)                  anything else for open pages (`anymux open`)
 
+import { join } from 'node:path';
 import { Router } from 'express';
 import { StatusMonitor } from '../../lib/monitor.js';
 
@@ -31,6 +32,7 @@ export function apply(ctx) {
   // Notices and agent hook state are optional: the socket carries workspace
   // changes and server health with or without them.
   const monitor = new StatusMonitor({
+    statePath: ctx.launch?.configDir ? join(ctx.launch.configDir, 'agent-status-cache.json') : null,
     onServerRestart: (info) => ctx.emit('status/tmux-restarted', info),
     onServerInstance: (instanceId) => ctx.emit('status/tmux-instance', instanceId),
     onAgentState: (ev) => ctx.emit('status/agent-state', ev),
