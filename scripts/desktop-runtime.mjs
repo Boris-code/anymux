@@ -53,7 +53,7 @@ function plist(value) {
 function lanIPs() { return detectLanNetworkSync().allLanIps; }
 function endpoint(config, host = '127.0.0.1') { return (config.tls ? 'https://' : 'http://') + host + ':' + config.port + '/'; }
 function fingerprint(config) {
-  return createHash('sha256').update(JSON.stringify([config.port, config.listenOnLAN, config.launchAtLogin, config.auth, config.tls, config.runtimePath, config.relay?.pagesURL, config.relay?.enabled])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([config.port, config.listenOnLAN, config.launchAtLogin, config.auth, config.runtimePath])).digest('hex');
 }
 function publicConfig(config) {
   return { schemaVersion: 1, initialized: !!config.initialized && config.setupComplete !== false, port: config.port || 17681, listenOnLAN: !!config.listenOnLAN,
@@ -193,7 +193,8 @@ export class DesktopRuntime {
     const paths = { ...this.paths,
       tlsCertificate: (panelState === 'running' && active.tlsCertificate) || config.tls?.cert || this.paths.tlsCertificate,
       caCertificate: config.tls?.ca || this.paths.caCertificate };
-    const requiresRestart = !!config.initialized && (fingerprint(config) !== active.fingerprint || certificateNeedsRenewal);
+    const tlsCertificateMismatch = Boolean(panelState === 'running' && active.tlsCertificate && config.tls?.cert && active.tlsCertificate !== config.tls.cert);
+    const requiresRestart = !!config.initialized && (fingerprint(config) !== active.fingerprint || certificateNeedsRenewal || tlsCertificateMismatch);
     return { ok: true, configuration: publicConfig(config), paths, events: await this.events(),
       requiresRestart,
       status: { managedInstalled: publicConfig(config).initialized, runtimeAvailable: !!m, runtimeError,

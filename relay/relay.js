@@ -777,16 +777,28 @@
     if (value.indexOf('anymux://') === 0) {
       try {
         var uri = new URL(value);
-        if (uri.hostname !== 'connect') return { error: '无法识别的配对链接' };
+        if (uri.hostname !== 'connect' || uri.username || uri.password || uri.hash) {
+          return { error: '无法识别的配对链接' };
+        }
         var ip = (uri.searchParams.get('ip') || '').trim();
         var dns = (uri.searchParams.get('dns') || '').trim().toLowerCase();
         var port = parseValidPort(uri.searchParams.get('port'), activePort);
         var fp = (uri.searchParams.get('fp') || '').trim();
+        var relay = (uri.searchParams.get('relay') || '').trim();
         if (ip && !isAllowedPanelIp(ip, allowCidrs)) return { error: '配对链接中的 IP 不在允许的内网范围内' };
         var fqdn = dns ? (dns.indexOf('.') >= 0 ? dns : dns + '.duckdns.org') : '';
         if (fqdn && !DNS_FQDN_RE.test(fqdn)) return { error: '配对链接中的域名格式无效' };
-        if (!ip && !fqdn) return { error: '配对链接缺少服务器地址或域名' };
-        return { ip: ip, fqdn: fqdn, port: port, fp: fp };
+        if (fp && !/^[0-9A-Fa-f:]{8,95}$/.test(fp)) return { error: '配对链接中的证书指纹格式无效' };
+        var relayUrl = '';
+        if (relay) {
+          var parsedRelay = new URL(relay);
+          if (parsedRelay.protocol !== 'https:' || parsedRelay.username || parsedRelay.password || parsedRelay.search || parsedRelay.hash) {
+            return { error: '配对链接中的跳转页地址无效（仅支持不含凭据与参数的 HTTPS 地址）' };
+          }
+          relayUrl = parsedRelay.href;
+        }
+        if (!ip && !fqdn && !relayUrl) return { error: '配对链接缺少服务器地址或域名' };
+        return { ip: ip, fqdn: fqdn, port: port, fp: fp ? fp.toUpperCase() : '', relayUrl: relayUrl };
       } catch (_e) {
         return { error: '配对链接格式无效' };
       }
@@ -877,15 +889,17 @@
       if (parsed.fqdn) activeName = parsed.fqdn;
       var lanUrl = parsed.ip ? ('https://' + parsed.ip + ':' + parsed.port + '/') : '';
 
-      if (isBuiltin) {
+      if (isBuiltin && (parsed.ip || parsed.fqdn)) {
         saveBuiltinConfig({ name: activeName, port: activePort, lastUrl: lanUrl || undefined });
-        postAndroid({
+        var bridgePayload = {
           type: 'saveConnectionConfig',
           lanUrl: lanUrl,
           duckdnsDomain: activeName,
           port: activePort,
           caFingerprint: parsed.fp || '',
-        });
+        };
+        if (parsed.relayUrl) bridgePayload.externalRelayUrl = parsed.relayUrl;
+        postAndroid(bridgePayload);
       }
 
       if (parsed.ip) {
@@ -898,9 +912,11 @@
         var token = readToken();
         if (ok) enterReachable(parsed.ip, parsed.port, token, '连接就绪，正在进入工作台…', true);
         else showUnreachable(parsed.ip, parsed.port, token);
-      } else {
+      } else if (parsed.fqdn) {
         isSetupQuery = false;
         resolvePanel();
+      } else if (parsed.relayUrl) {
+        navAssign(parsed.relayUrl);
       }
     });
   }

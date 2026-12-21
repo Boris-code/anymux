@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import express from 'express';
 import { requireSameOrigin } from '../../lib/api/same-origin.js';
+import { persistManagedTlsState } from '../../lib/lan-ip-sync/service.js';
 import { detectLanNetwork } from '../../lib/net/lan-ip.js';
 import { REPO_ROOT } from '../../lib/paths.js';
 import { computeCertSha256, renderRelaySite } from '../../lib/relay-builder.js';
@@ -113,6 +114,7 @@ export function createRoamingRouter({
   http,
   auth,
   lanIpSync = null,
+  refreshPairing = null,
   detectNetwork = detectLanNetwork,
   execFile = execFileAsync,
   ensureCertificates = ensureDesktopCertificates,
@@ -123,6 +125,8 @@ export function createRoamingRouter({
   const router = express.Router();
   if (auth?.loginOnly) router.use(auth.loginOnly);
   router.use(requireSameOrigin);
+
+  const getLanIpSync = () => (typeof lanIpSync === 'function' ? lanIpSync() : lanIpSync) || null;
 
   const configContext = () => ({
     configDir: launch.configDir,
@@ -149,14 +153,17 @@ export function createRoamingRouter({
     const leaf = inspectLeafCertificate(activeTls?.cert || '', primaryIp);
 
     const roaming = readRoamingConfig(configContext());
-    const syncStatus = lanIpSync?.getStatus?.() || null;
+    const syncSvc = getLanIpSync();
+    const syncStatus = syncSvc?.getStatus?.() || null;
     const directUrl = primaryIp ? `${tlsEnabled ? 'https' : 'http'}://${primaryIp}:${port}/` : '';
-    const pairingUri = buildPairingUri({
-      primaryIp,
-      port,
-      duckdnsDomain: roaming.duckdns.enabled ? roaming.duckdns.domain : '',
-      caFingerprint,
-    });
+    const pairingUri = (tlsEnabled && lanEnabled)
+      ? buildPairingUri({
+          primaryIp,
+          port,
+          duckdnsDomain: roaming.duckdns.enabled ? roaming.duckdns.domain : '',
+          caFingerprint,
+        })
+      : '';
     const siteDir = join(launch.configDir, 'relay-site');
     const siteInfo = inspectRelaySite(siteDir, {
       updatedAt: roaming.updatedAt,
@@ -235,13 +242,24 @@ export function createRoamingRouter({
       const net = await detectNetwork();
       const allLanIps = Array.isArray(net?.allLanIps) ? net.allLanIps : [];
       const activeTls = http?.config?.tls ?? launch.tls;
+      const syncSvc = getLanIpSync();
       let reloaded = false;
-      let nextTls = null;
 
-      if (launch.managedRuntime || existsSync(join(launch.configDir, 'tls', 'authority', 'ca.crt'))) {
-        nextTls = await ensureCertificates(launch.configDir, { ips: allLanIps });
+      if (syncSvc && typeof syncSvc.ensureCertificatesNow === 'function') {
+        const ensured = await syncSvc.ensureCertificatesNow({ allLanIps });
+        reloaded = Boolean(ensured?.reloaded);
+      } else if (launch.managedRuntime || existsSync(join(launch.configDir, 'tls', 'authority', 'ca.crt'))) {
+        const nextTls = await ensureCertificates(launch.configDir, { ips: allLanIps });
+        persistManagedTlsState({
+          configDir: launch.configDir,
+          settingsPath: launch.settingsPath || null,
+          nextTls,
+        });
         if (activeTls && typeof http?.reloadTls === 'function') {
           reloaded = Boolean(http.reloadTls(nextTls));
+          if (reloaded && typeof refreshPairing === 'function') {
+            await refreshPairing();
+          }
         }
       } else {
         const script = join(projectDir, 'scripts', 'local-ca.sh');
@@ -260,10 +278,13 @@ export function createRoamingRouter({
         }
         if (issued && activeTls && typeof http?.reloadTls === 'function') {
           reloaded = Boolean(http.reloadTls());
+          if (reloaded && typeof refreshPairing === 'function') {
+            await refreshPairing();
+          }
         }
       }
 
-      lanIpSync?.reloadConfig?.();
+      syncSvc?.reloadConfig?.();
       const status = await buildStatus();
       res.json({
         success: true,
@@ -290,7 +311,7 @@ export function createRoamingRouter({
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       writeRoamingConfig(configContext(), body);
-      lanIpSync?.reloadConfig?.();
+      getLanIpSync()?.reloadConfig?.();
       const status = await buildStatus();
       res.json({ success: true, data: status, error: null });
     } catch (err) {
@@ -305,8 +326,9 @@ export function createRoamingRouter({
   router.post('/sync', async (_req, res) => {
     try {
       let syncResult = null;
-      if (lanIpSync && typeof lanIpSync.syncOnce === 'function') {
-        syncResult = await lanIpSync.syncOnce({ force: true });
+      const syncSvc = getLanIpSync();
+      if (syncSvc && typeof syncSvc.syncOnce === 'function') {
+        syncResult = await syncSvc.syncOnce({ force: true });
       } else {
         const roaming = readRoamingConfig(configContext());
         const net = await detectNetwork();
@@ -587,7 +609,8 @@ export function apply(ctx) {
       launch: ctx.launch,
       http: ctx.http,
       auth: ctx.auth,
-      lanIpSync: ctx.get('lanIpSync') || null,
+      lanIpSync: () => ctx.get('lanIpSync') || null,
+      refreshPairing: () => ctx.get('node')?.refreshPairing?.(),
     }),
   );
 

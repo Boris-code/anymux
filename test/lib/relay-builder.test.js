@@ -11,6 +11,7 @@ import {
   renderRelaySite,
   validateRelayInputs,
 } from '../../lib/relay-builder.js';
+import { readRoamingConfig, writeRoamingConfig } from '../../lib/roaming-config.js';
 
 const fullThemeSource = readFileSync(repoPath('plugins/ui/client/js/theme.js'), 'utf8');
 const tempDirs = [];
@@ -273,7 +274,7 @@ describe('lib/relay-builder', () => {
     expect(indexHtml).toContain('src="relay.js"');
   });
 
-  it('setup-relay.sh writes roaming.json (0600) outside the repo and never writes plugins/ui/client/js/relay-config.js', () => {
+  it('setup-relay.sh writes roaming.json (0600) via roaming-config, syncs duckdns.domain, merges CLI --allow-cidr, and never writes repo relay-config.js', () => {
     const workDir = makeTempDir('anymux-setup-relay-');
     const cfgDir = join(workDir, 'config');
     const siteDir = join(workDir, 'site');
@@ -281,7 +282,12 @@ describe('lib/relay-builder', () => {
     const existedBefore = existsSync(repoRelayConfig);
     const beforeContent = existedBefore ? readFileSync(repoRelayConfig, 'utf8') : null;
 
-    execFileSync('bash', [repoPath('scripts/setup-relay.sh')], {
+    // Seed an older duckdns.domain and token to verify setup-relay.sh updates duckdns.domain while keeping token.
+    writeRoamingConfig({ configDir: cfgDir, env: {} }, {
+      duckdns: { enabled: true, domain: 'box', token: 'keep-secret-token' },
+    });
+
+    execFileSync('bash', [repoPath('scripts/setup-relay.sh'), '--allow-cidr', '10.20.0.0/16'], {
       env: {
         ...process.env,
         HOME: workDir,
@@ -290,6 +296,7 @@ describe('lib/relay-builder', () => {
         DUCKDNS_DOMAIN: 'mybox',
         PANEL_PORT: '8443',
         PAGES_URL: 'https://relay.example.com/anymux',
+        RELAY_ALLOW_CIDRS: '172.20.0.0/16',
       },
       encoding: 'utf8',
     });
@@ -298,14 +305,27 @@ describe('lib/relay-builder', () => {
     expect(existsSync(roamingPath)).toBe(true);
     expect(statSync(roamingPath).mode & 0o777).toBe(0o600);
     const roaming = JSON.parse(readFileSync(roamingPath, 'utf8'));
+    expect(roaming.duckdns).toMatchObject({
+      enabled: true,
+      domain: 'mybox',
+      token: 'keep-secret-token',
+    });
     expect(roaming.relay).toMatchObject({
       enabled: true,
       domain: 'mybox.duckdns.org',
       port: 8443,
       pagesURL: 'https://relay.example.com/anymux/',
+      allowCidrs: ['172.20.0.0/16', '10.20.0.0/16'],
     });
+    const parsed = readRoamingConfig({ configDir: cfgDir, env: {} });
+    expect(parsed.duckdns.domain).toBe('mybox');
+    expect(parsed.duckdns.fqdn).toBe('mybox.duckdns.org');
+    expect(parsed.duckdns.token).toBe('keep-secret-token');
+    expect(parsed.relay.allowCidrs).toEqual(['172.20.0.0/16', '10.20.0.0/16']);
+
     expect(existsSync(join(siteDir, 'index.html'))).toBe(true);
     expect(existsSync(join(siteDir, 'relay-config.js'))).toBe(true);
+    expect(readFileSync(join(siteDir, 'relay-config.js'), 'utf8')).toContain('10.20.0.0/16');
 
     // Must not have created or touched repo-tree relay-config.js
     if (!existedBefore) {

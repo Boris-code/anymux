@@ -190,7 +190,7 @@ describe('auth.js + api.js + app.js handoff and logout hardening', () => {
     expect(win.location.hash).toBe('');
   });
 
-  it('stashes __prevAuthToken on handoff and recovers cleanly when handed-off token 401s while local token is valid', async () => {
+  it('stashes __prevAuthToken on handoff and recovers cleanly across concurrent app.js + Api.get 401s without redirecting', async () => {
     win = new JSDOM('', {
       url: 'https://192.168.1.12:7681/#handoff=stale-relay-token&relay=1',
       runScripts: 'outside-only',
@@ -200,22 +200,83 @@ describe('auth.js + api.js + app.js handoff and logout hardening', () => {
     expect(win.Auth.getToken()).toBe('stale-relay-token');
     expect(win.__prevAuthToken).toBe('good-local-token');
 
-    // Verify app.js init() retries with __prevAuthToken before calling handleUnauthorized
+    const replaceSpy = vi.fn();
+    let resolvePrevCheck;
+    const prevChecks = [];
+    const fetchMock = vi.fn((url, opts = {}) => {
+      const auth = opts?.headers?.Authorization || '';
+      if (auth === 'Bearer good-local-token' && url === '/api/auth/check') {
+        prevChecks.push(url);
+        return new Promise((resolve) => {
+          resolvePrevCheck = () => resolve({ status: 200, ok: true, json: async () => ({ success: true, data: { authenticated: true } }) });
+        });
+      }
+      return Promise.resolve({ status: 401, ok: false, json: async () => ({ success: false, error: 'Unauthorized' }) });
+    });
+
+    const apiWin = {
+      Auth: win.Auth,
+      localStorage: win.localStorage,
+      location: { href: 'https://192.168.1.12:7681/', replace: replaceSpy },
+      fetch: fetchMock,
+      __prevAuthToken: win.__prevAuthToken,
+    };
+    new Function('window', apiSource)(apiWin);
+
     const initMatch = appSource.match(/function init\(\)\s*\{[\s\S]*?\n\}/);
     expect(initMatch).not.toBeNull();
     const startApp = vi.fn();
-    const handleUnauthorized = vi.fn(async () => true);
-    const fetchMock = vi.fn(async (_url, { headers }) => {
-      if (headers.Authorization === 'Bearer stale-relay-token') return { status: 401, ok: false };
-      if (headers.Authorization === 'Bearer good-local-token') return { status: 200, ok: true };
-      return { status: 401, ok: false };
-    });
     const runInit = new Function('window', 'Auth', 'Api', 'fetch', '_startApp', `${initMatch[0]}; init();`);
-    runInit(win, win.Auth, { handleUnauthorized }, fetchMock, startApp);
 
+    // Fire app.js init() AND MsApp-style Api.get('/api/servers') concurrently while stale handoff token is active.
+    runInit(apiWin, apiWin.Auth, apiWin.Api, fetchMock, startApp);
+    const serversReq = apiWin.Api.get('/api/servers').catch((err) => err);
+
+    await vi.waitFor(() => expect(resolvePrevCheck).toBeTypeOf('function'));
+    // Recovery probe must be shared (only 1 /api/auth/check with good-local-token) and never clear/redirect prematurely.
+    expect(prevChecks).toHaveLength(1);
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    resolvePrevCheck();
+    const serversErr = await serversReq;
+    expect(serversErr.status).toBe(401);
     await vi.waitFor(() => expect(startApp).toHaveBeenCalledOnce());
-    expect(win.Auth.getToken()).toBe('good-local-token');
-    expect(handleUnauthorized).not.toHaveBeenCalled();
+    expect(apiWin.Auth.getToken()).toBe('good-local-token');
+    expect(replaceSpy).not.toHaveBeenCalled();
+  });
+
+  it('redirects once to /login.html?relay=1 when both handed-off token and __prevAuthToken are expired concurrently', async () => {
+    win = new JSDOM('', {
+      url: 'https://192.168.1.12:7681/#handoff=stale-relay&relay=1',
+      runScripts: 'outside-only',
+    }).window;
+    win.localStorage.setItem('tmux_auth_token', 'also-expired-local');
+    win.eval(authSource);
+
+    const replaceSpy = vi.fn();
+    const fetchMock = vi.fn(async () => ({
+      status: 401,
+      ok: false,
+      json: async () => ({ success: false, error: 'Unauthorized' }),
+    }));
+    const apiWin = {
+      Auth: win.Auth,
+      localStorage: win.localStorage,
+      location: { href: 'https://192.168.1.12:7681/', replace: replaceSpy },
+      fetch: fetchMock,
+      __prevAuthToken: win.__prevAuthToken,
+    };
+    new Function('window', apiSource)(apiWin);
+
+    const [r1, r2] = await Promise.all([
+      apiWin.Api.handleUnauthorized('/api/auth/check', { Authorization: 'Bearer stale-relay' }),
+      apiWin.Api.get('/api/servers').catch((err) => err),
+    ]);
+    expect(r1).toBe(true);
+    expect(r2.status).toBe(401);
+    expect(apiWin.Auth.getToken()).toBeNull();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith('/login.html?relay=1');
   });
 
   it('Auth.logout clears tmux_relay_login with replace() on success and surfaces errors on network failure', async () => {

@@ -75,6 +75,48 @@
   }
 
   var authCheck = null;
+  var prevTokenRecovery = null;
+
+  function tryRecoverPrevToken(rejected) {
+    var auth = global && global.Auth;
+    if (!auth || typeof auth.setToken !== 'function') return Promise.resolve(false);
+    if (prevTokenRecovery && prevTokenRecovery.rejected === rejected) {
+      return prevTokenRecovery.promise;
+    }
+    var prev = global && global.__prevAuthToken;
+    if (!prev || typeof prev !== 'string') return Promise.resolve(false);
+    var prevHeader = 'Bearer ' + prev;
+    if (prevHeader === rejected) {
+      global.__prevAuthToken = null;
+      return Promise.resolve(false);
+    }
+    var doFetch = getFetch();
+    if (!doFetch) return Promise.resolve(false);
+
+    // Consume __prevAuthToken once and share the probe across concurrent 401 callers.
+    global.__prevAuthToken = null;
+    var recovery = { rejected: rejected };
+    recovery.promise = Promise.resolve()
+      .then(function () {
+        return doFetch('/api/auth/check', { headers: { Authorization: prevHeader } });
+      })
+      .then(function (res) {
+        if (res && isOk(res)) {
+          if ((authHeaders().Authorization || '') === rejected) {
+            auth.setToken(prev);
+          }
+          return true;
+        }
+        return false;
+      }, function () {
+        return false;
+      })
+      .finally(function () {
+        if (prevTokenRecovery === recovery) prevTokenRecovery = null;
+      });
+    prevTokenRecovery = recovery;
+    return recovery.promise;
+  }
 
   function handleUnauthorized(path, requestHeaders) {
     var auth = global && global.Auth;
@@ -83,6 +125,9 @@
     // A late answer for a previous login must never remove the current one.
     if ((authHeaders().Authorization || '') !== rejected) return Promise.resolve(false);
     if (path !== '/api/auth/check') {
+      if (prevTokenRecovery && prevTokenRecovery.rejected === rejected) {
+        return prevTokenRecovery.promise.then(function () { return false; });
+      }
       // Node and provider 401s do not prove that the hub login has expired.
       // Confirm against this hub, sharing the check across concurrent failures.
       if (authCheck && authCheck.authorization === rejected) return authCheck.promise;
@@ -97,29 +142,34 @@
       authCheck = check;
       return check.promise;
     }
-    try {
-      auth.clearToken();
-    } catch (_e) {}
-    if (global && global.location) {
-      var loginTarget = LOGIN_URL;
+    return tryRecoverPrevToken(rejected).then(function (recovered) {
+      if (recovered) return false;
+      // Re-check generation after the async probe so concurrent login recovery is never undone.
+      if ((authHeaders().Authorization || '') !== rejected) return false;
       try {
-        if (global.localStorage && global.localStorage.getItem('tmux_relay_login') === '1') {
-          var params = new URLSearchParams({ relay: '1' });
-          var theme = '';
-          if (global.Theme && typeof global.Theme.getCurrent === 'function') {
-            theme = global.Theme.getCurrent() || '';
-          }
-          if (!theme) theme = global.localStorage.getItem('tmux_theme') || '';
-          if (theme && theme !== 'undefined' && /^[a-z][a-z0-9-]{0,63}$/.test(theme)) {
-            params.set('theme', theme);
-          }
-          loginTarget = LOGIN_URL + '?' + params.toString();
-        }
+        auth.clearToken();
       } catch (_e) {}
-      if (typeof global.location.replace === 'function') global.location.replace(loginTarget);
-      else global.location.href = loginTarget;
-    }
-    return Promise.resolve(true);
+      if (global && global.location) {
+        var loginTarget = LOGIN_URL;
+        try {
+          if (global.localStorage && global.localStorage.getItem('tmux_relay_login') === '1') {
+            var params = new URLSearchParams({ relay: '1' });
+            var theme = '';
+            if (global.Theme && typeof global.Theme.getCurrent === 'function') {
+              theme = global.Theme.getCurrent() || '';
+            }
+            if (!theme) theme = global.localStorage.getItem('tmux_theme') || '';
+            if (theme && theme !== 'undefined' && /^[a-z][a-z0-9-]{0,63}$/.test(theme)) {
+              params.set('theme', theme);
+            }
+            loginTarget = LOGIN_URL + '?' + params.toString();
+          }
+        } catch (_e) {}
+        if (typeof global.location.replace === 'function') global.location.replace(loginTarget);
+        else global.location.href = loginTarget;
+      }
+      return true;
+    });
   }
 
   function getFetch() {

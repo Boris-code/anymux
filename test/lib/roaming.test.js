@@ -353,4 +353,101 @@ describe('plugins/roaming HTTP endpoints & Hub-only boundary', () => {
     expect(checkJson.data.items.find((i) => i.id === 'duckdnsMatch').status).toBe('pass');
     expect(checkJson.data.items.find((i) => i.id === 'relayPageReachable').status).toBe('pass');
   });
+
+  it('delegates POST /api/roaming/ca/ensure to dynamic lanIpSync.ensureCertificatesNow and falls back to managed state sync + refreshPairing', async () => {
+    const dir = makeTempDir();
+    const settingsPath = join(dir, 'settings.json');
+    const caDir = join(dir, 'tls', 'authority');
+    mkdirSync(caDir, { recursive: true });
+    writeFileSync(join(caDir, 'ca.crt'), 'ca-cert');
+    writeFileSync(join(caDir, 'ca.key'), 'ca-key');
+    const oldTls = { cert: join(dir, 'tls/leaves/old/cert.pem'), key: join(dir, 'tls/leaves/old/key.pem'), ca: join(caDir, 'ca.crt') };
+    const nextTls1 = { cert: join(dir, 'tls/leaves/new-1/cert.pem'), key: join(dir, 'tls/leaves/new-1/key.pem'), ca: join(caDir, 'ca.crt') };
+    const nextTls2 = { cert: join(dir, 'tls/leaves/new-2/cert.pem'), key: join(dir, 'tls/leaves/new-2/key.pem'), ca: join(caDir, 'ca.crt') };
+    writeFileSync(settingsPath, JSON.stringify({ schemaVersion: 1, initialized: true, tls: oldTls }));
+    writeFileSync(join(dir, 'service-state.json'), JSON.stringify({ tlsCertificate: oldTls.cert }));
+
+    const reloadTls = vi.fn(() => true);
+    const refreshPairing = vi.fn(async () => {});
+    const svc = new LanIpSyncService({
+      configDir: dir,
+      settingsPath,
+      managedRuntime: true,
+      tls: oldTls,
+      env: {},
+      reloadTls: async (tls) => {
+        const ok = reloadTls(tls);
+        if (ok) await refreshPairing();
+        return ok;
+      },
+      ensureCertificates: vi.fn(async () => nextTls1),
+      detectNetwork: async () => ({ primaryIp: '192.168.1.30', allLanIps: ['192.168.1.30'], signature: '192.168.1.30|192.168.1.30' }),
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+
+    // Dynamic getter starts as null, then resolves late-registered lanIpSync
+    let currentSync = null;
+    const fallbackReload = vi.fn(() => true);
+    const fallbackRefresh = vi.fn(async () => {});
+    const app = express();
+    app.use(express.json());
+    app.use('/api/roaming', createRoamingRouter({
+      launch: { configDir: dir, settingsPath, managedRuntime: true, host: '0.0.0.0', port: 17681, tls: oldTls },
+      http: { port: 17681, config: { host: '0.0.0.0', tls: oldTls }, reloadTls: fallbackReload },
+      auth: { loginOnly: (_req, _res, next) => next() },
+      lanIpSync: () => currentSync,
+      refreshPairing: fallbackRefresh,
+      ensureCertificates: vi.fn(async () => nextTls2),
+      detectNetwork: async () => ({ primaryIp: '192.168.1.30', allLanIps: ['192.168.1.30'], signature: '192.168.1.30|192.168.1.30' }),
+    }));
+    const server = createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise((r) => server.close(r)));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    // 1. Without lanIpSync: fallback path still persists settings.json, service-state.json, reloads TLS, and refreshes pairing
+    let res = await fetch(`${base}/api/roaming/ca/ensure`, { method: 'POST' });
+    let body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.data.reloaded).toBe(true);
+    expect(fallbackReload).toHaveBeenCalledWith(nextTls2);
+    expect(fallbackRefresh).toHaveBeenCalledOnce();
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).tls.cert).toBe(nextTls2.cert);
+    expect(JSON.parse(readFileSync(join(dir, 'service-state.json'), 'utf8')).tlsCertificate).toBe(nextTls2.cert);
+
+    // 2. Once lanIpSync is registered later, dynamic getter delegates to svc.ensureCertificatesNow()
+    currentSync = svc;
+    res = await fetch(`${base}/api/roaming/ca/ensure`, { method: 'POST' });
+    body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.data.reloaded).toBe(true);
+    expect(reloadTls).toHaveBeenCalledWith(nextTls1);
+    expect(refreshPairing).toHaveBeenCalledOnce();
+    expect(svc.tls.cert).toBe(nextTls1.cert);
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).tls.cert).toBe(nextTls1.cert);
+    expect(JSON.parse(readFileSync(join(dir, 'service-state.json'), 'utf8')).tlsCertificate).toBe(nextTls1.cert);
+  });
+
+  it('omits pairingUri when TLS or LAN listening is disabled', async () => {
+    const dir = makeTempDir();
+    for (const cfg of [
+      { host: '0.0.0.0', tls: null },
+      { host: '127.0.0.1', tls: { cert: join(dir, 'c.pem'), key: join(dir, 'k.pem') } },
+    ]) {
+      const app = express();
+      app.use('/api/roaming', createRoamingRouter({
+        launch: { configDir: dir, host: cfg.host, port: 7681, tls: cfg.tls, managedRuntime: false },
+        http: { port: 7681, config: { host: cfg.host, tls: cfg.tls } },
+        auth: { loginOnly: (_req, _res, next) => next() },
+        detectNetwork: async () => ({ primaryIp: '192.168.1.20', allLanIps: ['192.168.1.20'], signature: '192.168.1.20|192.168.1.20' }),
+      }));
+      const server = createServer(app);
+      await new Promise((r) => server.listen(0, '127.0.0.1', r));
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const res = await fetch(`${base}/api/roaming/status`);
+      const json = await res.json();
+      await new Promise((r) => server.close(r));
+      expect(json.data.pairingUri).toBe('');
+    }
+  });
 });

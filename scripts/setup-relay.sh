@@ -40,14 +40,14 @@ EOF
   exit "${1:-1}"
 }
 
-EXTRA_CIDR_ARGS=()
+CLI_CIDRS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage 0 ;;
     --publish) PUBLISH=1; shift ;;
     --allow-cidr)
       [[ $# -ge 2 ]] || usage 1
-      EXTRA_CIDR_ARGS+=(--allow-cidr "$2")
+      CLI_CIDRS+=("$2")
       shift 2
       ;;
     *) usage 1 ;;
@@ -66,11 +66,27 @@ fi
 : "${DUCKDNS_DOMAIN:?set DUCKDNS_DOMAIN (or put it in $CONFIG)}"
 : "${PAGES_URL:?set PAGES_URL, e.g. https://relay.example.com/ or https://YOU.github.io/relay/}"
 
+ALL_CIDRS=()
+EXTRA_CIDR_ARGS=()
 if [[ -n "$ALLOW_CIDRS" ]]; then
   IFS=',' read -r -a _env_cidrs <<< "$ALLOW_CIDRS"
   for _c in "${_env_cidrs[@]}"; do
-    [[ -n "$_c" ]] && EXTRA_CIDR_ARGS+=(--allow-cidr "$_c")
+    [[ -n "$_c" ]] && ALL_CIDRS+=("$_c")
   done
+fi
+if [[ ${#CLI_CIDRS[@]} -gt 0 ]]; then
+  for _c in "${CLI_CIDRS[@]}"; do
+    [[ -n "$_c" ]] && ALL_CIDRS+=("$_c")
+  done
+fi
+if [[ ${#ALL_CIDRS[@]} -gt 0 ]]; then
+  for _c in "${ALL_CIDRS[@]}"; do
+    EXTRA_CIDR_ARGS+=(--allow-cidr "$_c")
+  done
+fi
+MERGED_ALLOW_CIDRS=""
+if [[ ${#ALL_CIDRS[@]} -gt 0 ]]; then
+  MERGED_ALLOW_CIDRS="$(IFS=','; printf '%s' "${ALL_CIDRS[*]}")"
 fi
 
 BUILD_ARGS=(
@@ -91,41 +107,27 @@ fi
 BUILD_JSON="$(node "$BUILDER" "${BUILD_ARGS[@]}")"
 
 # Persist runtime roaming config in user config dir (0600), never inside the repo.
-NORMALIZED_URL="$(node --input-type=module - "$BUILDER" "$ROAMING_JSON" "$DUCKDNS_DOMAIN" "$PORT" "$PAGES_URL" "$ALLOW_CIDRS" <<'JS'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+ROAMING_STORE="$PROJECT_DIR/lib/roaming-config.js"
+NORMALIZED_URL="$(node --input-type=module - "$BUILDER" "$ROAMING_STORE" "$CONFIG_DIR" "$ROAMING_JSON" "$DUCKDNS_DOMAIN" "$PORT" "$PAGES_URL" "$MERGED_ALLOW_CIDRS" <<'JS'
 import { pathToFileURL } from 'node:url';
 
-const [builderPath, roamingPath, domain, port, pagesUrl, allowCidrsRaw] = process.argv.slice(2);
+const [builderPath, storePath, configDir, roamingPath, domain, port, pagesUrl, allowCidrsRaw] = process.argv.slice(2);
 const { validateRelayInputs } = await import(pathToFileURL(builderPath).href);
+const { writeRoamingConfig } = await import(pathToFileURL(storePath).href);
 const validated = validateRelayInputs({ domain, port, pagesUrl, allowCidrs: allowCidrsRaw });
 
-let current = {};
-if (existsSync(roamingPath)) {
-  try {
-    const parsed = JSON.parse(readFileSync(roamingPath, 'utf8'));
-    if (parsed && typeof parsed === 'object') current = parsed;
-  } catch {}
-}
-
-const next = {
-  ...current,
-  version: 1,
-  updatedAt: Date.now(),
-  relay: {
-    ...(current.relay && typeof current.relay === 'object' ? current.relay : {}),
-    enabled: true,
-    domain: validated.fqdn,
-    port: validated.port,
-    pagesURL: validated.pagesUrl,
-    allowCidrs: validated.allowCidrs,
+const saved = writeRoamingConfig(
+  { configDir, roamingPath, env: {} },
+  {
+    duckdns: { domain: validated.fqdn },
+    relay: {
+      pagesUrl: validated.pagesUrl,
+      port: validated.port,
+      allowCidrs: validated.allowCidrs,
+    },
   },
-};
-
-mkdirSync(dirname(roamingPath), { recursive: true, mode: 0o700 });
-writeFileSync(roamingPath, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
-try { chmodSync(roamingPath, 0o600); } catch {}
-process.stdout.write(validated.pagesUrl);
+);
+process.stdout.write(saved.relay.pagesUrl || validated.pagesUrl);
 JS
 )"
 

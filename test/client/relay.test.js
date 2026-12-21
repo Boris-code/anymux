@@ -433,7 +433,7 @@ describe('#store= deposit security, offline fallback, setup, and resilience', ()
     win.document.getElementById('scan-qr').click();
     expect(bridge.postMessage).toHaveBeenCalledWith(JSON.stringify({ type: 'openScanner' }));
 
-    win.document.getElementById('manual-input').value = 'anymux://connect?ip=192.168.1.20&port=7681&dns=mybox&fp=AA:BB';
+    win.document.getElementById('manual-input').value = 'anymux://connect?ip=192.168.1.20&port=7681&dns=mybox&fp=aa:bb:cc:dd:ee:ff';
     win.document.getElementById('manual-form').dispatchEvent(new win.Event('submit', { cancelable: true }));
     await vi.waitFor(() => expect(win.__navigateReplace).toHaveBeenCalledOnce());
     expect(bridge.postMessage).toHaveBeenCalledWith(JSON.stringify({
@@ -441,7 +441,50 @@ describe('#store= deposit security, offline fallback, setup, and resilience', ()
       lanUrl: 'https://192.168.1.20:7681/',
       duckdnsDomain: 'mybox.duckdns.org',
       port: 7681,
-      caFingerprint: 'AA:BB',
+      caFingerprint: 'AA:BB:CC:DD:EE:FF',
+    }));
+  });
+
+  it('validates fp format and handles optional relay= in manually pasted anymux://connect URIs', async () => {
+    const bridge = { postMessage: vi.fn() };
+    setup({
+      config: { builtin: true, name: '', port: 7681, allowCidrs: [] },
+      androidBridge: bridge,
+      fetch: createFetchRouter({ ping: async () => pingOk() }),
+    });
+
+    // 1. Rejects invalid / too-short fingerprint before posting to Android
+    for (const badUri of [
+      'anymux://connect?ip=192.168.1.20&port=7681&fp=AA:BB',
+      'anymux://connect?ip=192.168.1.20&port=7681&fp=not-hex-value!',
+      'anymux://connect?relay=http://insecure.example/',
+      'anymux://connect?relay=https://user:pass@relay.example.com/',
+      'anymux://connect?relay=https://relay.example.com/?q=1',
+    ]) {
+      win.document.getElementById('manual-input').value = badUri;
+      win.document.getElementById('manual-form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+      expect(win.document.getElementById('manual-error').hidden, badUri).toBe(false);
+    }
+    expect(bridge.postMessage).not.toHaveBeenCalled();
+    expect(win.__navigateAssign).not.toHaveBeenCalled();
+
+    // 2. Accepts standalone relay=https://... and navigates cleanly
+    win.document.getElementById('manual-input').value = 'anymux://connect?relay=https://relay.example.com/jump/';
+    win.document.getElementById('manual-form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+    expect(win.document.getElementById('manual-error').hidden).toBe(true);
+    expect(win.__navigateAssign).toHaveBeenCalledWith('https://relay.example.com/jump/');
+
+    // 3. Accepts combined ip + dns + valid fp + relay= and forwards externalRelayUrl
+    win.document.getElementById('manual-input').value = 'anymux://connect?ip=192.168.1.20&port=7681&dns=mybox&fp=AABBCCDDEEFF0011&relay=https://relay.example.com/';
+    win.document.getElementById('manual-form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(win.__navigateReplace).toHaveBeenCalledOnce());
+    expect(bridge.postMessage).toHaveBeenCalledWith(JSON.stringify({
+      type: 'saveConnectionConfig',
+      lanUrl: 'https://192.168.1.20:7681/',
+      duckdnsDomain: 'mybox.duckdns.org',
+      port: 7681,
+      caFingerprint: 'AABBCCDDEEFF0011',
+      externalRelayUrl: 'https://relay.example.com/',
     }));
   });
 

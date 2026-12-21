@@ -440,4 +440,36 @@ describe('desktop settings and lifecycle', () => {
     expect(panelPlist).toContain(join(saved.runtimePath, 'Helpers/AnymuxServiceHelper.app/Contents/MacOS/AnymuxServiceHelper').replace(/&/g, '&amp;'));
     expect(tmuxPlist).toContain(join(saved.runtimePath, 'Helpers/AnymuxTerminalHelper.app/Contents/MacOS/AnymuxTerminalHelper').replace(/&/g, '&amp;'));
   });
+
+  it.skipIf(process.platform !== 'darwin')('does not mark requiresRestart when hot-reloading TLS or saving relay metadata', async () => {
+    const { manager } = await fixture();
+    manager.input.listenOnLAN = true;
+    const init = await manager.execute('initialize');
+    expect(init.requiresRestart).toBe(false);
+
+    // 1. Saving hot-effective relay fields (pagesURL / enabled / domain) must NOT trigger requiresRestart.
+    manager.input = {
+      ...manager.input,
+      password: '',
+      relay: { enabled: true, domain: 'mybox', pagesURL: 'https://relay.example.com/anymux/', duckdnsToken: 'secret-token' },
+    };
+    const afterRelaySave = await manager.execute('save');
+    expect(afterRelaySave.requiresRestart).toBe(false);
+    expect(afterRelaySave.configuration.relay.pagesURL).toBe('https://relay.example.com/anymux/');
+
+    // 2. Hot-reloading TLS updates both settings.json.tls and service-state.json.tlsCertificate -> requiresRestart stays false.
+    const nextCert = join(manager.root, 'tls/leaves/hot-renewed/cert.pem');
+    const nextKey = join(manager.root, 'tls/leaves/hot-renewed/key.pem');
+    const settings = JSON.parse(await readFile(manager.paths.configuration, 'utf8'));
+    settings.tls = { ...settings.tls, cert: nextCert, key: nextKey };
+    await writeFile(manager.paths.configuration, JSON.stringify(settings, null, 2));
+    const statePath = join(manager.root, 'service-state.json');
+    const serviceState = JSON.parse(await readFile(statePath, 'utf8'));
+    serviceState.tlsCertificate = nextCert;
+    await writeFile(statePath, JSON.stringify(serviceState, null, 2));
+
+    const afterHotTls = await manager.inspect();
+    expect(afterHotTls.requiresRestart).toBe(false);
+    expect(afterHotTls.paths.tlsCertificate).toBe(nextCert);
+  });
 });
