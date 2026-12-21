@@ -4401,4 +4401,124 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     session.dispose();
     f.close();
   });
+
+  it('defers snapshots, pre-sizes lazy panes, and skips off-stage shrink across mobile single-pane switches', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    try {
+      f.win.MobileUI = { isMobile: () => true };
+      const session = new SeamWindowSession(f.win, { container: f.host, target });
+      Object.defineProperties(session.treeHost, {
+        clientWidth: { configurable: true, get: () => 390 },
+        clientHeight: { configurable: true, get: () => 621 },
+      });
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+
+      const panes = [
+        { id: '%105', index: 0, active: true, width: 48, height: 35, command: 'agy' },
+        { id: '%106', index: 1, active: false, width: 5, height: 18, command: 'claude' },
+      ];
+      const tree = {
+        type: 'split', dir: 'row', width: 48, height: 35,
+        children: [
+          { type: 'pane', paneId: '%105', width: 42, height: 35 },
+          { type: 'pane', paneId: '%106', width: 5, height: 35 },
+        ],
+      };
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 48, windowRows: 35, zoomed: true, sizeLease: 'owner', inputAllowed: true,
+        foreignClient: false, soloClient: true, multiClientLayout: true,
+      }) });
+      sendLayout(socket, { windowCols: 48, windowRows: 35, zoomed: true, activePaneId: '%105', panes, tree });
+      for (const t of f.terminals) {
+        t._core._renderService.dimensions.css.cell = { width: 7.66, height: 17 };
+      }
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%105', seq: 0, cols: 48, rows: 35, text: 'p105' }) });
+      expect(session.panes.get('%105').term.cols).toBe(48);
+
+      // 1. Mobile solo swipe -> pane-focus(deferSnapshot: true) + zoom-pane before _renderTree, lazy %106 opens at full mobile width (not 5)
+      socket.sent.length = 0;
+      let sentBeforeRender = null;
+      const origRender = session._renderTree.bind(session);
+      session._renderTree = (...args) => {
+        sentBeforeRender = socket.sent.slice();
+        return origRender(...args);
+      };
+      session._stepMobilePane(1);
+      session._renderTree = origRender;
+
+      const focusIdx = sentBeforeRender.findIndex((m) => m.type === 'pane-focus' && m.paneId === '%106' && m.deferSnapshot === true);
+      const zoomIdx = sentBeforeRender.findIndex((m) => m.type === 'zoom-pane' && m.paneId === '%106' && m.zoomed === true);
+      expect(focusIdx).toBeGreaterThanOrEqual(0);
+      expect(zoomIdx).toBeGreaterThan(focusIdx);
+      expect(session.panes.get('%106').term.cols).toBeGreaterThanOrEqual(45);
+
+      // 2. Intermediate unzoomed layout & final zoomed layout must NOT shrink off-stage %105 or pending-zoom %106 to narrow 5 cols
+      sendLayout(socket, {
+        windowCols: 48, windowRows: 35, zoomed: false, activePaneId: '%106',
+        panes: [
+          { id: '%105', index: 0, active: false, width: 5, height: 35, command: 'agy' },
+          { id: '%106', index: 1, active: true, width: 5, height: 35, command: 'claude' },
+        ],
+        tree,
+      });
+      expect(session.panes.get('%105').term.cols).toBe(48);
+      expect(session.panes.get('%106').term.cols).toBeGreaterThanOrEqual(45);
+
+      sendLayout(socket, {
+        windowCols: 48, windowRows: 35, zoomed: true, activePaneId: '%106',
+        panes: [
+          { id: '%105', index: 0, active: false, width: 5, height: 35, command: 'agy' },
+          { id: '%106', index: 1, active: true, width: 48, height: 35, command: 'claude' },
+        ],
+        tree,
+      });
+      expect(session.panes.get('%105').term.cols).toBe(48);
+      expect(session.panes.get('%106').term.cols).toBe(48);
+
+      // 3. Multi-client mobile (!soloClient) switch to free narrow pane sends pane-focus(deferSnapshot: true) + immediate viewport-demand
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 122, windowRows: 35, zoomed: false, sizeLease: 'follow-peer', inputAllowed: true,
+        foreignClient: false, soloClient: false, multiClientLayout: true,
+        paneLeases: {
+          '%105': { owner: true, inputAllowed: true, claimed: false },
+          '%106': { owner: false, inputAllowed: false, driverDevice: 'desktop' },
+          '%107': { owner: true, inputAllowed: true, claimed: false },
+        },
+      }) });
+      sendLayout(socket, {
+        windowCols: 122, windowRows: 35, zoomed: false, activePaneId: '%106',
+        panes: [
+          { id: '%105', index: 0, active: false, width: 5, height: 35, command: 'agy' },
+          { id: '%106', index: 1, active: true, width: 110, height: 35, command: 'claude' },
+          { id: '%107', index: 2, active: false, width: 5, height: 35, command: 'codex' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 122, height: 35,
+          children: [
+            { type: 'pane', paneId: '%105', width: 5, height: 35 },
+            { type: 'pane', paneId: '%106', width: 110, height: 35 },
+            { type: 'pane', paneId: '%107', width: 5, height: 35 },
+          ],
+        },
+      });
+      socket.sent.length = 0;
+      session._stepMobilePane(1);
+      const mcFocusIdx = socket.sent.findIndex((m) => m.type === 'pane-focus' && m.paneId === '%107' && m.deferSnapshot === true);
+      const mcDemandIdx = socket.sent.findIndex((m) => m.type === 'viewport-demand' && m.mode === 'mobile' && m.panes?.[0]?.paneId === '%107');
+      expect(mcFocusIdx).toBeGreaterThanOrEqual(0);
+      expect(mcDemandIdx).toBeGreaterThan(mcFocusIdx);
+      expect(session.panes.get('%107').term.cols).toBeGreaterThanOrEqual(45);
+
+      session.dispose();
+    } finally {
+      vi.useRealTimers();
+      f.close();
+    }
+  });
 });

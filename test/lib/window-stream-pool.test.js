@@ -2075,4 +2075,100 @@ describe('ControlPool multi-pane window-stream', () => {
       vi.useRealTimers();
     }
   });
+
+  it('defers narrow snapshot on multi-client mobile switch until layout redraw settles, and flushes immediately on allExact or no-op zoom', async () => {
+    const ninePanes = Array.from({ length: 4 }, (_, i) => ({
+      id: `%${100 + i}`,
+      index: i,
+      x: i === 0 ? 0 : 75 + (i - 1) * 6,
+      y: 0,
+      width: i === 0 ? 74 : 5,
+      height: 18,
+      command: 'agy',
+      label: `p${i}`,
+      cwd: '/repo',
+    }));
+    const { pool, controls, target, setWindowSpec } = makeFixture();
+    let currentSpec = { cols: 122, rows: 18, zoomed: true, activePaneId: '%100', panes: ninePanes };
+    setWindowSpec(currentSpec);
+
+    const desktopFrames = [];
+    const mobileFrames = [];
+    const snapPanes = [];
+    const desktop = await pool.subscribeWindow(
+      { ...target, device: 'desktop', paneId: '%100', visiblePanesMode: 'active' },
+      f => desktopFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    const origCmd = controls[0].command.bind(controls[0]);
+    controls[0].command = async (text, opts) => {
+      if (text.includes('select-layout')) {
+        currentSpec = {
+          ...currentSpec,
+          zoomed: false,
+          cols: 228,
+          rows: 70,
+          panes: currentSpec.panes.map((p) => {
+            if (p.id === '%100') return { ...p, width: 180, height: 70 };
+            if (p.id === '%102') return { ...p, width: 46, height: 32 };
+            return p;
+          }),
+        };
+        setWindowSpec(currentSpec);
+      }
+      if (text.includes('capture-pane -Q -p -t ')) {
+        const m = /capture-pane -Q -p -t (%\d+)/.exec(text);
+        if (m) snapPanes.push({ paneId: m[1], width: currentSpec.panes.find(p => p.id === m[1])?.width });
+      }
+      return origCmd(text, opts);
+    };
+    await desktop.setViewportDemand({ mode: 'spatial', panes: [{ paneId: '%100', cols: 180, rows: 70 }] });
+    const mobile = await pool.subscribeWindow(
+      { ...target, device: 'mobile', paneId: '%100', visiblePanesMode: 'active' },
+      f => mobileFrames.push(Buffer.isBuffer(f) ? decodeBinaryFrame(f) : f),
+    );
+    await mobile.setViewportDemand({ mode: 'mobile', panes: [{ paneId: '%100', cols: 46, rows: 32 }] });
+
+    // 1. Mobile switches from %100 -> %102 (narrow 5 cols): setPaneFocus(deferSnapshot: true) must NOT snapshot at 5 cols
+    mobileFrames.length = 0;
+    snapPanes.length = 0;
+    await mobile.setPaneFocus({ paneId: '%102', visiblePaneIds: ['%102'], deferSnapshot: true });
+    expect(mobileFrames.filter(f => f.kind === 'snapshot' && f.paneId === '%102')).toHaveLength(0);
+
+    // 2. setViewportDemand synthesizes 46x32 and waits for DEC 2026 TUI redraw settle before capturing ONE snapshot at 46 cols
+    const demandPromise = mobile.setViewportDemand({ mode: 'mobile', panes: [{ paneId: '%102', cols: 46, rows: 32 }] });
+    await new Promise(r => setTimeout(r, 20));
+    controls[0].emit('output', '%102', Buffer.from('\x1b[?2026hredrawing-at-46'));
+    await new Promise(r => setTimeout(r, 40));
+    expect(snapPanes.filter(s => s.paneId === '%102')).toHaveLength(0);
+
+    controls[0].emit('output', '%102', Buffer.from('done\x1b[?2026l'));
+    await demandPromise;
+    await new Promise(r => setTimeout(r, 20));
+    const snaps102 = mobileFrames.filter(f => f.kind === 'snapshot' && f.paneId === '%102');
+    expect(snaps102).toHaveLength(1);
+    expect(snaps102[0].cols).toBe(46);
+
+    // 3. allExact multi-client demand after deferSnapshot flushes immediately without waiting 200ms fallback
+    mobileFrames.length = 0;
+    await mobile.setPaneFocus({ paneId: '%100', visiblePaneIds: ['%100'], deferSnapshot: true });
+    await mobile.setPaneFocus({ paneId: '%102', visiblePaneIds: ['%102'], deferSnapshot: true });
+    expect(mobileFrames.filter(f => f.kind === 'snapshot' && f.paneId === '%102')).toHaveLength(0);
+    await mobile.setViewportDemand({ mode: 'mobile', panes: [{ paneId: '%102', cols: 46, rows: 32 }] });
+    await new Promise(r => setTimeout(r, 20));
+    expect(mobileFrames.filter(f => f.kind === 'snapshot' && f.paneId === '%102')).toHaveLength(1);
+
+    // 4. Solo no-op zoomPane(true) after deferSnapshot (pane already active & zoomed) still delivers 1 snapshot immediately
+    desktop.close();
+    currentSpec = { ...currentSpec, zoomed: true, activePaneId: '%100' };
+    setWindowSpec(currentSpec);
+    mobileFrames.length = 0;
+    await mobile.setPaneFocus({ paneId: '%100', visiblePaneIds: ['%100'], deferSnapshot: true });
+    expect(mobileFrames.filter(f => f.kind === 'snapshot' && f.paneId === '%100')).toHaveLength(0);
+    await mobile.zoomPane('%100', true);
+    await new Promise(r => setTimeout(r, 20));
+    expect(mobileFrames.filter(f => f.kind === 'snapshot' && f.paneId === '%100')).toHaveLength(1);
+
+    mobile.close();
+    pool.dispose();
+  });
 });

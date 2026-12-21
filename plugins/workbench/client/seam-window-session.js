@@ -2273,7 +2273,7 @@ export class SeamWindowSession {
     this._syncInputGates();
     this.syncAttention();
     this._becameReady();
-    this._reportPaneFocus();
+    this._reportPaneFocus({ deferSnapshot: Boolean(shouldRezoomActive) });
     this._notifyStageView({ persist: stageGroupMutated });
     if (!this._draggingDivider && this.status === 'live'
       && !(this._spatialFlipUntil > Date.now() && !shouldUnzoomForStageSplit && !shouldUnzoomForSavedMode && !explicitTmuxUnzoom)
@@ -2958,9 +2958,17 @@ export class SeamWindowSession {
           && !this._isStageSplit()
           && this._canDriveTmuxZoom()
           && containsStagePane(this.stageGroup, entry.paneId);
-        const zoomedGrid = useZoomedGrid ? this._expectedZoomedPaneGrid() : null;
-        if (zoomedGrid) {
-          this._resizePaneTerminal(entry, zoomedGrid.cols, zoomedGrid.rows);
+        const useMobileTargetGrid = this._isMobileSinglePane()
+          && entry.paneId === this.activePaneId
+          && (this._canMobileDriveZoom() || (this._multiClientLayoutSupported && this._isPaneInputAllowed(entry.paneId)));
+        const targetGrid = useZoomedGrid
+          ? this._expectedZoomedPaneGrid()
+          : (useMobileTargetGrid
+            ? ((this._hasMeasuredCellMetrics() ? this._measureMobileTargetGrid(entry) : null)
+              || (this._canMobileDriveZoom() ? this._expectedZoomedPaneGrid() : null))
+            : null);
+        if (targetGrid) {
+          this._resizePaneTerminal(entry, targetGrid.cols, targetGrid.rows);
         } else if (Number.isInteger(meta?.width) && Number.isInteger(meta?.height) && meta.width >= 2 && meta.height >= 2) {
           this._resizePaneTerminal(entry, meta.width, meta.height);
         }
@@ -7539,6 +7547,14 @@ export class SeamWindowSession {
     const keepMobileZoom = this._canMobileDriveZoom();
     let zoomSentBySync = false;
     if (this._isMobileSinglePane()) {
+      const willMobileZoomNow = prev !== paneId && this.status === 'live' && keepMobileZoom;
+      if (willMobileZoomNow) {
+        this.zoomed = true;
+        this._pendingZoomTarget = { value: true, paneId, preserveFocus: true, until: Date.now() + 2000 };
+        this._reportPaneFocus({ deferSnapshot: true });
+        this.zoomPane(paneId, true);
+        zoomSentBySync = true;
+      }
       this._renderTree();
       this._resetResizeGuard();
       if (!keepMobileZoom || prev === paneId) this.fit();
@@ -7586,11 +7602,17 @@ export class SeamWindowSession {
         if (keepSpatialZoom || keepMobileZoom) {
           this.zoomed = true;
           this._pendingZoomTarget = { value: true, paneId, preserveFocus: true, until: Date.now() + 2000 };
-          this._reportPaneFocus();
+          this._reportPaneFocus({ deferSnapshot: !zoomSentBySync });
           if (!zoomSentBySync) this.zoomPane(paneId, true);
         } else {
           if (canSendSelectPane) this._send({ type: 'select-pane', paneId });
-          this._reportPaneFocus();
+          const pendingMobileDemand = (this._isMobile() && !this.parked && this.visible && !this._passive)
+            ? this._computeViewportDemand()
+            : null;
+          const willDeferMobileDemand = Boolean(
+            pendingMobileDemand && this._viewportDemandSignature(pendingMobileDemand) !== this._lastViewportDemandSig,
+          );
+          this._reportPaneFocus({ deferSnapshot: willDeferMobileDemand });
         }
       } else {
         this._pendingSelectPane = paneId;
@@ -7896,6 +7918,11 @@ export class SeamWindowSession {
     return { mode: 'tile', panes: null };
   }
 
+  _viewportDemandSignature(demand) {
+    if (!demand) return '';
+    return `${demand.mode}|${demand.panes ? demand.panes.map((p) => `${p.paneId}:${p.cols}x${p.rows}`).join(',') : '*'}`;
+  }
+
   _scheduleViewportDemand({ immediate = false } = {}) {
     if (this.disposed || this.parked || !this.visible || this._passive || !this._multiClientLayoutSupported || this.status !== 'live' || this.ws?.readyState !== 1) {
       this._cancelViewportDemandTimer();
@@ -7908,7 +7935,7 @@ export class SeamWindowSession {
       }
       const demand = this._computeViewportDemand();
       if (!demand) return false;
-      const sig = `${demand.mode}|${demand.panes ? demand.panes.map((p) => `${p.paneId}:${p.cols}x${p.rows}`).join(',') : '*'}`;
+      const sig = this._viewportDemandSignature(demand);
       if (sig === this._lastViewportDemandSig) return false;
       if (this._send({ type: 'viewport-demand', mode: demand.mode, panes: demand.panes })) {
         this._lastViewportDemandSig = sig;
@@ -8541,6 +8568,9 @@ export class SeamWindowSession {
   _shouldSkipOffstageLayoutResize(entry, meta) {
     if (!entry) return false;
     if (entry.el?.closest?.('.seam-stage-ghost')) return true;
+    if (this._isMobileSinglePane() && entry.paneId !== this.activePaneId) {
+      return true;
+    }
     if (this._isSpatialFocusMode() && !this._isMobileSinglePane() && this.panes.size > 1 && !containsStagePane(this.stageGroup, entry.paneId)) {
       return true;
     }
