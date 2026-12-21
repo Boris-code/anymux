@@ -115,6 +115,7 @@ export function apply(ctx) {
   ctx.inject(['agentEvents'], (innerCtx) => {
     const AUTH_NOTIFY_DEBOUNCE_MS = 1_500;
     const pendingAuthTimers = new Map();
+    const pendingInterruptTimers = new Map();
     const clearPendingAuth = (paneId) => {
       if (!paneId) return;
       const timer = pendingAuthTimers.get(paneId);
@@ -123,8 +124,16 @@ export function apply(ctx) {
         pendingAuthTimers.delete(paneId);
       }
     };
+    const clearPendingInterrupt = (paneId) => {
+      if (!paneId) return;
+      const timer = pendingInterruptTimers.get(paneId);
+      if (timer) {
+        clearTimeout(timer);
+        pendingInterruptTimers.delete(paneId);
+      }
+    };
     innerCtx.effect(() => {
-      const dispose = pool.onProgramStatus((ev) => {
+      const disposeProgramStatus = pool.onProgramStatus((ev) => {
         if (!ev || (ev.source !== 'osc7501' && ev.source !== 'osc133' && ev.source !== 'bel')) return;
         const isTransientAuth = ev.source === 'osc7501'
           && ev.state === 'waiting_attention'
@@ -132,6 +141,7 @@ export function apply(ctx) {
         if (!isTransientAuth) {
           clearPendingAuth(ev.paneId);
         }
+        clearPendingInterrupt(ev.paneId);
         const res = innerCtx.agentEvents.ingest(ev, {
           notify: ev.source === 'osc7501' && !isTransientAuth,
           recordDedupe: !isTransientAuth,
@@ -160,10 +170,37 @@ export function apply(ctx) {
           }
         }
       });
+      const disposePaneInput = pool.onPaneInput?.(({ paneId, data }) => {
+        if (!paneId || !innerCtx.agentEvents.handleTerminalInput) return;
+        const res = innerCtx.agentEvents.handleTerminalInput(paneId, data);
+        if (res?.changed && res.event) {
+          clearPendingAuth(paneId);
+          clearPendingInterrupt(paneId);
+          innerCtx.emit('status/agent-state', res.event);
+          return;
+        }
+        if (res?.interruptArmed && innerCtx.agentEvents.confirmPendingInterrupt) {
+          clearPendingInterrupt(paneId);
+          const settleMs = Number(res.settleMs) > 0 ? Number(res.settleMs) : 500;
+          const baselineUpdatedAt = res.baselineUpdatedAt;
+          const timer = setTimeout(() => {
+            pendingInterruptTimers.delete(paneId);
+            const settled = innerCtx.agentEvents.confirmPendingInterrupt(paneId, baselineUpdatedAt);
+            if (settled?.changed && settled.event) {
+              innerCtx.emit('status/agent-state', settled.event);
+            }
+          }, settleMs);
+          timer.unref?.();
+          pendingInterruptTimers.set(paneId, timer);
+        }
+      });
       return () => {
         for (const timer of pendingAuthTimers.values()) clearTimeout(timer);
         pendingAuthTimers.clear();
-        dispose?.();
+        for (const timer of pendingInterruptTimers.values()) clearTimeout(timer);
+        pendingInterruptTimers.clear();
+        disposePaneInput?.();
+        disposeProgramStatus?.();
       };
     }, 'control-terminal.program-status');
   });

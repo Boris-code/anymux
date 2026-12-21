@@ -828,4 +828,84 @@ describe('agent-status core detection and fusion', () => {
       blockKind: '',
     });
   });
+
+  it('decays silent working hooks to unconfirmed, preserves held child work across idle screens, and settles agy after grace', () => {
+    const now = 5_000_000;
+    const staleHook = fusePaneAgentStatus({
+      pane: { id: '%91', command: 'claude', title: 'claude', path: '/repo', windowId: '@9' },
+      processMatch: { agentType: 'claude', pid: 901, command: 'claude' },
+      hookState: {
+        status: 'working',
+        agentType: 'claude',
+        toolName: 'Bash',
+        updatedAt: now - (35 * 60 * 1000),
+      },
+      screenMatch: null,
+      now,
+    });
+    expect(staleHook).toMatchObject({
+      status: 'unconfirmed',
+      toolName: '',
+      reason: '35分钟无更新',
+      staleSince: now - (35 * 60 * 1000),
+    });
+
+    // Held working pane with live subagent MUST NOT flip to done on 15s idle screen
+    const heldWorking = fusePaneAgentStatus({
+      pane: { id: '%92', command: 'claude', title: 'claude', path: '/repo', windowId: '@9' },
+      processMatch: { agentType: 'claude', pid: 902, command: 'claude' },
+      hookState: {
+        status: 'working',
+        mainStatus: 'done',
+        heldByChildWork: true,
+        subagentCount: 1,
+        agentType: 'claude',
+        updatedAt: now - 25_000,
+      },
+      screenMatch: { status: 'idle', model: '', source: 'screen' },
+      now,
+    });
+    expect(heldWorking).toMatchObject({ status: 'working', heldByChildWork: true, subagentCount: 1 });
+
+    // Antigravity helper-held pane settles on idle screen once helpersIdleAt exceeds 2s wake grace
+    const agySettled = fusePaneAgentStatus({
+      pane: { id: '%93', command: 'agy', title: 'agy', path: '/repo', windowId: '@9' },
+      processMatch: { agentType: 'antigravity', pid: 903, command: 'agy' },
+      hookState: {
+        status: 'working',
+        mainStatus: 'done',
+        heldByChildWork: true,
+        helpersIdleAt: now - 2_500,
+        subagentCount: 0,
+        agentType: 'antigravity',
+        updatedAt: now - 2_500,
+      },
+      screenMatch: { status: 'idle', model: '', source: 'screen' },
+      now,
+    });
+    expect(agySettled).toMatchObject({ status: 'done', source: 'screen', heldByChildWork: false });
+
+    // Monitoring hides stale toolName and forwards backgroundCommands
+    const monitoring = fusePaneAgentStatus({
+      pane: { id: '%94', command: 'claude', title: 'claude', path: '/repo', windowId: '@9' },
+      processMatch: { agentType: 'claude', pid: 904, command: 'claude' },
+      hookState: {
+        status: 'monitoring',
+        mainStatus: 'done',
+        heldByChildWork: true,
+        workingMode: 'monitoring',
+        toolName: 'Bash',
+        backgroundCommands: ['npm run watch'],
+        agentType: 'claude',
+        updatedAt: now - 1_000,
+      },
+      now,
+    });
+    expect(monitoring).toMatchObject({
+      status: 'monitoring',
+      workingMode: 'monitoring',
+      toolName: '',
+      backgroundCommands: ['npm run watch'],
+    });
+  });
 });

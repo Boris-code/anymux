@@ -797,12 +797,18 @@
         var cue = isQuestion ? (kind === 'plan' ? '待审方案' : '待回答')
           : item.status === 'permission' ? '需确认'
             : item.status === 'failed' ? '失败'
-              : item.status === 'done' ? '已完成' : '';
+              : item.status === 'monitoring' ? '后台监控'
+                : item.status === 'unconfirmed' ? '待确认'
+                  : item.status === 'done' ? '已完成' : '';
         var promptCue = item.status === 'permission' ? selfLive._decodedInteractiveCue(info) : '';
+        var allowTool = item.status === 'working' || item.status === 'permission';
+        var liveTool = allowTool ? (info.toolName || '') : '';
         var customLabel = pane.label && String(pane.label).trim();
         var paneTitle = customLabel
-          || (item.status === 'permission' ? (promptCue || info.prompt || info.reason || info.lastMessage || info.label || info.toolName || pane.command || '')
-            : (info.prompt || info.reason || info.lastMessage || info.label || info.toolName || pane.command || ''));
+          || (item.status === 'permission' ? (promptCue || info.prompt || info.reason || info.lastMessage || info.label || liveTool || pane.command || '')
+            : item.status === 'monitoring' ? ((Array.isArray(info.backgroundCommands) && info.backgroundCommands[0]) || info.lastMessage || info.prompt || '后台监控中')
+              : item.status === 'unconfirmed' ? (info.reason || info.prompt || '待确认状态')
+                : (info.prompt || info.reason || info.lastMessage || info.label || liveTool || pane.command || ''));
         paneTitle = String(paneTitle).replace(/\s+/g, ' ').trim();
         var target = { name: 'terminal', params: {
           serverId: serverId, sessionId: item.session.id, windowId: item.win.id, paneId: pane.id,
@@ -2498,8 +2504,15 @@
             && (rawDisplay === ('窗格 ' + (pane.index + 1)) || rawDisplay === ('窗格 ' + pane.index));
           var paneTitle = genericIdxFallback ? '窗格' : (rawDisplay || '窗格');
           var decodedPrompt = paneInfo ? self._decodedInteractiveCue(paneInfo) : '';
-          var rawCue = (paneInfo && (decodedPrompt || paneInfo.reason || paneInfo.toolName
-            || paneInfo.lastMessage || paneInfo.prompt)) || pane.command || '';
+          var allowPickerTool = Boolean(paneInfo && (paneInfo.status === 'working' || paneInfo.status === 'permission'));
+          var pickerTool = allowPickerTool ? (paneInfo.toolName || '') : '';
+          var rawCue = paneInfo
+            ? (paneInfo.status === 'monitoring'
+                ? ((Array.isArray(paneInfo.backgroundCommands) && paneInfo.backgroundCommands[0]) || paneInfo.lastMessage || '后台监控中')
+                : paneInfo.status === 'unconfirmed'
+                  ? (paneInfo.reason || '待确认状态')
+                  : (decodedPrompt || paneInfo.reason || pickerTool || paneInfo.lastMessage || paneInfo.prompt || pane.command || ''))
+            : (pane.command || '');
           var cue = String(rawCue).replace(/\s+/g, ' ').trim();
           if (cue === paneTitle) cue = '';
           var target = {

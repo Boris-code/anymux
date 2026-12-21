@@ -3,6 +3,7 @@ import {
   HOOK_SILENCE_BEFORE_PROGRAM_STATUS_FALLBACK_MS,
   PROGRAM_STATUS_QUERY_REPLY,
   createProgramStatusScanner,
+  createProgramStatusTracker,
   parseProgramStatusBody,
   projectProgramStatusToAgentEvent,
   shouldProgramStatusYieldToHook,
@@ -169,5 +170,55 @@ describe('wave 3 OSC 7501, OSC 133, standalone BEL scanner & hook precedence', (
     const doneRep = parseProgramStatusBody(`state=done:app=antigravity:msg=${b64('Build succeeded')}`);
     const doneEv = projectProgramStatusToAgentEvent(doneRep.report, { paneId: '%51' });
     expect(doneEv).toMatchObject({ state: 'agent_stopped', reason: 'Build succeeded', lastMessage: 'Build succeeded' });
+  });
+
+  it('tracks OSC 7501 child records into subagent folding and applies agy permission, stale replay, and grace precedence rules', () => {
+    let now = 80_000;
+    const tracker = createProgramStatusTracker({ now: () => now });
+    const svc = new AgentEventService({ now: () => now });
+
+    const rootWorking = tracker.project(parseProgramStatusBody('state=working:app=claude-code').report, { paneId: '%61' });
+    svc.ingest(rootWorking, { notify: false });
+    const childStart = tracker.project(parseProgramStatusBody('id=worker-1:state=working:app=claude-code').report, { paneId: '%61' });
+    svc.ingest(childStart, { notify: false });
+    expect(svc.getPaneState('%61')).toMatchObject({ status: 'working', subagentCount: 1 });
+
+    // Root done while OSC child is still working holds pane working
+    now += 1_000;
+    const rootDone = tracker.project(parseProgramStatusBody('state=done:app=claude-code').report, { paneId: '%61' });
+    svc.ingest(rootDone, { notify: false });
+    expect(svc.getPaneState('%61')).toMatchObject({ status: 'working', mainStatus: 'done', heldByChildWork: true, subagentCount: 1 });
+
+    // Child done settles pane to done
+    now += 1_000;
+    const childDone = tracker.project(parseProgramStatusBody('id=worker-1:state=done:app=claude-code').report, { paneId: '%61' });
+    svc.ingest(childDone, { notify: false });
+    expect(svc.getPaneState('%61')).toMatchObject({ status: 'done', heldByChildWork: false, subagentCount: 0 });
+
+    // Precedence rule 1: agy OSC 7501 blocked:permission immediately overrides working hook (no 2m wait)
+    expect(shouldProgramStatusYieldToHook(
+      { origin: 'hook', agentType: 'antigravity', status: 'working', updatedAt: now },
+      { origin: 'terminal', source: 'osc7501', agentType: 'antigravity', state: 'waiting_attention' },
+      now + 500,
+    )).toBe(false);
+
+    // Precedence rule 2: settled done turn rejects replayed working started before doneAt
+    expect(shouldProgramStatusYieldToHook(
+      { origin: 'hook', agentType: 'codex', status: 'done', updatedAt: now },
+      { origin: 'terminal', source: 'osc7501', agentType: 'codex', state: 'agent_running', programWorkingSince: now - 10_000 },
+      now + HOOK_SILENCE_BEFORE_PROGRAM_STATUS_FALLBACK_MS + 1_000,
+    )).toBe(true);
+
+    // Precedence rule 3: agy helper-held turn yields to OSC done after 2s helpersIdleAt grace
+    expect(shouldProgramStatusYieldToHook(
+      { origin: 'hook', agentType: 'antigravity', status: 'working', heldByChildWork: true, helpersIdleAt: now, updatedAt: now },
+      { origin: 'terminal', source: 'osc7501', agentType: 'antigravity', state: 'agent_stopped' },
+      now + 1_000,
+    )).toBe(true);
+    expect(shouldProgramStatusYieldToHook(
+      { origin: 'hook', agentType: 'antigravity', status: 'working', heldByChildWork: true, helpersIdleAt: now, updatedAt: now },
+      { origin: 'terminal', source: 'osc7501', agentType: 'antigravity', state: 'agent_stopped' },
+      now + 2_100,
+    )).toBe(false);
   });
 });

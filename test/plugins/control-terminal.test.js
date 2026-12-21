@@ -130,4 +130,35 @@ describe('control terminal plugin HTTP boundary', () => {
       vi.useRealTimers();
     }
   });
+
+  it('wires pane keystrokes to fast waiting dismissal and double-Escape interrupt settlement', () => {
+    vi.useFakeTimers();
+    const agentEvents = new AgentEventService({ now: () => Date.now() });
+    const { ctx, emitted, dispose } = setup({ agentEvents });
+    try {
+      agentEvents.ingest({
+        agent: 'claude',
+        event: 'PreToolUse',
+        paneId: '%61',
+        tool_name: 'AskUserQuestion',
+        tool_input: { questions: [{ question: 'Ship?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+      });
+      ctx.controlTerminals.pool._emitPaneInput('%61', Buffer.from('1', 'utf8'));
+      expect(agentEvents.getPaneState('%61').status).toBe('working');
+      expect(emitted.some((e) => e.event === 'status/agent-state' && e.payload.paneId === '%61' && e.payload.status === 'working')).toBe(true);
+
+      // opencode double Escape settles to interrupted after 500ms settle window
+      agentEvents.ingest({ agent: 'opencode', event: 'UserPromptSubmit', paneId: '%62', prompt: 'Build' });
+      ctx.controlTerminals.pool._emitPaneInput('%62', Buffer.from('\x1b', 'utf8'));
+      vi.advanceTimersByTime(300);
+      expect(agentEvents.getPaneState('%62').status).toBe('working');
+      ctx.controlTerminals.pool._emitPaneInput('%62', Buffer.from('\x1b', 'utf8'));
+      vi.advanceTimersByTime(550);
+      expect(agentEvents.getPaneState('%62')).toMatchObject({ status: 'interrupted', interrupted: true });
+      expect(emitted.some((e) => e.event === 'status/agent-state' && e.payload.paneId === '%62' && e.payload.status === 'interrupted')).toBe(true);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
 });

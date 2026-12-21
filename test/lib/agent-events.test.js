@@ -172,16 +172,39 @@ describe('agent event normalization', () => {
     expect(service.getPaneState('%9').subagentCount).toBe(1);
     expect(service.getPaneState('%9').status).toBe('working');
 
-    const stop = service.ingest({
+    // Lead Stop while sub-2 is still running keeps pane working and defers completion notification
+    const stopHeld = service.ingest({
       agent: 'claude',
       event: 'Stop',
       paneId: '%9',
       windowId: '@3',
       last_assistant_message: 'Completed icons',
     });
-    expect(stop.notification).not.toBeNull();
+    expect(stopHeld.heldByChildWork).toBe(true);
+    expect(stopHeld.notification).toBeNull();
+    expect(service.getPaneState('%9')).toMatchObject({
+      status: 'working',
+      mainStatus: 'done',
+      heldByChildWork: true,
+      model: 'claude-opus-4-5',
+      prompt: 'Add sidebar icons',
+      lastMessage: 'Completed icons',
+      subagentCount: 1,
+    });
+
+    // Final SubagentStop settles the held lead turn into done and flushes the deferred completion notice
+    const finalStop = service.ingest({
+      agent: 'claude',
+      event: 'SubagentStop',
+      paneId: '%9',
+      windowId: '@3',
+      agent_id: 'sub-2',
+    });
+    expect(finalStop.notification).not.toBeNull();
     expect(service.getPaneState('%9')).toMatchObject({
       status: 'done',
+      mainStatus: 'done',
+      heldByChildWork: false,
       model: 'claude-opus-4-5',
       prompt: 'Add sidebar icons',
       lastMessage: 'Completed icons',
@@ -988,5 +1011,203 @@ describe('agent events API', () => {
       blockKind: '',
       lastMessage: '',
     });
+  });
+
+  it('folds Claude background_tasks into monitoring/working, filters ambient artifact monitors, and honors owed wakeup grace', () => {
+    let now = 100_000;
+    const store = makeStore();
+    const service = new AgentEventService({ notificationStore: store, now: () => now });
+
+    service.ingest({ agent: 'claude', event: 'UserPromptSubmit', paneId: '%31', prompt: 'Run background build' });
+    // Stop with running shell + ambient artifact monitor noise -> folds to monitoring (not done)
+    const heldMon = service.ingest({
+      agent: 'claude',
+      event: 'Stop',
+      paneId: '%31',
+      background_tasks: [
+        { id: 'm1', type: 'monitor', status: 'running', description: 'live updates for artifact abc' },
+        { id: 'sh-1', type: 'shell', status: 'running', command: 'npm run watch' },
+      ],
+    });
+    expect(heldMon.heldByChildWork).toBe(true);
+    expect(heldMon.notification).toBeNull();
+    expect(service.getPaneState('%31')).toMatchObject({
+      status: 'monitoring',
+      mainStatus: 'done',
+      heldByChildWork: true,
+      workingMode: 'monitoring',
+      backgroundCommands: ['npm run watch'],
+    });
+
+    // SubagentStop where Claude still lists the agent as running holds briefly for owed <task-notification>
+    service.ingest({ agent: 'claude', event: 'SubagentStart', paneId: '%31', agent_id: 'bg-a1' });
+    const subEnded = service.ingest({
+      agent: 'claude',
+      event: 'SubagentStop',
+      paneId: '%31',
+      agent_id: 'bg-a1',
+      background_tasks: [{ id: 'bg-a1', type: 'subagent', status: 'running' }],
+    });
+    expect(subEnded.notification).toBeNull();
+    expect(service.getPaneState('%31').status).toBe('working');
+
+    // Once background_tasks is empty on next Stop after wakeup -> settles cleanly to done
+    now += 3_000;
+    const done = service.ingest({
+      agent: 'claude',
+      event: 'Stop',
+      paneId: '%31',
+      background_tasks: [],
+      last_assistant_message: 'Watch finished',
+    });
+    expect(done.notification).not.toBeNull();
+    expect(service.getPaneState('%31')).toMatchObject({
+      status: 'done',
+      workingMode: '',
+      heldByChildWork: false,
+      backgroundCommands: [],
+    });
+  });
+
+  it('protects concurrent Antigravity feedback tools, keeps swarm_wait open, tracks background run_command monitoring, and sets helpersIdleAt', () => {
+    let now = 200_000;
+    const service = new AgentEventService({ now: () => now });
+
+    service.ingest({ agent: 'antigravity', event: 'PreInvocation', paneId: '%71', conversationId: 'root-1', lastUserInput: 'Deploy' });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%71',
+      conversationId: 'root-1',
+      stepIdx: 4,
+      toolCall: { id: 'call-q', name: 'ask_question', args: { questions: [{ question: 'Target env?' }] } },
+    });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%71',
+      conversationId: 'root-1',
+      stepIdx: 4,
+      toolCall: { id: 'call-p', name: 'ask_permission', args: { command: 'ls' } },
+    });
+    // Unrelated concurrent PostToolUse must NOT overwrite open ask_question, and ask_question outranks ask_permission
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PostToolUse',
+      paneId: '%71',
+      conversationId: 'root-1',
+      stepIdx: 4,
+      toolCall: { id: 'call-r', name: 'read_file', args: {} },
+    });
+    expect(service.getPaneState('%71')).toMatchObject({
+      status: 'permission',
+      toolName: 'ask_question',
+      interactiveKind: 'question',
+      reason: 'Target env?',
+    });
+
+    // Closing both feedback tools resumes working
+    service.ingest({ agent: 'antigravity', event: 'PostToolUse', paneId: '%71', conversationId: 'root-1', stepIdx: 4, toolCall: { id: 'call-q', name: 'ask_question' } });
+    expect(service.getPaneState('%71')).toMatchObject({ status: 'permission', toolName: 'ask_permission' });
+    service.ingest({ agent: 'antigravity', event: 'PostToolUse', paneId: '%71', conversationId: 'root-1', stepIdx: 4, toolCall: { id: 'call-p', name: 'ask_permission' } });
+    expect(service.getPaneState('%71').status).toBe('working');
+
+    // Background run_command + Stop(fullyIdle=false) -> folds to monitoring
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%71',
+      conversationId: 'root-1',
+      stepIdx: 5,
+      toolCall: { id: 'cmd-1', name: 'run_command', args: { CommandLine: 'npm run dev', IsDaemon: true } },
+    });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%71',
+      conversationId: 'root-1',
+      fullyIdle: false,
+    });
+    expect(service.getPaneState('%71')).toMatchObject({
+      status: 'monitoring',
+      mainStatus: 'done',
+      heldByChildWork: true,
+      workingMode: 'monitoring',
+      backgroundCommands: ['npm run dev'],
+    });
+
+    // swarm_wait holds working even when Stop reports fullyIdle=true, and child Stop records helpersIdleAt
+    service.ingest({ agent: 'antigravity', event: 'PostToolUse', paneId: '%71', conversationId: 'root-1', stepIdx: 5, toolCall: { id: 'cmd-1', name: 'run_command' } });
+    service.ingest({ agent: 'antigravity', event: 'PreToolUse', paneId: '%71', conversationId: 'root-1', stepIdx: 6, toolCall: { name: 'invoke_subagent', args: {} } });
+    service.ingest({ agent: 'antigravity', event: 'PreToolUse', paneId: '%71', conversationId: 'child-1', toolCall: { name: 'read_file', args: {} } });
+    service.ingest({ agent: 'antigravity', event: 'PreToolUse', paneId: '%71', conversationId: 'root-1', stepIdx: 6, toolCall: { name: 'swarm_wait', args: {} } });
+    service.ingest({ agent: 'antigravity', event: 'Stop', paneId: '%71', conversationId: 'root-1', fullyIdle: true });
+    expect(service.getPaneState('%71')).toMatchObject({ status: 'working', heldByChildWork: true, subagentCount: 1 });
+
+    // Once unparked via PreInvocation -> Stop(fullyIdle=false) and last child stops -> helpersIdleAt recorded
+    now += 1_000;
+    service.ingest({ agent: 'antigravity', event: 'PreInvocation', paneId: '%71', conversationId: 'root-1', lastUserInput: 'Wait for worker' });
+    service.ingest({ agent: 'antigravity', event: 'PreToolUse', paneId: '%71', conversationId: 'root-1', toolCall: { name: 'invoke_subagent', args: {} } });
+    service.ingest({ agent: 'antigravity', event: 'Stop', paneId: '%71', conversationId: 'root-1', fullyIdle: false });
+    now += 500;
+    service.ingest({ agent: 'antigravity', event: 'Stop', paneId: '%71', conversationId: 'child-1' });
+    expect(service.getPaneState('%71')).toMatchObject({ status: 'working', subagentCount: 0, helpersIdleAt: now });
+  });
+
+  it('dismisses single-select questions and clean Claude permissions on keystroke, and evaluates agent-aware interrupt gestures', () => {
+    let now = 300_000;
+    const markReadByPane = vi.fn();
+    const service = new AgentEventService({ notificationStore: { add: vi.fn(), markReadByPane }, now: () => now });
+
+    // Single-select question: passive report ignored, out-of-range digit ignored, valid option digit resumes immediately
+    service.ingest({
+      agent: 'claude',
+      event: 'PreToolUse',
+      paneId: '%81',
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question: 'Pick DB', options: [{ label: 'SQLite' }, { label: 'Postgres' }] }] },
+    });
+    expect(service.handleTerminalInput('%81', '\x1b[I').changed).toBe(false);
+    expect(service.handleTerminalInput('%81', '3').changed).toBe(false); // Type something row
+    const answered = service.handleTerminalInput('%81', '1');
+    expect(answered.changed).toBe(true);
+    expect(service.getPaneState('%81')).toMatchObject({ status: 'working', interactivePrompt: '', interactiveKind: '' });
+    expect(markReadByPane).toHaveBeenCalledWith('%81');
+
+    // Multi-select question: digit toggles instead of submitting
+    service.ingest({
+      agent: 'claude',
+      event: 'PreToolUse',
+      paneId: '%81',
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question: 'Pick features', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] }] },
+    });
+    expect(service.handleTerminalInput('%81', '1').changed).toBe(false);
+    expect(service.getPaneState('%81').status).toBe('permission');
+
+    // Claude permission dialog: first key '1' approves immediately, but arrow key dirties it so later Enter does not assume Yes
+    service.ingest({ agent: 'claude', event: 'PermissionRequest', paneId: '%82', tool_name: 'Bash', reason: 'Run tests' });
+    expect(service.handleTerminalInput('%82', '\x1b[B').changed).toBe(false);
+    expect(service.handleTerminalInput('%82', '\r').changed).toBe(false);
+    expect(service.getPaneState('%82').status).toBe('permission');
+
+    service.ingest({ agent: 'claude', event: 'PermissionRequest', paneId: '%83', tool_name: 'Bash', reason: 'Run tests' });
+    expect(service.handleTerminalInput('%83', '1').changed).toBe(true);
+    expect(service.getPaneState('%83').status).toBe('working');
+
+    // Interrupt intent: codex ignores Ctrl+C; opencode needs double Escape; confirmPendingInterrupt settles to interrupted
+    service.ingest({ agent: 'codex', event: 'UserPromptSubmit', paneId: '%84', prompt: 'Refactor' });
+    expect(service.handleTerminalInput('%84', '\x03').interruptArmed).toBeUndefined();
+
+    service.ingest({ agent: 'opencode', event: 'UserPromptSubmit', paneId: '%85', prompt: 'Refactor' });
+    const esc1 = service.handleTerminalInput('%85', '\x1b');
+    expect(esc1.interruptArmed).toBeUndefined();
+    now += 400;
+    const esc2 = service.handleTerminalInput('%85', '\x1b');
+    expect(esc2.interruptArmed).toBe(true);
+    now += 600;
+    const settled = service.confirmPendingInterrupt('%85', esc2.baselineUpdatedAt);
+    expect(settled.changed).toBe(true);
+    expect(service.getPaneState('%85')).toMatchObject({ status: 'interrupted', interrupted: true });
   });
 });

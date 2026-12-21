@@ -481,7 +481,28 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       scenario: 'agent_monitoring',
       primaryTone: 'monitoring',
       primaryText: 'Watching CI build',
+      actionVerb: '',
       compact: false,
+    });
+
+    const monitoringBgCmd = buildPaneCardModel(entry({ command: 'claude' }), {
+      agentInfo: { agentType: 'claude', status: 'monitoring', toolName: 'Bash', backgroundCommands: ['npm run watch'] },
+      now,
+    });
+    expect(monitoringBgCmd).toMatchObject({
+      status: 'monitoring',
+      actionVerb: '',
+      primaryText: '后台监控: npm run watch',
+    });
+
+    const unconfirmedStale = buildPaneCardModel(entry({ command: 'codex' }), {
+      agentInfo: { agentType: 'codex', status: 'unconfirmed', toolName: 'Read', staleSince: now - (34 * 60 * 1000) },
+      now,
+    });
+    expect(unconfirmedStale).toMatchObject({
+      status: 'unconfirmed',
+      actionVerb: '',
+      primaryText: '34分钟无更新',
     });
 
     const unconfirmed = buildPaneCardModel(entry({ command: 'codex' }), {

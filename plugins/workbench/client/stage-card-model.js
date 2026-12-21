@@ -257,7 +257,8 @@ function actionVerbFor(info, status) {
   if (status === 'needs_you') {
     return parseInteractivePromptMeta(info).verb;
   }
-  if ((status !== 'working' && status !== 'monitoring') || !info?.toolName) return '';
+  // Tool preview belongs strictly to live working; monitoring/unconfirmed/done must not show stale last tools.
+  if (status !== 'working' || !info?.toolName) return '';
   const tool = String(info.toolName).trim();
   const normalized = tool.toLowerCase().replace(/[\s-]+/g, '_');
   const verbs = {
@@ -426,16 +427,25 @@ export function buildPaneCardModel(entry, ctx = {}) {
     scenario = 'agent_monitoring';
     primaryTone = 'monitoring';
     const checkpoint = cleanTerminalLines(sanitizeCardText(ctx.teamWorker?.checkpoint_text, { status }), SCAN_LINES).join('\n');
-    const activity = checkpoint || lastMessage || prompt || summaryText || terminalText;
-    compact = !activity && !actionVerb;
+    const bgCmd = Array.isArray(info?.backgroundCommands) && info.backgroundCommands[0]
+      ? String(info.backgroundCommands[0]).trim()
+      : '';
+    const activity = checkpoint || (bgCmd ? `后台监控: ${bgCmd}` : '') || lastMessage || '后台监控中';
+    compact = false;
     primaryText = activity;
     metaItems = agentMeta;
   } else if (status === 'unconfirmed') {
     scenario = 'agent_unconfirmed';
     primaryTone = 'attention';
     const reason = cleanTerminalLines(sanitizeCardText(info?.reason, { status }), SCAN_LINES).join('\n');
-    const activity = reason || lastMessage || prompt || summaryText || terminalText;
-    compact = !activity;
+    let noUpdateFallback = '';
+    const observedAt = Number(info?.staleSince || info?.updatedAt || 0);
+    if (!reason && observedAt > 0) {
+      const mins = Math.max(1, Math.floor(Math.max(0, (ctx.now ?? Date.now()) - observedAt) / 60_000));
+      noUpdateFallback = mins < 60 ? `${mins}分钟无更新` : `${Math.floor(mins / 60)}小时无更新`;
+    }
+    const activity = reason || noUpdateFallback || '待确认状态';
+    compact = false;
     primaryText = activity;
     metaItems = agentMeta;
   } else if (status === 'interrupted') {
