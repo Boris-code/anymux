@@ -448,6 +448,8 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .sb-live-summary { display:inline-flex; align-items:center; gap:6px; min-width:0; }
 .sb-live-dot { width:5px; height:5px; border-radius:50%; background:var(--agent-working); flex:none; }
 .sb-live-dot.is-urgent { background:var(--agent-permission); }
+.sb-live-dot.is-question { background:var(--agent-question); }
+.sb-live-dot.is-done { background:var(--agent-done); }
 .sb-live-toggle {
   border:0; background:none; padding:1px 5px; border-radius:4px;
   font:inherit; font-size:10.5px; color:var(--workspace-muted); cursor:pointer;
@@ -1156,6 +1158,7 @@ html[data-color-scheme="light"] {
   --agent-unconfirmed: #b45309;
   --agent-failed: #b91c1c;
   --agent-done: #15803d;
+  --agent-monitoring: #0e7490;
 }
 
 @keyframes agent-spin {

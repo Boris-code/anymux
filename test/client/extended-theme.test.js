@@ -1194,6 +1194,34 @@ describe('wallpapers, glass engine, auto scheme, custom themes & typography', ()
     expect(styleCss).toContain('html[data-native-transparency]');
     expect(styleCss).not.toMatch(/\.anymux-wp-noise\s*\{[^}]*mix-blend-mode:\s*overlay/);
     expect(workbenchCss).toContain('.is-stage-transitioning :is(.seam-stage-dot, .am-spinner, .sb-win-pill, .wb-spinner) { animation-play-state: paused !important; }');
+    expect(workbenchCss).toContain('.is-stage-transitioning :is(.seam-stage-spinner, .seam-wing-card::before) { animation-play-state: paused !important; }');
     expect(workbenchCss).not.toContain('stroke-dashoffset');
+  });
+
+  it('styles all 8 agent states and question/plan variants consistently across stage cards, edge strip, minimap, and Liquid Glass themes', () => {
+    const workbenchCss = readFileSync('plugins/workbench/client/css/workbench.css', 'utf8');
+    const workspaceCss = readFileSync('plugins/ui/client/css/workspace.css', 'utf8');
+
+    for (const selector of [
+      '.seam-stage-dot.needs_you.is-question',
+      '.seam-stage-dot.monitoring',
+      '.seam-stage-dot.unconfirmed',
+      '.seam-stage-dot.interrupted',
+      '[data-status="needs_you"].is-question:not(.is-group-inner)::before',
+      '[data-status="monitoring"]:not(.is-group-inner)::before',
+      '[data-status="unconfirmed"]:not(.is-group-inner)::before',
+      '[data-status="interrupted"].is-unread:not(.is-group-inner)::before',
+      '[data-status="needs_you"].is-question .seam-wing-verb',
+      '.seam-wing-summary.is-question',
+      '.seam-minimap-cell.is-question',
+      '.seam-edge-seg.needs_you.is-question',
+      '.seam-wing-card.is-needs-you.is-question',
+      '.seam-wing-card[data-status="failed"]',
+    ]) {
+      expect(workbenchCss).toContain(selector);
+    }
+    expect(workbenchCss).toMatch(/\.seam-cockpit-wing:has\(\.seam-wing-card\.is-active\)[\s\S]*:not\(\[data-status="failed"\]\):not\(\[data-status="unconfirmed"\]\)/);
+    expect(workspaceCss).toContain('.sb-live-dot.is-question');
+    expect(workspaceCss).toMatch(/html\[data-color-scheme="light"\][\s\S]*--agent-monitoring:/);
   });
 });

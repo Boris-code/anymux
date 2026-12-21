@@ -3841,8 +3841,9 @@ export class SeamWindowSession {
         const stateHtml = agentIcons.statusIcon(st, agentInfo.unread, {
           surface: 'pane-header',
           updatedAt: agentInfo.updatedAt,
+          interactiveKind: agentInfo.interactiveKind,
         });
-        const stateKey = st + ':' + Boolean(agentInfo.unread) + ':' + Boolean(stateHtml);
+        const stateKey = st + ':' + (agentInfo.interactiveKind || '') + ':' + Boolean(agentInfo.unread) + ':' + Boolean(stateHtml);
         if (entry._agentStateKey !== stateKey) {
           entry._agentStateKey = stateKey;
           entry.agentStateEl.innerHTML = stateHtml;
@@ -3928,6 +3929,9 @@ export class SeamWindowSession {
     }
     this._syncChromelessState();
     this._renderMobilePaneBar();
+    if (this.stageMode === 'ribbon') {
+      focusRibbonPane(this.treeHost, this.activePaneId, { smooth: false });
+    }
     if (!this._wingHoverFrozen) {
       this._refreshSpatialCards({ deferDuringFlip: true });
     }
@@ -4646,7 +4650,7 @@ export class SeamWindowSession {
     this._dirtySpatialCardsWhileParked = false;
     const activeEntry = (this.activePaneId && this.panes.get(this.activePaneId)) || this.panes.values().next().value;
     if (!activeEntry) return false;
-    const getStatus = (entry) => resolvePaneStatus(this.global, this.target.serverId, entry.paneId);
+    const getStatus = (entry) => resolvePaneStatus(this.global, this.target.serverId, entry.paneId, entry.meta);
     const opts = this._buildSpatialRenderOpts({ targetEntry: activeEntry, getStatus, immediateOrder });
     const useDeck = this.stageMode === 'deck' || this._autoSqueezedToDeck;
     if (useDeck) return refreshDeckBackCards(this.treeHost, opts);
@@ -5216,7 +5220,7 @@ export class SeamWindowSession {
         id: entry.paneId,
         index: entry.meta?.index ?? 0,
         title: entry.titleEl?.textContent || entry.meta?.title || entry.meta?.command || entry.paneId,
-        status: resolvePaneStatus(this.global, this.target.serverId, entry.paneId),
+        status: resolvePaneStatus(this.global, this.target.serverId, entry.paneId, entry.meta),
         width: entry.meta?.width,
         height: entry.meta?.height,
         active: entry.paneId === this.activePaneId,
@@ -5674,6 +5678,7 @@ export class SeamWindowSession {
           ? agentIcons.statusIcon(st, agentInfo.unread, {
               surface: 'pane-header',
               updatedAt: agentInfo.updatedAt,
+              interactiveKind: agentInfo.interactiveKind,
             })
           : '';
         icoWrap.innerHTML = stHtml + agentIcons.appIcon(resolvedKind);
@@ -6148,7 +6153,16 @@ export class SeamWindowSession {
         getPaneLines: (id) => this._extractPaneViewportLines(id),
       }) : null;
 
-      const getStatus = (entry) => resolvePaneStatus(this.global, this.target.serverId, entry.paneId);
+      const getStatus = (entry) => resolvePaneStatus(this.global, this.target.serverId, entry.paneId, entry.meta);
+      const getStatusMeta = (entry) => {
+        const info = this._resolvePaneAgentVisual(entry).agentInfo;
+        const staleDone = Boolean(info?.status === 'done' && !info?.unread && info?.updatedAt && Date.now() - info.updatedAt > 30 * 60 * 1000);
+        return {
+          interactiveKind: info?.interactiveKind || '',
+          unread: Boolean(info?.unread),
+          staleDone,
+        };
+      };
 
       if (isSpatialCapable && (this._isSpatialFocusMode() || (this.soloClient && this.zoomed))) {
         const targetEntry = activeEntry || this.panes.values().next().value;
@@ -6271,7 +6285,7 @@ export class SeamWindowSession {
         const entries = [...this.panes.values()];
         renderRibbonView({
           doc, host, entries, activePaneId: this.activePaneId, ribbonWidthPct: this.ribbonWidthPct,
-          nativeMode: this.nativeTerminal, getStatus, onSelect: (paneId) => this.selectPane(paneId),
+          nativeMode: this.nativeTerminal, getStatus, getStatusMeta, onSelect: (paneId) => this.selectPane(paneId),
           onAddPane: (opts) => this._requestAddPane(opts),
         });
         entries.forEach((e) => {

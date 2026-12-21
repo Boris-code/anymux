@@ -7,11 +7,36 @@ const SCAN_LINES = 40;
 const EXCERPT_WIDTH = 140;
 const SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'dash', 'ksh', 'csh', 'tcsh', 'nu', 'nushell', 'pwsh', 'powershell', 'cmd', 'login']);
 const STATUS_ALIASES = {
-  'needs-you': 'needs_you', permission: 'needs_you', waiting: 'needs_you', approval: 'needs_you',
-  error: 'failed', running: 'working', busy: 'working', completed: 'done',
+  'needs-you': 'needs_you',
+  permission: 'needs_you',
+  waiting: 'needs_you',
+  waiting_attention: 'needs_you',
+  attention: 'needs_you',
+  approval: 'needs_you',
+  question: 'needs_you',
+  plan: 'needs_you',
+  error: 'failed',
+  running: 'working',
+  busy: 'working',
+  agent_running: 'working',
+  starting: 'working',
+  cancelled: 'interrupted',
+  canceled: 'interrupted',
+  aborted: 'interrupted',
+  completed: 'done',
+  agent_stopped: 'done',
 };
-const STATUS_RANK = { needs_you: 0, failed: 1, working: 2, done: 3, idle: 4 };
-const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|^\s*[◆●•]\s*(?:WORK|READY)\b|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+(?:\.\d+)?%|^\s*ctx\b[\s█▓░▒·]*\d+(?:\.\d+)?%|·\s*Orchestrator\s*·|\b5h\s+\d+%\s*·|\besc\s+to\s+cancel\b|\bPress\s+up\s+to\s+edit(?:\s+queued\s+messages)?\b|\b\d+(?:\.\d+)?%\s*context\s+left\b|\btab\s+to\s+queue\b|\baccept\s+edits\s+on\b|\bplan\s+mode\s+on\b|\bauto-compact\b|^\s*❯\s*Try\s+"|^(?:ctx?|ready|work|wk|bg|art|[RW])$/i;
+const STATUS_RANK = {
+  needs_you: 0,
+  failed: 1,
+  working: 2,
+  monitoring: 3,
+  unconfirmed: 4,
+  interrupted: 5,
+  done: 6,
+  idle: 7,
+};
+const TUI_FOOTER = /\b(?:WORK|READY)\s+\[(?:AUTO|MANUAL|PLAN)\]|^\s*[◆●•]\s*(?:WORK|READY)\b|Orchestrator\s*\(|\?\s*for\s+shortcuts|esc\s+to\s+interrupt|shift\+tab|bypass\s+permissions|^\s*ctrl\+|\bctrl\+[a-z]\b.*\bctrl\+[a-z]\b|^\s*context:\s*\d+(?:\.\d+)?%|^\s*ctx\b[\s█▓░▒·]*\d+(?:\.\d+)?%|^\s*ctx\s+[█▓░▒·]+(?:\s|$)|·\s*Orchestrator\s*·|\b5h\s+\d+%\s*·|\besc\s+to\s+cancel\b|\bPress\s+up\s+to\s+edit(?:\s+queued\s+messages)?\b|\b\d+(?:\.\d+)?%\s*context\s+left\b|\btab\s+to\s+queue\b|\baccept\s+edits\s+on\b|\bplan\s+mode\s+on\b|\bauto-compact\b|^\s*❯\s*Try\s+"|^(?:ctx?|ready|work|wk|bg|art|[RW])$/i;
 const LEADING_DECORATION = /^[\s\u2800-\u28ff◐◓◑◒◴◵◶◷◆●•·✓✔✅✗✘❌✳✶✻✽✦✧›>]+/u;
 const BARE_PROMPT = /^[~\/\w.:\\\-()@\s]*[❯$%#]$/u;
 const SERVER_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{1,5}(?![\d\w])(?:[/?#][^\s'"<>\])│]*)?/i;
@@ -100,8 +125,10 @@ function contextPercentage(rawLines) {
   return null;
 }
 
-function parseInteractivePromptMeta(info) {
-  const kind = String(info?.interactiveKind || '').trim().toLowerCase();
+function parseInteractivePromptMeta(info, rawStatusHint = '') {
+  const hint = String(rawStatusHint || '').trim().toLowerCase();
+  const kind = String(info?.interactiveKind || '').trim().toLowerCase()
+    || (hint === 'question' || hint === 'plan' ? hint : '');
   const tool = String(info?.toolName || '').trim();
   const normTool = tool.replace(/[^a-z0-9]+/gi, '').toLowerCase();
   const raw = typeof info?.interactivePrompt === 'string' ? info.interactivePrompt.trim() : '';
@@ -141,10 +168,12 @@ function parseInteractivePromptMeta(info) {
         }
       }
     } catch { /* fall back cleanly */ }
-    return { kind: kind || 'question', verb: kind === 'question' ? '待回答' : '待确认', summary: cleanReason };
+    return { kind: kind || 'question', verb: kind === 'plan' ? '待审方案' : (kind === 'question' ? '待回答' : '待确认'), summary: cleanReason };
   }
 
   if (raw) {
+    if (kind === 'question') return { kind: 'question', verb: '待回答', summary: raw };
+    if (kind === 'plan') return { kind: 'plan', verb: '待审方案', summary: raw };
     return { kind: kind || 'approval', verb: raw, summary: '' };
   }
 
@@ -163,7 +192,7 @@ function actionVerbFor(info, status) {
   if (status === 'needs_you') {
     return parseInteractivePromptMeta(info).verb;
   }
-  if (status !== 'working' || !info?.toolName) return '';
+  if ((status !== 'working' && status !== 'monitoring') || !info?.toolName) return '';
   const tool = String(info.toolName).trim();
   const normalized = tool.toLowerCase().replace(/[\s-]+/g, '_');
   const verbs = {
@@ -247,7 +276,8 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const agentStatus = ctx.agentStatus ?? ctx.global?.AgentStatus ?? globalThis.AgentStatus;
   const icons = ctx.globalAgentIcons ?? ctx.global?.AgentIcons ?? globalThis.AgentIcons;
   const info = ctx.agentInfo ?? meta.agentInfo ?? agentStatus?.getPane?.(ctx.serverId, paneId) ?? icons?.detectFromPane?.(meta);
-  const status = normalizeStatus(ctx.status ?? info?.status ?? meta.status);
+  const rawStatusInput = ctx.status ?? info?.status ?? meta.status;
+  const status = normalizeStatus(rawStatusInput);
   const command = String(meta.command || info?.command || '').trim();
   const commandName = basename(command.split(/\s+/, 1)[0]).replace(/^-+|\.exe$/gi, '').toLowerCase();
   const isShell = !commandName || SHELLS.has(commandName);
@@ -276,7 +306,8 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const prompt = cleanTerminalLines(info?.prompt, SCAN_LINES).join('\n');
   const isAgent = Boolean(info?.agentType || meta.agentType || icons?.isAgentKind?.(kind));
   const agentMeta = [shortModel, subagents, branch || shortCwd];
-  const interactiveMeta = status === 'needs_you' ? parseInteractivePromptMeta(info) : { kind: '', verb: '', summary: '' };
+  const interactiveMeta = status === 'needs_you' ? parseInteractivePromptMeta(info, rawStatusInput) : { kind: '', verb: '', summary: '' };
+  const isQuestionKind = interactiveMeta.kind === 'question' || interactiveMeta.kind === 'plan';
   const actionVerb = status === 'needs_you' ? interactiveMeta.verb : actionVerbFor(info, status);
   const rawContextPct = info?.contextPct ?? summary?.contextPct;
   const parsedContextPct = (rawContextPct != null
@@ -306,7 +337,7 @@ export function buildPaneCardModel(entry, ctx = {}) {
     metaItems = [];
   } else if (status === 'needs_you') {
     scenario = 'agent_needs_you';
-    primaryTone = 'attention';
+    primaryTone = isQuestionKind ? 'question' : 'attention';
     primaryText = interactiveMeta.summary || lastMessage || prompt || summaryText || terminalText;
     metaItems = agentMeta;
   } else if (status === 'failed') {
@@ -314,7 +345,7 @@ export function buildPaneCardModel(entry, ctx = {}) {
     primaryTone = 'danger';
     const reason = cleanTerminalLines(info?.reason, SCAN_LINES);
     const error = [...summaryLines, ...terminal, ...reason, ...lastMessage.split('\n')].find((line) => ERROR_LINE.test(line));
-    primaryText = error ? excerptText([error])[0] : reason.join('\n') || lastMessage || (summary?.kindHint === 'error' ? summaryText : '');
+    primaryText = error ? excerptText([error])[0] : reason.join('\n') || lastMessage || (summary?.kindHint === 'error' ? summaryText : '') || terminalText;
     metaItems = [shortModel, branch || shortCwd];
   } else if (status === 'working') {
     scenario = 'agent_working';
@@ -324,6 +355,29 @@ export function buildPaneCardModel(entry, ctx = {}) {
     primaryText = activity || (compact ? '' : shortCwd);
     if (Number.isFinite(info?.progress) && info.progress >= 0 && info.progress <= 100) progress = info.progress;
     metaItems = agentMeta;
+  } else if (status === 'monitoring') {
+    scenario = 'agent_monitoring';
+    primaryTone = 'monitoring';
+    const checkpoint = cleanTerminalLines(ctx.teamWorker?.checkpoint_text, SCAN_LINES).join('\n');
+    const activity = checkpoint || lastMessage || prompt || summaryText || terminalText;
+    compact = !activity && !shortModel;
+    primaryText = activity || (compact ? '' : shortCwd);
+    metaItems = agentMeta;
+  } else if (status === 'unconfirmed') {
+    scenario = 'agent_unconfirmed';
+    primaryTone = 'attention';
+    const reason = cleanTerminalLines(info?.reason, SCAN_LINES).join('\n');
+    const activity = reason || lastMessage || prompt || summaryText || terminalText;
+    compact = !activity && !shortModel;
+    primaryText = activity || (compact ? '' : shortCwd);
+    metaItems = agentMeta;
+  } else if (status === 'interrupted') {
+    scenario = 'agent_interrupted';
+    primaryTone = 'muted';
+    const reason = cleanTerminalLines(info?.reason, SCAN_LINES).join('\n');
+    primaryText = reason || lastMessage || summaryText || terminalText;
+    compact = !primaryText;
+    metaItems = [shortModel, branch || shortCwd];
   } else if (status === 'done') {
     scenario = 'agent_done';
     staleDone = Boolean(info?.updatedAt && (ctx.now ?? Date.now()) - info.updatedAt > DONE_FRESH_MS);
@@ -381,10 +435,13 @@ function defaultWorkerStatus(worker) {
   if (!worker || typeof worker !== 'object') return 'idle';
   if (worker.unread_attention) return 'needs_you';
   const raw = String(worker.agentStatus?.status || worker.agentStatus?.state || worker.state || '').toLowerCase();
-  if (raw === 'waiting_attention' || raw === 'needs_you' || raw === 'needs-you' || raw === 'attention') return 'needs_you';
+  if (raw === 'waiting_attention' || raw === 'needs_you' || raw === 'needs-you' || raw === 'attention' || raw === 'permission' || raw === 'question' || raw === 'plan') return 'needs_you';
   if (raw === 'failed' || raw === 'error' || worker.checkpoint_status === 'failed') return 'failed';
   if (worker.checkpoint_status === 'blocked') return 'needs_you';
-  if (raw === 'agent_running' || raw === 'starting' || raw === 'monitoring') return 'working';
+  if (raw === 'monitoring') return 'monitoring';
+  if (raw === 'unconfirmed') return 'unconfirmed';
+  if (raw === 'interrupted' || raw === 'cancelled' || raw === 'canceled' || raw === 'aborted') return 'interrupted';
+  if (raw === 'agent_running' || raw === 'starting') return 'working';
   if (raw === 'agent_stopped' || worker.checkpoint_status === 'done') return 'done';
   return normalizeStatus(raw);
 }
@@ -450,6 +507,10 @@ export function buildPaneGroupCardModel({
     const matchedGate = findWorkerPendingGate(worker, gates);
     const needsAttention = baseStatus === 'needs_you' || Boolean(matchedGate);
     const status = needsAttention ? 'needs_you' : baseStatus;
+    const workerInteractiveKind = status === 'needs_you'
+      ? (parseInteractivePromptMeta(worker.agentStatus).kind || String(worker.agentStatus?.interactiveKind || ''))
+      : '';
+    const isQuestion = status === 'needs_you' && (workerInteractiveKind === 'question' || workerInteractiveKind === 'plan');
     return {
       key: 'worker:' + worker.id,
       kind: 'subagent',
@@ -461,6 +522,8 @@ export function buildPaneGroupCardModel({
       title: worker.name || worker.id,
       worktree: shortWorkerWorktree(worker.worktree_path),
       status,
+      interactiveKind: workerInteractiveKind,
+      isQuestion,
       unread: Boolean(worker.agentStatus?.unread ?? worker.unread),
       updatedAt: Number(worker.agentStatus?.updatedAt ?? worker.updated_at ?? 0) || 0,
       needsAttention,
@@ -484,6 +547,9 @@ export function buildPaneGroupCardModel({
     const model = cardModelsByPaneId?.get?.(pid) || (entry ? buildPaneCardModel(entry) : null);
     const index = Number.isInteger(model?.index) ? model.index : (Number.isInteger(entry?.meta?.index) ? entry.meta.index : 0);
     const paneTitle = model?.title || entry?.titleEl?.textContent?.trim() || entry?.meta?.title || pid;
+    const memberStatus = model?.status || 'idle';
+    const memberInteractiveKind = memberStatus === 'needs_you' ? (model?.interactiveKind || '') : '';
+    const memberIsQuestion = memberStatus === 'needs_you' && (memberInteractiveKind === 'question' || memberInteractiveKind === 'plan');
     members.push({
       key: 'pane:' + pid,
       kind: 'pane',
@@ -492,7 +558,9 @@ export function buildPaneGroupCardModel({
       title: '#' + (index + 1) + ' ' + paneTitle,
       shortTitle: paneTitle,
       iconSvg: model?.iconSvg || '',
-      status: model?.status || 'idle',
+      status: memberStatus,
+      interactiveKind: memberInteractiveKind,
+      isQuestion: memberIsQuestion,
       unread: Boolean(model?.unread),
       staleDone: Boolean(model?.staleDone),
       updatedAt: Number(model?.updatedAt || 0) || 0,
@@ -536,21 +604,31 @@ export function buildPaneGroupCardModel({
   const title = (paneMembers.length ? paneMembers : members).slice(0, 2).map((m) => m.title).join(' · ') || groupId;
   const primaryPaneId = leafPaneIds[0] || '';
   const memberStatusMap = new Map();
+  const memberQuestionMap = new Map();
   for (const m of members) {
-    if (m.paneId) memberStatusMap.set(m.paneId, m.status);
+    if (m.paneId) {
+      memberStatusMap.set(m.paneId, m.status);
+      if (m.isQuestion) memberQuestionMap.set(m.paneId, true);
+    }
   }
   const minimapRects = computeStageLayoutRects(root).map((r) => ({
     ...r,
     status: memberStatusMap.get(r.paneId) || 'idle',
+    isQuestion: Boolean(memberQuestionMap.get(r.paneId)),
   }));
   const { visibleMembers, overflowCount } = selectVisibleMembers(members, 4);
-  const highestMember = members.slice().sort((a, b) => (STATUS_RANK[a.status] ?? 4) - (STATUS_RANK[b.status] ?? 4))[0];
+  const highestMember = members.slice().sort((a, b) => (STATUS_RANK[a.status] ?? STATUS_RANK.idle) - (STATUS_RANK[b.status] ?? STATUS_RANK.idle))[0];
   const primaryAttentionMember = members.find((m) => m.needsAttention && m.worker) || null;
+  const hasQuestion = status === 'needs_you' && members.some((m) => m.status === 'needs_you' && m.isQuestion);
+  const interactiveKind = hasQuestion
+    ? (members.find((m) => m.status === 'needs_you' && m.isQuestion)?.interactiveKind || 'question')
+    : (status === 'needs_you' ? (members.find((m) => m.status === 'needs_you')?.interactiveKind || '') : '');
   const hasBackgroundSubagents = members.some((m) => m.isSubagent && !m.isJoined);
   const hasTeam = members.some((m) => m.isSubagent);
   const canDissolve = !isImplicit && countStagePanes(root) >= 2;
   const spineSnippet = highestMember?.excerpt || members.find((m) => m.excerpt)?.excerpt || '';
   const hasUnreadDone = members.some((m) => m.status === 'done' && m.unread === true);
+  const hasUnreadInterrupted = members.some((m) => m.status === 'interrupted' && m.unread === true);
   const doneMembers = members.filter((m) => m.status === 'done');
   const staleDone = status === 'done' && !hasUnreadDone && doneMembers.length > 0 && doneMembers.every((m) => m.staleDone);
   const matchingUpdatedMembers = members.filter((m) => m.status === status && m.updatedAt > 0);
@@ -569,7 +647,10 @@ export function buildPaneGroupCardModel({
     minIndex,
     status,
     hasNeedsYou: status === 'needs_you',
+    hasQuestion,
+    interactiveKind,
     hasUnreadDone,
+    hasUnreadInterrupted,
     staleDone,
     updatedAt,
     lastFocusedAt,
@@ -594,32 +675,39 @@ function sameOrder(left, right) {
 function rankWingEntry(id, entry, getStatus, now) {
   const status = normalizeStatus(getStatus(entry));
   const meta = entry?.groupModel || entry?.cardModel || entry;
-  const unread = Boolean(meta?.hasUnreadDone ?? meta?.unread);
+  const unread = Boolean(
+    status === 'interrupted'
+      ? (meta?.hasUnreadInterrupted ?? meta?.unread)
+      : (meta?.hasUnreadDone ?? meta?.unread),
+  );
   const updatedAt = Number(meta?.updatedAt || 0) || 0;
   const staleDone = Boolean(meta?.staleDone)
     || (status === 'done' && !unread && updatedAt > 0 && now - updatedAt > DONE_FRESH_MS);
   const lastFocusedAt = Number(entry?.lastFocusedAt ?? meta?.lastFocusedAt ?? 0) || 0;
   const index = entryOrderIndex(entry);
-  let tier = 6;
+  let tier = 9;
   if (status === 'needs_you') tier = 0;
   else if (status === 'failed') tier = 1;
   else if (status === 'working') tier = 2;
-  else if (status === 'done' && unread) tier = 3;
-  else if (status === 'done' && !staleDone) tier = 4;
-  else if (lastFocusedAt > 0) tier = 5;
+  else if (status === 'monitoring') tier = 3;
+  else if (status === 'unconfirmed') tier = 4;
+  else if (status === 'done' && unread) tier = 5;
+  else if (status === 'interrupted' && unread) tier = 6;
+  else if (status === 'done' && !staleDone) tier = 7;
+  else if (lastFocusedAt > 0) tier = 8;
 
   let primaryRecency = 0;
-  if (tier === 2 || tier === 5) primaryRecency = lastFocusedAt;
-  else if (tier === 3) primaryRecency = updatedAt;
-  else if (tier === 4) primaryRecency = Math.max(lastFocusedAt, updatedAt);
-  else if (tier === 6) primaryRecency = updatedAt > 0 ? Math.floor(updatedAt / 60000) : 0;
+  if (tier === 2 || tier === 3 || tier === 8) primaryRecency = lastFocusedAt;
+  else if (tier === 4 || tier === 5 || tier === 6) primaryRecency = updatedAt;
+  else if (tier === 7) primaryRecency = Math.max(lastFocusedAt, updatedAt);
+  else if (tier === 9) primaryRecency = updatedAt > 0 ? Math.floor(updatedAt / 60000) : 0;
 
   return { id, tier, updatedAt, lastFocusedAt, primaryRecency, index };
 }
 
 function compareRankedEntries(a, b) {
   if (a.tier !== b.tier) return a.tier - b.tier;
-  if (a.tier === 0 || a.tier === 1 || a.tier === 3) {
+  if (a.tier === 0 || a.tier === 1 || a.tier === 4 || a.tier === 5 || a.tier === 6) {
     return (b.updatedAt - a.updatedAt) || (b.lastFocusedAt - a.lastFocusedAt) || (a.index - b.index);
   }
   return (b.primaryRecency - a.primaryRecency) || (a.index - b.index);

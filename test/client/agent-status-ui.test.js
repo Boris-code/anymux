@@ -690,6 +690,7 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     const tree = w.document.getElementById('tree');
     tree.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@0' } });
     expect(tree.querySelector('.sb-live-summary')?.textContent).toContain('待回答 1');
+    expect(tree.querySelector('.sb-live-dot')?.classList.contains('is-question')).toBe(true);
     const liveItem = tree.querySelector('.sb-live-strip .sb-live-item');
     expect(liveItem.classList.contains('is-question')).toBe(true);
     expect(liveItem.querySelector('.sb-live-cue')?.textContent).toBe('待回答');

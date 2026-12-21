@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import {
+  normalizeStageStatus,
+  resolvePaneStatus,
   sortBackgroundEntries,
   createWingCard,
   createGroupWingCard,
@@ -5385,6 +5387,172 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       session.dispose();
       f.close();
       vi.useRealTimers();
+    }
+  });
+
+  it('normalizes and renders all 8 backend agent states including question/plan across cockpit, deck, edge, workplane, ribbon, and pane headers', async () => {
+    expect(normalizeStageStatus('permission')).toBe('needs_you');
+    expect(normalizeStageStatus('question')).toBe('needs_you');
+    expect(normalizeStageStatus('plan')).toBe('needs_you');
+    expect(normalizeStageStatus('waiting_attention')).toBe('needs_you');
+    expect(normalizeStageStatus('monitoring')).toBe('monitoring');
+    expect(normalizeStageStatus('unconfirmed')).toBe('unconfirmed');
+    expect(normalizeStageStatus('interrupted')).toBe('interrupted');
+    expect(normalizeStageStatus('cancelled')).toBe('interrupted');
+    expect(normalizeStageStatus('failed')).toBe('failed');
+    expect(normalizeStageStatus('working')).toBe('working');
+    expect(normalizeStageStatus('done')).toBe('done');
+    expect(normalizeStageStatus('idle')).toBe('idle');
+
+    // resolvePaneStatus reads AgentStatus.getPane('permission') and falls back to AgentIcons.detectFromPane
+    const mockGlobal = {
+      AgentStatus: {
+        getPane: (_srv, pid) => (pid === '%8' ? { status: 'permission', interactiveKind: 'question' } : null),
+      },
+      AgentIcons: {
+        detectFromPane: (meta) => (meta?.title === '⏹ stopped' ? { status: 'interrupted' } : null),
+      },
+    };
+    expect(resolvePaneStatus(mockGlobal, 'local', '%8')).toBe('needs_you');
+    expect(resolvePaneStatus(mockGlobal, 'local', '%9', { title: '⏹ stopped' })).toBe('interrupted');
+
+    // End-to-end SeamWindowSession in cockpit mode with live AgentStatus: permission(question), monitoring, unconfirmed, interrupted, failed
+    const f = createSessionFixture();
+    const now = Date.now() - 120_000;
+    const statusMap = {
+      '%1': {
+        paneId: '%1', agentType: 'antigravity', appKind: 'antigravity', status: 'working',
+        toolName: 'edit_file', lastMessage: 'Editing workbench.css', updatedAt: now,
+      },
+      '%2': {
+        paneId: '%2', agentType: 'antigravity', appKind: 'antigravity', status: 'permission',
+        toolName: 'ask_question', interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({ questions: [{ question: '目前是在哪个移动端环境测试的？' }] }),
+        unread: true, updatedAt: now,
+      },
+      '%3': {
+        paneId: '%3', agentType: 'claude', appKind: 'claude', status: 'monitoring',
+        lastMessage: 'Watching deploy status', updatedAt: now,
+      },
+      '%4': {
+        paneId: '%4', agentType: 'codex', appKind: 'codex', status: 'unconfirmed',
+        reason: 'Waiting for output', updatedAt: now,
+      },
+      '%5': {
+        paneId: '%5', agentType: 'antigravity', appKind: 'antigravity', status: 'interrupted',
+        unread: true, reason: 'User pressed Esc', updatedAt: now,
+      },
+      '%6': {
+        paneId: '%6', agentType: 'claude', appKind: 'claude', status: 'failed',
+        reason: 'Error: build exited 1', updatedAt: now,
+      },
+    };
+    const statusIconCalls = [];
+    f.win.AgentStatus = { getPane: (_srv, pid) => statusMap[pid] || null };
+    f.win.AgentIcons = {
+      appIcon: () => '<svg class="mock-app"></svg>',
+      resolveKind: () => 'antigravity',
+      isAgentKind: () => true,
+      labelOf: () => 'Antigravity',
+      statusIcon: (st, unread, opts) => {
+        statusIconCalls.push({ st, unread, interactiveKind: opts?.interactiveKind || '', surface: opts?.surface });
+        return `<span class="agent-state-ico is-${opts?.interactiveKind === 'question' ? 'question' : st}"></span>`;
+      },
+    };
+
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: false, activePaneId: '%1' });
+      emitLayout(ws, { zoomed: false, activePaneId: '%1', paneCount: 6 });
+
+      const cards = [...f.host.querySelectorAll('.seam-cockpit-wing .seam-wing-card')];
+      // Urgent question (%2) and failed (%6) rank above working (%1) > monitoring (%3) > unconfirmed (%4) > unread interrupted (%5)
+      expect(cards.map((c) => c.dataset.paneId)).toEqual(['%2', '%6', '%1', '%3', '%4', '%5']);
+
+      const qCard = cards[0];
+      expect(qCard.dataset.status).toBe('needs_you');
+      expect(qCard.dataset.interactiveKind).toBe('question');
+      expect(qCard.classList.contains('is-needs-you')).toBe(true);
+      expect(qCard.classList.contains('is-question')).toBe(true);
+      expect(qCard.querySelector('.seam-stage-dot.needs_you.is-question.has-glyph')?.title).toBe('等待回答');
+      expect(qCard.querySelector('.seam-wing-verb')?.textContent).toBe('待回答');
+      expect(qCard.querySelector('.seam-wing-summary')?.classList.contains('is-question')).toBe(true);
+      expect(qCard.querySelector('.seam-wing-tail-text')?.textContent).toBe('目前是在哪个移动端环境测试的？');
+      expect(qCard.querySelector('.seam-wing-time')).not.toBeNull();
+
+      expect(cards[1].dataset.status).toBe('failed');
+      expect(cards[1].querySelector('.seam-stage-dot.failed.has-glyph')?.title).toBe('异常失败');
+      expect(cards[1].querySelector('.seam-wing-time')).not.toBeNull();
+
+      expect(cards[2].dataset.status).toBe('working');
+      expect(cards[2].querySelector('.seam-stage-dot.working.has-glyph .seam-stage-spinner')).not.toBeNull();
+
+      expect(cards[3].dataset.status).toBe('monitoring');
+      expect(cards[3].querySelector('.seam-stage-dot.monitoring.has-glyph')?.title).toBe('后台监控');
+      expect(cards[3].querySelector('.seam-wing-time')).not.toBeNull();
+
+      expect(cards[4].dataset.status).toBe('unconfirmed');
+      expect(cards[4].querySelector('.seam-stage-dot.unconfirmed.has-glyph')?.title).toBe('待确认状态');
+      expect(cards[4].querySelector('.seam-wing-time')).not.toBeNull();
+
+      expect(cards[5].dataset.status).toBe('interrupted');
+      expect(cards[5].classList.contains('is-unread')).toBe(true);
+      expect(cards[5].querySelector('.seam-stage-dot.interrupted.is-unread.has-glyph')?.title).toBe('已中断');
+      expect(cards[5].querySelector('.seam-wing-time')).not.toBeNull();
+
+      // Pane header statusIcon received interactiveKind='question' for %2
+      expect(statusIconCalls.some((c) => c.st === 'permission' && c.interactiveKind === 'question' && c.surface === 'pane-header')).toBe(true);
+
+      // Keyed wing card cache invalidates when interactiveKind changes approval <-> question
+      statusMap['%2'] = {
+        ...statusMap['%2'],
+        toolName: 'Bash',
+        interactiveKind: 'approval',
+        interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', summary: 'npm test' } }),
+      };
+      f.win.dispatchEvent(new f.win.CustomEvent('agent-status-changed'));
+      const approvalCard = f.host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+      expect(approvalCard.classList.contains('is-needs-you')).toBe(true);
+      expect(approvalCard.classList.contains('is-question')).toBe(false);
+      expect(approvalCard.dataset.interactiveKind).toBe('approval');
+      expect(approvalCard.querySelector('.seam-stage-dot.needs_you.has-glyph')?.title).toBe('等待确认');
+      expect(approvalCard.querySelector('.seam-wing-verb')?.textContent).toBe('待确认');
+
+      // Switch back to question and verify edge, deck, workplane, and ribbon parity
+      statusMap['%2'] = {
+        ...statusMap['%2'],
+        toolName: 'ask_question',
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({ questions: [{ question: '要继续部署吗？' }] }),
+      };
+      f.win.dispatchEvent(new f.win.CustomEvent('agent-status-changed'));
+
+      session.setCockpitLayout('edge');
+      const qEdgeSeg = f.host.querySelector('.seam-edge-seg[data-pane-id="%2"]');
+      expect(qEdgeSeg?.classList.contains('needs_you')).toBe(true);
+      expect(qEdgeSeg?.classList.contains('is-question')).toBe(true);
+      expect(f.host.querySelector('.seam-edge-seg[data-pane-id="%3"]')?.classList.contains('monitoring')).toBe(true);
+      expect(f.host.querySelector('.seam-edge-seg[data-pane-id="%4"]')?.classList.contains('unconfirmed')).toBe(true);
+      expect(f.host.querySelector('.seam-edge-seg[data-pane-id="%5"]')?.classList.contains('interrupted')).toBe(true);
+
+      session.setStageMode('deck');
+      const qDeck = f.host.querySelector('.seam-deck-back[data-pane-id="%2"]');
+      expect(qDeck?.classList.contains('is-question')).toBe(true);
+      expect(qDeck?.querySelector('.seam-stage-dot.needs_you.is-question.has-glyph')).not.toBeNull();
+
+      session.setStageMode('workplane');
+      const qSheet = f.host.querySelector('.seam-wp-sheet[data-pane-id="%2"]');
+      expect(qSheet?.classList.contains('is-question')).toBe(true);
+      expect(qSheet?.querySelector('.seam-stage-dot.needs_you.is-question.has-glyph')).not.toBeNull();
+
+      session.setStageMode('ribbon');
+      const qMini = f.host.querySelector('.seam-ribbon-mini-item[data-pane-id="%2"] .seam-stage-dot.needs_you.is-question.has-glyph');
+      expect(qMini).not.toBeNull();
+    } finally {
+      session.dispose();
+      f.close();
     }
   });
 });

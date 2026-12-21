@@ -854,9 +854,12 @@
       if (liveCounts.working) summaryParts.push('进行中 ' + liveCounts.working);
       if (liveCounts.doneUnread) summaryParts.push('已完成 ' + liveCounts.doneUnread);
       var summaryLabel = summaryParts.join(' · ');
+      var liveDotCls = (liveCounts.attention + liveCounts.failed)
+        ? ' is-urgent'
+        : (liveCounts.question ? ' is-question' : (!liveCounts.working && liveCounts.doneUnread ? ' is-done' : ''));
       var headHtml = items.length
         ? '<div class="sb-live-head">'
-          + '<span class="sb-live-summary"><span class="sb-live-dot' + ((liveCounts.attention + liveCounts.failed) ? ' is-urgent' : '') + '" aria-hidden="true"></span><span>' + esc(summaryLabel) + '</span></span>'
+          + '<span class="sb-live-summary"><span class="sb-live-dot' + liveDotCls + '" aria-hidden="true"></span><span>' + esc(summaryLabel) + '</span></span>'
           + '<button type="button" class="sb-live-toggle" data-action="toggle-live-strip" aria-expanded="' + (this._liveStripCollapsed ? 'false' : 'true') + '">' + (this._liveStripCollapsed ? '展开' : '收起') + '</button>'
           + '</div>'
         : '';

@@ -433,4 +433,120 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       .toEqual(['%b', '%stage', '%d', '%a', '%c']);
     expect(ctrl.nextSettleIn(1400)).toBe(0);
   });
+
+  it('models all 8 backend agent states including question/plan, monitoring, unconfirmed, interrupted, and bare ctx bars', () => {
+    const now = 5_000_000;
+    const plainQuestion = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'permission',
+        interactiveKind: 'question',
+        interactivePrompt: '目前是在哪个移动端环境测试的？',
+        updatedAt: now - 60_000,
+      },
+      now,
+    });
+    expect(plainQuestion).toMatchObject({
+      status: 'needs_you',
+      scenario: 'agent_needs_you',
+      interactiveKind: 'question',
+      actionVerb: '待回答',
+      primaryTone: 'question',
+      primaryText: '目前是在哪个移动端环境测试的？',
+    });
+
+    const plainPlan = buildPaneCardModel(entry({ command: 'claude' }), {
+      agentInfo: {
+        agentType: 'claude',
+        status: 'permission',
+        interactiveKind: 'plan',
+        interactivePrompt: '确认执行数据库迁移方案',
+      },
+      now,
+    });
+    expect(plainPlan).toMatchObject({
+      status: 'needs_you',
+      interactiveKind: 'plan',
+      actionVerb: '待审方案',
+      primaryTone: 'question',
+      primaryText: '确认执行数据库迁移方案',
+    });
+
+    const monitoring = buildPaneCardModel(entry({ command: 'claude' }), {
+      agentInfo: { agentType: 'claude', status: 'monitoring', lastMessage: 'Watching CI build', shortModel: 'opus-4.6' },
+      now,
+    });
+    expect(monitoring).toMatchObject({
+      status: 'monitoring',
+      scenario: 'agent_monitoring',
+      primaryTone: 'monitoring',
+      primaryText: 'Watching CI build',
+      compact: false,
+    });
+
+    const unconfirmed = buildPaneCardModel(entry({ command: 'codex' }), {
+      agentInfo: { agentType: 'codex', status: 'unconfirmed', reason: 'Session output stalled', shortModel: 'gpt-5' },
+      now,
+    });
+    expect(unconfirmed).toMatchObject({
+      status: 'unconfirmed',
+      scenario: 'agent_unconfirmed',
+      primaryTone: 'attention',
+      primaryText: 'Session output stalled',
+      compact: false,
+    });
+
+    const interrupted = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: { agentType: 'antigravity', status: 'interrupted', unread: true, reason: 'Cancelled by user' },
+      now,
+    });
+    expect(interrupted).toMatchObject({
+      status: 'interrupted',
+      scenario: 'agent_interrupted',
+      primaryTone: 'muted',
+      unread: true,
+      primaryText: 'Cancelled by user',
+      compact: false,
+    });
+
+    expect(cleanTerminalLines(['320 step...', 'ctx ████████'])).toEqual(['320 step...']);
+
+    // Group propagation preserves question metadata and unread interrupted state
+    const qGroup = buildPaneGroupCardModel({
+      groupId: 'g-q',
+      root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }] },
+      cardModelsByPaneId: new Map([
+        ['%1', { index: 0, title: 'Ask', status: 'needs_you', interactiveKind: 'question', spineSnippet: '选哪个方案？' }],
+        ['%2', { index: 1, title: 'Mon', status: 'monitoring', spineSnippet: 'Watching' }],
+      ]),
+    });
+    expect(qGroup).toMatchObject({
+      status: 'needs_you',
+      hasNeedsYou: true,
+      hasQuestion: true,
+      interactiveKind: 'question',
+    });
+    expect(qGroup.minimapRects.map((r) => ({ id: r.paneId, status: r.status, isQuestion: r.isQuestion }))).toEqual([
+      { id: '%1', status: 'needs_you', isQuestion: true },
+      { id: '%2', status: 'monitoring', isQuestion: false },
+    ]);
+
+    // Ranking keeps monitoring > unconfirmed > unread done > unread interrupted > fresh done > idle
+    const ctrl = createStableOrderController({ settleMs: 3000 });
+    const makeItem = (id, index, cardModel) => ({ orderKey: 'pane:' + id, minIndex: index, paneId: id, cardModel });
+    const sorted = ctrl.sort([
+      makeItem('%idle', 0, { status: 'idle' }),
+      makeItem('%doneRead', 1, { status: 'done', unread: false, staleDone: false, updatedAt: now - 1000 }),
+      makeItem('%intUnread', 2, { status: 'interrupted', unread: true, updatedAt: now - 1000 }),
+      makeItem('%doneUnread', 3, { status: 'done', unread: true, updatedAt: now - 1000 }),
+      makeItem('%unconf', 4, { status: 'unconfirmed', updatedAt: now - 1000 }),
+      makeItem('%mon', 5, { status: 'monitoring', lastFocusedAt: now - 1000 }),
+      makeItem('%work', 6, { status: 'working', lastFocusedAt: now - 2000 }),
+      makeItem('%fail', 7, { status: 'failed', updatedAt: now - 2000 }),
+      makeItem('%perm', 8, { status: 'permission', updatedAt: now - 2000 }),
+    ], (x) => x.cardModel.status, now);
+    expect(sorted.map((x) => x.paneId)).toEqual([
+      '%perm', '%fail', '%work', '%mon', '%unconf', '%doneUnread', '%intUnread', '%doneRead', '%idle',
+    ]);
+  });
 });

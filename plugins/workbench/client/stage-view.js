@@ -56,26 +56,48 @@ export const STAGE_ACTION_ICONS = {
 
 const STAGE_PANE_MIME = 'application/x-anymux-stage-pane';
 const STAGE_PANE_PREFIX = 'stage-pane:';
-const STATUS_RANK = { needs_you: 0, failed: 1, error: 1, working: 2, running: 2, done: 3, completed: 3, idle: 4 };
+const STATUS_RANK = {
+  needs_you: 0,
+  failed: 1,
+  error: 1,
+  working: 2,
+  running: 2,
+  monitoring: 3,
+  unconfirmed: 4,
+  interrupted: 5,
+  done: 6,
+  completed: 6,
+  idle: 7,
+};
+const TIMED_STAGE_STATUSES = new Set(['working', 'needs_you', 'failed', 'monitoring', 'unconfirmed', 'interrupted', 'done']);
+const STAGE_SPINNER_PERIOD_MS = 850;
 
 export function normalizeStageStatus(raw) {
-  const s = String(raw || '').toLowerCase();
-  if (s === 'needs_you' || s === 'needs-you' || s === 'waiting' || s === 'approval') return 'needs_you';
+  const s = String(raw || '').trim().toLowerCase();
+  if (
+    s === 'needs_you' || s === 'needs-you' || s === 'permission'
+    || s === 'waiting' || s === 'waiting_attention' || s === 'attention'
+    || s === 'approval' || s === 'question' || s === 'plan'
+  ) return 'needs_you';
   if (s === 'failed' || s === 'error') return 'failed';
-  if (s === 'working' || s === 'running' || s === 'busy') return 'working';
-  if (s === 'done' || s === 'completed') return 'done';
+  if (s === 'working' || s === 'running' || s === 'busy' || s === 'agent_running' || s === 'starting') return 'working';
+  if (s === 'monitoring') return 'monitoring';
+  if (s === 'unconfirmed') return 'unconfirmed';
+  if (s === 'interrupted' || s === 'cancelled' || s === 'canceled' || s === 'aborted') return 'interrupted';
+  if (s === 'done' || s === 'completed' || s === 'agent_stopped') return 'done';
   return 'idle';
 }
 
-export function resolvePaneStatus(global, serverId, paneId) {
-  const info = global?.AgentStatus?.getPane?.(serverId, paneId);
+export function resolvePaneStatus(global, serverId, paneId, fallbackMeta = null) {
+  const info = global?.AgentStatus?.getPane?.(serverId, paneId)
+    || (fallbackMeta ? global?.AgentIcons?.detectFromPane?.(fallbackMeta) : null);
   return normalizeStageStatus(info?.status);
 }
 
 export function sortBackgroundEntries(entries, getStatus) {
   return [...entries].sort((a, b) => {
-    const sa = STATUS_RANK[getStatus(a)] ?? 4;
-    const sb = STATUS_RANK[getStatus(b)] ?? 4;
+    const sa = STATUS_RANK[normalizeStageStatus(getStatus(a))] ?? STATUS_RANK.idle;
+    const sb = STATUS_RANK[normalizeStageStatus(getStatus(b))] ?? STATUS_RANK.idle;
     if (sa !== sb) return sa - sb;
     const ia = Number.isInteger(a.meta?.index) ? a.meta.index : 0;
     const ib = Number.isInteger(b.meta?.index) ? b.meta.index : 0;
@@ -820,11 +842,118 @@ export function playFlip(root, beforeMap, { reducedMotion = false, activePaneId 
   }
 }
 
-function createStatusDot(doc, status) {
-  const dot = doc.createElement('span');
-  dot.className = 'seam-stage-dot ' + status;
+function isQuestionInteractiveKind(kind) {
+  return kind === 'question' || kind === 'plan';
+}
+
+function stageStatusGlyphSpec(status, { interactiveKind = '', unread = false, staleDone = false } = {}) {
+  const isQuestion = status === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
+  if (isQuestion) {
+    return {
+      title: interactiveKind === 'plan' ? '等待审批方案' : '等待回答',
+      html: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="6" fill="currentColor" fill-opacity="0.22"/>'
+        + '<path d="M6.45 6.25a1.65 1.65 0 1 1 2.42 1.45c-.62.35-.87.68-.87 1.3v.25M8 11.45h.01" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>',
+    };
+  }
+  if (status === 'needs_you') {
+    return {
+      title: '等待确认',
+      html: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="6" fill="currentColor" fill-opacity="0.22"/>'
+        + '<path d="M8 4.4v4M8 10.9h.01" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+    };
+  }
+  if (status === 'failed') {
+    return {
+      title: '异常失败',
+      html: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="6" fill="currentColor" fill-opacity="0.22"/>'
+        + '<path d="M5.7 5.7 10.3 10.3M10.3 5.7 5.7 10.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+    };
+  }
+  if (status === 'working') {
+    return {
+      title: '正在执行',
+      spinner: true,
+      html: '<span class="seam-stage-spinner"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.8"/>'
+        + '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="14 22"/></svg></span>',
+    };
+  }
+  if (status === 'monitoring') {
+    return {
+      title: '后台监控',
+      html: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-opacity="0.34" stroke-width="1.35"/>'
+        + '<circle cx="8" cy="8" r="2.7" fill="currentColor"/></svg>',
+    };
+  }
+  if (status === 'unconfirmed') {
+    return {
+      title: '待确认状态',
+      html: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.8 2.2"/></svg>',
+    };
+  }
+  if (status === 'interrupted') {
+    return {
+      title: '已中断',
+      html: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+        + '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.4"/>'
+        + '<rect x="5.8" y="5.8" width="4.4" height="4.4" rx="0.8" fill="currentColor"/></svg>',
+    };
+  }
+  if (status === 'done' && !staleDone) {
+    return {
+      title: unread ? '已完成（未读）' : '已完成',
+      html: unread
+        ? '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+          + '<circle cx="8" cy="8" r="5.5" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.35"/>'
+          + '<path d="m5.5 8.1 1.7 1.7 3.4-3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        : '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">'
+          + '<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/>'
+          + '<path d="m5.5 8.1 1.7 1.7 3.4-3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    };
+  }
+  return null;
+}
+
+function updateStatusDot(dot, status, { interactiveKind = '', unread = false, staleDone = false } = {}) {
+  const norm = normalizeStageStatus(status);
+  const isQuestion = norm === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
+  const glyph = stageStatusGlyphSpec(norm, { interactiveKind, unread, staleDone });
+  dot.className = 'seam-stage-dot ' + norm
+    + (isQuestion ? ' is-question' : '')
+    + (glyph ? ' has-glyph' : '')
+    + (norm === 'done' ? (unread ? ' is-unread' : (staleDone ? ' is-stale' : ' is-read')) : '')
+    + (norm === 'interrupted' && unread ? ' is-unread' : '');
   dot.setAttribute('aria-hidden', 'true');
+  if (glyph) {
+    dot.title = glyph.title;
+    const glyphKey = `${norm}:${isQuestion ? 1 : 0}:${unread ? 1 : 0}:${staleDone ? 1 : 0}`;
+    if (dot.dataset.glyphKey !== glyphKey) {
+      dot.dataset.glyphKey = glyphKey;
+      dot.innerHTML = glyph.html;
+      if (glyph.spinner) {
+        const win = dot.ownerDocument?.defaultView;
+        const now = typeof win?.performance?.now === 'function' ? win.performance.now() : Date.now();
+        const spinner = dot.querySelector('.seam-stage-spinner');
+        if (spinner) spinner.style.animationDelay = '-' + Math.round(now % STAGE_SPINNER_PERIOD_MS) + 'ms';
+      }
+    }
+  } else {
+    dot.removeAttribute('title');
+    if (dot.dataset.glyphKey) {
+      delete dot.dataset.glyphKey;
+      dot.innerHTML = '';
+    }
+  }
   return dot;
+}
+
+function createStatusDot(doc, status, opts = {}) {
+  return updateStatusDot(doc.createElement('span'), status, opts);
 }
 
 function createPaneIcon(doc, iconSvg) {
@@ -1120,7 +1249,7 @@ function createPerfChip(doc, paneId, { groupIds = null, clickable = Boolean(pane
 function createCardMetaRow(doc, { model, status, paneId }) {
   const metaItems = model.metaItems || [];
   const telemetryAt = model.updatedAt || model.startedAt;
-  const showTime = Boolean(telemetryAt && ['working', 'needs_you', 'done'].includes(status));
+  const showTime = Boolean(telemetryAt && TIMED_STAGE_STATUSES.has(status));
   const hasMetaOther = Boolean(metaItems.length || model.contextLevel || showTime);
   const meta = doc.createElement('div');
   meta.className = 'seam-wing-meta' + (hasMetaOther ? '' : ' is-perf-only');
@@ -1164,16 +1293,20 @@ function collectGroupMemberPaneIds(groupModel) {
 
 export function createWingCard(doc, entry, { status, cardModel, onSelect, onSplitIn, onOpenUrl, onClosePane, enableDrag = false, isActive = false } = {}) {
   const model = cardModel || buildPaneCardModel(entry, { status });
-  status ??= model.status;
+  status = normalizeStageStatus(status ?? model.status);
+  const interactiveKind = status === 'needs_you' ? (model.interactiveKind || '') : '';
+  const isQuestion = status === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
   const card = doc.createElement('div');
   card.className = 'seam-wing-card'
     + (isActive ? ' is-active' : '')
     + (model.compact ? ' is-compact' : '')
     + (status === 'needs_you' ? ' is-needs-you' : '')
-    + (status === 'done' ? (model.unread ? ' is-unread' : ' is-read') : '')
+    + (isQuestion ? ' is-question' : '')
+    + ((status === 'done' || status === 'interrupted') ? (model.unread ? ' is-unread' : ' is-read') : '')
     + (model.staleDone ? ' is-stale-done' : '');
   card.dataset.paneId = entry.paneId;
   card.dataset.status = status;
+  if (interactiveKind) card.dataset.interactiveKind = interactiveKind;
   card.dataset.flipId = 'seam-pane-' + entry.paneId;
   card.dataset.flipRole = 'wing';
   card.setAttribute('aria-label', model.title);
@@ -1187,7 +1320,12 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
   const title = doc.createElement('span');
   title.className = 'seam-wing-title';
   title.textContent = model.title;
-  head.append(createStatusDot(doc, status), createPaneIcon(doc, model.iconSvg), idx, title);
+  head.append(
+    createStatusDot(doc, status, { interactiveKind, unread: model.unread, staleDone: model.staleDone }),
+    createPaneIcon(doc, model.iconSvg),
+    idx,
+    title,
+  );
   if (model.openUrl && onOpenUrl) {
     head.append(createStageAction(doc, 'open-url', '打开链接', STAGE_ACTION_ICONS.externalUrl,
       () => onOpenUrl(model.openUrl), ' seam-wing-url-btn'));
@@ -1212,7 +1350,7 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     head.append(badge);
   }
   const telemetryAt = model.updatedAt || model.startedAt;
-  const showTime = Boolean(telemetryAt && ['working', 'needs_you', 'done'].includes(status));
+  const showTime = Boolean(telemetryAt && TIMED_STAGE_STATUSES.has(status));
   if (model.compact) {
     const hasCompactOther = Boolean(model.contextLevel || showTime);
     const compactMeta = doc.createElement('span');
@@ -1285,11 +1423,14 @@ function stageRelativeTime(timestamp) {
 
 function teamWorkerStatus(doc, worker) {
   const modelFn = doc.defaultView?.AnymuxTeamModel?.normalizeWorkerStatus;
-  if (typeof modelFn === 'function') return modelFn(worker);
+  if (typeof modelFn === 'function') return normalizeStageStatus(modelFn(worker));
   if (worker?.unread_attention) return 'needs_you';
   const raw = String(worker?.agentStatus?.status || worker?.agentStatus?.state || worker?.state || '').toLowerCase();
-  if (raw === 'permission' || raw === 'waiting_attention' || raw === 'needs_you' || raw === 'attention') return 'needs_you';
+  if (raw === 'permission' || raw === 'waiting_attention' || raw === 'needs_you' || raw === 'attention' || raw === 'question' || raw === 'plan') return 'needs_you';
   if (raw === 'failed' || raw === 'error') return 'failed';
+  if (raw === 'monitoring') return 'monitoring';
+  if (raw === 'unconfirmed') return 'unconfirmed';
+  if (raw === 'interrupted' || raw === 'cancelled' || raw === 'canceled' || raw === 'aborted') return 'interrupted';
   if (raw === 'working' || raw === 'agent_running' || raw === 'running' || raw === 'starting') return 'working';
   if (raw === 'done' || raw === 'agent_stopped' || raw === 'completed' || worker?.checkpoint_status === 'done') return 'done';
   return 'idle';
@@ -1345,13 +1486,20 @@ function createTeamWingCard(doc, worker, { gates = [], onTeamAction, targetPaneI
   const status = teamWorkerStatus(doc, worker);
   const matchedGate = findWorkerGate(worker, gates);
   const needsAttention = status === 'needs_you' || Boolean(matchedGate);
+  const effectiveStatus = needsAttention ? 'needs_you' : status;
+  const interactiveKind = effectiveStatus === 'needs_you' ? String(worker?.agentStatus?.interactiveKind || '') : '';
+  const isQuestion = effectiveStatus === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
   const isSplit = worker.place_mode === 'split-right' || worker.place_mode === 'split-bottom';
 
   const card = doc.createElement('div');
-  card.className = 'seam-wing-card is-team' + (needsAttention ? ' is-needs-you' : '') + (isSplit ? ' is-split' : '');
+  card.className = 'seam-wing-card is-team'
+    + (needsAttention ? ' is-needs-you' : '')
+    + (isQuestion ? ' is-question' : '')
+    + (isSplit ? ' is-split' : '');
   card.dataset.workerId = worker.id;
   if (worker.pane_id) card.dataset.paneId = worker.pane_id;
-  card.dataset.status = status;
+  card.dataset.status = effectiveStatus;
+  if (interactiveKind) card.dataset.interactiveKind = interactiveKind;
   card.tabIndex = 0;
   card.setAttribute('aria-label', worker.name || worker.id);
 
@@ -1365,8 +1513,12 @@ function createTeamWingCard(doc, worker, { gates = [], onTeamAction, targetPaneI
   wt.textContent = shortWorktreeBadge(worker.worktree_path);
   wt.title = [worker.worktree_path, worker.branch].filter(Boolean).join(' · ');
 
-  head.append(createStatusDot(doc, needsAttention ? 'needs_you' : status), title, wt,
-    createTeamSplitActions(doc, worker, targetPaneId, onTeamAction));
+  head.append(
+    createStatusDot(doc, effectiveStatus, { interactiveKind, unread: Boolean(worker?.agentStatus?.unread) }),
+    title,
+    wt,
+    createTeamSplitActions(doc, worker, targetPaneId, onTeamAction),
+  );
 
   card.append(head);
   const summary = workerSummary(worker, matchedGate);
@@ -1447,7 +1599,8 @@ export function createGroupMinimapSvg(doc, groupModel) {
   const rects = Array.isArray(groupModel?.minimapRects) ? groupModel.minimapRects : [];
   for (const r of rects) {
     const rect = doc.createElementNS(ns, 'rect');
-    rect.setAttribute('class', 'seam-minimap-cell is-' + (r.status || 'idle'));
+    const cellStatus = r.isQuestion ? 'question' : (r.status || 'idle');
+    rect.setAttribute('class', 'seam-minimap-cell is-' + cellStatus);
     rect.setAttribute('x', Number(r.x || 0).toFixed(2));
     rect.setAttribute('y', Number(r.y || 0).toFixed(2));
     rect.setAttribute('width', Number(r.width || 2).toFixed(2));
@@ -1457,7 +1610,8 @@ export function createGroupMinimapSvg(doc, groupModel) {
   }
   if (rects.length === 1 && groupModel?.hasBackgroundSubagents) {
     const dot = doc.createElementNS(ns, 'circle');
-    dot.setAttribute('class', 'seam-minimap-team-dot is-' + (groupModel.status || 'idle'));
+    const dotStatus = groupModel?.hasQuestion ? 'question' : (groupModel.status || 'idle');
+    dot.setAttribute('class', 'seam-minimap-team-dot is-' + dotStatus);
     dot.setAttribute('cx', '19.5');
     dot.setAttribute('cy', '11.5');
     dot.setAttribute('r', '2.4');
@@ -1490,14 +1644,20 @@ export function createGroupWingCard(doc, groupModel, {
     wrap.dataset.paneId = groupModel.primaryPaneId;
   }
 
+  const groupIsQuestion = Boolean(groupModel.hasQuestion || (groupModel.status === 'needs_you' && isQuestionInteractiveKind(groupModel.interactiveKind)));
   const card = doc.createElement('div');
   card.className = 'seam-wing-card is-pane-group'
     + (isActive ? ' is-active' : '')
     + (groupModel.isImplicit ? ' is-implicit-group' : '')
     + (groupModel.hasTeam ? ' is-team' : '')
-    + (groupModel.hasNeedsYou ? ' is-needs-you' : '');
+    + (groupModel.hasNeedsYou ? ' is-needs-you' : '')
+    + (groupIsQuestion ? ' is-question' : '')
+    + (groupModel.status === 'done' ? (groupModel.hasUnreadDone ? ' is-unread' : ' is-read') : '')
+    + (groupModel.status === 'interrupted' ? (groupModel.hasUnreadInterrupted ? ' is-unread' : ' is-read') : '')
+    + (groupModel.staleDone ? ' is-stale-done' : '');
   card.dataset.groupId = groupModel.groupId;
   card.dataset.status = groupModel.status;
+  if (groupModel.interactiveKind) card.dataset.interactiveKind = groupModel.interactiveKind;
   if (groupModel.isImplicit && groupModel.primaryPaneId) {
     card.dataset.paneId = groupModel.primaryPaneId;
   }
@@ -1545,11 +1705,14 @@ export function createGroupWingCard(doc, groupModel, {
   membersBox.className = 'seam-group-members';
   for (const member of (groupModel.visibleMembers || [])) {
     const isActiveMember = Boolean(isActive && activePaneId && member.paneId === activePaneId);
+    const memberIsQuestion = Boolean(member.isQuestion || (member.status === 'needs_you' && isQuestionInteractiveKind(member.interactiveKind)));
     const row = doc.createElement('div');
     row.className = 'seam-group-member-row'
       + (isActiveMember ? ' is-active' : '')
       + (member.isSubagent && !member.unparented ? ' is-subagent' : '')
       + (member.status === 'needs_you' || member.needsAttention ? ' is-needs-you' : '')
+      + (memberIsQuestion ? ' is-question' : '')
+      + (member.status === 'failed' ? ' is-failed' : '')
       + (member.openUrl ? ' is-url' : '');
     row.setAttribute('role', 'button');
     row.tabIndex = 0;
@@ -1587,7 +1750,15 @@ export function createGroupWingCard(doc, groupModel, {
     const excerptEl = doc.createElement('span');
     excerptEl.className = 'seam-member-excerpt';
     excerptEl.textContent = member.excerpt || '';
-    row.append(createStatusDot(doc, member.status), nameEl, excerptEl);
+    row.append(
+      createStatusDot(doc, member.status, {
+        interactiveKind: member.interactiveKind,
+        unread: member.unread,
+        staleDone: member.staleDone,
+      }),
+      nameEl,
+      excerptEl,
+    );
     if (member.paneId) {
       const memberPerf = doc.createElement('span');
       memberPerf.className = 'seam-member-perf';
@@ -1682,10 +1853,11 @@ function syncChildrenInPlace(container, desired) {
 
 function buildWingCardSignature(entry, { model, status, isActive, enableDrag, hasOpenUrl, hasSplitIn, hasClosePane }) {
   const telemetryAt = model.updatedAt || model.startedAt;
-  const showTime = Boolean(telemetryAt && ['working', 'needs_you', 'done'].includes(status));
+  const showTime = Boolean(telemetryAt && TIMED_STAGE_STATUSES.has(status));
   return JSON.stringify([
     entry.paneId || '',
     status || '',
+    model.interactiveKind || '',
     isActive ? 1 : 0,
     enableDrag ? 1 : 0,
     hasOpenUrl ? 1 : 0,
@@ -1992,10 +2164,10 @@ function updateEdgeControls(view, items, team, preRead = null) {
     Object.assign(view, { zone, strip, drawer, openDrawer });
   }
 
-  const addSegment = (label, status, onClick) => {
+  const addSegment = (label, status, onClick, { isQuestion = false } = {}) => {
     const button = doc.createElement('button');
     button.type = 'button';
-    button.className = 'seam-edge-seg ' + status;
+    button.className = 'seam-edge-seg ' + normalizeStageStatus(status) + (isQuestion ? ' is-question' : '');
     button.title = label;
     button.setAttribute('aria-label', label);
     button.addEventListener('click', (event) => {
@@ -2008,12 +2180,13 @@ function updateEdgeControls(view, items, team, preRead = null) {
   strip.replaceChildren();
   team.workers.forEach((worker) => {
     const status = findWorkerGate(worker, team.gates) ? 'needs_you' : teamWorkerStatus(doc, worker);
+    const isQuestion = status === 'needs_you' && isQuestionInteractiveKind(worker?.agentStatus?.interactiveKind);
     const seg = addSegment(worker.name || worker.id, status, () => {
       view.openDrawer();
       const card = Array.from(drawer.querySelectorAll('[data-worker-id]'))
         .find((element) => element.dataset.workerId === String(worker.id));
       card?.querySelector('button')?.focus();
-    });
+    }, { isQuestion });
     seg.dataset.workerId = worker.id;
     if (worker.pane_id) {
       seg.dataset.perfVariant = 'edge';
@@ -2026,7 +2199,7 @@ function updateEdgeControls(view, items, team, preRead = null) {
       const seg = addSegment(gm.title, gm.status, () => {
         if (typeof onSelectGroup === 'function') onSelectGroup(gm.groupId);
         else if (gm.primaryPaneId) onSelect?.(gm.primaryPaneId);
-      });
+      }, { isQuestion: Boolean(gm.hasQuestion) });
       seg.dataset.groupId = gm.groupId;
       if (gm.isImplicit && gm.primaryPaneId) seg.dataset.paneId = gm.primaryPaneId;
       const groupPaneIds = collectGroupMemberPaneIds(gm);
@@ -2041,7 +2214,10 @@ function updateEdgeControls(view, items, team, preRead = null) {
       return;
     }
     const entry = item.entry || item;
-    const seg = addSegment(paneDisplayLabel(entry), getStatus?.(entry) || 'idle', () => onSelect?.(entry.paneId));
+    const cardModel = item.cardModel || view.options.getCardModel?.(entry);
+    const segStatus = getStatus?.(entry) || cardModel?.status || 'idle';
+    const isQuestion = normalizeStageStatus(segStatus) === 'needs_you' && isQuestionInteractiveKind(cardModel?.interactiveKind);
+    const seg = addSegment(paneDisplayLabel(entry), segStatus, () => onSelect?.(entry.paneId), { isQuestion });
     seg.dataset.paneId = entry.paneId;
     if (entry.paneId) {
       seg.dataset.perfVariant = 'edge';
@@ -2346,12 +2522,18 @@ export function refreshDeckBackCards(host, opts = {}) {
     if (backItem.kind === 'group' && backItem.groupModel) {
       const gm = backItem.groupModel;
       const attnMember = gm.primaryAttentionMember;
+      const groupIsQuestion = Boolean(gm.hasQuestion || (gm.status === 'needs_you' && isQuestionInteractiveKind(gm.interactiveKind)));
       card.className = 'seam-deck-back is-pane-group'
         + (gm.isImplicit ? ' is-implicit-group' : '')
         + (gm.hasTeam ? ' is-team' : '')
-        + (gm.hasNeedsYou ? ' is-needs-you' : '');
+        + (gm.hasNeedsYou ? ' is-needs-you' : '')
+        + (groupIsQuestion ? ' is-question' : '')
+        + (gm.status === 'done' ? (gm.hasUnreadDone ? ' is-unread' : ' is-read') : '')
+        + (gm.status === 'interrupted' ? (gm.hasUnreadInterrupted ? ' is-unread' : ' is-read') : '')
+        + (gm.staleDone ? ' is-stale-done' : '');
       card.dataset.groupId = gm.groupId;
       card.dataset.status = gm.status;
+      if (gm.interactiveKind) card.dataset.interactiveKind = gm.interactiveKind;
       card.dataset.flipId = gm.isImplicit && gm.primaryPaneId
         ? ('seam-pane-' + gm.primaryPaneId)
         : ('seam-group-' + gm.groupId);
@@ -2423,14 +2605,23 @@ export function refreshDeckBackCards(host, opts = {}) {
     const gate = worker && findWorkerGate(worker, team.gates);
     const entryStatus = entry && getStatus?.(entry);
     const model = entry && (getCardModel?.(entry) || buildPaneCardModel(entry, { status: entryStatus }));
-    const status = worker ? teamWorkerStatus(doc, worker) : (entryStatus ?? model.status);
+    const status = normalizeStageStatus(worker ? teamWorkerStatus(doc, worker) : (entryStatus ?? model.status));
     const needsAttention = status === 'needs_you' || Boolean(gate);
+    const effectiveStatus = needsAttention ? 'needs_you' : status;
+    const interactiveKind = effectiveStatus === 'needs_you'
+      ? (worker ? String(worker?.agentStatus?.interactiveKind || '') : (model?.interactiveKind || ''))
+      : '';
+    const isQuestion = effectiveStatus === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
     const label = worker ? worker.name || worker.id : model.title;
     const summary = (worker && workerSummary(worker, gate)) || model?.primaryText || '';
     const snippet = worker ? summary.replace(/\s+/g, ' ') || shortWorktreeBadge(worker.worktree_path) : model.spineSnippet;
-    card.className = 'seam-deck-back' + (needsAttention ? ' is-needs-you' : '')
-      + (!worker && status === 'done' ? (model?.unread ? ' is-unread' : ' is-read') : '');
-    card.dataset.status = needsAttention ? 'needs_you' : status;
+    card.className = 'seam-deck-back'
+      + (needsAttention ? ' is-needs-you' : '')
+      + (isQuestion ? ' is-question' : '')
+      + (!worker && (effectiveStatus === 'done' || effectiveStatus === 'interrupted') ? (model?.unread ? ' is-unread' : ' is-read') : '')
+      + (!worker && model?.staleDone ? ' is-stale-done' : '');
+    card.dataset.status = effectiveStatus;
+    if (interactiveKind) card.dataset.interactiveKind = interactiveKind;
     if (worker) card.dataset.workerId = worker.id;
     if (paneId) {
       card.dataset.paneId = paneId;
@@ -2456,7 +2647,16 @@ export function refreshDeckBackCards(host, opts = {}) {
     const tail = doc.createElement('span');
     tail.className = 'seam-deck-tail';
     tail.textContent = snippet;
-    row.append(createStatusDot(doc, card.dataset.status), createPaneIcon(doc, model?.iconSvg), title, tail);
+    row.append(
+      createStatusDot(doc, effectiveStatus, {
+        interactiveKind,
+        unread: worker ? Boolean(worker?.agentStatus?.unread) : Boolean(model?.unread),
+        staleDone: Boolean(!worker && model?.staleDone),
+      }),
+      createPaneIcon(doc, model?.iconSvg),
+      title,
+      tail,
+    );
     if (paneId) {
       row.append(createPerfChip(doc, paneId));
     }
@@ -2519,7 +2719,8 @@ export function focusRibbonPane(host, activePaneId, { smooth = true } = {}) {
     item.classList.toggle('is-active', paneId === activePaneId);
     const entry = entryMap.get(paneId);
     if (entry && typeof options.getStatus === 'function') {
-      dot.className = 'seam-stage-dot ' + options.getStatus(entry);
+      const meta = options.getStatusMeta?.(entry) || {};
+      updateStatusDot(dot, options.getStatus(entry), meta);
     }
   });
   const reducedMotion = Boolean(track.ownerDocument?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
@@ -2555,7 +2756,7 @@ export function focusWorkplanePane(host, activePaneId) {
   return true;
 }
 
-export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, onSelect, onAddPane }) {
+export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, getStatusMeta = null, onSelect, onAddPane }) {
   cancelWorkplaneDrag(host);
   const paneKey = entries.map((e) => e.paneId).join(',');
   const hasAdd = Boolean(onAddPane);
@@ -2563,7 +2764,7 @@ export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidth
   if (existing && existing.wrap.parentNode === host && existing.paneKey === paneKey
     && existing.ribbonWidthPct === ribbonWidthPct && existing.hasAdd === hasAdd
     && entries.every((e, i) => existing.cols[i]?.contains(e.el))) {
-    existing.options = { doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, onSelect, onAddPane };
+    existing.options = { doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, getStatusMeta, onSelect, onAddPane };
     focusRibbonPane(host, activePaneId, { smooth: true });
     doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
     return;
@@ -2602,8 +2803,7 @@ export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidth
     item.type = 'button';
     item.className = 'seam-ribbon-mini-item' + (entry.paneId === activePaneId ? ' is-active' : '');
     item.dataset.paneId = entry.paneId;
-    const dot = doc.createElement('span');
-    dot.className = 'seam-stage-dot ' + getStatus(entry);
+    const dot = createStatusDot(doc, getStatus(entry), getStatusMeta?.(entry) || {});
     const label = doc.createElement('span');
     label.textContent = '#' + ((entry.meta?.index ?? 0) + 1) + ' ' + paneDisplayLabel(entry);
     const perf = doc.createElement('span');
@@ -2703,7 +2903,7 @@ export function renderRibbonView({ doc, host, entries, activePaneId, ribbonWidth
     ribbonWidthPct,
     hasAdd,
     updatePerspective,
-    options: { doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, onSelect, onAddPane },
+    options: { doc, host, entries, activePaneId, ribbonWidthPct, nativeMode, getStatus, getStatusMeta, onSelect, onAddPane },
   });
   focusRibbonPane(host, activePaneId, { smooth: false });
   doc.defaultView?.PerfTelemetry?.schedulePatch?.(host);
@@ -2846,15 +3046,20 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       workplaneState.positions.set(entry.paneId, { x: 56 + (i % 3) * 380, y: 52 + Math.floor(i / 3) * 276 });
     }
     const pos = workplaneState.positions.get(entry.paneId);
-    const status = getStatus(entry);
+    const status = normalizeStageStatus(getStatus(entry));
     const paneGitInfo = typeof gitInfo === 'function' ? gitInfo(entry.paneId) : gitInfo;
     const model = getCardModel?.(entry) || buildPaneCardModel(entry, { status, gitInfo: paneGitInfo, ports });
+    const interactiveKind = status === 'needs_you' ? (model.interactiveKind || '') : '';
+    const isQuestion = status === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
     const sheet = doc.createElement('div');
     sheet.className = 'seam-wp-sheet' + (entry.paneId === activePaneId ? ' is-active' : '')
       + (status === 'needs_you' ? ' is-needs-you' : '')
-      + (status === 'done' ? (model.unread ? ' is-unread' : ' is-read') : '');
+      + (isQuestion ? ' is-question' : '')
+      + ((status === 'done' || status === 'interrupted') ? (model.unread ? ' is-unread' : ' is-read') : '')
+      + (model.staleDone ? ' is-stale-done' : '');
     sheet.dataset.paneId = entry.paneId;
     sheet.dataset.status = status;
+    if (interactiveKind) sheet.dataset.interactiveKind = interactiveKind;
     sheet.dataset.flipId = 'seam-pane-' + entry.paneId;
     sheet.dataset.flipRole = 'sheet';
     sheet.setAttribute('role', 'button');
@@ -2865,8 +3070,7 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
 
     const head = doc.createElement('div');
     head.className = 'seam-wp-head';
-    const dot = doc.createElement('span');
-    dot.className = 'seam-stage-dot ' + status;
+    const dot = createStatusDot(doc, status, { interactiveKind, unread: model.unread, staleDone: model.staleDone });
     const title = doc.createElement('strong');
     title.textContent = '#' + ((entry.meta?.index ?? i) + 1) + ' ' + paneDisplayLabel(entry);
     const focusBtn = doc.createElement('button');
@@ -2965,11 +3169,17 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
           const st = teamWorkerStatus(doc, w);
           const matchedGate = findWorkerGate(w, resolvedGates);
           const needsAttention = st === 'needs_you' || Boolean(matchedGate);
+          const effectiveStatus = needsAttention ? 'needs_you' : st;
+          const workerInteractiveKind = effectiveStatus === 'needs_you' ? String(w?.agentStatus?.interactiveKind || '') : '';
+          const workerIsQuestion = effectiveStatus === 'needs_you' && isQuestionInteractiveKind(workerInteractiveKind);
 
           const wSheet = doc.createElement('div');
-          wSheet.className = 'seam-wp-sheet is-team-worker' + (needsAttention ? ' is-needs-you' : '');
+          wSheet.className = 'seam-wp-sheet is-team-worker'
+            + (needsAttention ? ' is-needs-you' : '')
+            + (workerIsQuestion ? ' is-question' : '');
           wSheet.dataset.workerId = w.id;
-          wSheet.dataset.status = needsAttention ? 'needs_you' : st;
+          wSheet.dataset.status = effectiveStatus;
+          if (workerInteractiveKind) wSheet.dataset.interactiveKind = workerInteractiveKind;
           wSheet.tabIndex = 0;
           wSheet.setAttribute('aria-label', (w.name || w.id) + ' · ' + shortWorktreeBadge(w.worktree_path));
           wSheet.style.left = toPos.x + 'px';
@@ -2977,8 +3187,10 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
 
           const wHead = doc.createElement('div');
           wHead.className = 'seam-wp-head';
-          const wDot = doc.createElement('span');
-          wDot.className = 'seam-stage-dot ' + (needsAttention ? 'needs_you' : st);
+          const wDot = createStatusDot(doc, effectiveStatus, {
+            interactiveKind: workerInteractiveKind,
+            unread: Boolean(w?.agentStatus?.unread),
+          });
           const wTitle = doc.createElement('strong');
           wTitle.textContent = (w.name || w.id) + ' · ' + shortWorktreeBadge(w.worktree_path);
           wHead.append(wDot, wTitle);
