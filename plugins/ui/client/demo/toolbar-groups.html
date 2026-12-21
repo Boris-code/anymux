@@ -408,7 +408,7 @@ const BODIES = {
     sec(body, '<span class="tag-heat">热度</span>Top 8 · <span style="color:var(--accent-green)">discover 注入</span>', 'Android/ARMCLOUD 开发者画像', () => {
       const g = grid(2);
       add(g, btn('adb logcat | grep', 'accent wide', 55));
-      add(g, btn('adb -s 192.168.50.134', 'accent wide', 42));
+      add(g, btn('adb -s 198.51.100.24', 'accent wide', 42));
       add(g, btn('./gradlew assembleDebug', 'orange wide', 16));
       add(g, btn('reboot', 'red wide', 24));
       add(g, btn('ls -al', 'green wide', 47));

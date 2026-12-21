@@ -8,24 +8,24 @@ describe('system network addresses', () => {
     const result = getNetworkAddresses({
       lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
       en1: [{ address: 'fe80::1', family: 'IPv6', internal: false }],
-      en0: [{ address: '30.166.3.252', family: 'IPv4', internal: false }],
+      en0: [{ address: '198.51.100.10', family: 'IPv4', internal: false }],
     });
 
     expect(result).toEqual([
-      { interface: 'en0', address: '30.166.3.252', family: 'IPv4' },
+      { interface: 'en0', address: '198.51.100.10', family: 'IPv4' },
       { interface: 'en1', address: 'fe80::1', family: 'IPv6' },
     ]);
   });
 
   it('prefers a physical IPv4 interface over bridges and tunnels', () => {
     const primary = getPrimaryAddress([
-      { interface: 'bridge100', address: '192.168.64.1', family: 'IPv4' },
-      { interface: 'en0', address: '30.166.3.252', family: 'IPv4' },
-      { interface: 'utun4', address: '30.43.181.196', family: 'IPv4' },
+      { interface: 'bridge100', address: '192.0.2.1', family: 'IPv4' },
+      { interface: 'en0', address: '198.51.100.10', family: 'IPv4' },
+      { interface: 'utun4', address: '203.0.113.20', family: 'IPv4' },
     ]);
 
     expect(primary).toEqual({
-      interface: 'en0', address: '30.166.3.252', family: 'IPv4',
+      interface: 'en0', address: '198.51.100.10', family: 'IPv4',
     });
   });
 

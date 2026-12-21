@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Publish this machine's current LAN IP to Duck DNS.
 #
-# The record is NOT used as a resolvable name for connecting: this network's DNS
-# (29.29.29.29) answers every external domain with a transparent proxy that
+# The record is NOT used as a resolvable name for connecting: managed corporate DNS
+# often answers every external domain with a transparent proxy that
 # cannot route back to the LAN. It is used as a key/value store read back over
 # DNS-over-HTTPS from elsewhere, e.g.
 #   https://dns.alidns.com/resolve?name=mybox.duckdns.org&type=A

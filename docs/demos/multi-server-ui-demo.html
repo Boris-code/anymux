@@ -607,7 +607,7 @@
         <div class="field full"><label for="server-name-input">显示名称</label><input id="server-name-input" value="new-server"></div>
         <div class="field"><label for="server-host-input">Host</label><input id="server-host-input" placeholder="192.168.1.10"></div>
         <div class="field"><label for="server-port-input">SSH Port</label><input id="server-port-input" value="22"></div>
-        <div class="field full"><label for="server-user-input">Username</label><input id="server-user-input" value="yuebiao"></div>
+        <div class="field full"><label for="server-user-input">Username</label><input id="server-user-input" value="alice"></div>
       </div>
       <div class="modal-actions"><button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" data-action="demo-connect">继续并测试</button></div>
     </div>
@@ -630,11 +630,11 @@
     };
 
     const servers = [
-      { id: 'local', name: '本机 · U-XV6K36R0', host: '127.0.0.1', os: 'macOS arm64', status: 'online', statusText: '在线', latency: '3ms', cpu: 36, memory: 88, disk: 60, tmux: true, sessions: 4, windows: 23, updated: '刚刚' },
-      { id: 'build-mac', name: 'build-mac', host: '30.166.3.252', os: 'macOS arm64', status: 'warn', statusText: '需关注', latency: '18ms', cpu: 74, memory: 68, disk: 82, tmux: true, sessions: 3, windows: 11, updated: '12 秒前' },
-      { id: 'api-linux', name: 'api-linux-01', host: '10.24.8.16', os: 'Ubuntu 24.04', status: 'online', statusText: '在线', latency: '26ms', cpu: 18, memory: 42, disk: 51, tmux: false, sessions: 0, windows: 0, updated: '20 秒前' },
-      { id: 'archive', name: 'archive-node', host: '10.24.8.39', os: 'Debian 12', status: 'offline', statusText: '离线', latency: '—', cpu: null, memory: null, disk: 71, tmux: false, sessions: 0, windows: 0, updated: '18 分钟前' },
-      { id: 'edge-auth', name: 'edge-lab', host: '192.168.8.31', os: 'Rocky Linux 9', status: 'auth', statusText: '认证失败', latency: '31ms', cpu: null, memory: null, disk: null, tmux: false, sessions: 0, windows: 0, updated: '4 分钟前' }
+      { id: 'local', name: '本机 · workstation', host: '127.0.0.1', os: 'macOS arm64', status: 'online', statusText: '在线', latency: '3ms', cpu: 36, memory: 88, disk: 60, tmux: true, sessions: 4, windows: 23, updated: '刚刚' },
+      { id: 'build-mac', name: 'build-mac', host: '198.51.100.12', os: 'macOS arm64', status: 'warn', statusText: '需关注', latency: '18ms', cpu: 74, memory: 68, disk: 82, tmux: true, sessions: 3, windows: 11, updated: '12 秒前' },
+      { id: 'api-linux', name: 'api-linux-01', host: '203.0.113.16', os: 'Ubuntu 24.04', status: 'online', statusText: '在线', latency: '26ms', cpu: 18, memory: 42, disk: 51, tmux: false, sessions: 0, windows: 0, updated: '20 秒前' },
+      { id: 'archive', name: 'archive-node', host: '203.0.113.39', os: 'Debian 12', status: 'offline', statusText: '离线', latency: '—', cpu: null, memory: null, disk: 71, tmux: false, sessions: 0, windows: 0, updated: '18 分钟前' },
+      { id: 'edge-auth', name: 'edge-lab', host: '192.0.2.31', os: 'Rocky Linux 9', status: 'auth', statusText: '认证失败', latency: '31ms', cpu: null, memory: null, disk: null, tmux: false, sessions: 0, windows: 0, updated: '4 分钟前' }
     ];
 
     const sessions = [
@@ -819,7 +819,7 @@
     function pressureRows() { return [['CloudShell','74%','1.0 GB','4.9'],['DogFooding:code-rl','28%','312 MB','3.7'],['Google','25%','6.1 GB','3.1'],['anymux','18%','215 MB','2.4']].map((row, i) => '<div class="pressure-row"><span class="rank">' + (i + 1) + '</span><strong>' + row[0] + '</strong><span class="metric">' + row[1] + '</span><span class="metric">' + row[2] + '</span><span class="yellow mono">' + row[3] + '</span></div>').join(''); }
     function terminalView(server, provider) {
       const intro = provider === 'ssh' ? '<span class="muted">Connected via SSH Session · managed by Anymux</span><br><br>' : '';
-      return '<div class="card terminal-preview"><div class="terminal-body">' + intro + '<span class="prompt">yuebiao@' + server.id + '</span>:<span class="path">~/projects/dataant-risk</span>$ git status --short<br> M src/risk/device-profile.ts<br>?? notes/investigation.md<br><br><span class="prompt">yuebiao@' + server.id + '</span>:<span class="path">~/projects/dataant-risk</span>$ <span class="cursor"></span></div></div>';
+      return '<div class="card terminal-preview"><div class="terminal-body">' + intro + '<span class="prompt">alice@' + server.id + '</span>:<span class="path">~/projects/demo-service</span>$ git status --short<br> M src/profile.ts<br>?? notes/investigation.md<br><br><span class="prompt">alice@' + server.id + '</span>:<span class="path">~/projects/demo-service</span>$ <span class="cursor"></span></div></div>';
     }
     function unavailableWorkspaceView(server) {
       const repair = server.status === 'auth' ? routeButton('修复认证', '#/server/' + server.id + '/connection', true, '') : actionButton('重新检测', 'probe', true, 'refresh');
@@ -827,7 +827,7 @@
     }
     function connectionView(server) {
       return '<div class="grid two-col"><section><div class="section-head"><h3>连接信息</h3><span>敏感信息只保存引用</span></div><div class="card detail-list">' +
-        detail('Host', server.host) + detail('SSH Port', '22') + detail('Username', 'yuebiao') + detail('认证方式', server.status === 'auth' ? 'SSH Agent · 认证失败' : 'SSH Agent') + detail('主机指纹', 'SHA256:Wf5k…7H2q') + detail('最近成功', server.status === 'offline' ? '18 分钟前' : server.updated) +
+        detail('Host', server.host) + detail('SSH Port', '22') + detail('Username', 'alice') + detail('认证方式', server.status === 'auth' ? 'SSH Agent · 认证失败' : 'SSH Agent') + detail('主机指纹', 'SHA256:Wf5k…7H2q') + detail('最近成功', server.status === 'offline' ? '18 分钟前' : server.updated) +
       '</div></section><section><div class="section-head"><h3>最近一次检测</h3><span>' + server.updated + '</span></div><div class="card timeline">' +
         timeline('TCP 连接', server.status === 'offline' ? '失败' : server.latency, server.status !== 'offline') +
         timeline('SSH 握手', server.status === 'offline' ? '未执行' : 'OpenSSH 9.8', server.status !== 'offline') +

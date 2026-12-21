@@ -2,6 +2,10 @@ node_modules/
 .env
 .superpowers/
 *.pem
+*.key
+*.crt
+*.p12
+*.pfx
 .playwright-mcp/
 .claude/worktrees/
 docs/superpowers/
@@ -12,9 +16,16 @@ docs/superpowers/
 # Root-level temp screenshots (project screenshots live in plugins/ui/client/screenshots/)
 /*.png
 
-# Per-deployment generated config (scripts/setup-relay.sh); see relay-config.example.js
+# Per-deployment generated config & roaming runtime state (must stay outside repo)
+**/relay-config.js
 /plugins/ui/client/js/relay-config.js
 /public/js/relay-config.js
+relay-site/
+duckdns.env
+roaming.json
+relay.json
+tokens*.json
+totp.json
 
 # Android local configuration, signing material and build outputs
 /android/.gradle/
@@ -23,3 +34,5 @@ docs/superpowers/
 /android/*.jks
 /android/*.keystore
 /android/captures/
+/android/app/src/main/res/raw/panel_ca.crt
+/android/app/src/main/assets/relay-config.*

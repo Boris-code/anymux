@@ -4,7 +4,7 @@ git status
 git push origin main
 adb logcat | grep keystore
 adb logcat | grep keystore
-adb -s 192.168.50.134:5555 shell logcat
+adb -s 198.51.100.24:5555 shell logcat
 ./gradlew assembleDebug
 ./gradlew assembleDebug
 ./gradlew assembleDebug

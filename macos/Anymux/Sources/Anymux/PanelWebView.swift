@@ -5,6 +5,114 @@ import Security
 import SwiftUI
 import WebKit
 
+/// Resolves and hot-refreshes the active loopback leaf certificate pin after
+/// in-panel certificate rotation (`tls/current.json`, `service-state.json`, or
+/// in-place `cert.pem` overwrite) without restarting the macOS client.
+enum PanelTLSPinRefresher {
+    static func candidateCertificatePaths(
+        certificatePath: String?,
+        dataDirectory: URL? = nil
+    ) -> [String] {
+        var paths: [String] = []
+        var seen: Set<String> = []
+        func appendUnique(_ rawPath: String?) {
+            guard let trimmed = rawPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else { return }
+            let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+            if seen.insert(standardized).inserted {
+                paths.append(standardized)
+            }
+        }
+
+        let dirs = resolveDirectories(certificatePath: certificatePath, dataDirectory: dataDirectory)
+        if let tlsDir = dirs.tlsDir {
+            let currentJSON = tlsDir.appendingPathComponent("current.json")
+            appendUnique(readConfinedPathField("cert", in: currentJSON, confinedTo: tlsDir))
+        }
+        if let dataDir = dirs.dataDir {
+            let serviceStateJSON = dataDir.appendingPathComponent("service-state.json")
+            let boundary = dirs.tlsDir ?? dataDir
+            appendUnique(readConfinedPathField("tlsCertificate", in: serviceStateJSON, confinedTo: boundary))
+        }
+        appendUnique(certificatePath)
+        if let tlsDir = dirs.tlsDir {
+            appendUnique(tlsDir.appendingPathComponent("cert.pem").path)
+        }
+        return paths
+    }
+
+    static func latestCertificateDER(
+        certificatePath: String?,
+        dataDirectory: URL? = nil,
+        fallback: Data? = nil
+    ) -> Data? {
+        for path in candidateCertificatePaths(certificatePath: certificatePath, dataDirectory: dataDirectory) {
+            if let der = PanelEndpointResolver.loadCertificateDER(at: path) {
+                return der
+            }
+        }
+        return fallback
+    }
+
+    static func refreshedCertificateDER(
+        matching serverDER: Data,
+        certificatePath: String?,
+        dataDirectory: URL? = nil
+    ) -> Data? {
+        for path in candidateCertificatePaths(certificatePath: certificatePath, dataDirectory: dataDirectory) {
+            if let der = PanelEndpointResolver.loadCertificateDER(at: path), der == serverDER {
+                return der
+            }
+        }
+        return nil
+    }
+
+    private static func resolveDirectories(
+        certificatePath: String?,
+        dataDirectory: URL?
+    ) -> (tlsDir: URL?, dataDir: URL?) {
+        var tlsDir: URL?
+        var dataDir: URL?
+        if let raw = certificatePath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let certURL = URL(fileURLWithPath: raw).standardizedFileURL
+            let parent = certURL.deletingLastPathComponent()
+            if parent.lastPathComponent == "tls" {
+                tlsDir = parent
+                dataDir = parent.deletingLastPathComponent()
+            } else {
+                let grandParent = parent.deletingLastPathComponent()
+                let greatGrandParent = grandParent.deletingLastPathComponent()
+                if grandParent.lastPathComponent == "leaves", greatGrandParent.lastPathComponent == "tls" {
+                    tlsDir = greatGrandParent
+                    dataDir = greatGrandParent.deletingLastPathComponent()
+                }
+            }
+        }
+        if let explicitDataDir = dataDirectory?.standardizedFileURL {
+            if dataDir == nil { dataDir = explicitDataDir }
+            if tlsDir == nil { tlsDir = explicitDataDir.appendingPathComponent("tls", isDirectory: true) }
+        }
+        return (tlsDir, dataDir)
+    }
+
+    private static func readConfinedPathField(_ field: String, in jsonURL: URL, confinedTo root: URL) -> String? {
+        guard let data = try? Data(contentsOf: jsonURL),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = object[field] as? String else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = URL(fileURLWithPath: trimmed, relativeTo: jsonURL.deletingLastPathComponent())
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        let rootResolved = root.resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = rootResolved.path.hasSuffix("/") ? rootResolved.path : rootResolved.path + "/"
+        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
+        return candidate.path
+    }
+}
+
 struct PanelWebView: NSViewRepresentable {
     @ObservedObject var model: AppModel
 
@@ -85,6 +193,7 @@ struct PanelWebView: NSViewRepresentable {
         private weak var model: AppModel?
         private weak var primaryWebView: WKWebView?
         private let endpoint: PanelEndpoint
+        private let dataDirectory: URL?
         private var currentPinnedDER: Data?
         private var nativeTerminalEnabled: Bool?
         private var nativeTerminals: NativeTerminalWorkspace?
@@ -95,6 +204,7 @@ struct PanelWebView: NSViewRepresentable {
         init(model: AppModel, endpoint: PanelEndpoint) {
             self.model = model
             self.endpoint = endpoint
+            self.dataDirectory = model.desktop.usesLegacyService ? nil : model.desktop.dataDirectory
             self.currentPinnedDER = endpoint.pinnedCertificateDER
         }
 
@@ -126,10 +236,11 @@ struct PanelWebView: NSViewRepresentable {
             if enabled {
                 nativeTerminals = NativeTerminalWorkspace(webView: webView, endpoint: endpoint, pin: { [weak self] in
                     guard let self else { return nil }
-                    if let path = self.endpoint.certificatePath {
-                        return PanelEndpointResolver.loadCertificateDER(at: path) ?? self.currentPinnedDER
-                    }
-                    return self.currentPinnedDER
+                    return PanelTLSPinRefresher.latestCertificateDER(
+                        certificatePath: self.endpoint.certificatePath,
+                        dataDirectory: self.dataDirectory,
+                        fallback: self.currentPinnedDER
+                    )
                 }, onUnavailable: { [weak model] in
                     Task { @MainActor in model?.fallbackToWebTerminal() }
                 })
@@ -518,7 +629,12 @@ struct PanelWebView: NSViewRepresentable {
             guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
                   let trust = challenge.protectionSpace.serverTrust,
                   PanelEndpointResolver.isLoopback(challenge.protectionSpace.host),
-                  var pinned = currentPinnedDER,
+                  var pinned = currentPinnedDER ?? (endpoint.certificatePath != nil
+                      ? PanelTLSPinRefresher.latestCertificateDER(
+                          certificatePath: endpoint.certificatePath,
+                          dataDirectory: dataDirectory
+                      )
+                      : nil),
                   let certificates = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
                   let serverCertificate = certificates.first else {
                 completionHandler(.performDefaultHandling, nil)
@@ -527,9 +643,11 @@ struct PanelWebView: NSViewRepresentable {
 
             let serverData = SecCertificateCopyData(serverCertificate) as Data
             if serverData != pinned,
-               let certPath = endpoint.certificatePath,
-               let freshDER = PanelEndpointResolver.loadCertificateDER(at: certPath),
-               freshDER == serverData {
+               let freshDER = PanelTLSPinRefresher.refreshedCertificateDER(
+                   matching: serverData,
+                   certificatePath: endpoint.certificatePath,
+                   dataDirectory: dataDirectory
+               ) {
                 currentPinnedDER = freshDER
                 pinned = freshDER
             }

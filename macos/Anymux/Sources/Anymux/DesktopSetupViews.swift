@@ -1,7 +1,83 @@
 import AppKit
 import CoreImage.CIFilterBuiltins
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
+
+enum DesktopRemotePairing {
+    static func caFingerprint(atPath path: String?) -> String? {
+        guard let path, !path.isEmpty,
+              let der = PanelEndpointResolver.loadCertificateDER(at: path),
+              !der.isEmpty else {
+            return nil
+        }
+        return SHA256.hash(data: der)
+            .map { String(format: "%02X", $0) }
+            .joined(separator: ":")
+    }
+
+    static func normalizedRelayURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil else {
+            return nil
+        }
+        if components.path.isEmpty {
+            components.path = "/"
+        } else if !components.path.hasSuffix("/") {
+            components.path += "/"
+        }
+        return components.url?.absoluteString
+    }
+
+    static func isValidOptionalRelayURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || normalizedRelayURL(trimmed) != nil
+    }
+
+    static func pairingURI(
+        lanEndpoint: String?,
+        port: Int?,
+        duckdnsDomain: String?,
+        caFingerprint: String?
+    ) -> String? {
+        guard let rawEndpoint = lanEndpoint?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawEndpoint.isEmpty,
+              let parsed = URLComponents(string: rawEndpoint),
+              let host = parsed.host, !host.isEmpty else {
+            return nil
+        }
+        let resolvedPort = parsed.port ?? port ?? (parsed.scheme?.lowercased() == "https" ? 443 : 80)
+        guard (1...65535).contains(resolvedPort) else { return nil }
+
+        var components = URLComponents()
+        components.scheme = "anymux"
+        components.host = "connect"
+        var items = [
+            URLQueryItem(name: "ip", value: host),
+            URLQueryItem(name: "port", value: String(resolvedPort)),
+        ]
+        if let rawDomain = duckdnsDomain?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawDomain.isEmpty {
+            let normalizedDomain = rawDomain
+                .replacingOccurrences(of: #"\.duckdns\.org\.?$"#, with: "", options: .regularExpression)
+            if !normalizedDomain.isEmpty {
+                items.append(URLQueryItem(name: "dns", value: normalizedDomain))
+            }
+        }
+        if let fp = caFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines), !fp.isEmpty {
+            items.append(URLQueryItem(name: "fp", value: fp))
+        }
+        components.queryItems = items
+        return components.url?.absoluteString
+    }
+}
 
 private enum SetupStyle {
     static let accent = Color.accentColor
@@ -393,42 +469,116 @@ private struct DesktopSettingsView: View {
     }
 }
 
+private enum DesktopQRMode: String, CaseIterable, Identifiable {
+    case pairing = "Android 配对码"
+    case direct = "HTTPS 地址"
+    var id: String { rawValue }
+}
+
 private struct DesktopRemoteView: View {
     @ObservedObject var setup: DesktopSetupManager
     @State private var enabled = false
     @State private var domain = ""
     @State private var pagesURL = ""
     @State private var token = ""
+    @State private var qrMode: DesktopQRMode = .pairing
     @State private var certificateError: String?
 
-    private var connectionURL: String? {
-        guard setup.configuration?.listenOnLAN == true, !setup.requiresRestart,
-              setup.status?.panelState == "running" else { return nil }
-        let page = setup.configuration?.relay?.pagesURL ?? ""
-        if setup.configuration?.relay?.enabled == true && !page.isEmpty { return page }
+    private var caFingerprint: String? {
+        DesktopRemotePairing.caFingerprint(atPath: setup.paths?.caCertificate)
+    }
+
+    private var isLANReady: Bool {
+        setup.configuration?.listenOnLAN == true && !setup.requiresRestart && setup.status?.panelState == "running"
+    }
+
+    private var pairingURI: String? {
+        guard isLANReady else { return nil }
+        let dns = setup.configuration?.relay?.enabled == true ? setup.configuration?.relay?.domain : nil
+        return DesktopRemotePairing.pairingURI(
+            lanEndpoint: setup.status?.lanEndpoint,
+            port: setup.configuration?.port,
+            duckdnsDomain: dns,
+            caFingerprint: caFingerprint
+        )
+    }
+
+    private var directHTTPSURL: String? {
+        guard isLANReady else { return nil }
+        if setup.configuration?.relay?.enabled == true,
+           let page = setup.configuration?.relay?.pagesURL,
+           let normalized = DesktopRemotePairing.normalizedRelayURL(page) {
+            return normalized
+        }
         return setup.status?.lanEndpoint
     }
 
+    private var activeQRPayload: String? {
+        switch qrMode {
+        case .pairing: pairingURI ?? directHTTPSURL
+        case .direct: directHTTPSURL ?? pairingURI
+        }
+    }
+
+    private var relayURLValid: Bool {
+        !enabled || DesktopRemotePairing.isValidOptionalRelayURL(pagesURL)
+    }
+
     private var connectionHint: String {
-        if setup.configuration?.listenOnLAN != true { return "先在基础设置开启局域网访问，保存并应用后再生成手机连接二维码。" }
-        if setup.requiresRestart { return "先应用并重启面板，再生成手机连接二维码。" }
-        if setup.status?.panelState != "running" { return "启动面板服务后，才能生成当前可用的手机连接二维码。" }
+        if setup.configuration?.listenOnLAN != true { return "先在基础设置开启局域网访问，保存并应用后再生成配对码。" }
+        if setup.requiresRestart { return "先应用并重启面板，再生成配对码。" }
+        if setup.status?.panelState != "running" { return "启动面板服务后，才能生成当前可用的配对码。" }
         return "没有可用的局域网地址，请连接 Wi-Fi 或有线网络后重新检查。"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("局域网与远程访问").font(.title3.weight(.semibold))
-                Text("同一 Wi-Fi 下可直接访问；跨网需可达网络或 VPN。")
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("手机与漫游接入").font(.title3.weight(.semibold))
+                Text("Android 客户端内置离线跳转页，无外网也可扫码直连；浏览器访问和分步自检同样可在网页端「设置 → 手机与漫游」完成。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let url = connectionURL {
-                HStack(alignment: .top, spacing: 20) {
-                    if let image = qrImage(url) { Image(nsImage: image).interpolation(.none).resizable().frame(width: 132, height: 132).padding(10).background(.white, in: RoundedRectangle(cornerRadius: 12)).accessibilityLabel("Android 客户端注册链接二维码") }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("在 Android 客户端扫描注册").font(.headline)
-                        Text(url).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            if let payload = activeQRPayload {
+                VStack(alignment: .leading, spacing: 12) {
+                    if pairingURI != nil && directHTTPSURL != nil {
+                        Picker("二维码模式", selection: $qrMode) {
+                            ForEach(DesktopQRMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 260)
+                    }
+                    HStack(alignment: .top, spacing: 18) {
+                        if let image = qrImage(payload) {
+                            Image(nsImage: image)
+                                .interpolation(.none)
+                                .resizable()
+                                .frame(width: 136, height: 136)
+                                .padding(10)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                                .accessibilityLabel(qrMode == .pairing ? "Android 客户端配对二维码" : "HTTPS 连接二维码")
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(qrMode == .pairing && pairingURI != nil ? "Android 客户端扫码配对（不含密码或 Token）" : "浏览器或直连地址")
+                                .font(.headline)
+                            Text(payload)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let fp = caFingerprint {
+                                Text("CA SHA-256: \(fp)")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                            Button("复制") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(payload, forType: .string)
+                            }
+                            .controlSize(.small)
+                        }
                     }
                 }
             } else if setup.isManaged {
@@ -437,44 +587,48 @@ private struct DesktopRemoteView: View {
             }
             if let certificateError { Text(certificateError).foregroundStyle(.red).font(.callout) }
             Divider()
-            guideStep("1", title: "同一 Wi-Fi 直接连接", detail: "在基础设置开启局域网访问并导出 CA 证书到手机安装。") {
+            guideStep("1", title: "局域网与 CA 证书", detail: "在基础设置开启局域网访问，需要浏览器信任或未内置 CA 时导出并安装 CA 证书。") {
                 HStack {
                     Button("去基础设置") { setup.selectedSection = .settings }
                     Button("导出手机 CA 证书") { exportCertificate() }.disabled(setup.paths?.caCertificate == nil)
                     Link("Android 证书说明", destination: URL(string: "https://support.google.com/pixelphone/answer/2844832")!)
                 }
             }
-            guideStep("2", title: "固定引导入口（可选）", detail: "在 DuckDNS 创建子域名并填写下方 Token 与引导页地址。") {
+            guideStep("2", title: "动态域名与静态跳转页（可选）", detail: "IP 变化时由内置服务自动同步 DuckDNS 并热重载证书；静态跳转页支持任意 HTTPS 域名（自定义域名或 GitHub Pages），Android 客户端可不配置。") {
                 Link("打开 DuckDNS", destination: URL(string: "https://www.duckdns.org/")!)
             }
             if setup.isManaged {
-                Toggle("启用固定引导入口", isOn: $enabled)
+                Toggle("启用漫游配置", isOn: $enabled)
                 if enabled {
                     VStack(alignment: .leading, spacing: 14) {
-                        setupField("DuckDNS 子域名") { TextField("例如 my-workbench，不含 .duckdns.org", text: $domain) }
-                        setupField("DuckDNS Token") { SecureField(setup.configuration?.relay?.hasToken == true ? "已保存，留空则保留" : "从 DuckDNS 账户页复制", text: $token) }
-                        setupField("引导网页地址") { TextField("https://你的用户名.github.io/你的仓库/", text: $pagesURL) }
+                        setupField("DuckDNS 子域名（可选）") { TextField("例如 my-workbench，不含 .duckdns.org", text: $domain) }
+                        setupField("DuckDNS Token（可选）") { SecureField(setup.configuration?.relay?.hasToken == true ? "已保存，留空则保留" : "从 DuckDNS 账户页复制", text: $token) }
+                        setupField("跳转页 HTTPS 地址（可选，支持自定义域名或 GitHub Pages）") {
+                            TextField("https://relay.example.com/ 或 https://用户名.github.io/仓库/", text: $pagesURL)
+                        }
+                        if !relayURLValid {
+                            Label("请填写完整的 HTTPS 地址，不包含账号、查询参数或片段。", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(.red)
+                        }
                     }
                     .textFieldStyle(.roundedBorder)
                 }
                 HStack {
                     Button("保存远程访问设置") {
                         var request = setup.request()
-                        request.relay = DesktopSetupRequest.Relay(enabled: enabled, domain: domain, pagesURL: pagesURL, duckdnsToken: token.isEmpty ? nil : token)
+                        let normalizedPages = DesktopRemotePairing.normalizedRelayURL(pagesURL) ?? pagesURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        request.relay = DesktopSetupRequest.Relay(enabled: enabled, domain: domain, pagesURL: normalizedPages, duckdnsToken: token.isEmpty ? nil : token)
                         Task { if await setup.perform("save", request: request) { token = "" } }
                     }
+                    .disabled(!relayURLValid)
                     Button("更新 DNS 地址") { Task { await setup.perform("update-dns") } }.disabled(setup.configuration?.relay?.enabled != true)
                 }
                 .disabled(setup.isBusy)
             } else {
-                Text("现有服务的远程访问配置由原安装管理。")
+                Text("当前服务可在网页端「设置 → 手机与漫游」中分步配置。")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            guideStep("3", title: "发布引导网页（可选）", detail: "导出引导网页后上传至公开 GitHub 仓库根目录，并在 Settings → Pages 启用分支部署。") {
-                HStack {
-                    Link("新建 GitHub 仓库", destination: URL(string: "https://github.com/new")!)
-                    Link("GitHub Pages 官方说明", destination: URL(string: "https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site")!)
-                }
+            guideStep("3", title: "导出静态跳转页（仅手机浏览器需要）", detail: "Android 客户端已内置离线跳转页，可跳过此步。如需给手机浏览器使用，导出后部署到任意 HTTPS 静态站点（建议独立子域，避免与其他站点共享同源存储）。") {
                 if setup.isManaged {
                     HStack {
                         Button("导出引导网页") { Task { if await setup.perform("export-relay") { setup.openPath(setup.paths?.relaySite) } } }.disabled(setup.isBusy)

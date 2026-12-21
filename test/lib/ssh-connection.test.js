@@ -533,11 +533,11 @@ describe('SshConnection', () => {
     it('expands a ssh config alias via ssh -G', async () => {
       const { executor, calls } = make(
         { ...REMOTE, address: { host: null, port: null, user: null }, ssh: { ...REMOTE.ssh, configHost: 'build-mac' } },
-        { ssh: { stdout: ['hostname 30.166.3.252', 'port 2202', 'user yuebiao'].join('\n') } },
+        { ssh: { stdout: ['hostname 198.51.100.10', 'port 2202', 'user alice'].join('\n') } },
       );
 
       await expect(executor.resolveTarget()).resolves.toMatchObject({
-        host: '30.166.3.252',
+        host: '198.51.100.10',
         port: 2202,
         source: 'ssh-config',
       });
@@ -620,17 +620,17 @@ describe('SshConnection', () => {
       const { executor, calls } = make(
         { ...REMOTE, address: { host: null, port: null, user: null }, ssh: { ...REMOTE.ssh, configHost: 'build-mac' } },
         {
-          ssh: { stdout: ['hostname 30.166.3.252', 'port 2202'].join('\n') },
-          'ssh-keyscan': { stdout: `30.166.3.252 ssh-ed25519 ${blob}` },
+          ssh: { stdout: ['hostname 198.51.100.10', 'port 2202'].join('\n') },
+          'ssh-keyscan': { stdout: `198.51.100.10 ssh-ed25519 ${blob}` },
         },
       );
 
       const result = await executor.scanHostKeys();
 
       const keyscanCall = calls.find((c) => c.bin === 'ssh-keyscan');
-      expect(keyscanCall.argv).toEqual(['-T', '5', '-p', '2202', '30.166.3.252']);
+      expect(keyscanCall.argv).toEqual(['-T', '5', '-p', '2202', '198.51.100.10']);
       expect(keyscanCall.argv).not.toContain('build-mac');
-      expect(result).toMatchObject({ host: '30.166.3.252', port: 2202, entryName: '[30.166.3.252]:2202' });
+      expect(result).toMatchObject({ host: '198.51.100.10', port: 2202, entryName: '[198.51.100.10]:2202' });
     });
 
     it('keys the entry by HostKeyAlias but scans the real host', async () => {
@@ -779,10 +779,10 @@ describe('SshConnection', () => {
         address: { host: null, port: null, user: null },
         ssh: { ...REMOTE.ssh, configHost: 'build-mac' },
       };
-      let hostname = '30.166.3.252';
+      let hostname = '198.51.100.10';
       const { impl } = stubExecFile({
         ssh: () => ({ stdout: `hostname ${hostname}\nport 22\n` }),
-        'ssh-keyscan': { stdout: `30.166.3.252 ssh-ed25519 ${blob}` },
+        'ssh-keyscan': { stdout: `198.51.100.10 ssh-ed25519 ${blob}` },
       });
       const executor = new SshConnection({ server: viaConfig, configDir: dir, execFileImpl: impl });
       await executor.scanHostKeys();

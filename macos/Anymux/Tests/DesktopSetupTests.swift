@@ -36,7 +36,8 @@ struct DesktopSetupSelfTests {
 
             try await testHelperProtocol()
             try testMacPermissions()
-            print("macOS setup self-tests passed: partial reports, TLS metadata, missing bundle, no inspection writes, one-time session handoff, macOS permissions")
+            try testCustomHTTPSRelayMetadata()
+            print("macOS setup self-tests passed: partial reports, TLS metadata, missing bundle, no inspection writes, one-time session handoff, macOS permissions, custom HTTPS relay URLs")
         } catch {
             print("macOS setup self-test failed: \(error)")
             exit(1)
@@ -83,5 +84,14 @@ struct DesktopSetupSelfTests {
         try expect(MacPermissionsManager.probeFullDiskAccess(probeURLs: [db, temp.appendingPathComponent("missing-2.db")]) == .unknown, "FDA fallback probe with only missing files was not reported unknown")
         try expect(MacPermissionStatus.covered.label == "已覆盖" && MacPermissionStatus.uncheckable.label == "需在系统设置查看", "permission status labels mismatch")
         try expect(DesktopControlSection.allCases.contains(.permissions), "permissions section missing from control center")
+    }
+
+    @MainActor
+    private static func testCustomHTTPSRelayMetadata() throws {
+        let customPayload = #"{"ok":true,"configuration":{"port":17681,"listenOnLAN":true,"username":"admin","initialized":true,"relay":{"enabled":true,"domain":"my-workbench","pagesURL":"https://relay.example.com/anymux/","hasToken":true}},"status":{"endpoint":"https://127.0.0.1:17681/","lanEndpoint":"https://192.168.1.10:17681/","panelState":"running"},"paths":{"tlsCertificate":"/tmp/tls/leaves/leaf-1/cert.pem","caCertificate":"/tmp/tls/authority/ca.crt"}}"#
+        let report = try JSONDecoder().decode(DesktopSetupResult.self, from: Data(customPayload.utf8))
+        try expect(report.configuration?.relay?.pagesURL == "https://relay.example.com/anymux/", "custom HTTPS relay domain was not preserved")
+        try expect(report.configuration?.relay?.domain == "my-workbench", "DuckDNS domain was lost")
+        try expect(report.status?.lanEndpoint == "https://192.168.1.10:17681/", "LAN endpoint was lost")
     }
 }
