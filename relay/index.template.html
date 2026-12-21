@@ -1,144 +1,477 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN"<!--RELAY_HTML_ATTRS-->>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#07191d">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <title>接续工作台 — Anymux</title>
-  <script>
-    // Native clients seed tmux_theme before page scripts. Browsers retain the
-    // last handoff preference here, independently of the panel's changing IP.
-    var relayTheme = new URLSearchParams(location.search).get('theme');
-    if (!relayTheme) {
-      try { relayTheme = localStorage.getItem('tmux_theme') || localStorage.getItem('panel_relay_theme'); } catch (_e) {}
-    }
-    relayTheme = relayTheme || (matchMedia('(max-width: 760px), (pointer: coarse)').matches ? 'misty-ink' : 'aurora-starlight');
-  </script>
-  <script src="theme.js"></script>
-  <script>Theme.apply(relayTheme);</script>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2307191d'/%3E%3Cpath fill-rule='evenodd' clip-rule='evenodd' d='M9.8 3.2h4l5.4 11.2-1.6 1.2-9 3.4-.6 1.6H4L9.8 3.2Zm1.8 4.2-2.1 7.4 5.1-2-3-5.4Z' fill='%23e4f4f1'/%3E%3Ccircle cx='18.2' cy='18.9' r='2.15' fill='%234edcb7'/%3E%3C/svg%3E">
+  <title>连接 — Anymux</title>
+  <!--RELAY_HEAD_SCRIPTS-->
   <style>
-    * { box-sizing:border-box; }
-    [hidden] { display:none!important; }
-    :root { --relay-bg:var(--workspace-bg,#07191d); --relay-panel:var(--workspace-panel,#0e262b); --relay-text:var(--workspace-text,#e4f4f1); --relay-muted:var(--workspace-muted,#b2d1cc); --relay-accent:var(--workspace-accent,#4edcb7); --relay-line:var(--workspace-line,#1f4247); }
-    html { background:var(--relay-bg); color:var(--relay-text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; }
-    body { margin:0; min-height:100vh; min-height:100dvh; }
-    button,a,summary { -webkit-tap-highlight-color:transparent; }
-    button { font:inherit; }
-    a { color:inherit; }
-    a:focus-visible,button:focus-visible,summary:focus-visible { outline:2px solid var(--relay-accent); outline-offset:5px; }
-    .shell { width:min(1120px,100%); min-height:100vh; min-height:100dvh; margin:auto; padding:40px 48px 28px; display:flex; flex-direction:column; overflow:hidden; }
-    .masthead { display:flex; align-items:center; justify-content:space-between; gap:20px; }
-    .brand { display:flex; align-items:center; gap:12px; font-size:18px; font-weight:650; letter-spacing:-.035em; }
-    .brand svg { width:30px; height:30px; color:var(--relay-accent); }
-    .theme-name { color:var(--relay-muted); font-size:12px; }
-    .content { flex:1; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); align-items:center; gap:64px; padding:72px 0; }
-    h1 { margin:0 0 24px; font-size:clamp(40px,4.5vw,56px); line-height:1.22; font-weight:600; letter-spacing:-.055em; text-wrap:balance; }
-    .intro { max-width:28em; margin:0; font-size:15px; line-height:1.9; color:var(--relay-muted); }
-    .connection { margin-top:40px; }
-    .status { display:flex; align-items:center; gap:10px; margin:0; font-size:14px; font-weight:550; min-height:24px; }
-    .status-dot { width:7px; height:7px; flex:none; border-radius:50%; background:var(--relay-accent); }
-    .progress { height:2px; margin-top:18px; background:var(--relay-line); overflow:hidden; border-radius:2px; }
-    .progress::after { content:""; display:block; width:35%; height:100%; background:var(--relay-accent); animation:locate 1.8s ease-in-out infinite; }
-    .steps { display:flex; justify-content:space-between; gap:12px; list-style:none; padding:0; margin:12px 0 0; color:var(--relay-muted); font-size:12px; }
-    .steps li { display:flex; align-items:center; gap:7px; }
-    .steps span { font-size:10px; border:1px solid var(--relay-line); width:18px; height:18px; display:grid; place-items:center; border-radius:50%; }
-    .steps [aria-current] { color:var(--relay-accent); }
-    .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:22px; }
-    .button { display:inline-flex; align-items:center; justify-content:center; min-height:48px; padding:0 24px; text-decoration:none; border:1px solid var(--relay-accent); border-radius:12px; background:var(--relay-accent); color:var(--relay-bg); cursor:pointer; font-size:14px; font-weight:600; }
-    .button:hover { filter:brightness(1.08); }
-    .button:active { opacity:.8; }
-    .visual { position:relative; min-width:0; padding:46px 0 32px; }
-    .orbit { position:absolute; inset:0 -16px; border:1px solid var(--relay-line); border-radius:50%; opacity:.5; transform:rotate(-18deg); }
-    .orbit::before,.orbit::after { content:""; position:absolute; width:6px; height:6px; border:1px solid var(--relay-accent); background:var(--relay-bg); border-radius:50%; }
-    .orbit::before { top:12%; left:14%; } .orbit::after { bottom:12%; right:14%; }
-    .workbench { position:relative; width:100%; border:1px solid var(--workspace-line-strong,var(--relay-line)); border-radius:18px; background:var(--relay-panel); box-shadow:0 24px 64px -40px var(--relay-text); overflow:hidden; transform:perspective(1000px) rotateY(-8deg) rotateX(5deg); transition:transform .6s ease; }
-    .workbench-header { display:flex; align-items:center; gap:8px; height:42px; padding:0 18px; border-bottom:1px solid var(--relay-line); font-size:11px; color:var(--relay-muted); }
-    .workbench-header svg { width:13px; height:13px; }
-    .workbench-header span:last-child { margin-left:auto; }
-    .workbench-body { display:grid; grid-template-columns:36px minmax(0,1fr) 25%; min-height:240px; }
-    .rail { display:flex; align-items:center; flex-direction:column; gap:16px; padding-top:20px; border-right:1px solid var(--relay-line); }
-    .rail i { width:10px; height:10px; border:1px solid var(--relay-muted); border-radius:3px; }
-    .rail i:first-child { background:var(--relay-accent); border-color:var(--relay-accent); }
-    .terminal { padding:24px 18px; font:12px/1.8 ui-monospace,"SFMono-Regular",Consolas,monospace; }
-    .terminal p { margin:0 0 18px; color:var(--relay-muted); }
-    .terminal strong { color:var(--relay-accent); font-weight:500; }
-    .terminal .code-line { display:block; height:4px; margin:10px 0; width:75%; background:var(--relay-line); border-radius:3px; }
-    .terminal .code-line:nth-of-type(2) { width:54%; } .terminal .code-line:nth-of-type(3) { width:65%; }
-    .prompt { margin-top:26px; color:var(--relay-accent); }
-    .cursor { display:inline-block; width:6px; height:12px; margin-left:5px; background:var(--relay-accent); vertical-align:-2px; }
-    .files { padding:22px 12px; border-left:1px solid var(--relay-line); }
-    .files i { display:block; width:75%; height:4px; margin:9px 0 17px; background:var(--relay-line); border-radius:2px; }
-    .files i:nth-child(even) { width:50%; margin-left:6px; }
-    .workbench-footer { display:flex; align-items:center; justify-content:space-between; padding:10px 18px; border-top:1px solid var(--relay-line); color:var(--relay-muted); font-size:10px; }
-    .signal { display:flex; align-items:center; gap:10px; position:relative; width:max-content; margin:28px auto 0; padding:8px 12px; background:var(--relay-bg); font-size:11px; color:var(--relay-muted); }
-    .signal-track { width:60px; height:1px; background:var(--relay-line); position:relative; }
-    .signal-track::after { content:""; position:absolute; width:14px; height:3px; top:-1px; background:var(--relay-accent); border-radius:2px; animation:signal 1.8s ease-in-out infinite; }
-    .bottom { display:flex; align-items:baseline; justify-content:space-between; gap:24px; border-top:1px solid var(--relay-line); padding-top:20px; color:var(--relay-muted); font-size:12px; line-height:1.7; }
-    .bottom>p { margin:0; }
-    details { max-width:340px; text-align:right; }
-    summary { cursor:pointer; min-height:48px; display:list-item; list-style-position:inside; }
-    details p { margin:0 0 12px; text-align:left; }
-    details a { display:inline-flex; align-items:center; min-height:48px; font-weight:550; color:var(--relay-accent); }
-    body[data-state="ready"] .progress::after { width:100%; animation:none; }
-    body[data-state="ready"] .workbench { transform:none; }
-    body[data-state="ready"] .signal-track::after { width:100%; animation:none; }
-    body[data-state="failed"] .status-dot { background:var(--accent-red,#e49c8b); }
-    body[data-state="failed"] .progress::after,body[data-state="failed"] .signal-track::after { animation:none; width:0; }
-    @keyframes locate { from { transform:translateX(-100%); } to { transform:translateX(390%); } }
-    @keyframes signal { from { transform:translateX(0); opacity:0; } 30%,70% { opacity:1; } to { transform:translateX(46px); opacity:0; } }
-    @media(max-width:760px) {
-      .shell { max-width:480px; padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left)); }
-      .brand { font-size:17px; } .theme-name { font-size:11px; }
-      .content { display:flex; flex-direction:column; align-items:stretch; gap:24px; padding:48px 0 32px; }
-      h1 { font-size:38px; margin-bottom:16px; } .intro { font-size:14px; }
-      .connection { margin-top:28px; }
-      .visual { order:-1; padding:16px 12px 0; margin:0 0 10px; }
-      .workbench { max-width:340px; margin:auto; border-radius:14px; }
-      .workbench-header { height:32px; } .workbench-body { min-height:140px; grid-template-columns:28px minmax(0,1fr) 24%; }
-      .terminal { padding:16px 12px; font-size:10px; } .terminal p { margin-bottom:12px; } .terminal .code-line { margin:8px 0; }
-      .prompt { margin-top:16px; } .files { padding:14px 10px; } .workbench-footer { padding:6px 12px; font-size:9px; }
-      .rail { padding-top:16px; gap:12px; } .rail i { width:8px; height:8px; }
-      .signal { margin:14px auto 0; font-size:10px; } .orbit { inset:-6px -2px 0; }
-      .bottom { flex-wrap:wrap; gap:4px; padding-top:16px; } details { text-align:left; } summary { min-height:48px; display:flex; align-items:center; }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    :root {
+      --relay-bg: var(--workspace-bg, #07191d);
+      --relay-panel: var(--workspace-panel, #0e262b);
+      --relay-text: var(--workspace-text, #e4f4f1);
+      --relay-muted: var(--workspace-muted, #b2d1cc);
+      --relay-accent: var(--workspace-accent, #4edcb7);
+      --relay-on-accent: var(--workspace-on-accent, #07191d);
+      --relay-line: var(--workspace-line, #1f4247);
+      --relay-line-strong: var(--workspace-line-strong, #749699);
+      --relay-red: var(--accent-red, #f2929c);
     }
-    @media(max-width:360px) { .shell { padding-left:20px; padding-right:20px; } .theme-name { max-width:115px; text-align:right; } h1 { font-size:34px; } }
-    @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } .progress::after { transform:none; } .workbench { transform:none; } }
+    html {
+      min-height: 100%;
+      background: var(--relay-bg);
+      color: var(--relay-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Helvetica Neue", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; }
+    button, input, a, summary { font: inherit; -webkit-tap-highlight-color: transparent; }
+    a { color: inherit; }
+    .relay-wrap {
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+    }
+    .relay-card {
+      width: 100%;
+      max-width: 400px;
+      padding: 28px;
+      border: 1px solid var(--relay-line);
+      border-radius: 16px;
+      background: var(--relay-panel);
+      box-shadow: 0 12px 32px color-mix(in srgb, #000000 22%, transparent);
+      transition: opacity 140ms ease, transform 140ms ease;
+    }
+    html[data-color-scheme="light"] .relay-card {
+      box-shadow: 0 8px 24px color-mix(in srgb, #000000 7%, transparent);
+    }
+    html:not([data-revealed="1"]):not([data-relay-preview="1"]) .relay-card {
+      opacity: 0;
+      transform: translateY(4px);
+      pointer-events: none;
+    }
+    .relay-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .relay-mark {
+      width: 28px;
+      height: 28px;
+      flex: none;
+      color: var(--relay-text);
+    }
+    .relay-mark-dot { fill: var(--relay-accent); }
+    .relay-title {
+      margin: 0;
+      font-size: 20px;
+      line-height: 1.25;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--relay-text);
+    }
+    .relay-status {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.5;
+      font-weight: 500;
+      min-height: 22px;
+      color: var(--relay-text);
+    }
+    .relay-dot {
+      width: 8px;
+      height: 8px;
+      flex: none;
+      border-radius: 50%;
+      background: var(--relay-accent);
+    }
+    body[data-state="failed"] .relay-status,
+    body[data-state="unreachable"] .relay-status {
+      align-items: flex-start;
+      padding: 10px 12px;
+      border: 1px solid color-mix(in srgb, var(--relay-red) 42%, transparent);
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--relay-red) 10%, transparent);
+      color: var(--relay-red);
+      font-size: 13.5px;
+    }
+    body[data-state="failed"] .relay-dot,
+    body[data-state="unreachable"] .relay-dot {
+      margin-top: 6px;
+      background: var(--relay-red);
+    }
+    .relay-progress {
+      height: 2px;
+      margin-top: 14px;
+      border-radius: 2px;
+      background: color-mix(in srgb, var(--relay-line-strong) 34%, transparent);
+      overflow: hidden;
+    }
+    .relay-progress::after {
+      content: "";
+      display: block;
+      width: 36%;
+      height: 100%;
+      background: var(--relay-accent);
+      border-radius: 2px;
+      animation: relay-slide 1.5s ease-in-out infinite;
+    }
+    body[data-state="ready"] .relay-progress::after {
+      width: 100%;
+      animation: none;
+    }
+    body[data-state="failed"] .relay-progress,
+    body[data-state="unreachable"] .relay-progress,
+    body[data-state="setup"] .relay-progress {
+      display: none;
+    }
+    .relay-target {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border: 1px solid var(--relay-line);
+      border-radius: 10px;
+      background: var(--relay-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .relay-target code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      color: var(--relay-text);
+      overflow-wrap: anywhere;
+    }
+    .relay-target-note {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--relay-muted);
+    }
+    .relay-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .relay-btn {
+      flex: 1 1 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 10px 16px;
+      border: 1px solid var(--relay-line-strong);
+      border-radius: 10px;
+      background: var(--relay-bg);
+      color: var(--relay-text);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, transform 80ms ease;
+    }
+    .relay-btn:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--relay-accent) 68%, transparent);
+    }
+    .relay-btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+    .relay-btn:focus-visible {
+      outline: 2px solid var(--relay-accent);
+      outline-offset: 3px;
+    }
+    .relay-btn.primary {
+      border-color: transparent;
+      background: var(--relay-accent);
+      color: var(--relay-on-accent);
+    }
+    .relay-btn.primary:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--relay-accent) 88%, var(--relay-text));
+      border-color: transparent;
+    }
+    .relay-btn.primary:active:not(:disabled) {
+      background: color-mix(in srgb, var(--relay-accent) 82%, var(--relay-bg));
+    }
+    .relay-btn.compact {
+      flex: none;
+      min-height: 36px;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+    .relay-manual {
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--relay-line);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .relay-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--relay-muted);
+    }
+    .relay-field input {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      border: 1px solid var(--relay-line-strong);
+      border-radius: 10px;
+      background: var(--relay-bg);
+      color: var(--relay-text);
+      caret-color: var(--relay-accent);
+      font-size: 15px;
+      outline: none;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .relay-field input::placeholder {
+      color: var(--relay-muted);
+      opacity: 0.85;
+    }
+    .relay-field input:focus,
+    .relay-field input:focus-visible {
+      outline: none;
+      border-color: var(--relay-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--relay-accent) 26%, transparent);
+    }
+    .relay-manual-error {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--relay-red);
+    }
+    .relay-manual .relay-actions { margin-top: 4px; }
+    .relay-ca {
+      margin-top: 16px;
+      padding: 14px;
+      border: 1px solid var(--relay-line);
+      border-radius: 12px;
+      background: var(--relay-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .relay-ca-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .relay-ca-head strong {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--relay-text);
+    }
+    .relay-fp-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .relay-fp-label {
+      font-size: 11px;
+      color: var(--relay-muted);
+      letter-spacing: 0.04em;
+    }
+    .relay-fp {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--relay-text);
+      word-break: break-all;
+    }
+    .relay-ca-steps {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--relay-muted);
+    }
+    .relay-more {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--relay-line);
+    }
+    .relay-more > summary {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 40px;
+      cursor: pointer;
+      list-style: none;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--relay-muted);
+      user-select: none;
+    }
+    .relay-more > summary::-webkit-details-marker { display: none; }
+    .relay-more > summary:hover { color: var(--relay-text); }
+    .relay-more > summary:focus-visible {
+      outline: 2px solid var(--relay-accent);
+      outline-offset: 3px;
+      border-radius: 6px;
+    }
+    .relay-chevron {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      transition: transform 140ms ease;
+    }
+    .relay-more[open] .relay-chevron { transform: rotate(90deg); }
+    .relay-more-body {
+      padding-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .relay-link-btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: 6px 12px;
+      border: 1px solid var(--relay-line);
+      border-radius: 8px;
+      background: transparent;
+      color: var(--relay-muted);
+      font-size: 12.5px;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .relay-link-btn:hover {
+      color: var(--relay-text);
+      border-color: var(--relay-line-strong);
+    }
+    .relay-link-btn:focus-visible {
+      outline: 2px solid var(--relay-accent);
+      outline-offset: 2px;
+    }
+    @keyframes relay-slide {
+      from { transform: translateX(-110%); }
+      to { transform: translateX(310%); }
+    }
+    @media (pointer: coarse) {
+      .relay-field input { font-size: 16px; min-height: 48px; }
+      .relay-btn { min-height: 48px; font-size: 15px; }
+      .relay-btn.compact { min-height: 40px; }
+      .relay-more > summary { min-height: 44px; }
+    }
+    @media (max-width: 520px) {
+      .relay-wrap {
+        align-items: start;
+        padding-top: max(48px, env(safe-area-inset-top));
+      }
+      .relay-card {
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+      .relay-field input, .relay-btn { min-height: 48px; font-size: 16px; }
+      .relay-btn.compact { min-height: 40px; font-size: 13px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .relay-card, .relay-btn, .relay-field input, .relay-chevron { transition: none; }
+      .relay-card { transform: none !important; }
+      .relay-btn:active:not(:disabled) { transform: none; }
+      .relay-progress::after {
+        width: 100%;
+        opacity: 0.45;
+        animation: none;
+      }
+    }
   </style>
 </head>
 <body data-state="resolving">
-  <div class="shell">
-    <header class="masthead">
-      <div class="brand"><svg viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="24" height="22" rx="5"/><path d="M10 11l4 4-4 4m8 0h4"/></svg><span>Anymux</span></div>
-      <span class="theme-name" id="theme-name"></span>
-    </header>
-    <main class="content">
-      <section aria-labelledby="headline">
-        <h1 id="headline">回到你的<br>工作现场。</h1>
-        <p class="intro">终端、文件与会话，接续如初。<br>正在为你找到工作台的当前位置。</p>
-        <div class="connection">
-          <p class="status" role="status" aria-live="polite"><span class="status-dot" aria-hidden="true"></span><span id="status-text">正在定位工作台…</span></p>
-          <div class="progress" id="progress" role="progressbar" aria-label="正在定位工作台"></div>
-          <ol class="steps" aria-label="连接步骤"><li id="step-locate" aria-current="step"><span aria-hidden="true">1</span>定位地址</li><li id="step-enter"><span aria-hidden="true">2</span>前往工作台</li></ol>
-          <div class="actions"><a class="button" id="go" hidden>进入工作台</a><button class="button" id="retry" type="button" hidden>重新连接</button></div>
-        </div>
-      </section>
-      <div class="visual" aria-hidden="true">
-        <div class="orbit"></div>
-        <div class="workbench">
-          <div class="workbench-header"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M6 2v12m0-6h8"/></svg><span>工作台</span><span>tmux</span></div>
-          <div class="workbench-body"><div class="rail"><i></i><i></i><i></i></div><div class="terminal"><p>~/workspace</p><strong>❯ tmux attach</strong><span class="code-line"></span><span class="code-line"></span><span class="code-line"></span><div class="prompt">❯<span class="cursor"></span></div></div><div class="files"><i></i><i></i><i></i><i></i><i></i></div></div>
-          <div class="workbench-footer"><span>终端 / 会话 / 文件</span><span>随时接续</span></div>
-        </div>
-        <div class="signal"><span>此设备</span><span class="signal-track"></span><span>你的工作台</span></div>
+  <main class="relay-wrap relay-wrap-js">
+    <section class="relay-card" aria-labelledby="relay-title">
+      <header class="relay-brand">
+        <svg class="relay-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M9.8 3.2h4l5.4 11.2-1.6 1.2-9 3.4-.6 1.6H4L9.8 3.2Zm1.8 4.2-2.1 7.4 5.1-2-3-5.4Z" fill="currentColor"/>
+          <circle class="relay-mark-dot" cx="18.2" cy="18.9" r="2.15"/>
+        </svg>
+        <h1 class="relay-title" id="relay-title">Anymux</h1>
+      </header>
+
+      <div class="relay-status" id="status-box" role="status" aria-live="polite">
+        <span class="relay-dot" aria-hidden="true"></span>
+        <span id="status-text"><!--RELAY_DEFAULT_STATUS--></span>
       </div>
+      <div class="relay-progress" id="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="正在定位工作台"></div>
+
+      <div class="relay-target" id="target-box" hidden>
+        <code id="target-addr"></code>
+        <span class="relay-target-note" id="target-note"></span>
+      </div>
+
+      <div class="relay-actions" id="actions" hidden>
+        <button type="button" class="relay-btn primary" id="go" hidden>进入工作台</button>
+        <button type="button" class="relay-btn primary" id="retry" hidden>重新连接</button>
+        <button type="button" class="relay-btn" id="use-last" hidden>连接上次地址</button>
+      </div>
+
+      <form class="relay-manual" id="manual-form" hidden>
+        <label class="relay-field">
+          <span>服务器地址或 DuckDNS 域名</span>
+          <input id="manual-input" type="text" inputmode="url" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="https://192.168.x.x:7681 或 mybox.duckdns.org">
+        </label>
+        <p class="relay-manual-error" id="manual-error" role="alert" hidden></p>
+        <div class="relay-actions">
+          <button type="submit" class="relay-btn primary">连接</button>
+          <button type="button" class="relay-btn" id="scan-qr" hidden>扫描二维码</button>
+        </div>
+      </form>
+
+      <section class="relay-ca" id="ca-box" aria-label="本机 CA 证书" hidden>
+        <div class="relay-ca-head">
+          <strong>本机 CA 证书</strong>
+          <a class="relay-btn compact" id="ca-download" href="ca.crt" download="anymux-ca.crt">下载 ca.crt</a>
+        </div>
+        <div class="relay-fp-row" id="ca-fp-wrap" hidden>
+          <span class="relay-fp-label">SHA-256 指纹</span>
+          <code class="relay-fp" id="ca-fingerprint"></code>
+        </div>
+        <ol class="relay-ca-steps" id="ca-steps">
+          <li>下载证书并在系统设置中安装为受信任 CA</li>
+          <li>安装完成后点击下方按钮进入工作台</li>
+        </ol>
+      </section>
+
+      <details class="relay-more" id="more-help">
+        <summary>
+          <svg class="relay-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
+          <span>连接选项与证书</span>
+        </summary>
+        <div class="relay-more-body">
+          <button type="button" class="relay-link-btn" id="toggle-manual">手动输入地址</button>
+          <a class="relay-link-btn" id="more-ca-link" href="ca.crt" download="anymux-ca.crt">下载 CA 证书</a>
+          <a class="relay-link-btn" id="more-themes-link" href="themes.html">切换配色</a>
+        </div>
+      </details>
+    </section>
+  </main>
+  <noscript>
+    <style>.relay-wrap-js { display: none !important; }</style>
+    <main class="relay-wrap">
+      <section class="relay-card" style="opacity:1;transform:none;pointer-events:auto" role="alert">
+        <div class="relay-status" style="color:var(--relay-red)">请开启 JavaScript 以定位并连接工作台。</div>
+      </section>
     </main>
-    <footer class="bottom"><p>页面关闭后，电脑上的会话仍会继续。</p><details><summary>首次连接需要帮助？</summary><p>请确认设备与电脑的网络可互通。如果浏览器提示证书不受信任，可安装这台电脑的 CA 证书，并在系统设置中启用信任。</p><a href="ca.crt" download>下载 CA 证书</a></details></footer>
-    <noscript><p>请开启 JavaScript，以定位并进入工作台。</p></noscript>
-  </div>
-  <script>window.PANEL_RELAY_CONFIG = { name: '__DUCKDNS_FQDN__', port: __PANEL_PORT__ };</script>
-  <script src="relay.js"></script>
+  </noscript>
+  <!--RELAY_BODY_SCRIPTS-->
 </body>
 </html>

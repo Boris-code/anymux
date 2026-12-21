@@ -17,7 +17,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CA_DIR="${CA_DIR:-$(anymux_dir .config)/ca}"
 TLS_DIR="${TLS_DIR:-$(anymux_dir .config)/tls}"
 CA_DAYS="${CA_DAYS:-3650}"
-LEAF_DAYS="${LEAF_DAYS:-825}"
+LEAF_DAYS="${LEAF_DAYS:-365}"
 RENEW_MARGIN="${RENEW_MARGIN:-2592000}" # re-issue 30 days before expiry
 
 CA_KEY="$CA_DIR/ca.key"
@@ -65,8 +65,8 @@ leaf_is_current() {
   openssl verify -CAfile "$CA_CRT" "$LEAF_CRT" &>/dev/null || return 1
   local details
   details="$(openssl x509 -in "$LEAF_CRT" -noout -text 2>/dev/null)" || return 1
-  grep -Fq "IP Address:${ip}" <<<"$details" || return 1
-  grep -Fq "DNS:localhost" <<<"$details" || return 1
+  grep -Eq "IP Address:${ip//./\\.}(,[[:space:]]*|[[:space:]]*$)" <<<"$details" || return 1
+  grep -Eq "DNS:localhost(,[[:space:]]*|[[:space:]]*$)" <<<"$details" || return 1
   [[ "$(openssl x509 -in "$LEAF_CRT" -noout -pubkey 2>/dev/null)" \
    == "$(openssl pkey -in "$LEAF_KEY" -pubout 2>/dev/null)" ]]
 }
