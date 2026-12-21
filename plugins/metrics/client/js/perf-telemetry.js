@@ -1541,8 +1541,12 @@
       return;
     }
     closePopover();
-    if (global.AppShell && typeof global.AppShell.hideServerPicker === 'function') {
-      global.AppShell.hideServerPicker();
+    if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.closePopover === 'function') {
+      global.AgentQuotaTelemetry.closePopover();
+    }
+    if (global.AppShell) {
+      if (typeof global.AppShell.hideServerPicker === 'function') global.AppShell.hideServerPicker();
+      if (typeof global.AppShell.hideRailRadarPopover === 'function') global.AppShell.hideRailRadarPopover();
     }
     var doc = (anchorEl && anchorEl.ownerDocument) || global.document;
     if (!doc || !doc.body) return;
@@ -1596,8 +1600,12 @@
       return;
     }
     closePopover();
-    if (global.AppShell && typeof global.AppShell.hideServerPicker === 'function') {
-      global.AppShell.hideServerPicker();
+    if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.closePopover === 'function') {
+      global.AgentQuotaTelemetry.closePopover();
+    }
+    if (global.AppShell) {
+      if (typeof global.AppShell.hideServerPicker === 'function') global.AppShell.hideServerPicker();
+      if (typeof global.AppShell.hideRailRadarPopover === 'function') global.AppShell.hideRailRadarPopover();
     }
     var doc = (anchorEl && anchorEl.ownerDocument) || global.document;
     if (!doc || !doc.body) return;

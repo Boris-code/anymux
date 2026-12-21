@@ -146,7 +146,6 @@ body {
 .nav-item .count,
 .server-option .latency,
 .fp-line-numbers,
-.cu-token-table td,
 .notification-bell-count,
 .notification-item-time,
 .ah-quota > strong,
@@ -1566,15 +1565,6 @@ body.terminal-fullscreen .terminal-view {
   outline: none;
 }
 
-/* ====== Claude Usage tab ====== */
-.cu-cache-item .k { color: var(--text-muted); }
-.cu-cache-item .v { font-family: var(--font-mono); }
-.cu-trend-dates span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
-.cu-token-table th { color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
-.cu-token-table td { padding: 5px 8px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
-.cu-token-table .row-alt td { background: color-mix(in srgb, var(--bg-hover) 45%, transparent); }
-.cu-token-table tfoot td { border-top: 1px solid var(--border); border-bottom: none; font-weight: 600; padding-top: 8px; }
-
 /* === Perf Panel — Observatory layout === */
 @keyframes pp-pulse {
   0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-green) 60%, transparent); }
@@ -1583,10 +1573,6 @@ body.terminal-fullscreen .terminal-view {
 }
 .pp-kpi-bar > div { height: 100%; border-radius: 999px; }
 .pp-card-title h3 { margin: 0; font-size: 13px; font-weight: 700; }
-
-/* Mobile */
-.cu-hours-labels span { flex: 1; text-align: center; font-size: 11px; color: var(--text-muted); min-width: 0; }
-.cu-hours-labels span.dim { color: transparent; }
 
 /* === Global UI system refresh ===================================== */
 
@@ -1796,14 +1782,14 @@ html[data-native-transparency][data-color-scheme="light"] {
   --glass-card-bg: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 62%, rgba(255, 255, 255, 0.28));
   --glass-card-hover-bg: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 74%, rgba(255, 255, 255, 0.36));
 }
-html[data-backdrop-active] :is(.appearance-section-card, .ms-app .ms-card:not(.kpi), .ms-app .pp-card:not(#perf-panel), .ms-app .pp-kpi, .ms-app .pp-host-badge, .ms-app .cu-card, .ms-app .cu-sub-hero, .ms-app .ss-card, .ms-app .ah-source-card, .ms-app .ah-profile-card, .ms-app .ah-usage-card, .ms-app .ah-provider-list, .ms-app .ah-activity-list, .ms-app .ah-current-profile, .ms-app .workspace-onboarding-card) {
+html[data-backdrop-active] :is(.appearance-section-card, .ms-app .ms-card:not(.kpi), .ms-app .pp-card:not(#perf-panel), .ms-app .pp-kpi, .ms-app .pp-host-badge, .ms-app .ss-card, .ms-app .ah-source-card, .ms-app .ah-profile-card, .ms-app .ah-usage-card, .ms-app .ah-provider-list, .ms-app .ah-activity-list, .ms-app .ah-current-profile, .ms-app .workspace-onboarding-card) {
   position: relative;
   border-radius: 14px;
   border-color: var(--glass-outer-stroke);
   background: var(--glass-card-sheen), var(--glass-card-bg);
   box-shadow: var(--glass-card-shadow);
 }
-html[data-backdrop-active] :is(.appearance-section-card, .ms-app .ms-card:not(.kpi), .ms-app .pp-card:not(#perf-panel), .ms-app .pp-kpi, .ms-app .pp-host-badge, .ms-app .cu-card, .ms-app .cu-sub-hero, .ms-app .ss-card, .ms-app .ah-source-card, .ms-app .ah-profile-card, .ms-app .ah-usage-card, .ms-app .ah-provider-list, .ms-app .ah-activity-list, .ms-app .ah-current-profile, .ms-app .workspace-onboarding-card)::after {
+html[data-backdrop-active] :is(.appearance-section-card, .ms-app .ms-card:not(.kpi), .ms-app .pp-card:not(#perf-panel), .ms-app .pp-kpi, .ms-app .pp-host-badge, .ms-app .ss-card, .ms-app .ah-source-card, .ms-app .ah-profile-card, .ms-app .ah-usage-card, .ms-app .ah-provider-list, .ms-app .ah-activity-list, .ms-app .ah-current-profile, .ms-app .workspace-onboarding-card)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -2167,6 +2153,39 @@ html[data-color-scheme="light"] .monitor-page-toggle-track::after {
 .monitor-page-toggle.locked {
   cursor: not-allowed;
   opacity: .62;
+}
+
+.quota-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--ui-border-soft);
+}
+
+.quota-setting-row strong {
+  font-size: 13px;
+}
+
+.quota-setting-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quota-provider-toggles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+}
+
+.quota-provider-toggle {
+  min-height: 46px;
+  border-right: 1px solid var(--ui-border-soft);
+}
+
+.quota-provider-toggle:last-child {
+  border-bottom: 1px solid var(--ui-border-soft);
 }
 
 /* Overlay surfaces share depth and sizing. */
@@ -5472,7 +5491,7 @@ html[data-color-scheme="light"] .apv-bg.is-desktop-mock {
     --glass-pill-hover-bg: var(--workspace-hover, var(--bg-hover));
     --glass-well-bg: var(--workspace-bg, var(--bg-primary));
   }
-  html[data-backdrop-active] :is(.appearance-section-card, .ms-app .ms-card:not(.kpi), .ms-app .pp-card:not(#perf-panel), .ms-app .pp-kpi, .ms-app .pp-host-badge, .ms-app .cu-card, .ms-app .cu-sub-hero, .ms-app .ss-card, .ms-app .ah-source-card, .ms-app .ah-profile-card, .ms-app .ah-usage-card, .ms-app .ah-provider-list, .ms-app .ah-activity-list, .ms-app .ah-current-profile, .ms-app .workspace-onboarding-card, .notification-panel, .session-dropdown, .modal-box),
+  html[data-backdrop-active] :is(.appearance-section-card, .ms-app .ms-card:not(.kpi), .ms-app .pp-card:not(#perf-panel), .ms-app .pp-kpi, .ms-app .pp-host-badge, .ms-app .ss-card, .ms-app .ah-source-card, .ms-app .ah-profile-card, .ms-app .ah-usage-card, .ms-app .ah-provider-list, .ms-app .ah-activity-list, .ms-app .ah-current-profile, .ms-app .workspace-onboarding-card, .notification-panel, .session-dropdown, .modal-box),
   html[data-wallpaper-active] body,
   html[data-native-transparency] body,
   #topbar,

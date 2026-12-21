@@ -832,15 +832,15 @@
 
     _settingsWorkspace: function () {
       return '<div class="intro"><h2>工作区</h2></div>'
-        + this._monitorPageSettings();
+        + this._monitorPageSettings()
+        + this._agentQuotaSettings();
     },
 
     _monitorPageSettings: function () {
       var ui = global.Store.getState().ui;
       var entries = [
         ['showPerformance', '性能', '机器与窗口资源'],
-        ['showClaude', 'Claude 数据源', '在 Agent 控制台显示 Claude 配额与趋势'],
-        ['showCodex', 'Codex / Qoder 数据源', '在 Agent 控制台显示账号、供应商与 CLI 活动'],
+        ['showAgents', 'Agent 控制台', '各 Agent 运行身份、余量与趋势'],
       ];
       var enabledCount = entries.filter(function (entry) { return ui[entry[0]]; }).length;
       return '<div class="section"><div class="section-head"><h3>监控页面</h3>'
@@ -854,6 +854,66 @@
             + (enabled ? ' checked' : '') + (locked ? ' disabled' : '') + '>'
             + '<span class="monitor-page-toggle-track" aria-hidden="true"></span></label>';
         }).join('') + '</div></div>';
+    },
+
+    _agentQuotaSettings: function () {
+      var ui = global.Store.getState().ui || {};
+      var mode = ui.agentQuotaMode || 'always';
+      var metric = ui.agentQuotaMetric || 'used';
+      var hidden = Array.isArray(ui.agentQuotaHiddenProviders) ? ui.agentQuotaHiddenProviders : [];
+      var modes = [
+        ['always', '常驻'],
+        ['warn-only', '仅预警'],
+        ['off', '隐藏'],
+      ];
+      var metrics = [
+        ['used', '已用 %'],
+        ['remaining', '剩余 %'],
+      ];
+      var providers = [
+        ['claude', 'Claude'],
+        ['codex', 'Codex'],
+        ['antigravity', 'Antigravity'],
+        ['gemini', 'Gemini'],
+        ['qoder', 'Qoder'],
+        ['enterprise', '集团资源池'],
+        ['copilot', 'Copilot'],
+        ['deepseek', 'DeepSeek'],
+        ['kimi', 'Kimi'],
+        ['zcode', 'ZCode (GLM)'],
+        ['opencode-go', 'OpenCode Go'],
+        ['minimax', 'MiniMax'],
+        ['grok', 'Grok'],
+        ['mistral-vibe', 'Mistral Vibe'],
+        ['muse', 'Muse'],
+      ];
+
+      return '<div class="section"><div class="section-head"><h3>Agent 余量</h3></div>'
+        + '<div class="ms-card monitor-page-settings agent-quota-settings">'
+        + '<div class="quota-setting-row"><span><strong>顶栏展示</strong></span><div class="quota-setting-pills" role="group" aria-label="顶栏展示模式">'
+        + modes.map(function (m) {
+          var active = mode === m[0];
+          return '<button type="button" class="ms-btn compact' + (active ? ' primary' : ' ghost') + '"'
+            + ' aria-pressed="' + (active ? 'true' : 'false') + '"'
+            + ' data-action="set-agent-quota-mode" data-mode="' + m[0] + '">' + esc(m[1]) + '</button>';
+        }).join('') + '</div></div>'
+        + '<div class="quota-setting-row"><span><strong>显示口径</strong></span><div class="quota-setting-pills" role="group" aria-label="百分比显示口径">'
+        + metrics.map(function (m) {
+          var active = metric === m[0];
+          return '<button type="button" class="ms-btn compact' + (active ? ' primary' : ' ghost') + '"'
+            + ' aria-pressed="' + (active ? 'true' : 'false') + '"'
+            + ' data-action="set-agent-quota-metric" data-metric="' + m[0] + '">' + esc(m[1]) + '</button>';
+        }).join('') + '</div></div>'
+        + '<div class="quota-provider-toggles" role="group" aria-label="Agent 余量数据源">'
+        + providers.map(function (p) {
+          var checked = hidden.indexOf(p[0]) < 0;
+          return '<label class="monitor-page-toggle quota-provider-toggle">'
+            + '<span><strong>' + esc(p[1]) + '</strong></span>'
+            + '<input type="checkbox" role="switch" aria-checked="' + (checked ? 'true' : 'false') + '"'
+            + ' data-action="toggle-agent-quota-provider" data-provider-id="' + p[0] + '"'
+            + (checked ? ' checked' : '') + '>'
+            + '<span class="monitor-page-toggle-track" aria-hidden="true"></span></label>';
+        }).join('') + '</div></div></div>';
     },
 
     /** Reuses Theme's own registry so the panel never keeps a second copy. */

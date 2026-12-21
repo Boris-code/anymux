@@ -51,7 +51,12 @@ describe('Store initial state', () => {
         expandedSessionIdsByServer: {},
         terminalModeByServer: {},
         lastStatusServerId: null,
+        lastStatusSection: null,
         showPerformance: true,
+        showAgents: true,
+        agentQuotaMode: 'always',
+        agentQuotaMetric: 'used',
+        agentQuotaHiddenProviders: [],
         showClaude: true,
         showCodex: true,
         pendingDialog: null,
@@ -145,8 +150,13 @@ describe('Store ui prefs persistence', () => {
     expect(raw).toBeTruthy();
     const saved = JSON.parse(raw);
     expect(Object.keys(saved).sort()).toEqual([
+      'agentQuotaHiddenProviders',
+      'agentQuotaMetric',
+      'agentQuotaMode',
       'expandedSessionIdsByServer',
+      'lastStatusSection',
       'lastStatusServerId',
+      'showAgents',
       'showClaude',
       'showCodex',
       'showPerformance',
@@ -183,10 +193,49 @@ describe('Store ui prefs persistence', () => {
       expandedSessionIdsByServer: { local: ['$1', '$2'] },
       terminalModeByServer: { prod: 'split' },
       lastStatusServerId: 'prod',
+      lastStatusSection: null,
       showPerformance: true,
+      showAgents: true,
+      agentQuotaMode: 'always',
+      agentQuotaMetric: 'used',
+      agentQuotaHiddenProviders: ['claude'],
       showClaude: false,
       showCodex: true,
       pendingDialog: null,
+    });
+  });
+
+  it('persists new agent quota prefs and migrates legacy showClaude/showCodex pairs', () => {
+    const first = loadStore();
+    first.Store.setUi({
+      lastStatusSection: 'agents',
+      showAgents: false,
+      agentQuotaMode: 'warn-only',
+      agentQuotaMetric: 'remaining',
+      agentQuotaHiddenProviders: ['gemini', 'deepseek'],
+    });
+    const raw = first.storage.getItem('tmux_ui_prefs');
+    const second = loadStore({ tmux_ui_prefs: raw });
+    second.Store.loadUiPrefs();
+    expect(second.Store.getState().ui).toMatchObject({
+      lastStatusSection: 'agents',
+      showAgents: false,
+      agentQuotaMode: 'warn-only',
+      agentQuotaMetric: 'remaining',
+      agentQuotaHiddenProviders: ['gemini', 'deepseek'],
+      showPerformance: true,
+    });
+
+    const migrated = loadStore({
+      tmux_ui_prefs: JSON.stringify({ showPerformance: false, showClaude: false, showCodex: false }),
+    });
+    migrated.Store.loadUiPrefs();
+    expect(migrated.Store.getState().ui).toMatchObject({
+      showAgents: false,
+      showPerformance: true,
+      showClaude: false,
+      showCodex: false,
+      agentQuotaHiddenProviders: ['claude', 'codex'],
     });
   });
 

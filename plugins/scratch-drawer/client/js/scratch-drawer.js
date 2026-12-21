@@ -3223,6 +3223,8 @@
     '.seam-context-menu:not([hidden])',
     '.context-menu:not([hidden])',
     '.pane-git-popover',
+    '.perf-popover:not([hidden])',
+    '.quota-popover:not([hidden])',
     '.notification-panel',
     '#ms-server-popover:not([hidden])',
     '#ms-rail-radar-popover:not([hidden])',

@@ -45,17 +45,13 @@ describe('PerfPanel real load', () => {
     expect(panelAt).toBeGreaterThan(utilsAt);
   });
 
-  it('renders a skeleton carrying machine, Claude and Codex views', () => {
+  it('renders a machine performance skeleton without legacy Claude or Codex roots', () => {
     const win = loadRealPerfPanel();
     const html = win.PerfPanel.renderSkeleton();
     expect(html).toContain('id="perf-panel"');
-    expect(html).toContain('机器性能');
-    expect(html).toContain('Claude 用量');
-    expect(html).toContain('Codex 用量');
-    // The drill-down and history views mount into these roots.
     expect(html).toContain('id="perf-view-root"');
-    expect(html).toContain('id="claude-view-root"');
-    expect(html).toContain('id="codex-view-root"');
+    expect(html).not.toContain('id="claude-view-root"');
+    expect(html).not.toContain('id="codex-view-root"');
   });
 
   it('stop() is safe before start()', () => {

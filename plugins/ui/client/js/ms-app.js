@@ -387,7 +387,14 @@
           );
           return;
         }
-        global.Store.setUi({ lastStatusServerId: serverId });
+        const ui = global.Store.getState().ui || {};
+        const nextSection = (section === 'performance' || section === 'agents') ? section : ui.lastStatusSection;
+        if (ui.lastStatusServerId !== serverId || ui.lastStatusSection !== nextSection) {
+          global.Store.setUi({
+            lastStatusServerId: serverId,
+            ...(nextSection ? { lastStatusSection: nextSection } : {}),
+          });
+        }
         // The performance and agent components address "the server in view".
         if (global.TerminalTarget.serverId !== serverId) global.TerminalTarget.set({ serverId });
         const wasBasic = Boolean(global.AppShell.health(serverId).node?.installed === false);
@@ -1649,7 +1656,7 @@
         const route = global.Router.current();
         if (route.name !== 'server') return;
         const url = new URL(global.location.href);
-        url.searchParams.set('standalone', 'status');
+        url.searchParams.set('standalone', route.params.section === 'agents' ? 'agents' : 'status');
         url.hash = global.Router.serialize(route);
         global.open(url.href, '_blank');
         return;
@@ -1942,10 +1949,37 @@
       }
       if (action === 'toggle-monitor-page') {
         const key = node.dataset.uiKey;
-        if (key !== 'showPerformance' && key !== 'showClaude' && key !== 'showCodex') return;
+        if (key !== 'showPerformance' && key !== 'showAgents' && key !== 'showClaude' && key !== 'showCodex') return;
         const patch = {};
         patch[key] = node.checked;
         global.Store.setUi(patch);
+        await this._onRoute(global.Router.current());
+        return;
+      }
+      if (action === 'set-agent-quota-mode') {
+        const mode = node.dataset.mode;
+        if (mode !== 'always' && mode !== 'warn-only' && mode !== 'off') return;
+        global.Store.setUi({ agentQuotaMode: mode });
+        await this._onRoute(global.Router.current());
+        return;
+      }
+      if (action === 'set-agent-quota-metric') {
+        const metric = node.dataset.metric;
+        if (metric !== 'used' && metric !== 'remaining') return;
+        global.Store.setUi({ agentQuotaMetric: metric });
+        await this._onRoute(global.Router.current());
+        return;
+      }
+      if (action === 'toggle-agent-quota-provider') {
+        const pid = node.dataset.providerId;
+        if (!pid) return;
+        const current = Array.isArray(global.Store.getState().ui?.agentQuotaHiddenProviders)
+          ? global.Store.getState().ui.agentQuotaHiddenProviders.slice()
+          : [];
+        const next = node.checked
+          ? current.filter((id) => id !== pid)
+          : [...new Set([...current, pid])];
+        global.Store.setUi({ agentQuotaHiddenProviders: next });
         await this._onRoute(global.Router.current());
         return;
       }

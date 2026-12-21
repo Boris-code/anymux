@@ -6,7 +6,7 @@ import path from 'node:path';
 const utils = fs.readFileSync('plugins/metrics/client/js/perf-utils.js', 'utf8');
 const panel = fs.readFileSync('plugins/metrics/client/js/perf-panel.js', 'utf8');
 
-function bootDom({ windowStats = null, claudeUsage = null, codexUsage = null, usageFails = false } = {}) {
+function bootDom({ windowStats = null } = {}) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only',
   });
@@ -19,9 +19,6 @@ function bootDom({ windowStats = null, claudeUsage = null, codexUsage = null, us
     get: async (url) => {
       const target = String(url);
       apiCalls.push(target);
-      if (usageFails && /claude-usage|codex-usage/.test(target)) return { success: false, data: null };
-      if (target.includes('/api/claude-usage')) return { success: true, data: claudeUsage || { aggregate: {} } };
-      if (target.includes('/api/codex-usage')) return { success: true, data: codexUsage || { aggregate: {} } };
       if (target.includes('/api/window-stats')) {
         return { success: true, data: windowStats || { total: {}, windows: [], external: [], disks: [] } };
       }
@@ -48,30 +45,25 @@ describe('PerfPanel skeleton', () => {
     expect(typeof w.PerfPanel.stop).toBe('function');
   });
 
-  it('renderSkeleton returns HTML containing the view containers', () => {
+  it('renderSkeleton returns HTML containing only the machine performance view container', () => {
     const html = w.PerfPanel.renderSkeleton();
     expect(html).toContain('id="perf-panel"');
     expect(html).toContain('id="perf-view-root"');
-    expect(html).toContain('id="claude-view-root"');
-    expect(html).toContain('id="codex-view-root"');
+    expect(html).not.toContain('id="claude-view-root"');
+    expect(html).not.toContain('id="codex-view-root"');
   });
 
-  it('stacks all three panels with their own headings and no tab strip', () => {
+  it('renders a single performance section with no tab strip and no legacy usage roots', () => {
     w.document.getElementById('root').innerHTML = w.PerfPanel.renderSkeleton();
 
-    const headings = Array.from(w.document.querySelectorAll('#perf-panel .section-head h3'))
-      .map((h) => h.textContent);
-    expect(headings).toEqual(['机器性能', 'Claude 用量', 'Codex 用量']);
-    // The tab strip competed with the page's own section tabs; it is gone.
     expect(w.document.querySelectorAll('#perf-panel .pp-tt')).toHaveLength(0);
     expect(w.document.querySelector('[data-view]')).toBeNull();
-    // No mode preserves the legacy all-in-one dashboard.
-    ['perf', 'claude', 'codex'].forEach((name) => {
-      expect(w.document.getElementById(name + '-view-root')).not.toBeNull();
-    });
+    expect(w.document.getElementById('perf-view-root')).not.toBeNull();
+    expect(w.document.getElementById('claude-view-root')).toBeNull();
+    expect(w.document.getElementById('codex-view-root')).toBeNull();
   });
 
-  it('renders and polls only machine performance in performance mode', async () => {
+  it('renders and polls only machine performance without calling legacy Claude or Codex endpoints', async () => {
     w.document.getElementById('root').innerHTML = w.PerfPanel.renderSkeleton('performance');
     expect(w.document.getElementById('perf-view-root')).not.toBeNull();
     expect(w.document.getElementById('claude-view-root')).toBeNull();
@@ -86,117 +78,7 @@ describe('PerfPanel skeleton', () => {
     w.PerfPanel.stop();
   });
 
-  it('renders and polls only Claude in claude mode', async () => {
-    w.document.getElementById('root').innerHTML = w.PerfPanel.renderSkeleton('claude');
-    expect(w.document.getElementById('perf-view-root')).toBeNull();
-    expect(w.document.getElementById('claude-view-root')).not.toBeNull();
-    expect(w.document.getElementById('codex-view-root')).toBeNull();
-
-    w.PerfPanel.start('claude');
-    await flush();
-    expect(w.__apiCalls).toEqual(['/api/claude-usage']);
-    w.PerfPanel.stop();
-  });
-
-  it('renders and polls only Codex in codex mode', async () => {
-    w.document.getElementById('root').innerHTML = w.PerfPanel.renderSkeleton('codex');
-    expect(w.document.getElementById('perf-view-root')).toBeNull();
-    expect(w.document.getElementById('claude-view-root')).toBeNull();
-    expect(w.document.getElementById('codex-view-root')).not.toBeNull();
-
-    w.PerfPanel.start('codex');
-    await flush();
-    expect(w.__apiCalls).toEqual(['/api/codex-usage']);
-    w.PerfPanel.stop();
-  });
-
-  it('treats the current primary 10080-minute Codex limit as the weekly window', async () => {
-    const resetsAt = Math.floor((Date.now() + (3.5 * 24 * 60 * 60 * 1000)) / 1000);
-    const weekly = bootDom({
-      codexUsage: {
-        subscription: { type: 'prolite' },
-        utilization: {
-          primary: { used_percent: 52, window_minutes: 10080, resets_at: resetsAt },
-          secondary: null,
-          observedAt: '2026-09-01T05:58:00Z',
-        },
-        aggregate: {},
-      },
-    }).window;
-    weekly.document.getElementById('root').innerHTML = weekly.PerfPanel.renderSkeleton('codex');
-    weekly.PerfPanel.start('codex');
-    await flush();
-
-    const root = weekly.document.getElementById('codex-view-root');
-    expect(root.textContent).toContain('7d 总量');
-    expect(root.textContent).not.toContain('5h 窗口');
-    expect(root.querySelectorAll('.cu-meter')).toHaveLength(1);
-    expect(root.querySelector('.cu-meter-time')).not.toBeNull();
-    expect(root.textContent).toContain('窗口 7d');
-    expect(root.textContent).toContain('剩余 3d');
-    expect(root.textContent).toContain('超前');
-    expect(weekly.document.getElementById('pp-badge-codex').textContent).toBe('7d 52%');
-    weekly.PerfPanel.stop();
-  });
-
-  it('colors Claude and Codex quota meters by reset-window pacing', async () => {
-    const now = Date.parse('2026-09-08T00:00:00Z');
-    const scenarios = [
-      { used: 80, elapsedPct: 90, color: 'green', status: '健康' },
-      { used: 60, elapsedPct: 50, color: 'yellow', status: '略超前' },
-      { used: 25, elapsedPct: 10, color: 'red', status: '明显超前' },
-      { used: 50, elapsedPct: 50, color: 'green', status: '健康' },
-      { used: 75, elapsedPct: null, color: 'neutral', status: '节奏未知' },
-    ];
-    for (const scenario of scenarios) {
-        const claudeDuration = 5 * 60 * 60 * 1000;
-        const claudeReset = scenario.elapsedPct === null
-          ? null
-          : new Date(now + claudeDuration * (1 - scenario.elapsedPct / 100)).toISOString();
-        const claude = bootDom({
-          claudeUsage: {
-            subscription: { type: 'pro' },
-            utilization: { five_hour: { utilization: scenario.used, resets_at: claudeReset } },
-            aggregate: {}, modelUsage: {}, hourCounts: {}, aggregatedTools: {}, recentSessions: [],
-          },
-        }).window;
-        claude.Date.now = () => now;
-        claude.document.getElementById('root').innerHTML = claude.PerfPanel.renderSkeleton('claude');
-        claude.PerfPanel.start('claude');
-        await flush();
-        const claudeRoot = claude.document.getElementById('claude-view-root');
-        expect(claudeRoot.querySelector('.cu-meter-fill').classList.contains(scenario.color)).toBe(true);
-        expect(claudeRoot.textContent).toContain(scenario.status);
-        expect(claudeRoot.querySelector('.cu-meter-time') !== null).toBe(scenario.elapsedPct !== null);
-        claude.PerfPanel.stop();
-
-        const codexDuration = 7 * 24 * 60 * 60 * 1000;
-        const codexReset = scenario.elapsedPct === null
-          ? null
-          : Math.floor((now + codexDuration * (1 - scenario.elapsedPct / 100)) / 1000);
-        const codex = bootDom({
-          codexUsage: {
-            subscription: { type: 'pro' },
-            utilization: {
-              primary: { used_percent: scenario.used, window_minutes: 10080, resets_at: codexReset },
-              secondary: null,
-            },
-            aggregate: {},
-          },
-        }).window;
-        codex.Date.now = () => now;
-        codex.document.getElementById('root').innerHTML = codex.PerfPanel.renderSkeleton('codex');
-        codex.PerfPanel.start('codex');
-        await flush();
-        const codexRoot = codex.document.getElementById('codex-view-root');
-        expect(codexRoot.querySelector('.cu-meter-fill').classList.contains(scenario.color)).toBe(true);
-        expect(codexRoot.textContent).toContain(scenario.status);
-        expect(codexRoot.querySelector('.cu-meter-time') !== null).toBe(scenario.elapsedPct !== null);
-        codex.PerfPanel.stop();
-    }
-  });
-
-  it('puts each badge beside its own heading, with the count carrying a unit', async () => {
+  it('keeps the performance alert badge inside the performance section with a counted unit', async () => {
     const busy = bootDom({
       windowStats: {
         capabilities: { systemCpu: true, systemMemory: true },
@@ -213,12 +95,10 @@ describe('PerfPanel skeleton', () => {
     await flush();
 
     const perfBadge = busy.document.getElementById('pp-badge-perf');
-    // A count and a percentage used to share one row and one style; the unit
-    // keeps them apart now that each sits by its own heading.
     expect(perfBadge.hidden).toBe(false);
     expect(perfBadge.textContent).toMatch(/^\d+ 项告警$/);
     expect(perfBadge.className).toBe('ms-badge red');
-    expect(perfBadge.closest('.section-head').querySelector('h3').textContent).toBe('机器性能');
+    expect(perfBadge.closest('.pp-section-single').querySelector('#perf-view-root')).not.toBeNull();
     busy.PerfPanel.stop();
   });
 
@@ -240,23 +120,6 @@ describe('PerfPanel skeleton', () => {
 
     expect(idle.document.getElementById('pp-badge-perf').hidden).toBe(true);
     idle.PerfPanel.stop();
-  });
-
-  it('says a usage panel has no data rather than sitting on its load message', async () => {
-    const noUsage = bootDom({ usageFails: true }).window;
-    noUsage.document.getElementById('root').innerHTML = noUsage.PerfPanel.renderSkeleton();
-    noUsage.PerfPanel.start();
-    await flush();
-
-    ['claude', 'codex'].forEach((name) => {
-      const text = noUsage.document.getElementById(name + '-view-root').textContent;
-      // Permanently on screen now, so a stuck "loading" would read as a hang.
-      expect(text).not.toContain('加载');
-      expect(text).toContain('不可用');
-    });
-    expect(noUsage.document.getElementById('pp-badge-claude').hidden).toBe(true);
-    expect(noUsage.document.getElementById('pp-badge-codex').hidden).toBe(true);
-    noUsage.PerfPanel.stop();
   });
 
   it('renders Darwin capabilities without fake process IO or NaN widths', async () => {
@@ -427,8 +290,8 @@ describe('PerfPanel skeleton', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(win.__apiCalls.some((u) => u.includes('/api/window-stats'))).toBe(true);
       expect(win.__apiCalls.some((u) => u.includes('/api/perf/history'))).toBe(true);
-      expect(win.__apiCalls.some((u) => u.includes('/api/claude-usage'))).toBe(true);
-      expect(win.__apiCalls.some((u) => u.includes('/api/codex-usage'))).toBe(true);
+      expect(win.__apiCalls.some((u) => u.includes('/api/claude-usage'))).toBe(false);
+      expect(win.__apiCalls.some((u) => u.includes('/api/codex-usage'))).toBe(false);
 
       win.PerfPanel.stop();
       win.__apiCalls.length = 0;
@@ -523,8 +386,6 @@ describe('PerfPanel skeleton', () => {
       if (phase === 'a-initial') {
         if (target.includes('/api/window-stats')) return Promise.resolve(snapOf('alpha', 88, 'alpha-win'));
         if (target.includes('/api/perf/history')) return Promise.resolve({ success: true, data: { points: [] } });
-        if (target.includes('/api/claude-usage')) return Promise.resolve({ success: true, data: { subscription: { type: 'alpha-plan' }, utilization: { seven_day: { utilization: 70 } }, aggregate: {} } });
-        if (target.includes('/api/codex-usage')) return Promise.resolve({ success: true, data: { subscription: { type: 'alpha-codex' }, aggregate: {} } });
         if (target.includes('/api/perf/drilldown')) return Promise.resolve({ success: true, data: { procs: [{ pid: 10, comm: 'node', cpuPercent: 1, memBytes: 1024, cmdline: 'node alpha' }] } });
       }
       if (phase === 'a-slow') {
@@ -562,21 +423,15 @@ describe('PerfPanel skeleton', () => {
     // Late Server A responses arrive after mountSeq incremented: must all be ignored.
     Object.entries(deferredA).forEach(([url, resolve]) => {
       if (url.includes('/api/window-stats')) resolve(snapOf('alpha-late', 99, 'stale'));
-      else if (url.includes('/api/claude-usage')) resolve({ success: true, data: { subscription: { type: 'alpha-late-plan' }, aggregate: {} } });
-      else if (url.includes('/api/codex-usage')) resolve({ success: true, data: { subscription: { type: 'alpha-late-codex' }, aggregate: {} } });
       else resolve({ success: true, data: { points: [{ total: { cpu: 99, mem: 1, io: 0 }, top: [] }] } });
     });
     await flush();
     expect(win.PerfPanel._state.snapshot).toBeNull();
     expect(win.document.getElementById('perf-view-root').textContent).not.toContain('alpha-late');
-    expect(win.document.getElementById('claude-view-root').textContent).not.toContain('alpha-late-plan');
-    expect(win.document.getElementById('codex-view-root').textContent).not.toContain('alpha-late-codex');
 
     // Server B responses settle cleanly.
     Object.entries(deferredB).forEach(([url, resolve]) => {
       if (url.includes('/api/window-stats')) resolve(snapOf('beta', 14, 'beta-win'));
-      else if (url.includes('/api/claude-usage')) resolve({ success: true, data: { subscription: { type: 'beta-plan' }, aggregate: {} } });
-      else if (url.includes('/api/codex-usage')) resolve({ success: true, data: { subscription: { type: 'beta-codex' }, aggregate: {} } });
       else resolve({ success: true, data: { points: [] } });
     });
     await flush();

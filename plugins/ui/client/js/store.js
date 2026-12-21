@@ -6,16 +6,23 @@
     'expandedSessionIdsByServer',
     'terminalModeByServer',
     'lastStatusServerId',
+    'lastStatusSection',
     'showPerformance',
+    'showAgents',
     'showClaude',
     'showCodex',
+    'agentQuotaMode',
+    'agentQuotaMetric',
+    'agentQuotaHiddenProviders',
   ];
-  var MONITOR_VISIBILITY_KEYS = ['showPerformance', 'showClaude', 'showCodex'];
+  var MONITOR_VISIBILITY_KEYS = ['showPerformance', 'showAgents'];
   var REQUEST_MAPS = { workspace: 'workspaceByServerId', metrics: 'metricsByServerId' };
   var SIDEBAR_MIN_WIDTH = 220;
   var SIDEBAR_MAX_WIDTH = 420;
   var SIDEBAR_DEFAULT_WIDTH = 272;
   var TERMINAL_MODES = ['tab', 'split'];
+  var QUOTA_MODES = ['always', 'warn-only', 'off'];
+  var QUOTA_METRICS = ['used', 'remaining'];
 
   var listeners = [];
   var tokenSeq = 0;
@@ -40,9 +47,14 @@
         expandedSessionIdsByServer: {},
         terminalModeByServer: {},
         lastStatusServerId: null,
+        lastStatusSection: null,
         showPerformance: true,
+        showAgents: true,
         showClaude: true,
         showCodex: true,
+        agentQuotaMode: 'always',
+        agentQuotaMetric: 'used',
+        agentQuotaHiddenProviders: [],
         pendingDialog: null,
       },
       requests: {
@@ -81,6 +93,18 @@
 
   function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function dedupeStrings(arr) {
+    var seen = Object.create(null);
+    var out = [];
+    (arr || []).forEach(function (item) {
+      if (typeof item === 'string' && item !== '' && !seen[item]) {
+        seen[item] = true;
+        out.push(item);
+      }
+    });
+    return out;
   }
 
   function getLocalStorage() {
@@ -221,17 +245,47 @@
     } catch (_e) {}
   }
 
-  function normalizeMonitorVisibility(ui) {
-    MONITOR_VISIBILITY_KEYS.forEach(function (key) {
-      if (typeof ui[key] !== 'boolean') ui[key] = true;
-    });
+  function normalizeMonitorVisibility(ui, patch) {
+    if (typeof ui.showPerformance !== 'boolean') ui.showPerformance = true;
+    if (typeof ui.showAgents !== 'boolean') ui.showAgents = true;
+    if (QUOTA_MODES.indexOf(ui.agentQuotaMode) < 0) ui.agentQuotaMode = 'always';
+    if (QUOTA_METRICS.indexOf(ui.agentQuotaMetric) < 0) ui.agentQuotaMetric = 'used';
+    ui.agentQuotaHiddenProviders = dedupeStrings(ui.agentQuotaHiddenProviders);
+
+    var p = patch || {};
+    var hasLegacyPatch = Object.prototype.hasOwnProperty.call(p, 'showClaude')
+      || Object.prototype.hasOwnProperty.call(p, 'showCodex');
+
+    if (hasLegacyPatch && !Object.prototype.hasOwnProperty.call(p, 'agentQuotaHiddenProviders')) {
+      var hidden = ui.agentQuotaHiddenProviders.slice();
+      if (Object.prototype.hasOwnProperty.call(p, 'showClaude') && typeof p.showClaude === 'boolean') {
+        hidden = hidden.filter(function (id) { return id !== 'claude'; });
+        if (!p.showClaude) hidden.push('claude');
+      }
+      if (Object.prototype.hasOwnProperty.call(p, 'showCodex') && typeof p.showCodex === 'boolean') {
+        hidden = hidden.filter(function (id) { return id !== 'codex'; });
+        if (!p.showCodex) hidden.push('codex');
+      }
+      ui.agentQuotaHiddenProviders = hidden;
+    }
+
+    if (hasLegacyPatch && !Object.prototype.hasOwnProperty.call(p, 'showAgents')) {
+      var cOn = typeof ui.showClaude === 'boolean' ? ui.showClaude : true;
+      var xOn = typeof ui.showCodex === 'boolean' ? ui.showCodex : true;
+      ui.showAgents = Boolean(cOn || xOn);
+    }
+
+    ui.showClaude = Boolean(ui.showAgents && ui.agentQuotaHiddenProviders.indexOf('claude') < 0);
+    ui.showCodex = Boolean(ui.showAgents && ui.agentQuotaHiddenProviders.indexOf('codex') < 0);
+
     var visible = MONITOR_VISIBILITY_KEYS.some(function (key) { return ui[key]; });
     if (!visible) ui.showPerformance = true;
     return ui;
   }
 
   function setUi(patch) {
-    var nextUi = normalizeMonitorVisibility(assign({}, state.ui, patch || {}));
+    var rawPatch = patch || {};
+    var nextUi = normalizeMonitorVisibility(assign({}, state.ui, rawPatch), rawPatch);
     state = assign({}, state, { ui: nextUi });
     persistUiPrefs();
     notify();
@@ -301,9 +355,35 @@
       patch.lastStatusServerId = parsed.lastStatusServerId;
     }
 
-    MONITOR_VISIBILITY_KEYS.forEach(function (key) {
+    if (typeof parsed.lastStatusSection === 'string' && parsed.lastStatusSection !== '') {
+      patch.lastStatusSection = parsed.lastStatusSection;
+    }
+
+    ['showPerformance', 'showAgents', 'showClaude', 'showCodex'].forEach(function (key) {
       if (typeof parsed[key] === 'boolean') patch[key] = parsed[key];
     });
+
+    if (QUOTA_MODES.indexOf(parsed.agentQuotaMode) >= 0) {
+      patch.agentQuotaMode = parsed.agentQuotaMode;
+    }
+
+    if (QUOTA_METRICS.indexOf(parsed.agentQuotaMetric) >= 0) {
+      patch.agentQuotaMetric = parsed.agentQuotaMetric;
+    }
+
+    if (Array.isArray(parsed.agentQuotaHiddenProviders)) {
+      patch.agentQuotaHiddenProviders = dedupeStrings(parsed.agentQuotaHiddenProviders);
+    } else if (typeof parsed.showClaude === 'boolean' || typeof parsed.showCodex === 'boolean') {
+      var migratedHidden = [];
+      if (parsed.showClaude === false) migratedHidden.push('claude');
+      if (parsed.showCodex === false) migratedHidden.push('codex');
+      if (migratedHidden.length) patch.agentQuotaHiddenProviders = migratedHidden;
+    }
+
+    if (typeof patch.showAgents !== 'boolean'
+      && (typeof patch.showClaude === 'boolean' || typeof patch.showCodex === 'boolean')) {
+      patch.showAgents = (patch.showClaude !== false) || (patch.showCodex !== false);
+    }
 
     return patch;
   }
@@ -326,7 +406,8 @@
         parsed = null;
       }
     }
-    state = assign({}, state, { ui: normalizeMonitorVisibility(assign({}, state.ui, sanitizeUiPrefs(parsed))) });
+    var sanitized = sanitizeUiPrefs(parsed);
+    state = assign({}, state, { ui: normalizeMonitorVisibility(assign({}, state.ui, sanitized), sanitized) });
     notify();
     return state.ui;
   }

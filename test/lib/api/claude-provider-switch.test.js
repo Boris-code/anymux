@@ -75,4 +75,35 @@ describe('embedded Claude provider switcher', () => {
     const live = JSON.parse(await readFile(join(home, '.claude', 'settings.json'), 'utf8'));
     expect(live.env.ANTHROPIC_AUTH_TOKEN).toBe('live-token');
   });
+
+  it('strips AnyMux-managed statusLine from cc-switch.db backfill while preserving it in live settings.json', async () => {
+    const home = await fixture();
+    const managedCmd = '"/usr/local/bin/node" "/repo/scripts/claude-statusline-hook.js"';
+    await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({
+      env: { ANTHROPIC_AUTH_TOKEN: 'live-token', KEEP_ME: 'yes' },
+      statusLine: { type: 'command', command: managedCmd },
+    }));
+
+    const sql = [];
+    const rows = [
+      { id: 'old', name: 'Old', category: 'custom', is_current: 1, settings_config: JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: 'stale' } }) },
+      { id: 'official', name: 'Claude Official', category: 'official', is_current: 0, settings_config: JSON.stringify({ env: {} }) },
+    ];
+    const runSQLite = async (_path, query) => {
+      sql.push(query);
+      if (query.includes('from providers where')) return JSON.stringify(rows);
+      if (query.includes('proxy_live_backup')) return '[{"count":0}]';
+      return '';
+    };
+    const switchProvider = createClaudeProviderSwitcher({ home, databasePath: join(home, 'cc.db'), runSQLite });
+    await expect(switchProvider('official')).resolves.toMatchObject({ providerId: 'official', active: true });
+
+    const live = JSON.parse(await readFile(join(home, '.claude', 'settings.json'), 'utf8'));
+    expect(live.statusLine).toEqual({ type: 'command', command: managedCmd });
+
+    const backfill = sql.find((q) => q.includes('update providers set settings_config='));
+    expect(backfill).toBeTruthy();
+    expect(backfill).not.toContain('claude-statusline-hook.js');
+    expect(backfill).not.toContain('"statusLine"');
+  });
 });

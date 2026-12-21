@@ -13,6 +13,7 @@ export function apply(ctx) {
   const service = createAgentHubService({
     configDir: ctx.launch.configDir,
     getEnterpriseService: () => ctx.get('enterpriseAi') ?? null,
+    onQuotaInvalidate: (agent) => ctx.get('agentQuota')?.invalidate?.(agent),
   });
   ctx.http.mount('/api/agent-hub', createAgentHubRouter(service));
   ctx.effect(() => {

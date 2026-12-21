@@ -190,6 +190,11 @@
 
     defaultStatusSection: function () {
       var shown = this.statusSections();
+      var ui = global.Store && typeof global.Store.getState === 'function' ? (global.Store.getState().ui || {}) : {};
+      var remembered = ui.lastStatusSection;
+      if (remembered && remembered !== 'connection' && shown.some(function (entry) { return entry.id === remembered; })) {
+        return remembered;
+      }
       return this.localStatusSections()[0] || (shown[0] && shown[0].id) || 'connection';
     },
 
@@ -237,10 +242,16 @@
         if (global.PerfTelemetry && typeof global.PerfTelemetry.notifyServerChange === 'function') {
           global.PerfTelemetry.notifyServerChange(perfSid);
         }
+        if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.notifyServerChange === 'function') {
+          global.AgentQuotaTelemetry.notifyServerChange(perfSid);
+        }
       } else if (this._lastPerfNodeInstalled !== perfNodeInstalled) {
         this._lastPerfNodeInstalled = perfNodeInstalled;
         if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
           global.PerfTelemetry.schedulePatch();
+        }
+        if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.schedulePatch === 'function') {
+          global.AgentQuotaTelemetry.schedulePatch();
         }
       }
     },
@@ -969,6 +980,12 @@
     showRailRadarPopover: function (anchor, serverId, sessionId, windowId) {
       var popover = el('ms-rail-radar-popover');
       if (!popover || !anchor) return;
+      if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.closePopover === 'function') {
+        global.AgentQuotaTelemetry.closePopover();
+      }
+      if (global.PerfTelemetry && typeof global.PerfTelemetry.closePopover === 'function') {
+        global.PerfTelemetry.closePopover();
+      }
       var workspace = this.workspace(serverId);
       var session = this._findSession(workspace, sessionId);
       var win = this._findWindow(session, windowId);
@@ -1568,6 +1585,9 @@
         return;
       }
       this._renderMobileWorkspaceTree();
+      if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.schedulePatch === 'function') {
+        global.AgentQuotaTelemetry.schedulePatch();
+      }
     },
 
     openMobileWorkspaceSheet: function () {
@@ -1605,6 +1625,9 @@
       var app = global.document.querySelector('.ms-app');
       if (app) { this._mobileAppWasInert = app.inert; app.inert = true; }
       this._renderMobileWorkspaceTree();
+      if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.schedulePatch === 'function') {
+        global.AgentQuotaTelemetry.schedulePatch();
+      }
       if (global.NotificationPanel && global.NotificationPanel.syncAttention) global.NotificationPanel.syncAttention();
       this._syncNav(route);
       this._moveMobileToolsToSheet();
@@ -2371,6 +2394,13 @@
 
     /** Server picker popover, anchored under whatever opened it. */
     showServerPicker: function (anchor) {
+      if (global.AgentQuotaTelemetry && typeof global.AgentQuotaTelemetry.closePopover === 'function') {
+        global.AgentQuotaTelemetry.closePopover();
+      }
+      if (global.PerfTelemetry && typeof global.PerfTelemetry.closePopover === 'function') {
+        global.PerfTelemetry.closePopover();
+      }
+      this.hideRailRadarPopover();
       var popover = this._beginCrumbPopover(anchor);
       if (!popover) return;
       var self = this;
@@ -2759,7 +2789,7 @@
   var chrome = global.document.querySelector('.workspace-chrome');
   if (chrome) {
     chrome.addEventListener('mousedown', function (event) {
-      if (event.target.closest('.sidebar-toggle, .top-actions button, .workspace-notification, .needs-you-pill')) {
+      if (event.target.closest('.sidebar-toggle, .top-actions button, .workspace-notification, .needs-you-pill, .topbar-perf-chip, .topbar-quota-chip')) {
         event.preventDefault();
       }
     });
@@ -2778,7 +2808,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover:not([hidden]),.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover:not([hidden]),.quota-popover:not([hidden]),.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -2817,7 +2847,7 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,#ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover,.quota-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,#ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
     var observedOverlays = typeof global.WeakSet === 'function' ? new global.WeakSet() : null;
     var overlayAttrObserver = new global.MutationObserver(syncTitlebar);
     var watchOverlayNode = function (node) {

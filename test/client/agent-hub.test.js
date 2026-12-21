@@ -10,26 +10,43 @@ function loadHub(data = {}) {
     runScripts: 'outside-only',
   });
   const win = dom.window;
-  win.Router = { serialize: () => '#/servers/local/agents' };
+  let serverId = data.serverId || 'local';
+  const uiState = data.ui ? { ...data.ui } : null;
+  win.Router = { serialize: () => `#/servers/${serverId}/agents` };
   win.Api = {
     get: vi.fn(async (path) => {
-      if (path === '/api/agent-hub') return data.hub || { codexSwitcher: { accounts: [] }, ccSwitch: { providers: [] }, qoder: {} };
+      if (path.startsWith('/api/agent-hub')) return data.hub || { codexSwitcher: { accounts: [] }, ccSwitch: { providers: [] }, qoder: {} };
       if (path === '/api/claude-usage') {
         if (data.claudeError) throw new Error(data.claudeError);
         return data.claude || {};
       }
       if (path === '/api/codex-usage') return data.codex || {};
+      if (path === '/api/agent-quota/summary') return data.quota ? { success: true, data: data.quota } : {};
+      if (path.startsWith('/api/agent-quota/readings')) return data.readings ? { success: true, data: data.readings } : {};
+      if (path === '/api/agent-quota/credentials') return data.credentials ? { success: true, data: data.credentials } : {};
+      if (path === '/api/agent-quota/claude-statusline') return data.statusLine ? { success: true, data: data.statusLine } : {};
       return {};
     }),
-    post: vi.fn(async () => ({})),
+    post: vi.fn(async () => ({ success: true, data: {} })),
+    delete: vi.fn(async () => ({ success: true, data: {} })),
+    activeServerId: () => serverId,
     // The local server: machine paths stay unprefixed.
     activeUrl: (path) => path,
   };
-  win.AppShell = { toast: vi.fn() };
-  if (data.ui) win.Store = { getState: () => ({ ui: data.ui }) };
+  win.AppShell = {
+    toast: vi.fn(),
+    activeServerId: () => serverId,
+    setServerId: (next) => { serverId = next; },
+  };
+  if (uiState) {
+    win.Store = {
+      getState: () => ({ ui: uiState }),
+      setUi: vi.fn((patch) => Object.assign(uiState, patch)),
+    };
+  }
   win.eval(SOURCE);
   win.document.getElementById('host').innerHTML = win.AgentHub.renderSkeleton();
-  return { dom, win, hub: win.AgentHub };
+  return { dom, win, hub: win.AgentHub, uiState };
 }
 
 describe('AgentHub', () => {
@@ -525,6 +542,202 @@ describe('AgentHub', () => {
     const qoderUsage = win.document.querySelector('.ah-usage-grid').textContent;
     expect(qoderUsage).toContain('最近 20 个会话');
     expect(qoderUsage).toContain('本地任务');
+    hub.stop();
+  });
+
+  it('toggles used/remaining metric, formats 10080m weekly window, and renders quotaPace badges', async () => {
+    const now = Date.parse('2026-09-08T00:00:00Z');
+    const scenarios = [
+      { used: 40, elapsedPct: 80, color: 'green', status: '健康' },
+      { used: 56, elapsedPct: 50, color: 'yellow', status: '略超前' },
+      { used: 30, elapsedPct: 10, color: 'red', status: '明显超前' },
+    ];
+    for (const s of scenarios) {
+      const weeklyMs = 7 * 24 * 60 * 60 * 1000;
+      const resetsAt = new Date(now + weeklyMs * (1 - s.elapsedPct / 100)).toISOString();
+      const { win, hub, uiState } = loadHub({
+        ui: { showAgents: true, agentQuotaMetric: 'used', agentQuotaMode: 'always', agentQuotaHiddenProviders: [] },
+        hub: {
+          codexSwitcher: {
+            accounts: [{
+              id: 'acct-1',
+              name: 'Work',
+              active: true,
+              usage: { primary: { usedPercent: s.used, windowMinutes: 10080, resetsAt } },
+            }],
+          },
+          ccSwitch: { providers: [] },
+          qoder: {},
+        },
+      });
+      win.Date.now = () => now;
+      hub.start();
+      await new Promise((resolve) => win.setTimeout(resolve, 0));
+
+      const usageText = win.document.querySelector('.ah-usage-grid').textContent;
+      expect(usageText).toContain('周额度');
+      expect(usageText).toContain(`${s.used}%`);
+      const pace = win.document.querySelector('.ah-pace-badge');
+      expect(pace).not.toBeNull();
+      expect(pace.classList.contains(s.color)).toBe(true);
+      expect(pace.textContent).toBe(s.status);
+
+      win.document.querySelector('[data-ah-action="set-metric"][data-metric="remaining"]').click();
+      expect(uiState.agentQuotaMetric).toBe('remaining');
+      expect(win.document.querySelector('.ah-usage-grid').textContent).toContain(`余 ${100 - s.used}%`);
+      hub.stop();
+    }
+  });
+
+  it('renders 14-day SVG sparkline, Antigravity buckets, DeepSeek card, and honors hidden providers', async () => {
+    const t0 = 1780000000;
+    const { win, hub } = loadHub({
+      ui: { showAgents: true, agentQuotaMetric: 'used', agentQuotaMode: 'always', agentQuotaHiddenProviders: ['copilot'] },
+      hub: { codexSwitcher: { accounts: [] }, ccSwitch: { providers: [] }, qoder: {} },
+      quota: {
+        providers: {
+          claude: {
+            status: 'ok',
+            planType: 'Max',
+            session: { usedPercent: 35, windowMinutes: 300, resetsAt: new Date(Date.now() + 7200_000).toISOString() },
+          },
+          antigravity: {
+            status: 'ok',
+            planType: 'Local',
+            buckets: [
+              { id: 'claude-4', label: 'Claude 4.5', usedPercent: 18, remainingPercent: 82 },
+              { id: 'gemini-3', label: 'Gemini 3 Pro', usedPercent: 45, remainingPercent: 55 },
+            ],
+          },
+          deepseek: {
+            status: 'ok',
+            planType: '余额计费',
+            balanceText: '¥42.50',
+          },
+          copilot: {
+            status: 'ok',
+            planType: 'Copilot Pro',
+            monthly: { usedPercent: 12 },
+          },
+        },
+      },
+      readings: {
+        series: {
+          'claude:session': [[t0, 10], [t0 + 86400, 35]],
+        },
+      },
+    });
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+
+    // Hidden provider copilot is omitted from agent tabs
+    expect(win.document.querySelector('[data-agent-id="copilot"]')).toBeNull();
+    expect(win.document.querySelector('[data-agent-id="antigravity"]')).not.toBeNull();
+
+    win.document.querySelector('[data-agent-id="claude"]').click();
+    expect(win.document.querySelector('.ah-spark-svg polyline')).not.toBeNull();
+
+    win.document.querySelector('[data-agent-id="antigravity"]').click();
+    const bucketsCard = win.document.querySelector('.ah-buckets-card');
+    expect(bucketsCard).not.toBeNull();
+    expect(bucketsCard.textContent).toContain('Claude 4.5');
+    expect(bucketsCard.textContent).toContain('Gemini 3 Pro');
+
+    // DeepSeek surfaces inside DSH profiles without leaking raw secret strings
+    expect(win.document.querySelector('[data-agent-id="dsh"]').textContent).toContain('DeepSeek');
+    hub.stop();
+  });
+
+  it('saves and deletes manual credentials with masked hints only and shows Claude statusLine conflict', async () => {
+    const secret = 'sk-test-secret-value-9988';
+    const { win, hub } = loadHub({
+      hub: { codexSwitcher: { accounts: [] }, ccSwitch: { providers: [] }, qoder: {} },
+      credentials: {
+        providers: {
+          deepseek: { configured: true, keyHint: 'sk-t...9988' },
+          zcode: { configured: false },
+        },
+      },
+      statusLine: {
+        supported: true,
+        enabled: false,
+        conflict: true,
+        existingCommand: '~/.claude/custom-statusline.sh',
+      },
+    });
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+
+    win.document.querySelector('[data-agent-id="claude"]').click();
+    const statusCard = win.document.querySelector('.ah-statusline-card');
+    expect(statusCard).not.toBeNull();
+    expect(statusCard.textContent).toContain('已有自定义配置（未覆盖）');
+    expect(statusCard.textContent).toContain('custom-statusline.sh');
+    expect(win.document.querySelector('[data-ah-action="toggle-claude-statusline"]')).toBeNull();
+
+    win.document.querySelector('[data-ah-action="open-key-modal"]').click();
+    const panel = win.document.querySelector('.ah-key-panel');
+    expect(panel).not.toBeNull();
+    expect(panel.textContent).toContain('sk-t...9988');
+    expect(panel.textContent).not.toContain(secret);
+
+    panel.querySelector('[data-key-input="zcode"]').value = secret;
+    panel.querySelector('[data-key-site="zcode"]').value = 'intl';
+    panel.querySelector('[data-ah-action="save-key"][data-provider-id="zcode"]').click();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    expect(win.Api.post).toHaveBeenCalledWith('/api/agent-quota/credentials/zcode', {
+      apiKey: secret,
+      site: 'intl',
+    });
+
+    win.document.querySelector('[data-ah-action="delete-key"][data-provider-id="deepseek"]').click();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    expect(win.Api.delete).toHaveBeenCalledWith('/api/agent-quota/credentials/deepseek');
+    hub.stop();
+  });
+
+  it('toggles Claude statusLine when slot is free and discards late responses after server switch', async () => {
+    const deferredA = [];
+    const { win, hub } = loadHub({
+      hub: { codexSwitcher: { accounts: [{ id: 'a1', name: 'AlphaAcct', active: true, usage: {} }] }, ccSwitch: { providers: [] }, qoder: {} },
+      statusLine: { supported: true, enabled: false, conflict: false },
+    });
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+
+    win.document.querySelector('[data-agent-id="claude"]').click();
+    win.document.querySelector('[data-ah-action="toggle-claude-statusline"]').click();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    expect(win.Api.post).toHaveBeenCalledWith('/api/agent-quota/claude-statusline', { enabled: true });
+
+    // Trigger slow server-A refresh then immediately switch to server B
+    win.Api.get = vi.fn((path) => {
+      if (win.AppShell.activeServerId() === 'server-a') {
+        return new Promise((resolve) => deferredA.push({ path, resolve }));
+      }
+      if (path.startsWith('/api/agent-hub')) {
+        return Promise.resolve({ codexSwitcher: { accounts: [{ id: 'b1', name: 'BetaAcct', active: true, usage: {} }] }, ccSwitch: { providers: [] }, qoder: {} });
+      }
+      return Promise.resolve({});
+    });
+    win.AppShell.setServerId('server-a');
+    hub.start();
+    expect(win.document.getElementById('agent-hub').textContent).not.toContain('AlphaAcct');
+
+    win.AppShell.setServerId('server-b');
+    hub.start();
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    expect(win.document.getElementById('agent-hub').textContent).toContain('BetaAcct');
+
+    // Late server-A responses must not overwrite server-B UI
+    deferredA.forEach((item) => item.resolve({
+      codexSwitcher: { accounts: [{ id: 'stale', name: 'StaleAlpha', active: true, usage: {} }] },
+      ccSwitch: { providers: [] },
+      qoder: {},
+    }));
+    await new Promise((resolve) => win.setTimeout(resolve, 0));
+    expect(win.document.getElementById('agent-hub').textContent).not.toContain('StaleAlpha');
+    expect(win.document.getElementById('agent-hub').textContent).toContain('BetaAcct');
     hub.stop();
   });
 });

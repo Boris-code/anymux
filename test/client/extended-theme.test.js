@@ -644,7 +644,7 @@ describe('native window transparency', () => {
 
     // P0-4: outer #perf-panel wrapper excluded from glass card blur; inner cards included
     expect(styleCss).toContain('.ms-app .pp-card:not(#perf-panel)');
-    for (const cls of ['.ms-app .pp-host-badge', '.ms-app .cu-card', '.ms-app .cu-sub-hero', '.ms-app .ss-card', '.ms-app .ah-activity-list', '.ms-app .ah-current-profile']) {
+    for (const cls of ['.ms-app .pp-host-badge', '.ms-app .ah-source-card', '.ms-app .ah-profile-card', '.ms-app .ah-usage-card', '.ms-app .ss-card', '.ms-app .ah-activity-list', '.ms-app .ah-current-profile']) {
       expect(styleCss).toContain(cls);
     }
 

@@ -636,7 +636,7 @@ describe('MsApp standalone status page', () => {
     const [rawURL, target] = ctx.win.open.mock.calls[0];
     const url = new URL(rawURL);
     expect(url.origin).toBe(ctx.win.location.origin);
-    expect(url.searchParams.get('standalone')).toBe('status');
+    expect(url.searchParams.get('standalone')).toBe(section === 'agents' ? 'agents' : 'status');
     expect(url.searchParams.get('source')).toBe('monitor');
     expect(url.hash).toBe(hash);
     expect(target).toBe('_blank');
@@ -2156,19 +2156,41 @@ describe('MsApp settings interactions', () => {
     ctx.win.location.hash = '#/settings';
     await ctx.MsApp._onRoute({ name: 'settings', params: {} });
 
-    const claude = ctx.document.querySelector('[data-ui-key="showClaude"]');
-    expect(claude.checked).toBe(true);
-    claude.checked = false;
-    await ctx.MsApp._handleAction('toggle-monitor-page', claude);
-    expect(ctx.Store.getState().ui.showClaude).toBe(false);
-    expect(ctx.document.querySelector('[data-ui-key="showClaude"]').checked).toBe(false);
+    const agents = ctx.document.querySelector('[data-ui-key="showAgents"]');
+    expect(agents.checked).toBe(true);
+    agents.checked = false;
+    await ctx.MsApp._handleAction('toggle-monitor-page', agents);
+    expect(ctx.Store.getState().ui.showAgents).toBe(false);
+    expect(ctx.document.querySelector('[data-ui-key="showAgents"]').checked).toBe(false);
 
-    ctx.Store.setUi({ showPerformance: false, showCodex: false });
+    ctx.Store.setUi({ showPerformance: false, showAgents: false });
     await ctx.MsApp._onRoute({ name: 'settings', params: {} });
     const performance = ctx.document.querySelector('[data-ui-key="showPerformance"]');
     expect(performance.checked).toBe(true);
     expect(performance.disabled).toBe(true);
     expect(ctx.document.querySelector('.monitor-page-toggle.locked')).toBeTruthy();
+
+    // Agent Quota settings in Workspace section persist independently.
+    const warnOnly = ctx.document.querySelector('[data-action="set-agent-quota-mode"][data-mode="warn-only"]');
+    await ctx.MsApp._handleAction('set-agent-quota-mode', warnOnly);
+    expect(ctx.Store.getState().ui.agentQuotaMode).toBe('warn-only');
+
+    const remaining = ctx.document.querySelector('[data-action="set-agent-quota-metric"][data-metric="remaining"]');
+    await ctx.MsApp._handleAction('set-agent-quota-metric', remaining);
+    expect(ctx.Store.getState().ui.agentQuotaMetric).toBe('remaining');
+
+    const provider = ctx.document.querySelector('[data-action="toggle-agent-quota-provider"][data-provider-id="deepseek"]');
+    expect(provider.checked).toBe(true);
+    provider.checked = false;
+    await ctx.MsApp._handleAction('toggle-agent-quota-provider', provider);
+    expect(ctx.Store.getState().ui.agentQuotaHiddenProviders).toContain('deepseek');
+
+    // Visiting agents section remembers lastStatusSection for bare #/servers navigation.
+    ctx.Store.setUi({ showAgents: true, lastStatusSection: null });
+    await ctx.MsApp._onRoute({ name: 'server', params: { serverId: 'local', section: 'agents' } });
+    expect(ctx.Store.getState().ui.lastStatusSection).toBe('agents');
+    await ctx.MsApp._onRoute({ name: 'servers', params: {} });
+    expect(ctx.Router.current()).toEqual({ name: 'server', params: { serverId: 'local', section: 'agents' } });
   });
 
   it('shows about and version details', async () => {
