@@ -360,12 +360,19 @@ export default class HttpService extends Service {
   }
 
   /** Reload TLS cert and key on the active HTTPS server without dropping HTTP(S) or tmux. */
-  reloadTls() {
-    if (!this.config.tls || typeof this.server?.setSecureContext !== 'function') return false;
-    const cert = readFileSync(this.config.tls.cert);
-    const key = readFileSync(this.config.tls.key);
+  reloadTls(nextTls = this.config.tls) {
+    const target = nextTls && nextTls.cert && nextTls.key ? nextTls : this.config.tls;
+    if (!target || !target.cert || !target.key || typeof this.server?.setSecureContext !== 'function') return false;
+    const cert = readFileSync(target.cert);
+    const key = readFileSync(target.key);
     this.server.setSecureContext({ cert, key });
-    this.ctx.logger.info('reloaded TLS certificate context from %s', this.config.tls.cert);
+    if (nextTls && nextTls.cert && nextTls.key) {
+      this.config = {
+        ...this.config,
+        tls: { ...(this.config.tls || {}), ...nextTls },
+      };
+    }
+    this.ctx.logger.info('reloaded TLS certificate context from %s', target.cert);
     return true;
   }
 

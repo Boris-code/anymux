@@ -100,7 +100,25 @@
     try {
       auth.clearToken();
     } catch (_e) {}
-    if (global && global.location) global.location.href = LOGIN_URL;
+    if (global && global.location) {
+      var loginTarget = LOGIN_URL;
+      try {
+        if (global.localStorage && global.localStorage.getItem('tmux_relay_login') === '1') {
+          var params = new URLSearchParams({ relay: '1' });
+          var theme = '';
+          if (global.Theme && typeof global.Theme.getCurrent === 'function') {
+            theme = global.Theme.getCurrent() || '';
+          }
+          if (!theme) theme = global.localStorage.getItem('tmux_theme') || '';
+          if (theme && theme !== 'undefined' && /^[a-z][a-z0-9-]{0,63}$/.test(theme)) {
+            params.set('theme', theme);
+          }
+          loginTarget = LOGIN_URL + '?' + params.toString();
+        }
+      } catch (_e) {}
+      if (typeof global.location.replace === 'function') global.location.replace(loginTarget);
+      else global.location.href = loginTarget;
+    }
     return Promise.resolve(true);
   }
 
@@ -294,7 +312,7 @@
    * machine: login, the server registry, plugins, installation management and
    * share links. They are never relayed.
    */
-  var HUB_ONLY = /^\/api\/(auth|servers|plugins|managed-resources|share|appearance|preview-sites|scratch-hub)(\/|$|\?)/;
+  var HUB_ONLY = /^\/api\/(auth|servers|plugins|managed-resources|share|appearance|preview-sites|scratch-hub|roaming)(\/|$|\?)/;
 
   function isHubPath(path) {
     return HUB_ONLY.test(String(path || ''));

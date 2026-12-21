@@ -4,7 +4,7 @@
 import { access, appendFile, chmod, copyFile, cp, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { constants } from 'node:fs';
-import { homedir, networkInterfaces } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
@@ -13,6 +13,8 @@ import { promisify } from 'node:util';
 import { createServer } from 'node:net';
 import https from 'node:https';
 import { hashPassword } from '../lib/auth.js';
+import { detectLanNetworkSync } from '../lib/net/lan-ip.js';
+import { renderRelaySite, validateRelayInputs } from '../lib/relay-builder.js';
 import { ensureDesktopCertificates, inspectDesktopCertificates } from './desktop-certificates.mjs';
 
 const exec = promisify(execFile);
@@ -48,7 +50,7 @@ function plist(value) {
   }
   return '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0">' + encode(value) + '</plist>\n';
 }
-function lanIPs() { return [...new Set(Object.values(networkInterfaces()).flat().filter(a => a && !a.internal && a.family === 'IPv4' && !a.address.startsWith('169.254.')).map(a => a.address))]; }
+function lanIPs() { return detectLanNetworkSync().allLanIps; }
 function endpoint(config, host = '127.0.0.1') { return (config.tls ? 'https://' : 'http://') + host + ':' + config.port + '/'; }
 function fingerprint(config) {
   return createHash('sha256').update(JSON.stringify([config.port, config.listenOnLAN, config.launchAtLogin, config.auth, config.tls, config.runtimePath, config.relay?.pagesURL, config.relay?.enabled])).digest('hex');
@@ -82,9 +84,11 @@ export function validateSettings(input, previous = {}) {
     duckdnsToken: relayInput.duckdnsToken || previous.relay?.duckdnsToken || '' };
   if (relay.domain && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(relay.domain)) throw new SetupError('DOMAIN_INVALID', 'DuckDNS 子域名格式不正确。', '例如只填写 my-workstation，不要填写网址或 IP。');
   if (relay.pagesURL) {
-    let u; try { u = new URL(relay.pagesURL); } catch { /* handled below */ }
-    if (!u || u.protocol !== 'https:' || u.username || u.password || u.search || u.hash || !/^[a-z0-9-]+\.github\.io$/i.test(u.hostname)) throw new SetupError('PAGES_URL_INVALID', '请填写 GitHub Pages 的 HTTPS 页面地址。', '示例：https://你的用户名.github.io/仓库名/');
-    if (!u.pathname.endsWith('/')) u.pathname += '/'; relay.pagesURL = u.href;
+    try {
+      relay.pagesURL = validateRelayInputs({ builtin: true, pagesUrl: relay.pagesURL }).pagesUrl;
+    } catch {
+      throw new SetupError('PAGES_URL_INVALID', '请填写有效的 HTTPS 引导网页地址。', '示例：https://relay.example.com/ 或 https://你的用户名.github.io/仓库名/');
+    }
   }
   if (typeof relay.duckdnsToken !== 'string' || relay.duckdnsToken.length > 2048 || /[\r\n]/.test(relay.duckdnsToken)) throw new SetupError('TOKEN_INVALID', 'DuckDNS Token 格式不正确。');
   return { ...previous, schemaVersion: 1, initialized: true, port, listenOnLAN: input.listenOnLAN ?? previous.listenOnLAN ?? false,
@@ -447,20 +451,29 @@ export class DesktopRuntime {
       }
       if (command === 'export-relay') {
         if (!config.listenOnLAN) throw new SetupError('LAN_DISABLED', '请先允许局域网连接并应用配置。', '仅本机模式不能供手机通过引导网页连接。');
-        if (!config.relay?.domain || !config.relay?.pagesURL) throw new SetupError('RELAY_INCOMPLETE', '请先填写 DuckDNS 子域名和 GitHub Pages 地址。');
+        if (!config.relay?.domain || !config.relay?.pagesURL) throw new SetupError('RELAY_INCOMPLETE', '请先填写 DuckDNS 子域名和引导网页 HTTPS 地址。');
         if ((await this.inspect()).requiresRestart) throw new SetupError('APPLY_REQUIRED', '连接配置尚未应用到后台服务。', '请先重启面板服务应用设置，再导出引导站点。');
         const source = join(config.runtimePath, 'app'), site = this.paths.relaySite;
         await mkdir(site, { recursive: true, mode: 0o700 });
-        let html = await readFile(join(source, 'relay/index.template.html'), 'utf8');
-        html = html.replaceAll('__DUCKDNS_FQDN__', config.relay.domain + '.duckdns.org').replaceAll('__PANEL_PORT__', String(config.port));
-        await writeFile(join(site, 'index.html'), html);
-        const preview = html.split('\n').filter(line => !line.includes('window.PANEL_RELAY_CONFIG')).join('\n')
-          .replace('<script src="relay.js"></script>', '<script>document.getElementById("theme-name").textContent=Theme.getName(document.documentElement.dataset.theme);</script>')
-          .replaceAll('正在定位工作台…', '外观预览，不会发起连接');
-        await writeFile(join(site, 'preview.html'), preview);
-        for (const [from, to] of [['relay/relay.js', 'relay.js'], ['relay/themes.html', 'themes.html'], ['relay/robots.txt', 'robots.txt'], ['plugins/ui/client/js/theme.js', 'theme.js']]) await copyFile(join(source, from), join(site, to));
-        await copyFile(config.tls.ca, join(site, 'ca.crt'));
-        return { ...await this.inspect(), message: '引导站点已导出。请把目录中的文件上传至你自己的 GitHub Pages 仓库根目录；不要上传 settings.json 或私钥。' };
+        const caPath = config.tls?.ca || '';
+        let caHasPem = false;
+        if (caPath && await exists(caPath)) {
+          try {
+            caHasPem = (await readFile(caPath, 'utf8')).includes('-----BEGIN CERTIFICATE-----');
+          } catch { caHasPem = false; }
+        }
+        renderRelaySite({
+          outDir: site,
+          domain: config.relay.domain,
+          port: config.port,
+          caCertPath: caHasPem ? caPath : '',
+          allowCidrs: config.relay.allowCidrs || [],
+          projectDir: source,
+        });
+        if (!caHasPem && caPath && await exists(caPath)) {
+          await copyFile(caPath, join(site, 'ca.crt'));
+        }
+        return { ...await this.inspect(), message: '引导站点已导出。请把目录中的文件上传至你自己的 HTTPS 静态站点（如 GitHub Pages 或自定义域名）；不要上传 settings.json 或私钥。' };
       }
       if (command === 'update-dns') {
         if (!config.listenOnLAN || !config.relay?.enabled || !config.relay.domain || !config.relay.duckdnsToken) throw new SetupError('DNS_INCOMPLETE', '请启用局域网和稳定入口，并填写 DuckDNS 子域名及 Token。');

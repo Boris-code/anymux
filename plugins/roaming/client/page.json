@@ -1,0 +1,10 @@
+{
+  "serve": ["."],
+  "head": [
+    { "order": 50.95, "style": "/css/roaming-settings.css" }
+  ],
+  "body": [
+    { "order": 246, "script": "/js/qr-svg.js" },
+    { "order": 247, "script": "/js/roaming-settings.js" }
+  ]
+}

@@ -20,10 +20,11 @@ import { fileURLToPath } from 'node:url';
 import { Service } from 'cordis';
 import express from 'express';
 import { REPO_ROOT } from '../../lib/paths.js';
+import { resolveRelayPageUrl } from '../../lib/roaming-config.js';
 import { AppearanceStore } from '../../lib/appearance.js';
 import { createAppearanceRouter } from '../../lib/api/appearance.js';
 import { composePage, readContribution } from './compose.js';
-import { moveLegacyRelayConfig } from './relay-config.js';
+import { migrateLegacyRelayConfigOutOfRepo } from './relay-config.js';
 
 export const name = 'ui';
 
@@ -34,7 +35,7 @@ const PAGE_RE = /^\/(?:[A-Za-z0-9_-]+\.html)?$/;
 
 export const TEMPLATE = fileURLToPath(new URL('./client/index.html', import.meta.url));
 export const OWN_CONTRIBUTION = fileURLToPath(new URL('./client/page.json', import.meta.url));
-const RELAY_CONFIG = fileURLToPath(new URL('./client/js/relay-config.js', import.meta.url));
+const DYNAMIC_ASSET_PATHS = new Set(['/js/relay-config.js']);
 
 function toPath(file) {
   return file instanceof URL || String(file).startsWith('file:') ? fileURLToPath(file) : resolve(String(file));
@@ -56,25 +57,34 @@ export default class UiService extends Service {
     this._located = new Map();
 
     const launch = ctx.launch;
-    if (launch.managedRuntime) {
-      // The desktop app's relay page, from its settings rather than a file.
-      ctx.http.get('/js/relay-config.js', ({ res }) => {
-        res.type('application/javascript').set('Cache-Control', 'no-store')
-          .send(`window.PANEL_RELAY_PAGE = ${JSON.stringify(launch.relayPage)};\n`);
-      });
-    } else {
+    if (!launch.managedRuntime) {
       try {
-        if (moveLegacyRelayConfig(REPO_ROOT, RELAY_CONFIG)) ctx.logger.info('moved public/js/relay-config.js to %s', RELAY_CONFIG);
+        const result = migrateLegacyRelayConfigOutOfRepo({
+          repoRoot: REPO_ROOT,
+          configDir: launch.configDir,
+          settingsPath: launch.settingsPath || null,
+          managedRuntime: false,
+        });
+        if (result.migrated || result.removedFiles.length > 0) {
+          ctx.logger.info('migrated legacy relay-config.js out of repo into %s', launch.configDir);
+        }
       } catch (error) {
-        ctx.logger.warn('could not move public/js/relay-config.js: %s', error.message);
+        ctx.logger.warn('could not migrate legacy relay-config.js: %s', error.message);
       }
-      // scripts/setup-relay.sh writes it where a relay is set up; the login
-      // page loads it everywhere, so elsewhere it gets an empty one, not a 404.
-      ctx.http.get('/js/relay-config.js', async ({ res }) => {
-        const config = await readFile(RELAY_CONFIG, 'utf8').catch(() => "window.PANEL_RELAY_PAGE = '';\n");
-        res.type('application/javascript').set('Cache-Control', 'no-cache').send(config);
-      });
     }
+    // Always serve relay-config.js dynamically from user configDir / settings.json
+    // so settings changes apply immediately without restarting and personal URLs
+    // never touch the repository tree.
+    ctx.http.get('/js/relay-config.js', ({ res }) => {
+      const relayPage = resolveRelayPageUrl({
+        configDir: launch.configDir,
+        settingsPath: launch.settingsPath || null,
+        managedRuntime: Boolean(launch.managedRuntime),
+      });
+      res.type('application/javascript')
+        .set('Cache-Control', 'no-store')
+        .send(`window.PANEL_RELAY_PAGE = ${JSON.stringify(relayPage)};\n`);
+    });
 
     this.contribute(OWN_CONTRIBUTION);
     this.appearance = new AppearanceStore(launch?.configDir || null);
@@ -148,9 +158,11 @@ export default class UiService extends Service {
         html = await readFile(file, 'utf8');
       }
     }
-    const refs = [...new Set([...html.matchAll(ASSET_REF_RE)].map((match) => match[2]))];
+    const refs = [...new Set([...html.matchAll(ASSET_REF_RE)].map((match) => match[2]))]
+      .filter((ref) => !DYNAMIC_ASSET_PATHS.has(ref));
     const hashes = new Map(await Promise.all(refs.map(async (ref) => [ref, await this._hashOf(ref)])));
     return html.replace(ASSET_REF_RE, (whole, before, path, after) => {
+      if (DYNAMIC_ASSET_PATHS.has(path)) return whole;
       const hash = hashes.get(path);
       if (!hash || HASHED_NAME_RE.test(path)) return whole;
       return `${before}${path}?h=${hash}${after}`;

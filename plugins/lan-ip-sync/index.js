@@ -11,9 +11,11 @@ export function apply(ctx) {
 
   const service = new LanIpSyncService({
     configDir: ctx.launch.configDir,
+    settingsPath: ctx.launch.settingsPath || null,
+    managedRuntime: Boolean(ctx.launch.managedRuntime),
     tls: ctx.launch.tls,
-    reloadTls: async () => {
-      const reloaded = ctx.http.reloadTls();
+    reloadTls: async (nextTls) => {
+      const reloaded = ctx.http.reloadTls(nextTls);
       if (reloaded) {
         try {
           await ctx.get('node')?.refreshPairing?.();
@@ -30,5 +32,6 @@ export function apply(ctx) {
     ctx.logger.info('in-panel LAN IP & TLS sync enabled (replacing external launchd agent)');
   }
 
+  ctx.provide('lanIpSync', service);
   ctx.effect(() => () => service.stop(), 'lanIpSync');
 }

@@ -1,6 +1,12 @@
 {
   "serve": ["."],
+  "head": [
+    {
+      "order": 5,
+      "html": "<script>(function(){try{var h=location.hash;if(!h||h.indexOf('#/')===0||(h.indexOf('handoff=')===-1&&h.indexOf('relay=')===-1))return;window.__earlyAuthHash=h;history.replaceState(null,'',location.pathname+location.search);}catch(_){}})();</script>"
+    }
+  ],
   "body": [
-    { "order": 10, "script": "/js/auth.js?v=2" }
+    { "order": 10, "script": "/js/auth.js?v=3" }
   ]
 }

@@ -1,0 +1,356 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import { Context } from 'cordis';
+import {
+  createToken,
+  getTokenInfo,
+  hashPassword,
+  initTokenPersistence,
+  revokeToken,
+} from '../../lib/auth.js';
+import { LanIpSyncService } from '../../lib/lan-ip-sync/service.js';
+import { detectLanNetwork, listLanIpv4s } from '../../lib/net/lan-ip.js';
+import { readRoamingConfig, resolveRelayPageUrl, writeRoamingConfig } from '../../lib/roaming-config.js';
+import { apply as applyAuth } from '../../plugins/auth/index.js';
+import { createRoamingRouter } from '../../plugins/roaming/index.js';
+import { migrateLegacyRelayConfigOutOfRepo } from '../../plugins/ui/relay-config.js';
+import UiService from '../../plugins/ui/index.js';
+import { isRelayable } from '../../lib/hub/proxy.js';
+import { POSIX_MODES } from '../helpers/permissions.js';
+
+const cleanups = [];
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn();
+});
+
+function makeTempDir(prefix = 'anymux-roaming-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+describe('lib/net/lan-ip.js', () => {
+  it('prefers OS default-route interface over virtual/Docker NICs and filters loopback/link-local', async () => {
+    const interfaces = {
+      lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+      bridge100: [{ address: '192.168.64.1', family: 'IPv4', internal: false }],
+      en0: [
+        { address: '169.254.12.34', family: 'IPv4', internal: false },
+        { address: '192.168.1.55', family: 'IPv4', internal: false },
+      ],
+    };
+    expect(listLanIpv4s(interfaces)).toEqual(['192.168.64.1', '192.168.1.55']);
+
+    const net = await detectLanNetwork({
+      interfaces,
+      platform: 'darwin',
+      run: async () => ({ stdout: '   route to: default\n  interface: en0\n' }),
+      udpProbe: async () => null,
+    });
+    expect(net.primaryIp).toBe('192.168.1.55');
+    expect(net.allLanIps).toEqual(['192.168.1.55', '192.168.64.1']);
+    expect(net.signature).toBe('192.168.1.55|192.168.1.55,192.168.64.1');
+  });
+});
+
+describe('lib/roaming-config.js & legacy repo migration', () => {
+  it('reads/writes roaming.json (0600) in configDir, supports custom HTTPS domains, and falls back read-only to duckdns.env', () => {
+    const dir = makeTempDir();
+    writeFileSync(join(dir, 'duckdns.env'), 'DUCKDNS_DOMAIN=mybox\nDUCKDNS_TOKEN=legacy-tok\n', { mode: 0o600 });
+
+    const fallback = readRoamingConfig({ configDir: dir, env: {} });
+    expect(fallback.duckdns.domain).toBe('mybox');
+    expect(fallback.duckdns.token).toBe('legacy-tok');
+    expect(fallback.duckdns.enabled).toBe(true);
+
+    const saved = writeRoamingConfig({ configDir: dir, env: {} }, {
+      duckdns: { enabled: true, domain: 'box.duckdns.org', token: 'fresh-tok' },
+      relay: { pagesUrl: 'https://relay.example.com/jump' },
+    });
+    expect(saved.duckdns.domain).toBe('box');
+    expect(saved.duckdns.fqdn).toBe('box.duckdns.org');
+    expect(saved.duckdns.token).toBe('fresh-tok');
+    expect(saved.relay.pagesUrl).toBe('https://relay.example.com/jump/');
+    if (POSIX_MODES) expect(statSync(join(dir, 'roaming.json')).mode & 0o777).toBe(0o600);
+
+    expect(resolveRelayPageUrl({ configDir: dir, env: {} })).toBe('https://relay.example.com/jump/');
+    expect(resolveRelayPageUrl({ configDir: dir, env: { ANYMUX_RELAY_PAGE: 'https://example.github.io/panel' } }))
+      .toBe('https://example.github.io/panel/');
+  });
+
+  it('migrates legacy repo-tree relay-config.js files out to configDir/roaming.json and deletes them from repo', () => {
+    const repo = makeTempDir('anymux-repo-');
+    const cfg = makeTempDir('anymux-cfg-');
+    mkdirSync(join(repo, 'plugins', 'ui', 'client', 'js'), { recursive: true });
+    mkdirSync(join(repo, 'public', 'js'), { recursive: true });
+    const pluginLegacy = join(repo, 'plugins', 'ui', 'client', 'js', 'relay-config.js');
+    const publicLegacy = join(repo, 'public', 'js', 'relay-config.js');
+    writeFileSync(pluginLegacy, "window.PANEL_RELAY_PAGE = 'https://example.github.io/my-relay/';\n");
+    writeFileSync(publicLegacy, "window.PANEL_RELAY_PAGE = 'https://example.github.io/old/';\n");
+
+    const res = migrateLegacyRelayConfigOutOfRepo({ repoRoot: repo, configDir: cfg, env: {} });
+    expect(res.migrated).toBe(true);
+    expect(res.pagesUrl).toBe('https://example.github.io/my-relay/');
+    expect(existsSync(pluginLegacy)).toBe(false);
+    expect(existsSync(publicLegacy)).toBe(false);
+    expect(existsSync(join(repo, 'public'))).toBe(false);
+    expect(readRoamingConfig({ configDir: cfg, env: {} }).relay.pagesUrl).toBe('https://example.github.io/my-relay/');
+  });
+});
+
+describe('auth ping, trusted metadata, and synchronous revokeToken flush', () => {
+  it('flushes tokens.json immediately on revokeToken and returns trusted flag on getTokenInfo', () => {
+    const dir = makeTempDir();
+    const file = join(dir, 'tokens.json');
+    const map = new Map();
+    initTokenPersistence(map, file);
+    const trustedTok = createToken(map, { trusted: true });
+    const shortTok = createToken(map, { trusted: false });
+    expect(getTokenInfo(map, trustedTok)?.trusted).toBe(true);
+    expect(getTokenInfo(map, shortTok)?.trusted).toBe(false);
+
+    revokeToken(map, trustedTok);
+    const persisted = JSON.parse(readFileSync(file, 'utf8'));
+    expect(persisted.map(([t]) => t)).toEqual([shortTok]);
+  });
+
+  it('serves unauthenticated GET/OPTIONS /api/auth/ping with PNA+CORS headers and includes trusted in /api/auth/check', async () => {
+    const dir = makeTempDir();
+    const app = express();
+    const effects = [];
+    const ctx = {
+      launch: {
+        auth: true,
+        nodeOnly: false,
+        authCredentials: { username: 'admin', ...hashPassword('password123') },
+        configDir: dir,
+        tokenFileName: 'tokens.json',
+      },
+      node: { isNodeToken: () => false },
+      http: {
+        use: (h) => app.use(h),
+        mount: (p, r) => app.use(p, express.json(), r),
+        useUpgrade: () => {},
+      },
+      effect: (fn) => { const c = fn(); if (c) effects.push(c); },
+      inject: () => {},
+      provide: (_n, svc) => { ctx.auth = svc; },
+    };
+    applyAuth(ctx, { trustLocal: false });
+    const server = createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    cleanups.push(async () => {
+      await new Promise((r) => server.close(r));
+      effects.reverse().forEach((c) => c());
+    });
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    for (const method of ['OPTIONS', 'GET']) {
+      const pingRes = await fetch(`${base}/api/auth/ping`, {
+        method,
+        headers: { Origin: 'https://example.github.io' },
+      });
+      expect(pingRes.status).toBe(204);
+      expect(pingRes.headers.get('access-control-allow-origin')).toBe('https://example.github.io');
+      expect(pingRes.headers.get('access-control-allow-private-network')).toBe('true');
+      expect(pingRes.headers.get('cache-control')).toBe('no-store');
+    }
+
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'password123', trusted: true }),
+    });
+    const token = (await loginRes.json()).data.token;
+    const checkRes = await fetch(`${base}/api/auth/check`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect((await checkRes.json()).data).toEqual({ authenticated: true, trusted: true, local: false });
+
+    // Logout immediately flushes tokens.json
+    const logoutRes = await fetch(`${base}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(JSON.parse(readFileSync(join(dir, 'tokens.json'), 'utf8'))).toEqual([]);
+  });
+});
+
+describe('dynamic /js/relay-config.js & LanIpSyncService managed desktop mode', () => {
+  it('serves /js/relay-config.js dynamically with no-store and skips static hashing on login.html', async () => {
+    const dir = makeTempDir();
+    const app = express();
+    const root = new Context();
+    root.provide('launch', { configDir: dir, managedRuntime: false, settingsPath: null });
+    root.provide('logger', { info: vi.fn(), warn: vi.fn() });
+    root.provide('http', {
+      get: (path, handler) => app.get(path, (req, res) => handler({ req, res })),
+      mount: (p, r) => app.use(p, r),
+    });
+    const fiber = root.plugin(UiService);
+    await fiber;
+    const ui = root.get('ui');
+    cleanups.push(() => fiber.dispose());
+    const server = createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise((r) => server.close(r)));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    let resp = await fetch(`${base}/js/relay-config.js`);
+    expect(resp.headers.get('cache-control')).toBe('no-store');
+    expect(await resp.text()).toBe('window.PANEL_RELAY_PAGE = "";\n');
+
+    writeRoamingConfig({ configDir: dir, env: {} }, { relay: { pagesUrl: 'https://relay.example.com/' } });
+    resp = await fetch(`${base}/js/relay-config.js`);
+    expect(await resp.text()).toBe('window.PANEL_RELAY_PAGE = "https://relay.example.com/";\n');
+
+    // login.html must keep bare /js/relay-config.js (not content-hashed)
+    ui.contribute(new URL('../../plugins/auth/client/page.json', import.meta.url));
+    const renderedLogin = await ui.renderPage('login.html');
+    expect(renderedLogin).toContain('src="/js/relay-config.js"');
+    expect(renderedLogin).not.toMatch(/\/js\/relay-config\.js\?h=/);
+  });
+
+  it('syncs DuckDNS via pure Node fetch and hot-reloads managed desktop TLS certificates', async () => {
+    const dir = makeTempDir();
+    const settingsPath = join(dir, 'settings.json');
+    const caDir = join(dir, 'tls', 'authority');
+    mkdirSync(caDir, { recursive: true });
+    writeFileSync(join(caDir, 'ca.crt'), 'ca-cert');
+    writeFileSync(join(caDir, 'ca.key'), 'ca-key');
+    writeFileSync(settingsPath, JSON.stringify({
+      schemaVersion: 1,
+      initialized: true,
+      tls: { cert: join(dir, 'tls/leaves/old/cert.pem'), key: join(dir, 'tls/leaves/old/key.pem'), ca: join(caDir, 'ca.crt') },
+      relay: { enabled: true, domain: 'mybox', pagesURL: 'https://relay.example.com/', duckdnsToken: 'duck-secret' },
+    }));
+    writeFileSync(join(dir, 'service-state.json'), JSON.stringify({ tlsCertificate: join(dir, 'tls/leaves/old/cert.pem') }));
+
+    const nextTls = {
+      cert: join(dir, 'tls/leaves/new-id/cert.pem'),
+      key: join(dir, 'tls/leaves/new-id/key.pem'),
+      ca: join(caDir, 'ca.crt'),
+    };
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, text: async () => 'OK' }));
+    const reloadTls = vi.fn(() => true);
+    const ensureCertificates = vi.fn(async () => nextTls);
+
+    const svc = new LanIpSyncService({
+      configDir: dir,
+      settingsPath,
+      managedRuntime: true,
+      tls: { cert: join(dir, 'tls/leaves/old/cert.pem'), key: join(dir, 'tls/leaves/old/key.pem'), ca: join(caDir, 'ca.crt') },
+      env: {},
+      reloadTls,
+      fetch: fetchMock,
+      ensureCertificates,
+      detectNetwork: async () => ({
+        primaryIp: '192.168.1.77',
+        allLanIps: ['192.168.1.77', '10.0.0.5'],
+        signature: '192.168.1.77|10.0.0.5,192.168.1.77',
+      }),
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+
+    expect(svc.isEnabled()).toBe(true);
+    const res = await svc.syncOnce();
+    expect(res).toEqual({ ip: '192.168.1.77', duckdnsOk: true, certReloaded: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toContain('domains=mybox');
+    expect(fetchMock.mock.calls[0][0]).toContain('ip=192.168.1.77');
+    expect(ensureCertificates).toHaveBeenCalledWith(dir, { ips: ['192.168.1.77', '10.0.0.5'] });
+    expect(reloadTls).toHaveBeenCalledWith(nextTls);
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).tls.cert).toBe(nextTls.cert);
+    expect(JSON.parse(readFileSync(join(dir, 'service-state.json'), 'utf8')).tlsCertificate).toBe(nextTls.cert);
+    expect(svc.getStatus()).toMatchObject({ lastSyncedIp: '192.168.1.77', lastSyncedDomain: 'mybox', lastError: null });
+  });
+});
+
+describe('plugins/roaming HTTP endpoints & Hub-only boundary', () => {
+  it('marks /api/roaming/* as hub-only and serves status, config, sync, export-relay, and check without leaking tokens', async () => {
+    expect(isRelayable('/api/roaming/status')).toBe(false);
+    expect(isRelayable('/api/roaming/config')).toBe(false);
+
+    const dir = makeTempDir();
+    const app = express();
+    app.use(express.json());
+    const reloadConfig = vi.fn();
+    const syncOnce = vi.fn(async () => ({ ip: '192.168.1.20', duckdnsOk: true, certReloaded: false }));
+    const fetchMock = vi.fn(async (url) => {
+      if (String(url).includes('dns.alidns.com')) {
+        return { ok: true, status: 200, json: async () => ({ Status: 0, Answer: [{ type: 1, data: '192.168.1.20' }] }) };
+      }
+      return { ok: true, status: 200, text: async () => 'OK' };
+    });
+
+    const router = createRoamingRouter({
+      launch: {
+        configDir: dir,
+        host: '0.0.0.0',
+        port: 7681,
+        tls: { cert: join(dir, 'tls/cert.pem'), key: join(dir, 'tls/key.pem'), ca: join(dir, 'ca/ca.crt') },
+        managedRuntime: false,
+      },
+      http: { port: 7681, config: { host: '0.0.0.0', tls: { cert: join(dir, 'tls/cert.pem'), key: join(dir, 'tls/key.pem') } } },
+      auth: { loginOnly: (_req, _res, next) => next() },
+      lanIpSync: { reloadConfig, syncOnce, getStatus: () => ({ running: true, lastSyncedIp: '192.168.1.20', lastSyncedAt: 1234, lastError: null }) },
+      detectNetwork: async () => ({ primaryIp: '192.168.1.20', allLanIps: ['192.168.1.20'], signature: '192.168.1.20|192.168.1.20' }),
+      fetchFn: fetchMock,
+      probePing: async () => true,
+    });
+    app.use('/api/roaming', router);
+    const server = createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise((r) => server.close(r)));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    // Save config with secret DuckDNS token + custom HTTPS pagesUrl
+    const putRes = await fetch(`${base}/api/roaming/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        duckdns: { enabled: true, domain: 'mybox', token: 'top-secret-duckdns-token' },
+        relay: { pagesUrl: 'https://relay.example.com/' },
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const putJson = await putRes.json();
+    expect(JSON.stringify(putJson)).not.toContain('top-secret-duckdns-token');
+    expect(putJson.data.duckdns.hasToken).toBe(true);
+    expect(putJson.data.duckdns.fqdn).toBe('mybox.duckdns.org');
+    expect(putJson.data.relay.pagesUrl).toBe('https://relay.example.com/');
+    expect(putJson.data.pairingUri).toBe('anymux://connect?ip=192.168.1.20&port=7681&dns=mybox');
+    expect(reloadConfig).toHaveBeenCalledOnce();
+
+    // Trigger sync
+    const syncRes = await fetch(`${base}/api/roaming/sync`, { method: 'POST' });
+    expect((await syncRes.json()).data.sync.duckdnsOk).toBe(true);
+    expect(syncOnce).toHaveBeenCalledWith({ force: true });
+
+    // Export relay site into configDir/relay-site
+    const expRes = await fetch(`${base}/api/roaming/export-relay`, { method: 'POST' });
+    const expJson = await expRes.json();
+    expect(expRes.status).toBe(200);
+    expect(expJson.data.siteDir).toBe(join(dir, 'relay-site'));
+    expect(expJson.data.files).toContain('relay-config.js');
+    expect(readFileSync(join(dir, 'relay-site', 'relay-config.js'), 'utf8')).toContain('mybox.duckdns.org');
+
+    // Run 5-item connectivity self-check
+    const checkRes = await fetch(`${base}/api/roaming/check`, { method: 'POST' });
+    const checkJson = await checkRes.json();
+    expect(checkJson.data.items.map((i) => i.id)).toEqual([
+      'lanHttps',
+      'certSanMatch',
+      'pingEndpoint',
+      'duckdnsMatch',
+      'relayPageReachable',
+    ]);
+    expect(checkJson.data.items.find((i) => i.id === 'duckdnsMatch').status).toBe('pass');
+    expect(checkJson.data.items.find((i) => i.id === 'relayPageReachable').status).toBe('pass');
+  });
+});

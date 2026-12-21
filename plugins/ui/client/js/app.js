@@ -755,10 +755,26 @@ function init() {
   var headers = Auth.headers();
   fetch('/api/auth/check', { headers: headers })
     .then(async function (res) {
+      var hasWindow = typeof window !== 'undefined';
       if (res.status === 401) {
+        var prev = hasWindow ? window.__prevAuthToken : null;
+        var current = typeof Auth.getToken === 'function' ? Auth.getToken() : '';
+        if (prev && prev !== current) {
+          window.__prevAuthToken = null;
+          var prevHeaders = { Authorization: 'Bearer ' + prev };
+          try {
+            var retry = await fetch('/api/auth/check', { headers: prevHeaders });
+            if (retry && retry.ok) {
+              if (typeof Auth.setToken === 'function') Auth.setToken(prev);
+              _startApp();
+              return;
+            }
+          } catch (_e) { /* fall through to unauthorized handling */ }
+        }
         if (!await Api.handleUnauthorized('/api/auth/check', headers)) _startApp();
         return;
       }
+      if (hasWindow) window.__prevAuthToken = null;
       _startApp();
     })
     .catch(function () {

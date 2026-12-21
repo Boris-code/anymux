@@ -16,10 +16,11 @@ import express from 'express';
 import {
   createLoginRateLimiter,
   createToken,
-  deleteToken,
   flushTokenPersistence,
   initTokenPersistence,
   isTrustedLocalRequest,
+  parseBearerToken,
+  revokeToken,
   startTokenReaper,
   tokenAuth,
   verifyPassword,
@@ -85,8 +86,8 @@ function loginRouter({ tokens, credentials, configDir }) {
   });
 
   router.post('/logout', (req, res) => {
-    const parts = String(req.headers.authorization || '').split(' ');
-    if (parts.length === 2 && parts[0] === 'Bearer') deleteToken(tokens, parts[1]);
+    const token = parseBearerToken(req.headers.authorization);
+    if (token) revokeToken(tokens, token);
     res.json({ success: true, data: null, error: null });
   });
 
@@ -118,11 +119,30 @@ export function apply(ctx, config = {}) {
   const apiGuard = tokenAuth(tokens, { isServiceToken: node.isNodeToken, allowLocal });
   const loginOnly = tokenAuth(tokens, { allowLocal });
 
+  // Unauthenticated preflight/reachability probe for relay jump pages and
+  // roaming self-check (supports Chrome Private Network Access preflights).
+  const ping = express.Router();
+  const handlePing = (req, res) => {
+    const origin = req.get('origin');
+    res.set('Access-Control-Allow-Origin', origin || '*');
+    if (origin) res.set('Vary', 'Origin');
+    res.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.set('Access-Control-Allow-Private-Network', 'true');
+    res.set('Cache-Control', 'no-store');
+    res.status(204).end();
+  };
+  ping.options('/', handlePing);
+  ping.get('/', handlePing);
+  ctx.http.mount('/api/auth/ping', ping, { json: false });
+
   // Whether this browser's login on this panel still holds: the page asks
   // when another server answered 401, which proves nothing about this login.
   const check = express.Router();
   check.get('/', (req, res, next) => (guarded ? loginOnly : (_req, _res, pass) => pass())(req, res, () => {
-    res.json({ success: true, data: { authenticated: true }, error: null });
+    const trusted = guarded ? Boolean(req.authInfo && req.authInfo.trusted) : true;
+    const local = Boolean(req.authInfo && req.authInfo.local);
+    res.json({ success: true, data: { authenticated: true, trusted, local }, error: null });
   }));
   ctx.http.mount('/api/auth/check', check);
 
@@ -132,6 +152,7 @@ export function apply(ctx, config = {}) {
       const path = normalizeAuthPathname(req);
       if (req.method === 'GET' && path === '/login.html' && allowLocal(req)) return res.redirect('/');
       if (!(path === '/api' || path.startsWith('/api/'))) return next();
+      if (path === '/api/auth/ping') return next();
       if (enabled && path.startsWith('/api/auth/')) return next();
       return apiGuard(req, res, next);
     });

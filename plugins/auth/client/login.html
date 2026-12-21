@@ -8,19 +8,39 @@
   <meta name="color-scheme" content="dark light">
   <title>登录 — Anymux</title>
   <script>
-    // The panel may have a new IP (and an empty origin's storage). Keep the
-    // relay's selected palette through this login, before the first paint.
+    // Runs before Theme and before first paint:
+    // 1. Preserve relay palette & strict relay=1 flow flag on a new IP origin.
+    // 2. If a local session token already exists, immediately mask the login
+    //    card (html.auth-checking) and fire /api/auth/check in parallel with
+    //    theme.js + relay-config.js so authenticated users see ZERO frames of
+    //    the login form.
     try {
       var entryQuery = new URLSearchParams(location.search);
+      var entryRelay = entryQuery.get('relay') === '1';
       var entryTheme = entryQuery.get('theme');
-      if (entryQuery.get('relay') && entryTheme && /^[a-z][a-z0-9-]{0,63}$/.test(entryTheme)) {
-        window.__loginEntryTheme = entryTheme;
-      }
-      if (entryQuery.get('relay') === '1') {
+      if (entryRelay) {
+        window.__loginIsRelay = true;
         try { localStorage.setItem('tmux_relay_login', '1'); } catch (_e) {}
+        if (entryTheme && entryTheme !== 'undefined' && entryTheme !== 'null' && /^[a-z][a-z0-9-]{0,63}$/.test(entryTheme)) {
+          window.__loginEntryTheme = entryTheme;
+          try { localStorage.setItem('tmux_theme', entryTheme); } catch (_e) {}
+        }
       }
-      if (window.__loginEntryTheme) {
-        try { localStorage.setItem('tmux_theme', window.__loginEntryTheme); } catch (_e) {}
+      var existingToken = null;
+      try { existingToken = localStorage.getItem('tmux_auth_token'); } catch (_e) {}
+      if (existingToken && typeof fetch === 'function') {
+        document.documentElement.classList.add('auth-checking');
+        window.__earlyAuthToken = existingToken;
+        window.__earlyAuthCheck = fetch('/api/auth/check', {
+          headers: { 'Authorization': 'Bearer ' + existingToken },
+        }).then(function (res) {
+          if (!res || !res.ok) return { ok: false, data: null };
+          return res.json().catch(function () { return null; }).then(function (body) {
+            return { ok: true, data: body && body.data ? body.data : null };
+          });
+        }).catch(function () {
+          return { ok: false, data: null };
+        });
       }
     } catch (_e) {}
   </script>
@@ -58,6 +78,11 @@
       color: var(--login-text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
       -webkit-font-smoothing: antialiased;
+    }
+    html.auth-checking .login-card {
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
     }
     body { min-height: 100vh; min-height: 100dvh; }
     button, input { font: inherit; }
@@ -264,7 +289,7 @@
           <input type="text" id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code"
                  pattern="[0-9]*" maxlength="6" placeholder="6 位数字">
         </div>
-        <label class="login-trust"><input type="checkbox" id="trusted"><span>信任此设备</span></label>
+        <label class="login-trust"><input type="checkbox" id="trusted"><span>信任此设备（跨 IP 漫游免登）</span></label>
         <button type="submit" class="login-btn" id="login-btn">进入工作台</button>
       </form>
       <div class="login-error" id="login-error" role="alert" aria-live="polite"></div>
@@ -274,30 +299,89 @@
   <script>
     (function () {
       var TOKEN_KEY = 'tmux_auth_token';
-      // Written by scripts/setup-relay.sh per deployment (gitignored); empty on
-      // a fresh clone, which then behaves as a plain login page.
+      var RELAY_KEY = 'tmux_relay_login';
+      // Dynamically served from user configDir / settings.json; empty when unconfigured.
       var RELAY_PAGE = window.PANEL_RELAY_PAGE || '';
 
-      // Focus the username input on desktop pointer devices without setting the
-      // HTML autofocus attribute (which would raise soft keyboards on mobile).
-      try {
-        if (window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
-          var userEl = document.getElementById('username');
-          if (userEl && !userEl.value) userEl.focus();
-        }
-      } catch (_e) {}
+      function navigate(url) {
+        window.location.replace(url);
+      }
 
-      // If already authenticated, redirect to main app
-      var existing = null;
-      try { existing = localStorage.getItem(TOKEN_KEY); } catch (e) {}
-      if (existing) {
-        fetch('/api/auth/check', {
-          headers: { 'Authorization': 'Bearer ' + existing },
-        })
-          .then(function (res) {
-            if (res.ok) window.location.href = '/';
-          })
-          .catch(function () {});
+      function currentPanelTheme() {
+        var panelTheme = '';
+        try {
+          if (window.Theme && typeof window.Theme.getCurrent === 'function') {
+            panelTheme = window.Theme.getCurrent() || '';
+          }
+          if (!panelTheme) panelTheme = localStorage.getItem('tmux_theme') || '';
+        } catch (_e) {}
+        return (panelTheme && panelTheme !== 'undefined' && /^[a-z][a-z0-9-]{0,63}$/.test(panelTheme)) ? panelTheme : '';
+      }
+
+      function buildRelayDepositUrl(token) {
+        if (window.location.protocol !== 'https:') return '';
+        var rawDest = (typeof window.__anymuxBuiltinRelay === 'string' && window.__anymuxBuiltinRelay) || RELAY_PAGE;
+        if (!rawDest) return '';
+        try {
+          var dest = new URL(rawDest);
+          if (dest.protocol !== 'https:' || dest.username || dest.password) return '';
+          var panelTheme = currentPanelTheme();
+          if (panelTheme) dest.searchParams.set('theme', panelTheme);
+          dest.hash = new URLSearchParams({
+            store: token,
+            return: window.location.origin + '/',
+          }).toString();
+          return dest.href;
+        } catch (_e) {
+          return '';
+        }
+      }
+
+      function isRelayFlow() {
+        var relayParam = new URLSearchParams(window.location.search).get('relay');
+        if (relayParam === '1') return true;
+        if (relayParam === '0') return false;
+        try { return localStorage.getItem(RELAY_KEY) === '1'; } catch (_e) { return false; }
+      }
+
+      function focusUsernameIfDesktop() {
+        try {
+          if (window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+            var userEl = document.getElementById('username');
+            if (userEl && !userEl.value) userEl.focus();
+          }
+        } catch (_e) {}
+      }
+
+      // Default "Trust this device" on when arriving from a relay hop so roaming
+      // users do not inadvertently mint a 24-hour non-roaming token.
+      var trustedBox = document.getElementById('trusted');
+      if (trustedBox && new URLSearchParams(window.location.search).get('relay') === '1') {
+        trustedBox.checked = true;
+      }
+
+      // Complete early zero-flash auth check started in <head>.
+      if (window.__earlyAuthCheck && window.__earlyAuthToken) {
+        var checkedToken = window.__earlyAuthToken;
+        window.__earlyAuthCheck.then(function (result) {
+          if (result && result.ok) {
+            var isTrusted = Boolean(result.data && result.data.trusted === true);
+            if (new URLSearchParams(window.location.search).get('relay') === '1' && isTrusted) {
+              var depositUrl = buildRelayDepositUrl(checkedToken);
+              if (depositUrl) {
+                navigate(depositUrl);
+                return;
+              }
+            }
+            navigate('/');
+            return;
+          }
+          document.documentElement.classList.remove('auth-checking');
+          focusUsernameIfDesktop();
+        });
+      } else {
+        document.documentElement.classList.remove('auth-checking');
+        focusUsernameIfDesktop();
       }
 
       var form = document.getElementById('login-form');
@@ -339,27 +423,18 @@
             data = data && typeof data === 'object' ? data : {};
             if (data.success && data.data && data.data.token) {
               try { localStorage.setItem(TOKEN_KEY, data.data.token); }
-              catch (e) { showError('客户端无法保存登录状态，请检查存储设置后重试'); return; }
-              var relay = new URLSearchParams(window.location.search).get('relay');
-              // A rejected handoff reaches /login.html without its old query.
-              // Keep the configured relay in sync so the next cold start uses this login.
-              try { relay = relay || localStorage.getItem('tmux_relay_login') === '1'; } catch (e) {}
-              if (relay && RELAY_PAGE) {
-                // Stored above first, so a failed bounce still leaves a session.
-                var panelTheme = '';
-                try {
-                  if (window.Theme && typeof window.Theme.getCurrent === 'function') {
-                    panelTheme = window.Theme.getCurrent() || '';
-                  }
-                  if (!panelTheme) panelTheme = localStorage.getItem('tmux_theme') || '';
-                } catch (e) {}
-                window.location.replace(
-                  RELAY_PAGE + (panelTheme ? '?theme=' + encodeURIComponent(panelTheme) : '') +
-                  '#store=' + encodeURIComponent(data.data.token) +
-                  '&return=' + encodeURIComponent(window.location.origin + '/'));
-              } else {
-                window.location.href = '/';
+              catch (_e) { showError('客户端无法保存登录状态，请检查存储设置后重试'); return; }
+              // Only write back to relay when over HTTPS, in a strict relay flow,
+              // AND the server confirmed this is a non-expiring trusted token.
+              var isTrusted = data.data.trusted === true;
+              if (isRelayFlow() && isTrusted) {
+                var depositUrl = buildRelayDepositUrl(data.data.token);
+                if (depositUrl) {
+                  navigate(depositUrl);
+                  return;
+                }
               }
+              navigate('/');
             } else {
               showError(data.error || '登录失败，请检查账号和验证码');
             }

@@ -73,6 +73,8 @@ describe('desktop settings and lifecycle', () => {
     expect(validateSettings({ prepareMosh: false }, settings).prepareMosh).toBe(false);
     expect(settings.relay.domain).toBe('mybox');
     expect(settings.relay.pagesURL).toBe('https://example.github.io/panel/');
+    const customDomain = validateSettings({ password: 'valid-password', relay: { domain: 'mybox', pagesURL: 'https://relay.example.com/app' } });
+    expect(customDomain.relay.pagesURL).toBe('https://relay.example.com/app/');
     expect(() => validateSettings({ password: 'valid-password', relay: { pagesURL: 'javascript:alert(1)' } })).toThrow('HTTPS');
   });
 
@@ -401,9 +403,10 @@ describe('desktop settings and lifecycle', () => {
     const result = await manager.execute('export-relay');
     expect(result.ok).toBe(true);
     const names = await readdir(manager.paths.relaySite);
-    expect(names.sort()).toEqual(['ca.crt', 'index.html', 'preview.html', 'relay.js', 'robots.txt', 'theme.js', 'themes.html']);
+    expect(names.sort()).toEqual(['ca.crt', 'index.html', 'preview.html', 'relay-config.js', 'relay.js', 'robots.txt', 'theme.js', 'themes.html']);
     for (const name of names) expect(await readFile(join(manager.paths.relaySite, name), 'utf8')).not.toContain('do-not-publish');
-    expect(await readFile(join(manager.paths.relaySite, 'preview.html'), 'utf8')).not.toContain('src="relay.js"');
+    expect(await readFile(join(manager.paths.relaySite, 'preview.html'), 'utf8')).not.toContain('relay.js');
+    expect(await readFile(join(manager.paths.relaySite, 'relay-config.js'), 'utf8')).toContain('mybox.duckdns.org');
   });
 
   it.skipIf(process.platform !== 'darwin')('prefers signed Helper .app executables in LaunchAgents when present in the runtime bundle (with legacy fallback)', async () => {
