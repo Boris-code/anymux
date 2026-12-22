@@ -29,6 +29,9 @@
   var batchDepth = 0;
   var batchDirty = false;
   var batchHasStateChange = false;
+  // Session-local manual overrides for multi-pane window expansion:
+  // serverId -> { [windowId]: 'expanded' | 'collapsed' }.
+  var windowExpandOverrides = Object.create(null);
   var state = initialState();
 
   function initialState() {
@@ -218,6 +221,9 @@
   }
 
   function removeServer(serverId) {
+    if (serverId && windowExpandOverrides[serverId]) {
+      delete windowExpandOverrides[serverId];
+    }
     state = assign({}, state, {
       entities: {
         serversById: omit(state.entities.serversById, serverId),
@@ -312,6 +318,61 @@
 
   function toggleSessionExpanded(serverId, sessionId) {
     setSessionExpanded(serverId, sessionId, !isSessionExpanded(serverId, sessionId));
+  }
+
+  function isAutoExpandStageMode(mode) {
+    return mode === 'tile' || mode === 'workplane';
+  }
+
+  function getWindowExpandOverride(serverId, windowId) {
+    if (!serverId || !windowId) return null;
+    var map = windowExpandOverrides[serverId];
+    return (map && (map[windowId] === 'expanded' || map[windowId] === 'collapsed'))
+      ? map[windowId]
+      : null;
+  }
+
+  function isWindowExpanded(serverId, windowId, options) {
+    if (!serverId || !windowId) return false;
+    var override = getWindowExpandOverride(serverId, windowId);
+    if (override === 'expanded') return true;
+    if (override === 'collapsed') return false;
+    var opts = options || {};
+    return Boolean(opts.active && isAutoExpandStageMode(opts.stageMode));
+  }
+
+  function setWindowExpanded(serverId, windowId, expanded) {
+    if (!serverId || !windowId) return;
+    var nextVal = expanded === true ? 'expanded' : (expanded === false ? 'collapsed' : null);
+    var map = windowExpandOverrides[serverId];
+    var currentVal = map ? (map[windowId] || null) : null;
+    if (currentVal === nextVal) return;
+    if (nextVal === null) {
+      if (map) {
+        delete map[windowId];
+        if (Object.keys(map).length === 0) delete windowExpandOverrides[serverId];
+      }
+    } else {
+      if (!map) {
+        map = Object.create(null);
+        windowExpandOverrides[serverId] = map;
+      }
+      map[windowId] = nextVal;
+    }
+    notify({ kind: 'ui' });
+  }
+
+  function toggleWindowExpanded(serverId, windowId, options) {
+    if (!serverId || !windowId) return;
+    var opts = options || {};
+    var currentlyExpanded = isWindowExpanded(serverId, windowId, opts);
+    var autoExpand = Boolean(opts.active && isAutoExpandStageMode(opts.stageMode));
+    var nextExpanded = !currentlyExpanded;
+    if (nextExpanded === autoExpand) {
+      setWindowExpanded(serverId, windowId, null);
+    } else {
+      setWindowExpanded(serverId, windowId, nextExpanded);
+    }
   }
 
   /**
@@ -451,6 +512,10 @@
     isSessionExpanded: isSessionExpanded,
     setSessionExpanded: setSessionExpanded,
     toggleSessionExpanded: toggleSessionExpanded,
+    getWindowExpandOverride: getWindowExpandOverride,
+    isWindowExpanded: isWindowExpanded,
+    setWindowExpanded: setWindowExpanded,
+    toggleWindowExpanded: toggleWindowExpanded,
     sanitizeUiPrefs: sanitizeUiPrefs,
     loadUiPrefs: loadUiPrefs,
     beginRequest: beginRequest,

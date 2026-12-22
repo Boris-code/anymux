@@ -3409,23 +3409,27 @@ export class SeamWindowSession {
 
     rail.draggable = true;
     rail.addEventListener('dragstart', (event) => {
-      const canDragTile = this.stageMode === 'tile' && this.panes.size >= 2;
-      const canDragSpatial = this._isSpatialFocusMode() && this.panes.size >= 2;
-      if ((!canDragTile && !canDragSpatial) || event.target.closest('button')) {
+      if (this.panes.size < 1 || !this._isPaneInputAllowed(paneId) || event.target?.closest?.('button, input, textarea, select')) {
         event.preventDefault();
         return;
       }
       this._draggingPaneId = paneId;
-      if (canDragSpatial) {
-        event.dataTransfer?.setData?.('text/plain', 'stage-pane:' + paneId);
-        try { event.dataTransfer?.setData?.('application/x-anymux-stage-pane', JSON.stringify({ kind: 'stage-pane', paneId })); } catch {}
-      } else {
-        event.dataTransfer?.setData?.('text/plain', paneId);
+      const payload = this._buildPaneDragPayload({ paneId, paneIds: [paneId] });
+      this.global.__anymuxPaneDrag = payload;
+      this.global.document?.body?.classList?.add('is-dragging-pane');
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData?.('text/plain', 'stage-pane:' + paneId);
+        try {
+          event.dataTransfer.setData?.('application/x-anymux-stage-pane', JSON.stringify(payload));
+        } catch {
+          // Plain-text payload remains available when custom types are restricted.
+        }
       }
-      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
     });
     rail.addEventListener('dragend', () => {
       this._draggingPaneId = null;
+      this._clearPaneDragContext();
       this.treeHost.querySelectorAll('.seam-pane.is-drop-target').forEach((n) => n.classList.remove('is-drop-target'));
     });
     el.addEventListener('dragover', (event) => {
@@ -3437,11 +3441,17 @@ export class SeamWindowSession {
       if (!el.contains(event.relatedTarget)) el.classList.remove('is-drop-target');
     });
     el.addEventListener('drop', (event) => {
-      event.preventDefault();
       el.classList.remove('is-drop-target');
-      const src = this._draggingPaneId || event.dataTransfer?.getData?.('text/plain');
+      if (this.stageMode !== 'tile') return;
+      let src = this._draggingPaneId;
+      if (!src) {
+        const raw = event.dataTransfer?.getData?.('text/plain') || '';
+        src = raw.startsWith('stage-pane:') ? raw.slice('stage-pane:'.length) : raw;
+      }
       this._draggingPaneId = null;
-      if (src && src !== paneId) this.onAction('swap-panes', { paneId: src, targetPaneId: paneId });
+      if (!src || src === paneId || !this.panes.has(src)) return;
+      event.preventDefault();
+      this.onAction('swap-panes', { paneId: src, targetPaneId: paneId });
     });
 
     this.panes.set(paneId, entry);
@@ -4944,6 +4954,9 @@ export class SeamWindowSession {
         isActive: true,
         activePaneId: targetEntry.paneId,
         canDissolveActive: Boolean(activeGroupEntry),
+        stageGroup: serializeStageGroup(stageGroup),
+        paneIds: stageIds,
+        dragGroupId: activeGroupEntry?.id || null,
       });
     }
 
@@ -4973,6 +4986,9 @@ export class SeamWindowSession {
         minIndex: groupModel.minIndex,
         lastFocusedAt: groupModel.lastFocusedAt || 0,
         groupModel,
+        stageGroup: serializeStageGroup(prunedRoot),
+        paneIds: validIds,
+        dragGroupId: g.id,
       });
     }
 
@@ -5002,6 +5018,9 @@ export class SeamWindowSession {
           minIndex: groupModel.minIndex,
           lastFocusedAt: groupModel.lastFocusedAt || 0,
           groupModel,
+          stageGroup: null,
+          paneIds: [entry.paneId],
+          dragGroupId: null,
         });
         continue;
       }
@@ -5066,6 +5085,13 @@ export class SeamWindowSession {
       onDropOnStage: (sourcePaneId, targetPaneId, zone) => this.handleStageDrop({ sourcePaneId, targetPaneId, zone }),
       onOpenUrl: (url) => this._openCardUrl(url),
       onClosePane: (paneId) => this._requestCloseCollapsedPane(paneId),
+      dragContext: {
+        serverId: this.target.serverId,
+        sessionId: this.target.sessionId,
+        windowId: this.target.windowId,
+        sourcePaneCount: this.panes.size,
+        canMovePane: this.panes.size >= 1 && this._isPaneInputAllowed(targetEntry?.paneId),
+      },
       onHoverFreezeChange: (frozen) => {
         const nextFrozen = Boolean(frozen);
         const wasFrozen = Boolean(this._wingHoverFrozen);
@@ -5715,6 +5741,86 @@ export class SeamWindowSession {
       return this.splitPaneIntoStage(sourcePaneId, zone, anchor);
     }
     return false;
+  }
+
+  _buildPaneDragPayload({ paneId, paneIds = null, groupId = null, stageGroup = null } = {}) {
+    const rawIds = Array.isArray(paneIds) && paneIds.length ? paneIds : (paneId ? [paneId] : []);
+    const uniqueIds = [...new Set(rawIds.filter((id) => typeof id === 'string' && id))];
+    const primaryPaneId = (paneId && uniqueIds.includes(paneId)) ? paneId : (uniqueIds[0] || paneId || '');
+    const serializedGroup = uniqueIds.length >= 2 && stageGroup ? serializeStageGroup(stageGroup) : null;
+    const isGroup = uniqueIds.length >= 2 && Boolean(serializedGroup);
+    return {
+      kind: 'stage-pane',
+      serverId: this.target.serverId,
+      sessionId: this.target.sessionId,
+      windowId: this.target.windowId,
+      paneId: primaryPaneId,
+      paneIds: uniqueIds.length ? uniqueIds : (primaryPaneId ? [primaryPaneId] : []),
+      groupId: isGroup ? (groupId || null) : null,
+      stageGroup: isGroup ? serializedGroup : null,
+      sourcePaneCount: this.panes.size,
+    };
+  }
+
+  _clearPaneDragContext({ onlyOwnWindow = false } = {}) {
+    const current = this.global?.__anymuxPaneDrag;
+    if (onlyOwnWindow && current && (current.serverId !== this.target.serverId || current.windowId !== this.target.windowId)) {
+      return;
+    }
+    if (current?.kind === 'stage-pane') {
+      this.global.__anymuxPaneDrag = null;
+    }
+    if (!onlyOwnWindow || current) {
+      this.global?.document?.body?.classList?.remove('is-dragging-pane');
+    }
+  }
+
+  removeMovedPanesFromStage(paneIds) {
+    if (this.disposed) return false;
+    const movedList = [...new Set((Array.isArray(paneIds) ? paneIds : [paneIds]).filter((id) => typeof id === 'string' && id))];
+    if (!movedList.length) return false;
+    const movedSet = new Set(movedList);
+    let changed = false;
+
+    const prevGroupsJson = JSON.stringify(serializeStageGroups(this.stageGroups));
+    let nextGroups = this.stageGroups;
+    for (const id of movedSet) {
+      nextGroups = removePaneFromStageGroups(nextGroups, id);
+    }
+    if (JSON.stringify(serializeStageGroups(nextGroups)) !== prevGroupsJson) {
+      this.stageGroups = nextGroups;
+      changed = true;
+    }
+
+    if (this.activeStageGroupId && !this.stageGroups.some((g) => g.id === this.activeStageGroupId)) {
+      this.activeStageGroupId = null;
+      changed = true;
+    }
+
+    if (this.stageGroup) {
+      let nextRoot = this.stageGroup;
+      let removedFromStage = false;
+      for (const id of movedSet) {
+        if (!nextRoot) break;
+        if (containsStagePane(nextRoot, id)) {
+          nextRoot = removePaneFromStageGroup(nextRoot, id).root;
+          removedFromStage = true;
+        }
+      }
+      if (removedFromStage) {
+        if (!nextRoot) {
+          const fallbackId = [...this.panes.keys()].find((id) => !movedSet.has(id)) || null;
+          nextRoot = fallbackId ? createStageGroup(fallbackId) : null;
+        }
+        this.stageGroup = nextRoot;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this._notifyStageView({ persist: true });
+    }
+    return changed;
   }
 
   _shouldSqueezeDeck() {
@@ -7577,10 +7683,97 @@ export class SeamWindowSession {
     });
   }
 
+  _buildMoveToWindowMenuItem({ paneId, paneIds = null, groupId = null, stageGroup = null } = {}) {
+    const serverId = this.target?.serverId;
+    const workspace = this.global?.Store?.getState?.()?.entities?.workspaceByServerId?.[serverId]
+      || this.global?.AppShell?.workspace?.(serverId)
+      || null;
+    if (!workspace || workspace.provider !== 'tmux') return null;
+
+    const effectiveIds = [...new Set(
+      (Array.isArray(paneIds) && paneIds.length ? paneIds : (paneId ? [paneId] : []))
+        .filter((id) => typeof id === 'string' && id),
+    )];
+    if (!effectiveIds.length) return null;
+
+    const primaryPaneId = (paneId && effectiveIds.includes(paneId)) ? paneId : effectiveIds[0];
+    const currentWindowId = this.target?.windowId || null;
+    const currentSessionId = this.target?.sessionId || null;
+    const serializedGroup = effectiveIds.length >= 2 && stageGroup ? serializeStageGroup(stageGroup) : null;
+    const resolvedGroupId = serializedGroup ? (groupId || null) : null;
+    const movingAllPanes = effectiveIds.length >= this.panes.size;
+
+    const sessions = (Array.isArray(workspace.sessions) ? workspace.sessions : []).filter((s) => s && s.id);
+    const orderedSessions = [
+      ...sessions.filter((s) => s.id === currentSessionId),
+      ...sessions.filter((s) => s.id !== currentSessionId),
+    ];
+    const multiSession = orderedSessions.length > 1;
+
+    const windowItems = [];
+    for (const sess of orderedSessions) {
+      const sessName = sess.name || sess.id;
+      const otherWins = (Array.isArray(sess.windows) ? sess.windows : []).filter((w) => w && w.id && w.id !== currentWindowId);
+      if (!otherWins.length) continue;
+      if (multiSession && windowItems.length > 0) {
+        windowItems.push({ separator: true });
+      }
+      for (const win of otherWins) {
+        const winLabel = win.name || ('窗口 ' + (win.index ?? win.id));
+        const label = multiSession ? `${sessName} / ${winLabel}` : winLabel;
+        windowItems.push({
+          id: 'move-to-win-' + win.id,
+          label,
+          action: () => this.onAction('move-to-window', {
+            serverId,
+            sourceWindowId: currentWindowId,
+            paneId: primaryPaneId,
+            paneIds: effectiveIds,
+            targetWindowId: win.id,
+            groupId: resolvedGroupId,
+            stageGroup: serializedGroup,
+            targetLabel: label,
+          }),
+        });
+      }
+    }
+
+    const sessionNewItems = [];
+    for (const sess of orderedSessions) {
+      if (sess.id === currentSessionId && movingAllPanes) continue;
+      const sessName = sess.name || sess.id;
+      sessionNewItems.push({
+        id: 'move-to-session-' + sess.id,
+        label: `新建窗口（${sessName}）`,
+        action: () => this.onAction('move-to-window', {
+          serverId,
+          sourceWindowId: currentWindowId,
+          paneId: primaryPaneId,
+          paneIds: effectiveIds,
+          targetSessionId: sess.id,
+          groupId: resolvedGroupId,
+          stageGroup: serializedGroup,
+          targetLabel: sessName,
+        }),
+      });
+    }
+
+    const children = [
+      ...windowItems,
+      ...(windowItems.length && sessionNewItems.length ? [{ separator: true }] : []),
+      ...sessionNewItems,
+    ];
+    if (!children.length) {
+      return { id: 'move-to-window', label: '移动到窗口', disabled: true };
+    }
+    return { id: 'move-to-window', label: '移动到窗口', children };
+  }
+
   _openPaneRailMenu(paneId, pos = {}) {
     const ContextMenu = this.global.ContextMenu;
     if (!ContextMenu) return false;
     const entry = this.panes.get(paneId);
+    const moveMenuItem = this._buildMoveToWindowMenuItem({ paneId });
     ContextMenu.open({
       ...(Number.isFinite(pos.x) ? { x: pos.x } : {}),
       ...(Number.isFinite(pos.y) ? { y: pos.y } : {}),
@@ -7609,6 +7802,7 @@ export class SeamWindowSession {
         { id: 'zoom', label: this._isPaneFocusedStage(paneId) ? '还原窗格' : '最大化窗格', action: () => this._togglePaneZoom(paneId) },
         { id: 'rename', label: '重命名窗格', action: () => this.startRenamePane(paneId) },
         { id: 'break', label: '拆分为独立窗口', disabled: this.panes.size <= 1, action: () => this.onAction('break-pane', { paneId }) },
+        ...(moveMenuItem ? [moveMenuItem] : []),
         ...(!entry?.isRich ? [{ id: 'history', label: '更多历史', action: () => this.onAction('history', { paneId }) }, { id: 'clear', label: '清屏', action: () => this.onAction('clear-pane', { paneId }) }] : []),
         { separator: true },
         { id: 'respawn', label: '重置窗格', danger: true, action: () => this.onAction('respawn-pane', { paneId }) },
@@ -7676,6 +7870,8 @@ export class SeamWindowSession {
         if (this._isStageSplit()) {
           stagedItems.push({ id: 'unstage', label: '收回至后台', action: () => this.unstagePane(paneId) });
         }
+        const moveItem = this._buildMoveToWindowMenuItem({ paneId });
+        if (moveItem) stagedItems.push(moveItem);
         if (stagedItems.length) stagedItems.push({ separator: true });
         stagedItems.push({ id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) });
         return stagedItems;
@@ -7686,6 +7882,7 @@ export class SeamWindowSession {
         const paneId = memberRow.dataset.paneId;
         if (this.panes.has(paneId)) {
           const isStaged = this._isSpatialFocusMode() && containsStagePane(this.stageGroup, paneId);
+          const moveItem = isStaged ? null : this._buildMoveToWindowMenuItem({ paneId });
           ContextMenu.open({
             x: clientX,
             y: clientY,
@@ -7696,6 +7893,7 @@ export class SeamWindowSession {
                   { id: 'focus', label: '切换到主舞台', action: () => this.selectPane(paneId) },
                   { id: 'split-right', label: '向右拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'right') },
                   { id: 'split-bottom', label: '向下拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'bottom') },
+                  ...(moveItem ? [moveItem] : []),
                   { separator: true },
                   { id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) },
                 ],
@@ -7710,6 +7908,7 @@ export class SeamWindowSession {
         if (this.panes.has(paneId)) {
           const isWorkplane = paneCard.classList.contains('seam-wp-sheet');
           const isStaged = !isWorkplane && this._isSpatialFocusMode() && containsStagePane(this.stageGroup, paneId);
+          const moveItem = isStaged ? null : this._buildMoveToWindowMenuItem({ paneId });
           ContextMenu.open({
             x: clientX,
             y: clientY,
@@ -7717,6 +7916,7 @@ export class SeamWindowSession {
             items: isWorkplane
               ? [
                   { id: 'focus', label: '聚焦窗格', action: () => { this.selectPane(paneId); this.setStageMode('cockpit'); } },
+                  ...(moveItem ? [moveItem] : []),
                   { separator: true },
                   { id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) },
                 ]
@@ -7726,6 +7926,7 @@ export class SeamWindowSession {
                     { id: 'focus', label: '切换到主舞台', action: () => this.selectPane(paneId) },
                     { id: 'split-right', label: '向右拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'right') },
                     { id: 'split-bottom', label: '向下拉入分屏', action: () => this.splitPaneIntoStage(paneId, 'bottom') },
+                    ...(moveItem ? [moveItem] : []),
                     { separator: true },
                     { id: 'close', label: '关闭窗格', danger: true, action: () => this._requestCloseCollapsedPane(paneId) },
                   ],
@@ -7740,6 +7941,14 @@ export class SeamWindowSession {
         if (group) {
           const isActiveGroup = group.id === this.activeStageGroupId;
           const memberIds = [...collectStagePaneIds(group.root)].filter((id) => this.panes.has(id));
+          const moveGroupItem = memberIds.length
+            ? this._buildMoveToWindowMenuItem({
+              paneId: memberIds[0],
+              paneIds: memberIds,
+              groupId: group.id,
+              stageGroup: serializeStageGroup(group.root),
+            })
+            : null;
           ContextMenu.open({
             x: clientX,
             y: clientY,
@@ -7747,6 +7956,7 @@ export class SeamWindowSession {
             items: [
               ...(isActiveGroup ? [] : [{ id: 'select-group', label: '打开窗格组', action: () => this.selectStageGroup(group.id) }]),
               { id: 'dissolve-group', label: '解散窗格组', action: () => this.dissolveStageGroup(group.id) },
+              ...(moveGroupItem ? [moveGroupItem] : []),
               ...(memberIds.length ? [
                 { separator: true },
                 {
@@ -10462,6 +10672,7 @@ export class SeamWindowSession {
     this._cancelFlipDeferredSafetyFlush();
     this._cancelWingSettleTimer();
     this._clearWingPointerGuard({ flush: false });
+    this._clearPaneDragContext({ onlyOwnWindow: true });
     this._activeDragCleanup?.(false);
     cancelWorkplaneDrag(this.treeHost);
     this._clearJunctions();

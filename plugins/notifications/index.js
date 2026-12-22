@@ -25,7 +25,11 @@ export function apply(ctx) {
     if (instanceId) store.invalidateForServer(instanceId);
   });
   ctx.on('status/tmux-restarted', (info) => {
-    if (info?.nextInstance) store.invalidateForServer(info.nextInstance);
+    if (info?.nextInstance) {
+      store.invalidateForServer(info.nextInstance);
+    } else if (info && info.nextInstance === null) {
+      store.removeAllPaneBound({ reason: 'sessions-closed' });
+    }
   });
   ctx.http.mount('/api/notifications', createNotificationsRouter(store));
   ctx.provide('notifications', store);

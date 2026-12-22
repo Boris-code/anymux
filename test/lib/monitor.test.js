@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AgentEventService } from '../../lib/agent-events.js';
+import { NotificationStore } from '../../lib/notifications.js';
 import { StatusMonitor } from '../../lib/monitor.js';
 import { PerfTelemetryService } from '../../lib/perf-telemetry.js';
 
@@ -1639,6 +1640,367 @@ describe('StatusMonitor', () => {
         monitor2.stop();
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('notification auto-clear & real-time WS removal sync', () => {
+    function makeMonitorHarness({ nowRef }) {
+      const dir = mkdtempSync(join(tmpdir(), 'anymux-monitor-autoclear-'));
+      const store = new NotificationStore(join(dir, 'notifications.json'));
+      const agentEvents = new AgentEventService({ notificationStore: store, now: () => nowRef.now });
+      let currentSessions = [{ id: '$1', name: 'work', windows: 1, attached: true, lastActivity: '1' }];
+      let currentWindows = new Map([
+        ['$1', [{ id: '@1', index: 0, name: 'dev', active: true, width: 120, height: 40, bell: false, activity: 1 }]],
+      ]);
+      let currentPanes = new Map([
+        ['$1', [
+          { windowIndex: 0, paneId: '%5', command: 'claude', title: 'claude', path: '/repo', pid: 500 },
+          { windowIndex: 0, paneId: '%6', command: 'codex', title: 'codex', path: '/repo', pid: 600 },
+        ]],
+      ]);
+      let currentServerInstance = '500:1700000000';
+      const m = new StatusMonitor({
+        notificationStore: store,
+        agentEvents,
+        scanProcesses: async () => new Map([
+          [501, { pid: 501, ppid: 500, stat: 'S+', foreground: true, command: 'claude', basename: 'claude' }],
+          [601, { pid: 601, ppid: 600, stat: 'S+', foreground: true, command: 'codex', basename: 'codex' }],
+        ]),
+        snapshotServerState: async () => ({
+          serverInstance: currentServerInstance,
+          sessions: currentSessions,
+          windowsBySession: currentWindows,
+          paneCommandsBySession: currentPanes,
+        }),
+      });
+      const ws = createMockWs();
+      m.subscribe(ws);
+      const notifMsgs = () => ws.send.mock.calls.map(([r]) => JSON.parse(r)).filter((msg) => msg.type === 'notifications');
+      return {
+        dir,
+        store,
+        agentEvents,
+        m,
+        ws,
+        notifMsgs,
+        setTopology({ serverInstance, sessions, windows, panes }) {
+          if (serverInstance !== undefined) currentServerInstance = serverInstance;
+          if (sessions !== undefined) currentSessions = sessions;
+          if (windows !== undefined) currentWindows = windows;
+          if (panes !== undefined) currentPanes = panes;
+        },
+        cleanup() {
+          m.stop();
+          store.stopReaper();
+          rmSync(dir, { recursive: true, force: true });
+        },
+      };
+    }
+
+    it('removes blocking notices and broadcasts WS remove when permission resolves via terminal input, hooks, or next working turn', async () => {
+      const nowRef = { now: 1_700_000_100_000 };
+      vi.setSystemTime(nowRef.now);
+      const h = makeMonitorHarness({ nowRef });
+      try {
+        await h.m.poll();
+        h.ws.send.mockClear();
+
+        // 1. PermissionRequest creates a blocking notification on %5
+        const perm = h.agentEvents.ingest({
+          agent: 'claude',
+          event: 'PermissionRequest',
+          tool_name: 'Bash',
+          reason: 'Allow git status?',
+          session: 'work',
+          windowIndex: 0,
+          windowId: '@1',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+        });
+        h.m.handleAgentEvent(perm.event);
+        expect(h.store.getAll()).toHaveLength(1);
+        const permNoticeId = perm.notification.id;
+
+        // Direct terminal approval ('\r') clears permission -> deletes notice & broadcasts WS remove
+        h.ws.send.mockClear();
+        const inputRes = h.agentEvents.handleTerminalInput('%5', '\r');
+        expect(inputRes.changed).toBe(true);
+        h.m.handleAgentEvent(inputRes.event);
+        expect(h.store.getAll()).toHaveLength(0);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({
+            action: 'remove',
+            ids: [permNoticeId],
+            paneIds: ['%5'],
+          }),
+        });
+
+        // 2. Permission resolved to idle via SessionStart (or external clear) removes blocking notice & broadcasts WS remove
+        nowRef.now += 130_000;
+        vi.setSystemTime(nowRef.now);
+        const perm2 = h.agentEvents.ingest({
+          agent: 'claude',
+          event: 'PermissionRequest',
+          tool_name: 'ExitPlanMode',
+          interactiveKind: 'plan',
+          reason: 'Approve plan?',
+          session: 'work',
+          windowIndex: 0,
+          windowId: '@1',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+        });
+        h.m.handleAgentEvent(perm2.event);
+        expect(h.store.getAll().map((n) => n.id)).toEqual([perm2.notification.id]);
+
+        h.ws.send.mockClear();
+        nowRef.now += 1000;
+        vi.setSystemTime(nowRef.now);
+        const cleared = h.agentEvents.ingest({
+          agent: 'claude',
+          event: 'SessionStart',
+          session: 'work',
+          windowIndex: 0,
+          windowId: '@1',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+        });
+        h.m.handleAgentEvent(cleared.event);
+        expect(h.store.getAll()).toHaveLength(0);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({
+            action: 'remove',
+            ids: [perm2.notification.id],
+            paneIds: ['%5'],
+          }),
+        });
+
+        // 3. Turn finishes -> done notice created; starting a new working turn clears prior done notice
+        nowRef.now += 15_000;
+        vi.setSystemTime(nowRef.now);
+        const done = h.agentEvents.ingest({
+          agent: 'claude',
+          event: 'Stop',
+          session: 'work',
+          windowIndex: 0,
+          windowId: '@1',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+          last_assistant_message: 'All done',
+        });
+        h.m.handleAgentEvent(done.event);
+        expect(h.store.getAll()).toHaveLength(1);
+        const doneNoticeId = done.notification.id;
+
+        h.ws.send.mockClear();
+        nowRef.now += 2000;
+        vi.setSystemTime(nowRef.now);
+        const nextTurn = h.agentEvents.ingest({
+          agent: 'claude',
+          event: 'UserPromptSubmit',
+          session: 'work',
+          windowIndex: 0,
+          windowId: '@1',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+          prompt: 'Next task',
+        });
+        h.m.handleAgentEvent(nextTurn.event);
+        expect(h.store.getAll()).toHaveLength(0);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({
+            action: 'remove',
+            ids: [doneNoticeId],
+            paneIds: ['%5'],
+          }),
+        });
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it('clears pane notifications on pane PID respawn and self-heals stale loaded notices on late store attachment', async () => {
+      const nowRef = { now: 1_700_000_400_000 };
+      vi.setSystemTime(nowRef.now);
+      const h = makeMonitorHarness({ nowRef });
+      try {
+        await h.m.poll();
+        const n5 = h.agentEvents.ingest({
+          agent: 'claude', event: 'Stop', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%5',
+          tmuxServerPid: '500', serverInstance: '500:1700000000',
+        }).notification;
+        h.m.handleAgentEvent({ paneId: '%5', state: 'agent_stopped', agent: 'claude', windowId: '@1', tmuxServerPid: '500' });
+        expect(h.store.getAll().map((n) => n.id)).toEqual([n5.id]);
+
+        // Respawn %5 with a new PID -> clears %5's notice and broadcasts removal
+        h.ws.send.mockClear();
+        nowRef.now += 1000;
+        vi.setSystemTime(nowRef.now);
+        h.setTopology({
+          panes: new Map([
+            ['$1', [
+              { windowIndex: 0, paneId: '%5', command: 'zsh', title: 'zsh', path: '/repo', pid: 9999 },
+              { windowIndex: 0, paneId: '%6', command: 'codex', title: 'codex', path: '/repo', pid: 600 },
+            ]],
+          ]),
+        });
+        await h.m.poll();
+        expect(h.store.getAll()).toHaveLength(0);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({ action: 'remove', ids: [n5.id], paneIds: ['%5'] }),
+        });
+
+        // Late-attached NotificationStore with a closed-pane stale notice is reconciled immediately
+        const dir2 = mkdtempSync(join(tmpdir(), 'anymux-monitor-late-'));
+        try {
+          const lateStore = new NotificationStore(join(dir2, 'notifications.json'));
+          lateStore.add({
+            type: 'agent-event', state: 'waiting_attention', paneId: '%888', windowId: '@88',
+            session: 'gone', windowIndex: 0, serverInstance: '500:1700000000', timestamp: nowRef.now - 5000,
+          });
+          const liveNotice = lateStore.add({
+            type: 'agent-event', state: 'agent_stopped', paneId: '%6', windowId: '@1',
+            session: 'work', windowIndex: 0, serverInstance: '500:1700000000', timestamp: nowRef.now - 5000,
+          });
+          const detach = h.m.useNotificationStore(lateStore);
+          expect(lateStore.getAll().map((n) => n.id)).toEqual([liveNotice.id]);
+          detach();
+          lateStore.stopReaper();
+        } finally {
+          rmSync(dir2, { recursive: true, force: true });
+        }
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it('clears completed/failed notices on acknowledgePane while preserving active permission prompts unless includeAttention is true', async () => {
+      const nowRef = { now: 1_700_000_200_000 };
+      vi.setSystemTime(nowRef.now);
+      const h = makeMonitorHarness({ nowRef });
+      try {
+        await h.m.poll();
+
+        const blockEv = h.agentEvents.ingest({
+          agent: 'claude',
+          event: 'PermissionRequest',
+          tool_name: 'AskUserQuestion',
+          interactiveKind: 'question',
+          reason: 'Pick env?',
+          session: 'work',
+          windowIndex: 0,
+          windowId: '@1',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+        });
+        h.m.handleAgentEvent(blockEv.event);
+
+        const doneEv = h.agentEvents.ingest({
+          agent: 'codex',
+          event: 'Stop',
+          session: 'work',
+          windowIndex: 0,
+          windowId: '@1',
+          paneId: '%6',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+          last_assistant_message: 'Finished build',
+        });
+        h.m.handleAgentEvent(doneEv.event);
+        expect(h.store.getAll()).toHaveLength(2);
+
+        // Window ack (includeAttention=false): removes %6's done notice, preserves %5's active question prompt
+        h.ws.send.mockClear();
+        h.m.acknowledgePane({ windowId: '@1', includeAttention: false });
+        expect(h.store.getAll().map((n) => n.id)).toEqual([blockEv.notification.id]);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({
+            action: 'remove',
+            ids: [doneEv.notification.id],
+          }),
+        });
+
+        // Explicit attention dismiss (includeAttention=true) removes %5's blocking prompt and broadcasts removal
+        h.ws.send.mockClear();
+        h.m.acknowledgePane({ paneId: '%5', includeAttention: true });
+        expect(h.store.getAll()).toHaveLength(0);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({
+            action: 'remove',
+            ids: [blockEv.notification.id],
+          }),
+        });
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it('auto-prunes notices when panes, windows, or the last tmux session close while retaining standalone automation notices', async () => {
+      const nowRef = { now: 1_700_000_300_000 };
+      vi.setSystemTime(nowRef.now);
+      const h = makeMonitorHarness({ nowRef });
+      try {
+        await h.m.poll();
+
+        const n5 = h.agentEvents.ingest({
+          agent: 'claude', event: 'Stop', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%5',
+          tmuxServerPid: '500', serverInstance: '500:1700000000',
+        }).notification;
+        const n6 = h.agentEvents.ingest({
+          agent: 'codex', event: 'PermissionRequest', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%6',
+          tmuxServerPid: '500', serverInstance: '500:1700000000',
+        }).notification;
+        const autoNotice = h.store.add({
+          type: 'agent-event', source: 'automation', state: 'agent_stopped', windowName: 'nightly', reason: 'ok',
+        });
+
+        // Close %6 -> %6's notice is pruned and broadcast on next poll; %5 and automation stay
+        h.ws.send.mockClear();
+        nowRef.now += 1000;
+        vi.setSystemTime(nowRef.now);
+        h.setTopology({
+          panes: new Map([
+            ['$1', [{ windowIndex: 0, paneId: '%5', command: 'claude', title: 'claude', path: '/repo', pid: 500 }]],
+          ]),
+        });
+        await h.m.poll();
+        expect(h.store.getAll().map((n) => n.id)).toEqual([autoNotice.id, n5.id]);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({ action: 'remove', ids: [n6.id] }),
+        });
+
+        // Close the final session -> %5 is pruned and broadcast, standalone automation stays
+        h.ws.send.mockClear();
+        nowRef.now += 1000;
+        vi.setSystemTime(nowRef.now);
+        h.setTopology({
+          serverInstance: null,
+          sessions: [],
+          windows: new Map(),
+          panes: new Map(),
+        });
+        await h.m.poll();
+        expect(h.store.getAll().map((n) => n.id)).toEqual([autoNotice.id]);
+        expect(h.notifMsgs()).toContainEqual({
+          type: 'notifications',
+          data: expect.objectContaining({ action: 'remove', ids: [n5.id] }),
+        });
+      } finally {
+        h.cleanup();
       }
     });
   });

@@ -4732,4 +4732,313 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       f.close();
     }
   });
+
+  it('allows dragging pane rail in all view modes including single-pane windows, sets/clears __anymuxPaneDrag, respects read-only, and preserves tile swap', async () => {
+    const f = fixture();
+    const actions = [];
+    const session = new SeamWindowSession(f.win, {
+      container: f.host,
+      target,
+      onAction: (action, detail) => actions.push({ action, detail }),
+    });
+    const makeDT = () => {
+      const data = new Map();
+      return {
+        effectAllowed: '',
+        get types() { return [...data.keys()]; },
+        setData(k, v) { data.set(k, String(v)); },
+        getData(k) { return data.get(k) || ''; },
+      };
+    };
+    const fireDrag = (el, type, dt) => {
+      const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      el.dispatchEvent(ev);
+      return ev;
+    };
+
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 120, windowRows: 36, zoomed: false, sizeLease: 'owner', inputAllowed: true, foreignClient: false, soloClient: true,
+      }) });
+      // Single-pane window in tile, cockpit, deck, ribbon modes
+      sendLayout(socket, {
+        activePaneId: '%1',
+        panes: [{ id: '%1', index: 0, active: true, width: 120, height: 36, command: 'zsh' }],
+        tree: { type: 'pane', paneId: '%1', width: 120, height: 36 },
+      });
+
+      for (const mode of ['tile', 'cockpit', 'deck', 'ribbon']) {
+        session.setStageMode(mode);
+        const rail = f.host.querySelector('.seam-pane[data-pane-id="%1"] .seam-rail');
+        expect(rail?.draggable).toBe(true);
+        const dt = makeDT();
+        const ev = fireDrag(rail, 'dragstart', dt);
+        expect(ev.defaultPrevented).toBe(false);
+        expect(f.win.__anymuxPaneDrag).toEqual({
+          kind: 'stage-pane',
+          serverId: 'dev',
+          sessionId: '$1',
+          windowId: '@1',
+          paneId: '%1',
+          paneIds: ['%1'],
+          groupId: null,
+          stageGroup: null,
+          sourcePaneCount: 1,
+        });
+        expect(f.win.document.body.classList.contains('is-dragging-pane')).toBe(true);
+        expect(dt.getData('text/plain')).toBe('stage-pane:%1');
+        expect(JSON.parse(dt.getData('application/x-anymux-stage-pane'))).toEqual(f.win.__anymuxPaneDrag);
+
+        fireDrag(rail, 'dragend', dt);
+        expect(f.win.__anymuxPaneDrag).toBeNull();
+        expect(f.win.document.body.classList.contains('is-dragging-pane')).toBe(false);
+      }
+
+      // Clicking a button inside rail prevents dragstart
+      session.setStageMode('tile');
+      const railBtn = f.host.querySelector('.seam-pane[data-pane-id="%1"] .seam-rail button');
+      const dtBtn = makeDT();
+      const evBtn = fireDrag(railBtn, 'dragstart', dtBtn);
+      expect(evBtn.defaultPrevented).toBe(true);
+      expect(f.win.__anymuxPaneDrag).toBeNull();
+
+      // Read-only (inputAllowed=false) prevents dragstart
+      session.inputAllowed = false;
+      const railRo = f.host.querySelector('.seam-pane[data-pane-id="%1"] .seam-rail');
+      const dtRo = makeDT();
+      const evRo = fireDrag(railRo, 'dragstart', dtRo);
+      expect(evRo.defaultPrevented).toBe(true);
+      expect(f.win.__anymuxPaneDrag).toBeNull();
+      session.inputAllowed = true;
+
+      // Multi-pane tile swap still works and ignores self-drop
+      sendLayout(socket, {
+        activePaneId: '%1',
+        panes: [
+          { id: '%1', index: 0, active: true, width: 60, height: 36, command: 'zsh' },
+          { id: '%2', index: 1, active: false, width: 59, height: 36, command: 'zsh' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 120, height: 36,
+          children: [
+            { type: 'pane', paneId: '%1', width: 60, height: 36 },
+            { type: 'pane', paneId: '%2', width: 59, height: 36 },
+          ],
+        },
+      });
+      const rail1 = f.host.querySelector('.seam-pane[data-pane-id="%1"] .seam-rail');
+      const pane1 = f.host.querySelector('.seam-pane[data-pane-id="%1"]');
+      const pane2 = f.host.querySelector('.seam-pane[data-pane-id="%2"]');
+      const dtSwap = makeDT();
+      fireDrag(rail1, 'dragstart', dtSwap);
+      // Drop on self -> ignored
+      fireDrag(pane1, 'drop', dtSwap);
+      expect(actions).toEqual([]);
+      // Drop on pane2 -> triggers swap-panes with clean paneId (no stage-pane: prefix)
+      fireDrag(rail1, 'dragstart', dtSwap);
+      fireDrag(pane2, 'drop', dtSwap);
+      expect(actions).toEqual([{ action: 'swap-panes', detail: { paneId: '%1', targetPaneId: '%2' } }]);
+
+      // Disposing session mid-drag clears __anymuxPaneDrag and body class
+      fireDrag(rail1, 'dragstart', dtSwap);
+      expect(f.win.__anymuxPaneDrag?.paneId).toBe('%1');
+      session.dispose();
+      expect(f.win.__anymuxPaneDrag).toBeNull();
+      expect(f.win.document.body.classList.contains('is-dragging-pane')).toBe(false);
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('adds move-to-window submenu to rail, staged/background cards, member row, workplane sheet, and group cards for tmux workspaces', async () => {
+    const f = fixture();
+    const actions = [];
+    const menus = [];
+    let workspace = {
+      provider: 'tmux',
+      instanceId: '42:123',
+      sessions: [
+        {
+          id: '$1',
+          name: 'main',
+          windows: [
+            { id: '@1', index: 0, name: 'code', panes: [{ id: '%1' }, { id: '%2' }, { id: '%3' }] },
+            { id: '@2', index: 1, name: 'logs', panes: [{ id: '%5' }] },
+          ],
+        },
+        {
+          id: '$2',
+          name: 'ops',
+          windows: [
+            { id: '@3', index: 0, name: 'deploy', panes: [{ id: '%6' }] },
+          ],
+        },
+      ],
+    };
+    f.win.Store = {
+      getState: () => ({ entities: { workspaceByServerId: { dev: workspace } } }),
+    };
+    f.win.ContextMenu = { open: (spec) => menus.push(spec), installLongPress: () => () => {} };
+
+    const persisted = [];
+    const session = new SeamWindowSession(f.win, {
+      container: f.host,
+      target,
+      stageMode: 'cockpit',
+      onAction: (action, detail) => actions.push({ action, detail }),
+      onStageViewChange: (st, meta) => { if (meta?.persist) persisted.push(st); },
+    });
+
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 120, windowRows: 36, zoomed: false, sizeLease: 'owner', inputAllowed: true, foreignClient: false, soloClient: true,
+      }) });
+      sendLayout(socket, {
+        activePaneId: '%1',
+        panes: [
+          { id: '%1', index: 0, active: true, width: 40, height: 36, command: 'zsh' },
+          { id: '%2', index: 1, active: false, width: 40, height: 36, command: 'zsh' },
+          { id: '%3', index: 2, active: false, width: 38, height: 36, command: 'zsh' },
+        ],
+        tree: {
+          type: 'split', dir: 'row', width: 120, height: 36,
+          children: [
+            { type: 'pane', paneId: '%1', width: 40, height: 36 },
+            { type: 'pane', paneId: '%2', width: 40, height: 36 },
+            { type: 'pane', paneId: '%3', width: 38, height: 36 },
+          ],
+        },
+      });
+
+      // 1. Rail context menu includes move-to-window submenu with multi-session labels & new-window items
+      const rail1 = f.host.querySelector('.seam-pane[data-pane-id="%1"] .seam-rail');
+      rail1.dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      const railMove = menus.at(-1).items.find((it) => it.id === 'move-to-window');
+      expect(railMove?.label).toBe('移动到窗口');
+      expect(railMove.children.filter((c) => !c.separator).map((c) => c.label)).toEqual([
+        'main / logs',
+        'ops / deploy',
+        '新建窗口（main）',
+        '新建窗口（ops）',
+      ]);
+      railMove.children.find((c) => c.id === 'move-to-win-@2').action();
+      railMove.children.find((c) => c.id === 'move-to-session-$2').action();
+      expect(actions).toEqual([
+        {
+          action: 'move-to-window',
+          detail: {
+            serverId: 'dev',
+            sourceWindowId: '@1',
+            paneId: '%1',
+            paneIds: ['%1'],
+            targetWindowId: '@2',
+            groupId: null,
+            stageGroup: null,
+            targetLabel: 'main / logs',
+          },
+        },
+        {
+          action: 'move-to-window',
+          detail: {
+            serverId: 'dev',
+            sourceWindowId: '@1',
+            paneId: '%1',
+            paneIds: ['%1'],
+            targetSessionId: '$2',
+            groupId: null,
+            stageGroup: null,
+            targetLabel: 'ops',
+          },
+        },
+      ]);
+
+      // 2. Staged card & background card context menus include move-to-window
+      f.host.querySelector('.seam-wing-card[data-pane-id="%1"]')
+        .dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(menus.at(-1).items.find((it) => it.id === 'move-to-window')?.children?.length).toBeGreaterThan(0);
+
+      f.host.querySelector('.seam-wing-card[data-pane-id="%2"]')
+        .dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(menus.at(-1).items.find((it) => it.id === 'move-to-window')?.children?.length).toBeGreaterThan(0);
+
+      // 3. Split group (%1+%2): member row moves single pane, group card moves whole group with stageGroup
+      session.splitPaneIntoStage('%2', 'right');
+      const gid = session.activeStageGroupId;
+      const memberRow2 = f.host.querySelector(`.seam-wing-card[data-group-id="${gid}"] .seam-group-member-row[data-pane-id="%2"]`);
+      memberRow2.dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(menus.at(-1).items.find((it) => it.id === 'move-to-window')?.children?.length).toBeGreaterThan(0);
+
+      actions.length = 0;
+      const groupCard = f.host.querySelector(`.seam-wing-card.is-pane-group[data-group-id="${gid}"]`);
+      groupCard.dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      const groupMove = menus.at(-1).items.find((it) => it.id === 'move-to-window');
+      expect(groupMove?.children?.length).toBeGreaterThan(0);
+      groupMove.children.find((c) => c.id === 'move-to-win-@3').action();
+      expect(actions[0]).toMatchObject({
+        action: 'move-to-window',
+        detail: {
+          serverId: 'dev',
+          sourceWindowId: '@1',
+          paneId: '%1',
+          paneIds: ['%1', '%2'],
+          targetWindowId: '@3',
+          groupId: gid,
+        },
+      });
+      expect(actions[0].detail.stageGroup?.type).toBe('split');
+
+      // 4. Workplane sheet context menu includes move-to-window
+      session.setStageMode('workplane');
+      f.host.querySelector('.seam-wp-sheet[data-pane-id="%3"]')
+        .dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(menus.at(-1).items.find((it) => it.id === 'move-to-window')?.children?.length).toBeGreaterThan(0);
+
+      // 5. removeMovedPanesFromStage prunes moved panes from stageGroup & stageGroups and persists
+      session.setStageMode('cockpit');
+      persisted.length = 0;
+      expect(session.removeMovedPanesFromStage(['%1', '%2'])).toBe(true);
+      expect(session.stageGroups).toEqual([]);
+      expect(session.stageGroup).toEqual({ type: 'pane', paneId: '%3' });
+      expect(persisted.length).toBe(1);
+
+      // 6. Single-session single-window single-pane disables move-to-window; non-tmux omits it
+      workspace = {
+        provider: 'tmux',
+        instanceId: '42:123',
+        sessions: [{ id: '$1', name: 'main', windows: [{ id: '@1', index: 0, name: 'only', panes: [{ id: '%1' }] }] }],
+      };
+      sendLayout(socket, {
+        activePaneId: '%1',
+        panes: [{ id: '%1', index: 0, active: true, width: 120, height: 36, command: 'zsh' }],
+        tree: { type: 'pane', paneId: '%1', width: 120, height: 36 },
+      });
+      f.host.querySelector('.seam-pane[data-pane-id="%1"] .seam-rail')
+        .dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(menus.at(-1).items.find((it) => it.id === 'move-to-window')).toEqual({
+        id: 'move-to-window',
+        label: '移动到窗口',
+        disabled: true,
+      });
+
+      workspace = { provider: 'ssh', sessions: [] };
+      f.host.querySelector('.seam-pane[data-pane-id="%1"] .seam-rail')
+        .dispatchEvent(new f.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(menus.at(-1).items.find((it) => it.id === 'move-to-window')).toBeUndefined();
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
 });

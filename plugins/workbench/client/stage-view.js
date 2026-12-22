@@ -1,7 +1,7 @@
 // Spatial Stage View Engine: 5 stage modes, 3-tier Spatial Zoom, and 60fps WAAPI FLIP transitions.
 
 import { buildPaneCardModel, cleanTerminalLines } from './stage-card-model.js';
-import { computeDropZone } from './stage-group.js';
+import { collectStagePaneIds, computeDropZone, serializeStageGroup } from './stage-group.js';
 
 export const STAGE_MODES = [
   ['tile', '平铺', '1'],
@@ -1185,10 +1185,66 @@ function bindPaneCardSelection(card, paneId, onSelect, onSplitIn) {
   });
 }
 
-function enablePaneDrag(card, paneId, { onMicroClick = null } = {}) {
+function buildPaneDragPayload(paneId, extra = null) {
+  const rawIds = Array.isArray(extra?.paneIds) && extra.paneIds.length ? extra.paneIds : (paneId ? [paneId] : []);
+  const paneIds = [];
+  const seen = new Set();
+  for (const id of rawIds) {
+    if (typeof id !== 'string' || !id || seen.has(id)) continue;
+    seen.add(id);
+    paneIds.push(id);
+  }
+  const primaryPaneId = (typeof paneId === 'string' && paneId && (seen.has(paneId) || !paneIds.length))
+    ? paneId
+    : (paneIds[0] || '');
+  if (primaryPaneId && !seen.has(primaryPaneId)) paneIds.unshift(primaryPaneId);
+  const serializedGroup = paneIds.length >= 2 && extra?.stageGroup
+    ? serializeStageGroup(extra.stageGroup)
+    : null;
+  const isGroup = paneIds.length >= 2 && Boolean(serializedGroup);
+  return {
+    kind: 'stage-pane',
+    serverId: extra?.serverId ?? null,
+    sessionId: extra?.sessionId ?? null,
+    windowId: extra?.windowId ?? null,
+    paneId: primaryPaneId,
+    paneIds,
+    groupId: isGroup ? (extra?.groupId || null) : null,
+    stageGroup: isGroup ? serializedGroup : null,
+    sourcePaneCount: Number.isInteger(extra?.sourcePaneCount) ? extra.sourcePaneCount : Math.max(1, paneIds.length),
+  };
+}
+
+function collectRealGroupPaneIds(groupModel, explicitStageGroup = null, explicitPaneIds = null) {
+  if (Array.isArray(explicitPaneIds) && explicitPaneIds.length) {
+    return [...new Set(explicitPaneIds.filter((id) => typeof id === 'string' && id))];
+  }
+  if (explicitStageGroup) {
+    const fromTree = [...collectStagePaneIds(explicitStageGroup)].filter((id) => typeof id === 'string' && id);
+    if (fromTree.length) return fromTree;
+  }
+  const list = Array.isArray(groupModel?.members) && groupModel.members.length
+    ? groupModel.members
+    : (Array.isArray(groupModel?.visibleMembers) ? groupModel.visibleMembers : []);
+  const seen = new Set();
+  const ids = [];
+  for (const member of list) {
+    if (!member || typeof member.paneId !== 'string' || !member.paneId) continue;
+    if (member.kind === 'subagent' && !member.isJoined) continue;
+    if (seen.has(member.paneId)) continue;
+    seen.add(member.paneId);
+    ids.push(member.paneId);
+  }
+  if (!ids.length && typeof groupModel?.primaryPaneId === 'string' && groupModel.primaryPaneId) {
+    ids.push(groupModel.primaryPaneId);
+  }
+  return ids;
+}
+
+function enablePaneDrag(card, paneId, { getPayload = null, onMicroClick = null } = {}) {
   card.draggable = true;
+  let press = null;
   if (typeof onMicroClick === 'function') {
-    let press = null;
     card.addEventListener('pointerdown', (event) => {
       if ((event.button !== undefined && event.button !== 0) || event.target?.closest?.('button')) {
         press = null;
@@ -1204,28 +1260,44 @@ function enablePaneDrag(card, paneId, { onMicroClick = null } = {}) {
       };
     });
     card.addEventListener('click', () => { press = null; }, true);
-    card.addEventListener('dragend', (event) => {
-      const p = press;
-      press = null;
-      if (!p) return;
-      if (event.dataTransfer && event.dataTransfer.dropEffect && event.dataTransfer.dropEffect !== 'none') return;
-      if (Date.now() - p.time > 450) return;
-      const cx = event.clientX;
-      const cy = event.clientY;
-      if (!Number.isFinite(cx) || !Number.isFinite(cy) || (cx === 0 && cy === 0)) return;
-      if (Math.hypot(cx - p.x, cy - p.y) <= 12) {
-        onMicroClick(p);
-      }
-    });
   }
-  card.addEventListener('dragstart', ({ dataTransfer }) => {
+  card.addEventListener('dragstart', (event) => {
+    if (event.target?.closest?.('button')) {
+      event.preventDefault();
+      return;
+    }
+    const win = card.ownerDocument?.defaultView;
+    const extra = typeof getPayload === 'function' ? getPayload() : getPayload;
+    const payload = buildPaneDragPayload(paneId, extra);
+    if (win) win.__anymuxPaneDrag = payload;
+    card.ownerDocument?.body?.classList?.add('is-dragging-pane');
+    const { dataTransfer } = event;
     if (!dataTransfer) return;
     dataTransfer.effectAllowed = 'move';
-    dataTransfer.setData('text/plain', STAGE_PANE_PREFIX + paneId);
+    dataTransfer.setData('text/plain', STAGE_PANE_PREFIX + payload.paneId);
     try {
-      dataTransfer.setData(STAGE_PANE_MIME, JSON.stringify({ kind: 'stage-pane', paneId }));
+      dataTransfer.setData(STAGE_PANE_MIME, JSON.stringify(payload));
     } catch {
       // The plain-text payload remains available when custom types are restricted.
+    }
+  });
+  card.addEventListener('dragend', (event) => {
+    const win = card.ownerDocument?.defaultView;
+    if (win && win.__anymuxPaneDrag?.kind === 'stage-pane') {
+      win.__anymuxPaneDrag = null;
+    }
+    card.ownerDocument?.body?.classList?.remove('is-dragging-pane');
+    if (typeof onMicroClick !== 'function') return;
+    const p = press;
+    press = null;
+    if (!p) return;
+    if (event.dataTransfer && event.dataTransfer.dropEffect && event.dataTransfer.dropEffect !== 'none') return;
+    if (Date.now() - p.time > 450) return;
+    const cx = event.clientX;
+    const cy = event.clientY;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || (cx === 0 && cy === 0)) return;
+    if (Math.hypot(cx - p.x, cy - p.y) <= 12) {
+      onMicroClick(p);
     }
   });
 }
@@ -1291,7 +1363,7 @@ function collectGroupMemberPaneIds(groupModel) {
   return ids;
 }
 
-export function createWingCard(doc, entry, { status, cardModel, onSelect, onSplitIn, onOpenUrl, onClosePane, enableDrag = false, isActive = false } = {}) {
+export function createWingCard(doc, entry, { status, cardModel, onSelect, onSplitIn, onOpenUrl, onClosePane, enableDrag = false, isActive = false, getDragPayload = null } = {}) {
   const model = cardModel || buildPaneCardModel(entry, { status });
   status = normalizeStageStatus(status ?? model.status);
   const interactiveKind = status === 'needs_you' ? (model.interactiveKind || '') : '';
@@ -1401,8 +1473,9 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     card.append(summary);
   }
   bindPaneCardSelection(card, entry.paneId, onSelect, effectiveSplitIn);
-  if (enableDrag && !isActive) {
+  if (enableDrag) {
     enablePaneDrag(card, entry.paneId, {
+      getPayload: getDragPayload,
       onMicroClick: (p) => {
         if (effectiveSplitIn && p.altKey) effectiveSplitIn(entry.paneId, 'right');
         else if (effectiveSplitIn && p.shiftKey) effectiveSplitIn(entry.paneId, 'bottom');
@@ -1631,6 +1704,10 @@ export function createGroupWingCard(doc, groupModel, {
   enableDrag = false,
   isActive = false,
   activePaneId = null,
+  stageGroup = null,
+  paneIds = null,
+  dragGroupId = null,
+  getDragPayload = null,
 } = {}) {
   const wrap = doc.createElement('div');
   wrap.className = 'seam-wing-group-wrap' + (isActive ? ' is-active' : '');
@@ -1804,17 +1881,35 @@ export function createGroupWingCard(doc, groupModel, {
   card.append(membersBox);
 
   bindGroupCardSelection(card, groupModel, { onSelectGroup, onSelect, onSplitIn: isActive ? null : onSplitIn });
-  if (groupModel.isImplicit && enableDrag && !isActive && groupModel.primaryPaneId) {
-    enablePaneDrag(card, groupModel.primaryPaneId, {
+  const realPaneIds = collectRealGroupPaneIds(groupModel, stageGroup, paneIds);
+  const dragPrimaryPaneId = (groupModel.primaryPaneId && realPaneIds.includes(groupModel.primaryPaneId))
+    ? groupModel.primaryPaneId
+    : (realPaneIds[0] || '');
+  if (enableDrag && dragPrimaryPaneId) {
+    const isMultiPaneGroup = !groupModel.isImplicit && realPaneIds.length >= 2;
+    const serializedGroup = isMultiPaneGroup && stageGroup ? serializeStageGroup(stageGroup) : null;
+    const resolvedGroupId = isMultiPaneGroup ? (dragGroupId ?? groupModel.groupId ?? null) : null;
+    const effectiveSplitIn = groupModel.isImplicit && !isActive ? onSplitIn : null;
+    enablePaneDrag(card, dragPrimaryPaneId, {
+      getPayload: () => {
+        const base = typeof getDragPayload === 'function' ? getDragPayload() : getDragPayload;
+        return {
+          ...(base || {}),
+          paneId: dragPrimaryPaneId,
+          paneIds: realPaneIds,
+          groupId: resolvedGroupId,
+          stageGroup: serializedGroup,
+        };
+      },
       onMicroClick: (p) => {
         if (p.memberRow && p.memberRow.isConnected) {
           p.memberRow.click();
           return;
         }
-        if (onSplitIn && p.altKey) onSplitIn(groupModel.primaryPaneId, 'right');
-        else if (onSplitIn && p.shiftKey) onSplitIn(groupModel.primaryPaneId, 'bottom');
+        if (effectiveSplitIn && p.altKey) effectiveSplitIn(dragPrimaryPaneId, 'right');
+        else if (effectiveSplitIn && p.shiftKey) effectiveSplitIn(dragPrimaryPaneId, 'bottom');
         else if (typeof onSelectGroup === 'function') onSelectGroup(groupModel.groupId);
-        else onSelect?.(groupModel.primaryPaneId);
+        else onSelect?.(dragPrimaryPaneId);
       },
     });
   }
@@ -1882,7 +1977,8 @@ function buildWingCardSignature(entry, { model, status, isActive, enableDrag, ha
 }
 
 function buildWingItemNodes(container, items, options) {
-  const { doc, getStatus, getCardModel, onSelect, onSelectGroup, onSelectGroupMember, onDissolveGroup, onSplitIn, onOpenUrl, onClosePane, onDropOnStage, onTeamAction } = options;
+  const { doc, getStatus, getCardModel, onSelect, onSelectGroup, onSelectGroupMember, onDissolveGroup, onSplitIn, onOpenUrl, onClosePane, onDropOnStage, onTeamAction, dragContext = null } = options;
+  const canDrag = dragContext ? (dragContext.canMovePane !== false) : Boolean(onDropOnStage);
   let cache = wingCardCache.get(container);
   if (!cache) {
     cache = new Map();
@@ -1901,9 +1997,13 @@ function buildWingItemNodes(container, items, options) {
         onSplitIn,
         onClosePane,
         onTeamAction,
-        enableDrag: Boolean(onDropOnStage) && !isActive,
+        enableDrag: canDrag,
         isActive,
         activePaneId: item.activePaneId || null,
+        stageGroup: item.stageGroup || null,
+        paneIds: item.paneIds || null,
+        dragGroupId: item.dragGroupId !== undefined ? item.dragGroupId : item.groupModel.groupId,
+        getDragPayload: () => dragContext,
       }));
       return;
     }
@@ -1912,7 +2012,7 @@ function buildWingItemNodes(container, items, options) {
     const cardModel = item.cardModel || getCardModel?.(entry);
     const model = cardModel || buildPaneCardModel(entry, { status: rawStatus });
     const status = rawStatus ?? model.status;
-    const enableDrag = Boolean(onDropOnStage) && !isActive;
+    const enableDrag = canDrag;
     const key = entry.paneId ? `pane:${entry.paneId}` : null;
     const sig = key && !usedKeys.has(key)
       ? buildWingCardSignature(entry, {
@@ -1931,11 +2031,12 @@ function buildWingItemNodes(container, items, options) {
       cached.handlers.onSplitIn = onSplitIn;
       cached.handlers.onOpenUrl = onOpenUrl;
       cached.handlers.onClosePane = onClosePane;
+      cached.handlers.dragContext = dragContext;
       usedKeys.add(key);
       nodes.push(cached.el);
       return;
     }
-    const handlers = { onSelect, onSplitIn, onOpenUrl, onClosePane };
+    const handlers = { onSelect, onSplitIn, onOpenUrl, onClosePane, dragContext };
     const card = createWingCard(doc, entry, {
       status,
       cardModel: model,
@@ -1945,6 +2046,7 @@ function buildWingItemNodes(container, items, options) {
       onClosePane: onClosePane ? (pid) => handlers.onClosePane?.(pid) : null,
       enableDrag,
       isActive,
+      getDragPayload: () => handlers.dragContext,
     });
     if (sig) {
       cache.set(key, { el: card, sig, handlers });
@@ -2035,15 +2137,41 @@ function mountStageContent(stage, { activeEntry, stageNode, renderStageNode }) {
   }
 }
 
-function stageDragPaneId(transfer) {
-  try {
-    const data = JSON.parse(transfer.getData(STAGE_PANE_MIME) || 'null');
-    if (data?.kind === 'stage-pane' && typeof data.paneId === 'string') return data.paneId;
-  } catch {
-    // Fall back to the plain text payload if the custom data is unreadable.
+function stageDragPayload(transfer, win = null) {
+  const liveDrag = win?.__anymuxPaneDrag?.kind === 'stage-pane' && typeof win.__anymuxPaneDrag.paneId === 'string'
+    ? win.__anymuxPaneDrag
+    : null;
+  if (transfer) {
+    try {
+      const data = JSON.parse(transfer.getData(STAGE_PANE_MIME) || 'null');
+      if (data?.kind === 'stage-pane' && typeof data.paneId === 'string') {
+        if (liveDrag && liveDrag.paneId === data.paneId) {
+          return { ...liveDrag, ...data };
+        }
+        return data;
+      }
+    } catch {
+      // Fall back to the plain text payload if the custom data is unreadable.
+    }
+    const text = transfer.getData('text/plain');
+    if (text?.startsWith(STAGE_PANE_PREFIX)) {
+      const paneId = text.slice(STAGE_PANE_PREFIX.length);
+      if (liveDrag && liveDrag.paneId === paneId) return liveDrag;
+      return { kind: 'stage-pane', paneId };
+    }
   }
-  const text = transfer.getData('text/plain');
-  return text?.startsWith(STAGE_PANE_PREFIX) ? text.slice(STAGE_PANE_PREFIX.length) : '';
+  return liveDrag;
+}
+
+function stageDragPaneId(transfer) {
+  return stageDragPayload(transfer)?.paneId || '';
+}
+
+function isForeignStageDrag(payload, dragContext) {
+  if (!payload || !dragContext) return false;
+  if (payload.serverId && dragContext.serverId && payload.serverId !== dragContext.serverId) return true;
+  if (payload.windowId && dragContext.windowId && payload.windowId !== dragContext.windowId) return true;
+  return false;
 }
 
 function bindStageDrop(stage, view) {
@@ -2063,13 +2191,25 @@ function bindStageDrop(stage, view) {
   };
   stage.addEventListener('dragover', (event) => {
     const transfer = event.dataTransfer;
+    const win = stage.ownerDocument?.defaultView;
+    const dragContext = view.options.dragContext || null;
+    const liveDrag = win?.__anymuxPaneDrag?.kind === 'stage-pane' ? win.__anymuxPaneDrag : null;
+    const dragInfo = liveDrag || stageDragPayload(transfer, null);
     if (!view.options.onDropOnStage || !transfer ||
-        (!Array.from(transfer.types || []).includes(STAGE_PANE_MIME) && !stageDragPaneId(transfer))) {
+        (!Array.from(transfer.types || []).includes(STAGE_PANE_MIME) && !stageDragPaneId(transfer) && !liveDrag)) {
       clear();
       return;
     }
-    const { rect, railHeight, zone } = targetAt(event);
-    if (!zone) {
+    if (isForeignStageDrag(dragInfo, dragContext)) {
+      clear();
+      return;
+    }
+    if (Array.isArray(dragInfo?.paneIds) && dragInfo.paneIds.length >= 2) {
+      clear();
+      return;
+    }
+    const { rect, railHeight, zone, targetPaneId } = targetAt(event);
+    if (!zone || (dragInfo?.paneId && dragInfo.paneId === targetPaneId)) {
       clear();
       return;
     }
@@ -2096,9 +2236,12 @@ function bindStageDrop(stage, view) {
   (view.layout || view.stage).addEventListener('dragend', clear);
   stage.addEventListener('drop', (event) => {
     clear();
-    const { onDropOnStage } = view.options;
+    const { onDropOnStage, dragContext = null } = view.options;
     if (!onDropOnStage || !event.dataTransfer) return;
-    const paneId = stageDragPaneId(event.dataTransfer);
+    const payload = stageDragPayload(event.dataTransfer, stage.ownerDocument?.defaultView);
+    if (!payload || isForeignStageDrag(payload, dragContext)) return;
+    if (Array.isArray(payload.paneIds) && payload.paneIds.length >= 2) return;
+    const paneId = payload.paneId || '';
     const { zone, targetPaneId } = targetAt(event);
     if (!paneId || !zone || paneId === targetPaneId) return;
     event.preventDefault();
@@ -2492,7 +2635,9 @@ export function refreshDeckBackCards(host, opts = {}) {
     onOpenUrl,
     onClosePane,
     onDropOnStage,
+    dragContext = null,
   } = view.options;
+  const canDrag = dragContext ? (dragContext.canMovePane !== false) : Boolean(onDropOnStage);
   const team = resolveCardTeam(view.options);
   const paneEntries = new Map((bgEntries || []).map((entry) => [entry.paneId, entry]));
   const items = resolveWingItems(view.options, team);
@@ -2540,16 +2685,30 @@ export function refreshDeckBackCards(host, opts = {}) {
       card.dataset.flipRole = 'deck-back';
       if (gm.isImplicit && gm.primaryPaneId) {
         card.dataset.paneId = gm.primaryPaneId;
-        if (onDropOnStage) {
-          enablePaneDrag(card, gm.primaryPaneId, {
-            onMicroClick: (p) => {
-              if (onSplitIn && p.altKey) onSplitIn(gm.primaryPaneId, 'right');
-              else if (onSplitIn && p.shiftKey) onSplitIn(gm.primaryPaneId, 'bottom');
-              else if (typeof onSelectGroup === 'function') onSelectGroup(gm.groupId);
-              else onSelect?.(gm.primaryPaneId);
-            },
-          });
-        }
+      }
+      const realPaneIds = collectRealGroupPaneIds(gm, backItem.stageGroup || null, backItem.paneIds || null);
+      const dragPrimaryPaneId = (gm.primaryPaneId && realPaneIds.includes(gm.primaryPaneId))
+        ? gm.primaryPaneId
+        : (realPaneIds[0] || '');
+      if (canDrag && dragPrimaryPaneId) {
+        const isMultiPaneGroup = !gm.isImplicit && realPaneIds.length >= 2;
+        const serializedGroup = isMultiPaneGroup && backItem.stageGroup ? serializeStageGroup(backItem.stageGroup) : null;
+        const resolvedGroupId = isMultiPaneGroup ? (backItem.dragGroupId ?? gm.groupId ?? null) : null;
+        enablePaneDrag(card, dragPrimaryPaneId, {
+          getPayload: () => ({
+            ...(view.options.dragContext || {}),
+            paneId: dragPrimaryPaneId,
+            paneIds: realPaneIds,
+            groupId: resolvedGroupId,
+            stageGroup: serializedGroup,
+          }),
+          onMicroClick: (p) => {
+            if (gm.isImplicit && onSplitIn && p.altKey) onSplitIn(dragPrimaryPaneId, 'right');
+            else if (gm.isImplicit && onSplitIn && p.shiftKey) onSplitIn(dragPrimaryPaneId, 'bottom');
+            else if (typeof onSelectGroup === 'function') onSelectGroup(gm.groupId);
+            else onSelect?.(dragPrimaryPaneId);
+          },
+        });
       }
       card.setAttribute('aria-label', gm.title);
       bindGroupCardSelection(card, gm, { onSelectGroup, onSelect, onSplitIn: gm.isImplicit ? onSplitIn : null });
@@ -2629,8 +2788,9 @@ export function refreshDeckBackCards(host, opts = {}) {
       card.dataset.flipRole = 'deck-back';
       card.setAttribute('aria-label', label);
       bindPaneCardSelection(card, paneId, onSelect, worker ? null : onSplitIn);
-      if (!worker && onDropOnStage) {
+      if (!worker && canDrag) {
         enablePaneDrag(card, paneId, {
+          getPayload: () => view.options.dragContext,
           onMicroClick: (p) => {
             if (onSplitIn && p.altKey) onSplitIn(paneId, 'right');
             else if (onSplitIn && p.shiftKey) onSplitIn(paneId, 'bottom');

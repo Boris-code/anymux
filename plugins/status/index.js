@@ -4,8 +4,9 @@
 // announce as events:
 //   status/workspace-changed (revision)   a workspace mutation
 //   status/server-status (status)         a server's health changed
-//   status/notifications (notifications)  new notices from agent events
-//   status/event (event)                  anything else for open pages (`anymux open`)
+//   status/notifications (notifications)       new notices from agent events
+//   status/notifications-change (change)       notification removal/read/clear sync
+//   status/event (event)                       anything else for open pages (`anymux open`)
 
 import { join } from 'node:path';
 import { Router } from 'express';
@@ -47,6 +48,7 @@ export function apply(ctx) {
   ctx.on('status/workspace-changed', (revision) => monitor.broadcastWorkspaceChanged(revision));
   ctx.on('status/server-status', (status) => monitor.broadcastServerStatus(status));
   ctx.on('status/notifications', (notifications) => monitor.broadcastNotifications(notifications));
+  ctx.on('status/notifications-change', (change) => monitor.broadcastNotificationChange(change));
   ctx.on('status/event', (event) => monitor.broadcastEvent(event));
   ctx.on('status/agent-state', (ev) => monitor.handleAgentEvent(ev));
 

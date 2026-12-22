@@ -4815,12 +4815,12 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       const ws = f.sockets[0];
       hydrateThreePanes(ws, { zoomed: true, activePaneId: '%1' });
 
-      // 1. Right cockpit wing keeps active %1 highlighted with no split-into-self actions or drag
+      // 1. Right cockpit wing keeps active %1 highlighted with no split-into-self actions, while allowing cross-window drag
       const activeCard1 = f.host.querySelector('.seam-wing-card[data-pane-id="%1"]');
       expect(activeCard1).not.toBeNull();
       expect(activeCard1.classList.contains('is-active')).toBe(true);
       expect(activeCard1.getAttribute('aria-current')).toBe('true');
-      expect(activeCard1.draggable).toBe(false);
+      expect(activeCard1.draggable).toBe(true);
       expect(activeCard1.querySelector('[data-wing-action="split-right"]')).toBeNull();
       expect(activeCard1.querySelector('[data-wing-action="split-bottom"]')).toBeNull();
       expect(activeCard1.querySelector('[data-wing-action="close"]')).not.toBeNull();
@@ -5550,6 +5550,190 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       session.setStageMode('ribbon');
       const qMini = f.host.querySelector('.seam-ribbon-mini-item[data-pane-id="%2"] .seam-stage-dot.needs_you.is-question.has-glyph');
       expect(qMini).not.toBeNull();
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('enables cross-window drag on active/background single cards, edge cards, deck cards, and multi-pane groups while excluding logical subagents and blocking self-drop', async () => {
+    const f = createSessionFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });
+    const makeDataTransfer = () => {
+      const store = new Map();
+      return {
+        effectAllowed: '',
+        dropEffect: '',
+        get types() { return [...store.keys()]; },
+        setData(k, v) { store.set(k, String(v)); },
+        getData(k) { return store.get(k) || ''; },
+      };
+    };
+    const dispatchDrag = (el, type, dt, extra = {}) => {
+      const ev = new f.win.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: dt });
+      for (const [k, v] of Object.entries(extra)) {
+        Object.defineProperty(ev, k, { value: v });
+      }
+      el.dispatchEvent(ev);
+      return ev;
+    };
+
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      hydrateThreePanes(ws, { zoomed: true, activePaneId: '%1' });
+
+      // 1. Active single-pane card in cockpit wing is draggable and writes __anymuxPaneDrag + body.is-dragging-pane
+      const activeCard1 = f.host.querySelector('.seam-wing-card[data-pane-id="%1"]');
+      expect(activeCard1.draggable).toBe(true);
+      const dt1 = makeDataTransfer();
+      dispatchDrag(activeCard1, 'dragstart', dt1);
+      expect(f.win.__anymuxPaneDrag).toEqual({
+        kind: 'stage-pane',
+        serverId: 'dev',
+        sessionId: '$1',
+        windowId: '@1',
+        paneId: '%1',
+        paneIds: ['%1'],
+        groupId: null,
+        stageGroup: null,
+        sourcePaneCount: 3,
+      });
+      expect(f.win.document.body.classList.contains('is-dragging-pane')).toBe(true);
+      expect(dt1.getData('text/plain')).toBe('stage-pane:%1');
+      expect(JSON.parse(dt1.getData('application/x-anymux-stage-pane'))).toEqual(f.win.__anymuxPaneDrag);
+
+      // Dragging active %1 over itself on the stage does NOT show drop overlay or self-split
+      const stageEl = f.host.querySelector('.seam-cockpit-stage');
+      stageEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400 });
+      const pane1El = session.panes.get('%1').el;
+      pane1El.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400 });
+      const overSelf = dispatchDrag(pane1El, 'dragover', dt1, { clientX: 550, clientY: 200 });
+      expect(overSelf.defaultPrevented).toBe(false);
+      expect(stageEl.querySelector('.seam-stage-drop-overlay')).toBeNull();
+      dispatchDrag(pane1El, 'drop', dt1, { clientX: 550, clientY: 200 });
+      expect(session.getStageViewState().stageGroup).toEqual({ type: 'pane', paneId: '%1' });
+
+      // dragend clears __anymuxPaneDrag and body class
+      dispatchDrag(activeCard1, 'dragend', dt1);
+      expect(f.win.__anymuxPaneDrag).toBeNull();
+      expect(f.win.document.body.classList.contains('is-dragging-pane')).toBe(false);
+
+      // 2. Cached single-pane wing card updates sourcePaneCount dynamically after layout changes
+      const bgCard2 = f.host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+      emitLayout(ws, { paneCount: 4, activePaneId: '%1', zoomed: true });
+      const bgCard2After = f.host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+      expect(bgCard2After).toBe(bgCard2); // DOM node reused from cache
+      const dtCached = makeDataTransfer();
+      dispatchDrag(bgCard2After, 'dragstart', dtCached);
+      expect(f.win.__anymuxPaneDrag.sourcePaneCount).toBe(4);
+      dispatchDrag(bgCard2After, 'dragend', dtCached);
+
+      // 3. Edge drawer active card is draggable too
+      session.setCockpitLayout('edge');
+      const edgeActiveCard = f.host.querySelector('.seam-edge-drawer .seam-wing-card[data-pane-id="%1"]');
+      expect(edgeActiveCard?.draggable).toBe(true);
+      session.setCockpitLayout('right');
+
+      // 4. Multi-pane split group card (active & folded) is draggable and carries paneIds + groupId + stageGroup
+      expect(session.splitPaneIntoStage('%2', 'right')).toBe(true);
+      const gid = session.activeStageGroupId;
+      const activeGroupCard = f.host.querySelector(`.seam-wing-card.is-pane-group.is-active[data-group-id="${gid}"]`);
+      expect(activeGroupCard?.draggable).toBe(true);
+      const dtGroup = makeDataTransfer();
+      dispatchDrag(activeGroupCard, 'dragstart', dtGroup);
+      expect(f.win.__anymuxPaneDrag).toMatchObject({
+        kind: 'stage-pane',
+        serverId: 'dev',
+        sessionId: '$1',
+        windowId: '@1',
+        paneId: '%1',
+        paneIds: ['%1', '%2'],
+        groupId: gid,
+        sourcePaneCount: 4,
+      });
+      expect(f.win.__anymuxPaneDrag.stageGroup).toEqual({
+        type: 'split',
+        dir: 'row',
+        ratios: [0.5, 0.5],
+        children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }],
+      });
+      // Multi-pane group drag over same-window stage does not trigger single-pane stage drop overlay
+      const overStageGroup = dispatchDrag(stageEl, 'dragover', dtGroup, { clientX: 550, clientY: 200 });
+      expect(overStageGroup.defaultPrevented).toBe(false);
+      dispatchDrag(activeGroupCard, 'dragend', dtGroup);
+      expect(f.win.__anymuxPaneDrag).toBeNull();
+
+      // Switch to %3 so group (%1+%2) folds to background, and verify both cockpit wing & deck back group card drag
+      session.selectPane('%3');
+      const foldedGroupCard = f.host.querySelector(`.seam-wing-card.is-pane-group[data-group-id="${gid}"]`);
+      expect(foldedGroupCard?.draggable).toBe(true);
+      const dtFold = makeDataTransfer();
+      dispatchDrag(foldedGroupCard, 'dragstart', dtFold);
+      expect(f.win.__anymuxPaneDrag.paneIds).toEqual(['%1', '%2']);
+      expect(f.win.__anymuxPaneDrag.groupId).toBe(gid);
+      expect(f.win.__anymuxPaneDrag.stageGroup?.type).toBe('split');
+      dispatchDrag(foldedGroupCard, 'dragend', dtFold);
+
+      // Deck mode: folded group card & single-pane card are both draggable
+      session.setStageMode('deck');
+      const deckGroupCard = f.host.querySelector(`.seam-deck-back.is-pane-group[data-group-id="${gid}"]`);
+      expect(deckGroupCard?.draggable).toBe(true);
+      const dtDeckGroup = makeDataTransfer();
+      dispatchDrag(deckGroupCard, 'dragstart', dtDeckGroup);
+      expect(f.win.__anymuxPaneDrag.paneIds).toEqual(['%1', '%2']);
+      expect(f.win.__anymuxPaneDrag.stageGroup?.type).toBe('split');
+      dispatchDrag(deckGroupCard, 'dragend', dtDeckGroup);
+
+      const deckSingleCard = f.host.querySelector('.seam-deck-back[data-pane-id="%4"]');
+      expect(deckSingleCard?.draggable).toBe(true);
+      const dtDeckSingle = makeDataTransfer();
+      dispatchDrag(deckSingleCard, 'dragstart', dtDeckSingle);
+      expect(f.win.__anymuxPaneDrag.paneIds).toEqual(['%4']);
+      expect(f.win.__anymuxPaneDrag.stageGroup).toBeNull();
+      dispatchDrag(deckSingleCard, 'dragend', dtDeckSingle);
+
+      // 5. Implicit group with pure logical subagent excludes subagent from paneIds
+      f.win.AnymuxTeamDock = {
+        getSnapshot: () => ({
+          workers: [{ id: 'w-logical', name: 'helper', parent_pane_id: '%4', pane_id: '', state: 'working' }],
+          gates: [],
+        }),
+        getSnapshotForPane: () => ({ workers: [], gates: [] }),
+      };
+      session.setStageMode('cockpit');
+      const implicitCard = f.host.querySelector('.seam-wing-card.is-pane-group.is-implicit-group[data-pane-id="%4"]');
+      expect(implicitCard?.draggable).toBe(true);
+      const dtImplicit = makeDataTransfer();
+      dispatchDrag(implicitCard, 'dragstart', dtImplicit);
+      expect(f.win.__anymuxPaneDrag.paneId).toBe('%4');
+      expect(f.win.__anymuxPaneDrag.paneIds).toEqual(['%4']);
+      expect(f.win.__anymuxPaneDrag.groupId).toBeNull();
+      expect(f.win.__anymuxPaneDrag.stageGroup).toBeNull();
+      dispatchDrag(implicitCard, 'dragend', dtImplicit);
+
+      // 6. Foreign window or foreign server stage-pane drag (e.g. from sidebar pane row / Live Strip) must NOT highlight or drop onto current stage
+      const foreignCases = [
+        { kind: 'stage-pane', serverId: 'dev', sessionId: '$1', windowId: '@9', paneId: '%99', paneIds: ['%99'], groupId: null, stageGroup: null, sourcePaneCount: 2 },
+        { kind: 'stage-pane', serverId: 'other-host', sessionId: '$1', windowId: '@1', paneId: '%2', paneIds: ['%2'], groupId: null, stageGroup: null, sourcePaneCount: 2 },
+      ];
+      const handleDropSpy = vi.spyOn(session, 'handleStageDrop');
+      for (const foreignDrag of foreignCases) {
+        const dtForeign = makeDataTransfer();
+        dtForeign.setData('text/plain', 'stage-pane:' + foreignDrag.paneId);
+        dtForeign.setData('application/x-anymux-stage-pane', JSON.stringify(foreignDrag));
+        f.win.__anymuxPaneDrag = foreignDrag;
+        const stageNow = f.host.querySelector('.seam-cockpit-stage');
+        stageNow.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400 });
+        const overEv = dispatchDrag(stageNow, 'dragover', dtForeign, { clientX: 550, clientY: 200 });
+        expect(overEv.defaultPrevented).toBe(false);
+        expect(stageNow.querySelector('.seam-stage-drop-overlay')).toBeNull();
+        const dropEv = dispatchDrag(stageNow, 'drop', dtForeign, { clientX: 550, clientY: 200 });
+        expect(dropEv.defaultPrevented).toBe(false);
+        f.win.__anymuxPaneDrag = null;
+      }
+      expect(handleDropSpy).not.toHaveBeenCalled();
     } finally {
       session.dispose();
       f.close();

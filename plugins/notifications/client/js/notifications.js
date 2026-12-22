@@ -11,12 +11,38 @@ var NotificationPanel = (function () {
   var _documents = [];
   var _attentionUntil = Object.create(null);
   var _attentionTimer = null;
+  var _pendingRemoteSync = Object.create(null);
+  var _seenAgentPanes = Object.create(null);
+  var FALLBACK_SYNC_DELAY_MS = 150;
   function isPreview(n) { return n.type === 'document' || n.type === 'git'; }
+  function _activeServerId() {
+    return (window.Api && typeof Api.activeServerId === 'function' && Api.activeServerId()) || 'local';
+  }
+  function _noticeServerId(n) {
+    return (n && (n.serverId || (n.target && n.target.serverId))) || _activeServerId();
+  }
+  function _isBlockingNotice(n) {
+    if (!n || isPreview(n)) return false;
+    if (n.state === 'waiting_attention' || n.state === 'needs_you' || n.state === 'permission') return true;
+    if (n.event === 'PermissionRequest' || n.event === 'permission_wait'
+      || n.event === 'Notification' || n.event === 'notification'
+      || n.event === 'Elicitation' || n.event === 'elicitation') return true;
+    if (n.interactiveKind === 'approval' || n.interactiveKind === 'question' || n.interactiveKind === 'plan') return true;
+    return false;
+  }
+  function _isFailureNotice(n) {
+    if (!n || isPreview(n)) return false;
+    return n.state === 'failed' || n.event === 'StopFailure' || n.event === 'stop_failure';
+  }
+  function _isLiveBlockingPane(serverId, paneId) {
+    if (!paneId || !window.AgentStatus || typeof AgentStatus.getPane !== 'function') return false;
+    var live = AgentStatus.getPane(serverId || _activeServerId(), paneId);
+    return Boolean(live && !live.dismissed && live.status === 'permission');
+  }
   function _isStaleAgentNotice(n) {
     if (!n || isPreview(n)) return false;
     if (n.stale) return true;
-    var activeServer = (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
-    var workspace = window.AppShell && AppShell.workspace ? AppShell.workspace(n.serverId || activeServer) : null;
+    var workspace = window.AppShell && AppShell.workspace ? AppShell.workspace(_noticeServerId(n)) : null;
     if (workspace && workspace.instanceId) {
       if (n.serverInstance && n.serverInstance !== workspace.instanceId) return true;
       if (!n.serverInstance && n.timestamp) {
@@ -105,10 +131,15 @@ var NotificationPanel = (function () {
   // --- Server API helpers ---
 
   function _fetchAll() {
+    var serverId = _activeServerId();
     return api.get('/api/notifications').then(function (res) {
       if (res.success && Array.isArray(res.data)) {
-        _notifications = res.data.concat(_documents).sort(function (a, b) { return b.timestamp - a.timestamp; });
+        var serverItems = res.data.map(function (n) {
+          return n && !n.serverId ? Object.assign({}, n, { serverId: serverId }) : n;
+        });
+        _notifications = serverItems.concat(_documents).sort(function (a, b) { return b.timestamp - a.timestamp; });
         _loaded = true;
+        _reconcileWithAgentStatus(serverId, { syncRemote: false });
         _updateBadge();
         if (_isOpen) _rerenderPanel();
       }
@@ -116,10 +147,12 @@ var NotificationPanel = (function () {
   }
 
   function _serverMarkRead(id) {
+    if (typeof api === 'undefined' || !api || typeof api.post !== 'function') return;
     api.post('/api/notifications/' + id + '/read').catch(function () { /* ignore */ });
   }
 
   function _serverMarkReadByWindow(session, windowIndex) {
+    if (typeof api === 'undefined' || !api || typeof api.post !== 'function') return;
     api.post('/api/notifications/read-by-window', {
       session: session,
       windowIndex: windowIndex,
@@ -127,7 +160,86 @@ var NotificationPanel = (function () {
   }
 
   function _serverClearAll() {
+    if (typeof api === 'undefined' || !api || typeof api.delete !== 'function') return;
     api.delete('/api/notifications').catch(function () { /* ignore */ });
+  }
+
+  function _cancelPendingRemoteSync(ids) {
+    if (!Array.isArray(ids)) return;
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i];
+      if (id && _pendingRemoteSync[id]) {
+        clearTimeout(_pendingRemoteSync[id].timer);
+        delete _pendingRemoteSync[id];
+      }
+    }
+  }
+
+  function _clearAllPendingRemoteSync() {
+    Object.keys(_pendingRemoteSync).forEach(function (id) {
+      clearTimeout(_pendingRemoteSync[id].timer);
+      delete _pendingRemoteSync[id];
+    });
+  }
+
+  function _sendServerDismiss(serverId, ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    var sid = serverId || _activeServerId();
+    if (window.Api && typeof Api.post === 'function' && typeof Api.nodeUrl === 'function') {
+      var dismissUrl = Api.nodeUrl(sid, '/api/notifications/dismiss');
+      Promise.resolve(Api.post(dismissUrl, { ids: ids })).catch(function () {
+        // Fallback for older remote nodes that do not expose /api/notifications/dismiss.
+        ids.forEach(function (id) {
+          var readUrl = Api.nodeUrl(sid, '/api/notifications/' + encodeURIComponent(id) + '/read');
+          Promise.resolve(Api.post(readUrl)).catch(function () { /* ignore */ });
+        });
+      });
+      return;
+    }
+    if (sid === _activeServerId() && typeof api !== 'undefined' && api && typeof api.post === 'function') {
+      Promise.resolve(api.post('/api/notifications/dismiss', { ids: ids })).catch(function () {
+        ids.forEach(function (id) { _serverMarkRead(id); });
+      });
+    }
+  }
+
+  function _scheduleFallbackRemoteSync(removedNotices) {
+    if (!Array.isArray(removedNotices) || removedNotices.length === 0) return;
+    var byServer = Object.create(null);
+    removedNotices.forEach(function (n) {
+      if (!n || !n.id || n._ephemeral || isPreview(n)) return;
+      var sid = _noticeServerId(n);
+      if (!byServer[sid]) byServer[sid] = [];
+      byServer[sid].push(n.id);
+    });
+    Object.keys(byServer).forEach(function (sid) {
+      var ids = byServer[sid];
+      _cancelPendingRemoteSync(ids);
+      var timer = setTimeout(function () {
+        var readyIds = [];
+        ids.forEach(function (id) {
+          if (_pendingRemoteSync[id] && _pendingRemoteSync[id].timer === timer) {
+            delete _pendingRemoteSync[id];
+            readyIds.push(id);
+          }
+        });
+        if (readyIds.length === 0) return;
+        if (typeof document !== 'undefined' && !document.defaultView) return;
+        _sendServerDismiss(sid, readyIds);
+      }, FALLBACK_SYNC_DELAY_MS);
+      ids.forEach(function (id) {
+        _pendingRemoteSync[id] = { timer: timer, serverId: sid };
+      });
+    });
+  }
+
+  function _removeLocalById(id) {
+    if (!id) return false;
+    var before = _notifications.length;
+    _notifications = _notifications.filter(function (n) { return isPreview(n) || n.id !== id; });
+    delete _attentionUntil[id];
+    _cancelPendingRemoteSync([id]);
+    return _notifications.length !== before;
   }
 
   // The macOS shell registers this WKScriptMessageHandler. Browsers do not
@@ -168,46 +280,173 @@ var NotificationPanel = (function () {
   // creates the `api` object. Instead, app.js calls NotificationPanel.refresh()
   // after the StatusSocket connects.
 
+  function _handleServerMutation(payload) {
+    var payloadServerId = payload.serverId || _activeServerId();
+    if (payload.action === 'remove') {
+      var idSet = Object.create(null);
+      var hasIds = false;
+      if (Array.isArray(payload.ids)) {
+        _cancelPendingRemoteSync(payload.ids);
+        payload.ids.forEach(function (id) {
+          if (id) { idSet[String(id)] = true; hasIds = true; }
+        });
+      }
+      var paneIdSet = Object.create(null);
+      var hasPaneIds = false;
+      if (payload.paneId) { paneIdSet[String(payload.paneId)] = true; hasPaneIds = true; }
+      if (Array.isArray(payload.paneIds)) {
+        payload.paneIds.forEach(function (pid) {
+          if (pid) { paneIdSet[String(pid)] = true; hasPaneIds = true; }
+        });
+      }
+      var windowIdSet = Object.create(null);
+      var hasWindowIds = false;
+      if (payload.windowId) { windowIdSet[String(payload.windowId)] = true; hasWindowIds = true; }
+      if (Array.isArray(payload.windowIds)) {
+        payload.windowIds.forEach(function (wid) {
+          if (wid) { windowIdSet[String(wid)] = true; hasWindowIds = true; }
+        });
+      }
+      var onlyBlocking = Boolean(payload.onlyBlocking);
+      var excludeBlocking = Boolean(payload.excludeBlocking);
+      var before = _notifications.length;
+      _notifications = _notifications.filter(function (n) {
+        if (isPreview(n)) return true;
+        var matched = false;
+        if (hasIds) {
+          matched = Boolean(idSet[n.id]);
+        } else if (hasPaneIds || hasWindowIds) {
+          if (_noticeServerId(n) === payloadServerId) {
+            var hitPane = Boolean(hasPaneIds && n.paneId && paneIdSet[n.paneId]);
+            var hitWin = Boolean(hasWindowIds && n.windowId && windowIdSet[n.windowId]);
+            if (hitPane || hitWin) {
+              var blocking = _isBlockingNotice(n);
+              matched = (!onlyBlocking || blocking) && (!excludeBlocking || !blocking);
+            }
+          }
+        }
+        if (matched) {
+          delete _attentionUntil[n.id];
+          _cancelPendingRemoteSync([n.id]);
+          return false;
+        }
+        return true;
+      });
+      if (_notifications.length !== before || hasIds || hasPaneIds || hasWindowIds) {
+        _updateBadge();
+        _syncAttention();
+        if (_isOpen) _rerenderPanel();
+      }
+      return;
+    }
+
+    if (payload.action === 'read') {
+      var readSet = Object.create(null);
+      if (Array.isArray(payload.ids)) {
+        payload.ids.forEach(function (id) { if (id) readSet[String(id)] = true; });
+      }
+      var readChanged = false;
+      var now = Date.now();
+      _notifications.forEach(function (n) {
+        if (isPreview(n) || !readSet[n.id] || n.read) return;
+        n.read = true;
+        n.readAt = now;
+        delete _attentionUntil[n.id];
+        readChanged = true;
+      });
+      if (readChanged) {
+        _updateBadge();
+        _syncAttention();
+        if (_isOpen) _rerenderPanel();
+      }
+      return;
+    }
+
+    if (payload.action === 'clear') {
+      var beforeClear = _notifications.length;
+      _notifications = _notifications.filter(function (n) {
+        if (isPreview(n)) return true;
+        if (_noticeServerId(n) !== payloadServerId) return true;
+        delete _attentionUntil[n.id];
+        _cancelPendingRemoteSync([n.id]);
+        return false;
+      });
+      if (_notifications.length !== beforeClear) {
+        _updateBadge();
+        _syncAttention();
+        if (_isOpen) _rerenderPanel(true);
+      }
+      return;
+    }
+
+    if (payload.action === 'sync' && Array.isArray(payload.notifications)) {
+      var synced = payload.notifications.map(function (n) {
+        return n && !n.serverId ? Object.assign({}, n, { serverId: payloadServerId }) : n;
+      });
+      var keptOthers = _notifications.filter(function (n) {
+        if (isPreview(n)) return true;
+        if (_noticeServerId(n) !== payloadServerId) return true;
+        delete _attentionUntil[n.id];
+        _cancelPendingRemoteSync([n.id]);
+        return false;
+      });
+      _notifications = synced.concat(keptOthers).sort(function (a, b) { return b.timestamp - a.timestamp; });
+      _reconcileWithAgentStatus(payloadServerId, { syncRemote: false });
+      _updateBadge();
+      _syncAttention();
+      if (_isOpen) _rerenderPanel();
+    }
+  }
+
   /**
-   * Handle real-time notifications pushed via WebSocket.
-   * Called from app.js when a { type: 'notifications', data: [...] } message arrives.
+   * Handle real-time notifications (and removal/sync mutations) pushed via WebSocket.
+   * Called from app.js when a { type: 'notifications', data: ... } message arrives.
    */
   function handleServerPush(newNotifications) {
+    if (newNotifications && !Array.isArray(newNotifications) && typeof newNotifications === 'object') {
+      _handleServerMutation(newNotifications);
+      return;
+    }
     if (!Array.isArray(newNotifications)) return;
+    var activeServer = (window.Api && typeof Api.activeServerId === 'function') ? Api.activeServerId() : '';
     for (var i = 0; i < newNotifications.length; i++) {
-      var n = newNotifications[i];
+      var raw = newNotifications[i];
+      if (!raw) continue;
+      var n = (activeServer && !raw.serverId) ? Object.assign({}, raw, { serverId: activeServer }) : raw;
       // Skip if already exists (dedup by id)
       var exists = _notifications.some(function (existing) { return existing.id === n.id; });
       if (!exists) {
-        var isCurrentWindow = false;
-        // Auto-mark as read if user is currently viewing this window
-        if (
+        var wbCtx = window.Workbench && typeof window.Workbench.currentContext === 'function'
+          ? window.Workbench.currentContext()
+          : (window.Workbench && typeof window.Workbench.context === 'function' ? window.Workbench.context() : null);
+        var hasWbPane = Boolean(wbCtx && wbCtx.paneId);
+        var isCurrentWindow = Boolean(
           typeof state !== 'undefined' &&
           state.currentTab === 'terminal' &&
           state.currentSession === n.session &&
-          String(state.currentWindow) === String(n.windowIndex)
-        ) {
-          isCurrentWindow = true;
+          String(state.currentWindow) === String(n.windowIndex) &&
+          (!n.paneId || !hasWbPane || wbCtx.paneId === n.paneId)
+        );
+        var activePaneFocused = document.visibilityState !== 'hidden'
+          && Boolean(wbCtx && n.paneId && wbCtx.paneId === n.paneId
+            && (!wbCtx.serverId || !n.serverId || wbCtx.serverId === n.serverId));
+        var viewedNow = isCurrentWindow || activePaneFocused;
+
+        if (viewedNow) {
           n.read = true;
           n.readAt = Date.now();
           _serverMarkRead(n.id);
+          if (!_isBlockingNotice(n)) {
+            if (window.Api && typeof Api.post === 'function' && typeof Api.nodeUrl === 'function') {
+              _sendServerDismiss(_noticeServerId(n), [n.id]);
+            }
+            continue;
+          }
         }
         _notifications.unshift(n);
         if (!n.read) _attentionUntil[n.id] = Date.now() + 2400;
-        if (!isCurrentWindow) {
-          var wbCtx = window.Workbench && typeof window.Workbench.currentContext === 'function'
-            ? window.Workbench.currentContext()
-            : (window.Workbench && typeof window.Workbench.context === 'function' ? window.Workbench.context() : null);
-          var activePaneFocused = document.visibilityState !== 'hidden'
-            && Boolean(wbCtx && n.paneId && wbCtx.paneId === n.paneId);
-          if (activePaneFocused) {
-            n.read = true;
-            n.readAt = Date.now();
-            delete _attentionUntil[n.id];
-            _serverMarkRead(n.id);
-          } else {
-            _postNativeNotification(n);
-          }
+        if (!viewedNow) {
+          _postNativeNotification(n);
         }
       }
     }
@@ -250,6 +489,7 @@ var NotificationPanel = (function () {
     _documents = [];
     _documentOpeners = Object.create(null);
     _attentionUntil = Object.create(null);
+    _clearAllPendingRemoteSync();
     _saveDocuments();
     if (window.DockSync && typeof window.DockSync.sendNoticeOp === 'function'
       && !(window.DockSync.isApplyingRemote && window.DockSync.isApplyingRemote())) {
@@ -267,30 +507,39 @@ var NotificationPanel = (function () {
   }
 
   function needsYou() {
-    var activeServer = (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
+    var activeServer = _activeServerId();
     var items = _notifications.filter(function (n) {
       if (n.read || _isStaleAgentNotice(n)) return false;
-      var isAttention = n.state === 'waiting_attention' || n.state === 'failed'
-        || n.event === 'PermissionRequest' || n.event === 'Notification' || n.event === 'StopFailure';
-      if (!isAttention) return false;
+      var blocking = _isBlockingNotice(n);
+      var failure = _isFailureNotice(n);
+      if (!blocking && !failure) return false;
       if (n.paneId && window.AgentStatus && typeof AgentStatus.getPane === 'function') {
-        var live = AgentStatus.getPane(n.serverId || activeServer, n.paneId);
-        if (live && (live.status === 'working' || live.status === 'idle')) return false;
+        var live = AgentStatus.getPane(_noticeServerId(n), n.paneId);
+        if (live) {
+          if (live.dismissed) return false;
+          if (blocking && live.status !== 'permission') return false;
+          if (failure && live.status !== 'failed') return false;
+        }
       }
       return true;
     });
     if (window.AgentStatus && typeof AgentStatus.getAttentionPanes === 'function') {
       var seenPanes = Object.create(null);
-      items.forEach(function (n) { if (n.paneId) seenPanes[n.paneId] = true; });
+      items.forEach(function (n) {
+        if (n.paneId) seenPanes[_noticeServerId(n) + '\u0000' + n.paneId] = true;
+      });
       var livePanes = AgentStatus.getAttentionPanes(activeServer) || [];
       livePanes.forEach(function (entry) {
-        if (!entry || !entry.paneId || seenPanes[entry.paneId]) return;
-        seenPanes[entry.paneId] = true;
+        if (!entry || !entry.paneId) return;
+        var entryServer = entry.serverId || activeServer;
+        var paneKey = entryServer + '\u0000' + entry.paneId;
+        if (seenPanes[paneKey]) return;
+        seenPanes[paneKey] = true;
         var promptReason = (window.AgentIcons && typeof window.AgentIcons.formatInteractivePrompt === 'function')
           ? window.AgentIcons.formatInteractivePrompt(entry.interactivePrompt, entry.reason, entry.toolName)
           : (entry.reason || '');
         items.push({
-          id: 'agent-status:' + (entry.serverId || activeServer) + ':' + entry.paneId,
+          id: 'agent-status:' + entryServer + ':' + entry.paneId,
           type: 'agent-event',
           state: entry.status === 'failed' ? 'failed' : 'waiting_attention',
           interactiveKind: entry.interactiveKind || '',
@@ -301,7 +550,7 @@ var NotificationPanel = (function () {
           windowId: entry.windowId || '',
           windowName: entry.windowName || '',
           paneId: entry.paneId,
-          serverId: entry.serverId || activeServer,
+          serverId: entryServer,
           reason: promptReason || entry.lastMessage || entry.prompt || entry.label || '',
           timestamp: entry.updatedAt || Date.now(),
           read: false,
@@ -312,21 +561,45 @@ var NotificationPanel = (function () {
     return items;
   }
 
-  function markReadByPane(paneId) {
+  function markReadByPane(paneId, opts) {
     if (!paneId) return;
     var target = String(paneId);
-    var changed = false;
+    var targetServer = (opts && opts.serverId) || '';
+    var includeBlocking = Boolean(opts && opts.includeBlocking);
+    var removed = [];
+    var next = [];
     _notifications.forEach(function (n) {
-      if (isPreview(n)) return;
-      if (!n.read && n.paneId === target) {
-        n.read = true;
-        n.readAt = Date.now();
-        delete _attentionUntil[n.id];
-        _serverMarkRead(n.id);
-        changed = true;
+      if (isPreview(n) || n.paneId !== target) {
+        next.push(n);
+        return;
       }
+      var sid = _noticeServerId(n);
+      if (targetServer && sid !== targetServer) {
+        next.push(n);
+        return;
+      }
+      if (!includeBlocking && _isBlockingNotice(n) && _isLiveBlockingPane(sid, target)) {
+        next.push(n);
+        return;
+      }
+      delete _attentionUntil[n.id];
+      _cancelPendingRemoteSync([n.id]);
+      removed.push(n);
     });
-    if (changed) {
+    if (removed.length > 0) {
+      _notifications = next;
+      var byServer = Object.create(null);
+      removed.forEach(function (n) {
+        if (!n.read) _serverMarkRead(n.id);
+        var sid = _noticeServerId(n);
+        if (!byServer[sid]) byServer[sid] = [];
+        byServer[sid].push(n.id);
+      });
+      if (window.Api && typeof Api.post === 'function' && typeof Api.nodeUrl === 'function') {
+        Object.keys(byServer).forEach(function (sid) {
+          _sendServerDismiss(sid, byServer[sid]);
+        });
+      }
       _updateBadge();
       _syncAttention();
       if (_isOpen) _rerenderPanel();
@@ -462,8 +735,14 @@ var NotificationPanel = (function () {
 
   function _hasFocusedReplyInput(panel) {
     var active = document.activeElement;
-    return Boolean(panel && active && panel.contains(active)
-      && active.classList && active.classList.contains('notification-reply-input'));
+    if (!panel || !active || !panel.contains(active)
+      || !active.classList || !active.classList.contains('notification-reply-input')) {
+      return false;
+    }
+    var form = active.closest ? active.closest('.notification-reply-form') : active.parentElement;
+    var replyId = form && form.getAttribute ? form.getAttribute('data-reply-id') : '';
+    if (!replyId) return true;
+    return needsYou().some(function (n) { return n.id === replyId; });
   }
 
   function _rerenderPanel(force) {
@@ -720,8 +999,8 @@ var NotificationPanel = (function () {
         var id = btn.getAttribute('data-dismiss-id');
         var notice = findNoticeById(id);
         if (!notice) return;
+        var sid = _noticeServerId(notice);
         if (notice.paneId && window.AgentStatus && typeof AgentStatus.acknowledge === 'function') {
-          var sid = notice.serverId || (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
           AgentStatus.acknowledge(sid, {
             paneId: notice.paneId,
             windowId: notice.windowId || '',
@@ -729,8 +1008,12 @@ var NotificationPanel = (function () {
             includeAttention: true,
           });
         }
-        if (!notice._ephemeral) markRead(notice.id);
+        if (!notice._ephemeral) {
+          _removeLocalById(notice.id);
+          _sendServerDismiss(sid, [notice.id]);
+        }
         _updateBadge();
+        _syncAttention();
         if (_isOpen) _rerenderPanel(true);
       });
     });
@@ -759,8 +1042,9 @@ var NotificationPanel = (function () {
         _prefillReply(notice, text).then(function (ok) {
           if (ok) {
             if (input) input.value = '';
+            var sid = _noticeServerId(notice);
+            _closePanel();
             if (notice.paneId && window.AgentStatus && typeof AgentStatus.acknowledge === 'function') {
-              var sid = notice.serverId || (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
               AgentStatus.acknowledge(sid, {
                 paneId: notice.paneId,
                 windowId: notice.windowId || '',
@@ -768,7 +1052,12 @@ var NotificationPanel = (function () {
                 includeAttention: true,
               });
             }
-            _closePanel();
+            if (!notice._ephemeral) {
+              _removeLocalById(notice.id);
+              _sendServerDismiss(sid, [notice.id]);
+              _updateBadge();
+              _syncAttention();
+            }
           } else {
             if (input && input.isConnected) {
               input.disabled = false;
@@ -810,30 +1099,59 @@ var NotificationPanel = (function () {
   }
 
   function markReadByWindow(session, windowIndex) {
-    var changed = false;
-    var serverChanged = false;
+    var activeServer = _activeServerId();
+    var removed = [];
+    var next = [];
     _notifications.forEach(function (n) {
       // Visiting a terminal window does not mean its document tabs were read
       // (the dock may be collapsed), and names/indexes are not global IDs.
-      if (isPreview(n)) return;
-      if (!n.read && n.session === session && String(n.windowIndex) === String(windowIndex)) {
-        n.read = true;
-        n.readAt = Date.now();
-        changed = true;
-        if (!isPreview(n)) serverChanged = true;
+      if (isPreview(n)) {
+        next.push(n);
+        return;
       }
+      if (
+        _noticeServerId(n) === activeServer
+        && n.session === session
+        && String(n.windowIndex) === String(windowIndex)
+      ) {
+        // Keep active blocking permission/question prompts until actually answered/dismissed.
+        if (_isBlockingNotice(n) && _isLiveBlockingPane(activeServer, n.paneId)) {
+          next.push(n);
+          return;
+        }
+        delete _attentionUntil[n.id];
+        _cancelPendingRemoteSync([n.id]);
+        removed.push(n);
+        return;
+      }
+      next.push(n);
     });
-    if (changed) {
+    if (removed.length > 0) {
+      _notifications = next;
       _updateBadge();
       _syncAttention();
       _saveDocuments();
-      if (serverChanged) _serverMarkReadByWindow(session, windowIndex);
+      _serverMarkReadByWindow(session, windowIndex);
+      if (_isOpen) _rerenderPanel();
     }
   }
 
   function _jumpToNotice(notice) {
     if (!notice) return;
-    markRead(notice.id);
+    var sid = _noticeServerId(notice);
+    var keepBlocking = _isBlockingNotice(notice) && _isLiveBlockingPane(sid, notice.paneId);
+    if (!keepBlocking) {
+      markRead(notice.id);
+      if (!isPreview(notice) && !notice._ephemeral && !_isBlockingNotice(notice)) {
+        if (_removeLocalById(notice.id)) {
+          if (window.Api && typeof Api.post === 'function' && typeof Api.nodeUrl === 'function') {
+            _sendServerDismiss(sid, [notice.id]);
+          }
+          _updateBadge();
+          _syncAttention();
+        }
+      }
+    }
     if (_isStaleAgentNotice(notice)) {
       if (window.AppShell && AppShell.toast) AppShell.toast('原窗格所属 tmux 已重启，无法跳转');
       return;
@@ -1195,25 +1513,126 @@ var NotificationPanel = (function () {
     if (deadlines.length) _attentionTimer = setTimeout(_syncAttention, Math.max(1, Math.min.apply(null, deadlines) - now));
   }
 
-  document.addEventListener('visibilitychange', _syncAttention);
-  window.addEventListener('agent-status-changed', function () {
-    if (!window.AgentStatus || typeof AgentStatus.getPane !== 'function') return;
-    var activeServer = (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
-    var changed = false;
+  function _workspaceTopology(serverId) {
+    var workspace = window.AppShell && typeof AppShell.workspace === 'function'
+      ? AppShell.workspace(serverId)
+      : null;
+    if (!workspace || !Array.isArray(workspace.sessions)) return null;
+    if (workspace.sessions.length === 0 && workspace.complete !== true) return null;
+    var panes = Object.create(null);
+    var windows = Object.create(null);
+    workspace.sessions.forEach(function (sess) {
+      (sess && sess.windows || []).forEach(function (win) {
+        if (win && win.id) windows[win.id] = true;
+        (win && win.panes || []).forEach(function (pane) {
+          if (pane && pane.id) panes[pane.id] = true;
+        });
+      });
+    });
+    return { panes: panes, windows: windows, instanceId: workspace.instanceId || '' };
+  }
+
+  function _reconcileWithAgentStatus(targetServerId, options) {
+    var opts = options || {};
+    var syncRemote = opts.syncRemote !== false;
+    var topologyCache = Object.create(null);
+    var removed = [];
+    var next = [];
+
     _notifications.forEach(function (n) {
-      if (isPreview(n) || n.read || !n.paneId) return;
-      var live = AgentStatus.getPane(n.serverId || activeServer, n.paneId);
-      if (live && live.status === 'working') {
-        n.read = true;
-        n.readAt = Date.now();
+      if (isPreview(n)) {
+        next.push(n);
+        return;
+      }
+      var sid = _noticeServerId(n);
+      if (targetServerId && sid !== targetServerId) {
+        next.push(n);
+        return;
+      }
+      if (_isStaleAgentNotice(n)) {
         delete _attentionUntil[n.id];
-        changed = true;
+        removed.push(n);
+        return;
+      }
+
+      if (!Object.prototype.hasOwnProperty.call(topologyCache, sid)) {
+        topologyCache[sid] = _workspaceTopology(sid);
+      }
+      var wsInfo = topologyCache[sid];
+      var snap = window.AgentStatus && typeof AgentStatus.getSnapshot === 'function'
+        ? AgentStatus.getSnapshot(sid)
+        : null;
+      if (snap && snap.serverInstance && wsInfo && wsInfo.instanceId && snap.serverInstance !== wsInfo.instanceId) {
+        snap = null;
+      }
+      var live = (n.paneId && window.AgentStatus && typeof AgentStatus.getPane === 'function')
+        ? AgentStatus.getPane(sid, n.paneId)
+        : null;
+      var paneTrackKey = n.paneId ? (sid + '\u0000' + n.paneId) : '';
+      if (live && paneTrackKey) {
+        _seenAgentPanes[paneTrackKey] = true;
+      }
+
+      var shouldRemove = false;
+      var blocking = _isBlockingNotice(n);
+      var failure = _isFailureNotice(n);
+
+      // Closed pane / window cleanup when workspace topology is known,
+      // or when a previously tracked blocking pane disappeared from AgentStatus (agent exited / pane closed).
+      if (!live) {
+        if (wsInfo) {
+          if (n.paneId && !wsInfo.panes[n.paneId]) shouldRemove = true;
+          else if (!n.paneId && n.windowId && !wsInfo.windows[n.windowId]) shouldRemove = true;
+        }
+        if (!shouldRemove && blocking && snap && paneTrackKey && _seenAgentPanes[paneTrackKey]) {
+          delete _seenAgentPanes[paneTrackKey];
+          shouldRemove = true;
+        }
+      }
+
+      if (!shouldRemove && live) {
+        if (live.status === 'working' || live.dismissed) {
+          shouldRemove = true;
+        } else if (blocking) {
+          if (live.status !== 'permission') shouldRemove = true;
+        } else if (failure) {
+          if (live.status !== 'failed') shouldRemove = true;
+        } else {
+          if (live.status === 'done' && !live.unread) shouldRemove = true;
+          else if (live.status === 'idle' && Number(live.updatedAt || 0) > 0 && Number(live.updatedAt) >= Number(n.timestamp || 0)) {
+            shouldRemove = true;
+          }
+        }
+      } else if (!shouldRemove && !n.paneId && n.windowId && snap && snap.windows && snap.windows[n.windowId]) {
+        var wEntry = snap.windows[n.windowId];
+        if (blocking && wEntry.status !== 'permission') shouldRemove = true;
+        else if (!blocking && (wEntry.status === 'working' || (wEntry.status === 'done' && !wEntry.unread))) shouldRemove = true;
+      }
+
+      if (shouldRemove) {
+        delete _attentionUntil[n.id];
+        removed.push(n);
+      } else {
+        next.push(n);
       }
     });
-    if (changed || _notifications.some(function (n) { return !n.read; }) || (AgentStatus.getAttentionPanes && AgentStatus.getAttentionPanes(activeServer).length > 0)) {
-      _updateBadge();
-      if (_isOpen) _rerenderPanel();
+
+    if (removed.length > 0) {
+      _notifications = next;
+      if (syncRemote) _scheduleFallbackRemoteSync(removed);
+      return true;
     }
+    return false;
+  }
+
+  document.addEventListener('visibilitychange', _syncAttention);
+  window.addEventListener('unload', _clearAllPendingRemoteSync);
+  window.addEventListener('agent-status-changed', function () {
+    if (!window.AgentStatus || typeof AgentStatus.getPane !== 'function') return;
+    _reconcileWithAgentStatus(null, { syncRemote: true });
+    _updateBadge();
+    _syncAttention();
+    if (_isOpen) _rerenderPanel();
   });
 
   function syncServerPreviews(serverId, serverNotices) {
@@ -1292,6 +1711,15 @@ var NotificationPanel = (function () {
     close: _closePanel,
     updateBadge: _updateBadge,
     handleServerPush: handleServerPush,
+    reconcile: function (serverId, opts) {
+      var changed = _reconcileWithAgentStatus(serverId || null, opts);
+      if (changed) {
+        _updateBadge();
+        _syncAttention();
+        if (_isOpen) _rerenderPanel();
+      }
+      return changed;
+    },
     syncServerPreviews: syncServerPreviews,
     reloadLocalPreviews: reloadLocalPreviews,
     forgetServerPreviews: forgetServerPreviews,

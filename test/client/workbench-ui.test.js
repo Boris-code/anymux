@@ -1433,4 +1433,380 @@ describe('native workbench UI', () => {
     f.api.unmount();
     f.close();
   });
+
+  it('movePanesToTarget moves a single pane into an existing window, prunes source stageView, refreshes workspace, focuses moved pane, and toasts', async () => {
+    const f = fixture();
+    f.win.Api.put = vi.fn(async () => ({}));
+    f.win.MsApp = { refreshWorkspace: vi.fn(async () => {}) };
+    f.win.showToast = vi.fn();
+    f.win.FilePreview = { forgetWindow: vi.fn() };
+    const view = await f.api.create({
+      serverId: 'dev',
+      ...remote,
+      stageView: {
+        mode: 'cockpit',
+        cockpitLayout: 'right',
+        ribbonWidthPct: 68,
+        stageGroup: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }] },
+        stageGroups: [{ id: 'sg-1', root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }] }, activePaneId: '%1' }],
+        activeStageGroupId: 'sg-1',
+      },
+    });
+    await f.api.render('dev', view.id, { container: f.host });
+    f.win.Api.post.mockResolvedValueOnce({
+      paneId: '%2',
+      sourceWindowId: '@1',
+      sourceSessionId: '$1',
+      sourceWindowClosed: false,
+      targetSessionId: '$1',
+      targetWindowId: '@2',
+    });
+
+    f.win.__anymuxPaneDrag = { kind: 'stage-pane', paneId: '%2' };
+    f.win.document.body.classList.add('is-dragging-pane');
+
+    const res = await f.api.movePanesToTarget({
+      serverId: 'dev',
+      sourceWindowId: '@1',
+      paneId: '%2',
+      paneIds: ['%2'],
+      targetWindowId: '@2',
+      targetLabel: 'logs',
+    });
+
+    expect(res).toMatchObject({ paneId: '%2', targetWindowId: '@2', targetSessionId: '$1', sourceWindowClosed: false });
+    expect(f.win.__anymuxPaneDrag).toBeNull();
+    expect(f.win.document.body.classList.contains('is-dragging-pane')).toBe(false);
+    expect(f.win.Api.post).toHaveBeenLastCalledWith('/n/dev/api/workspace/panes/%252/move', { targetWindowId: '@2' });
+    expect(f.api.get(view.id).stageView.stageGroup).toEqual({ type: 'pane', paneId: '%1' });
+    expect(f.api.get(view.id).stageView.stageGroups).toBeUndefined();
+    expect(f.win.FilePreview.forgetWindow).not.toHaveBeenCalled();
+    expect(f.win.MsApp.refreshWorkspace).toHaveBeenCalledWith('dev');
+    expect(f.win.Router.go).toHaveBeenCalledWith(
+      { name: 'terminal', params: { serverId: 'dev', sessionId: '$1', windowId: '@2', paneId: '%2' } },
+      { replace: false },
+    );
+    expect(f.win.showToast).toHaveBeenCalledWith('已将窗格移至「logs」', 'info');
+    f.close();
+  });
+
+  it('movePanesToTarget cleans up closed source window, suppresses window_closed redirect race, and replaces route', async () => {
+    const f = fixture();
+    f.win.MsApp = { refreshWorkspace: vi.fn(async () => {}) };
+    f.win.showToast = vi.fn();
+    f.win.FilePreview = { forgetWindow: vi.fn() };
+    f.win.Router.current = () => ({ name: 'workbench', params: { serverId: 'dev' } });
+    const view = await f.api.create({ serverId: 'dev', ...remote });
+    await f.api.render('dev', view.id, { container: f.host });
+    const session = f.sessions[0];
+
+    f.win.Api.post.mockImplementationOnce(async () => {
+      // Simulate WebSocket window_closed arriving while HTTP move is still in flight
+      session.options.onState({ status: 'exited', reason: 'window_closed' });
+      return {
+        paneId: '%1',
+        sourceWindowId: '@1',
+        sourceSessionId: '$1',
+        sourceWindowClosed: true,
+        targetSessionId: '$1',
+        targetWindowId: '@2',
+      };
+    });
+
+    await f.api.movePanesToTarget({
+      serverId: 'dev',
+      sourceWindowId: '@1',
+      paneId: '%1',
+      targetWindowId: '@2',
+      targetLabel: 'logs',
+    });
+
+    expect(f.win.FilePreview.forgetWindow).toHaveBeenCalledWith('dev', '@1', '42:123');
+    expect(f.api.get(view.id)).toBeNull();
+    expect(f.win.Router.go).toHaveBeenCalledTimes(1);
+    expect(f.win.Router.go).toHaveBeenCalledWith(
+      { name: 'terminal', params: { serverId: 'dev', sessionId: '$1', windowId: '@2', paneId: '%1' } },
+      { replace: true },
+    );
+    f.close();
+  });
+
+  it('movePanesToTarget moves a multi-pane group into a new session window or warm-cached target window while preserving split topology', async () => {
+    const f = fixture();
+    f.win.Api.put = vi.fn(async () => ({}));
+    f.win.MsApp = { refreshWorkspace: vi.fn(async () => {}) };
+    f.win.showToast = vi.fn();
+    const groupTree = {
+      type: 'split',
+      dir: 'row',
+      ratios: [0.4, 0.6],
+      children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }],
+    };
+
+    // Case A: move 2-pane group to targetSessionId -> first pane creates @9, second joins @9, stage-views PUT + pending target view applied on create
+    f.win.Api.post
+      .mockResolvedValueOnce({
+        paneId: '%1',
+        sourceWindowId: '@1',
+        sourceSessionId: '$1',
+        sourceWindowClosed: false,
+        targetSessionId: '$2',
+        targetWindowId: '@9',
+      })
+      .mockResolvedValueOnce({
+        paneId: '%2',
+        sourceWindowId: '@1',
+        sourceSessionId: '$1',
+        sourceWindowClosed: false,
+        targetSessionId: '$2',
+        targetWindowId: '@9',
+      });
+
+    await f.api.movePanesToTarget({
+      serverId: 'dev',
+      sourceWindowId: '@1',
+      paneId: '%1',
+      paneIds: ['%1', '%2'],
+      targetSessionId: '$2',
+      groupId: 'sg-moved',
+      stageGroup: groupTree,
+      targetLabel: 'ops',
+    });
+
+    expect(f.win.Api.post.mock.calls).toEqual([
+      ['/n/dev/api/workspace/panes/%251/move', { targetSessionId: '$2' }],
+      ['/n/dev/api/workspace/panes/%252/move', { targetWindowId: '@9' }],
+    ]);
+    expect(f.win.Api.put).toHaveBeenCalledWith(
+      '/n/dev/api/workbench/stage-views/%409',
+      expect.objectContaining({
+        mode: 'cockpit',
+        stageGroup: groupTree,
+        activeStageGroupId: 'sg-moved',
+      }),
+    );
+    expect(f.win.Router.go).toHaveBeenLastCalledWith(
+      { name: 'terminal', params: { serverId: 'dev', sessionId: '$2', windowId: '@9', paneId: '%1' } },
+      { replace: false },
+    );
+    expect(f.win.showToast).toHaveBeenLastCalledWith('已将 2 个窗格移至「ops」新窗口', 'info');
+
+    // Newly created view for @9 automatically receives the transferred stageView topology
+    const createdTargetView = await f.api.create({
+      serverId: 'dev',
+      instanceId: '42:123',
+      sessionId: '$2',
+      windowId: '@9',
+    });
+    expect(createdTargetView.stageView).toMatchObject({
+      mode: 'cockpit',
+      stageGroup: groupTree,
+      activeStageGroupId: 'sg-moved',
+    });
+
+    // Case B: move 2-pane group into an existing warm-cached target window (@2) -> merges stageGroups and evicts stale warmCache
+    const targetView = await f.api.create({
+      serverId: 'dev',
+      instanceId: '42:123',
+      sessionId: '$1',
+      windowId: '@2',
+      stageView: {
+        mode: 'deck',
+        cockpitLayout: 'left',
+        ribbonWidthPct: 68,
+        stageGroup: { type: 'split', dir: 'col', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%5' }, { type: 'pane', paneId: '%6' }] },
+        stageGroups: [{ id: 'sg-old', root: { type: 'split', dir: 'col', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%5' }, { type: 'pane', paneId: '%6' }] }, activePaneId: '%5' }],
+        activeStageGroupId: 'sg-old',
+      },
+    });
+    const sourceView = await f.api.create({ serverId: 'dev', ...remote });
+    await f.api.render('dev', targetView.id, { container: f.host });
+    await f.api.render('dev', sourceView.id, { container: f.host }); // parks targetView into warmCache
+    expect(f.api.isWarm(targetView.id)).toBe(true);
+
+    f.win.Api.post.mockClear();
+    f.win.Api.post
+      .mockResolvedValueOnce({ paneId: '%1', sourceWindowId: '@1', sourceSessionId: '$1', sourceWindowClosed: false, targetSessionId: '$1', targetWindowId: '@2' })
+      .mockResolvedValueOnce({ paneId: '%2', sourceWindowId: '@1', sourceSessionId: '$1', sourceWindowClosed: false, targetSessionId: '$1', targetWindowId: '@2' });
+
+    await f.api.movePanesToTarget({
+      serverId: 'dev',
+      sourceWindowId: '@1',
+      paneId: '%2',
+      paneIds: ['%1', '%2'],
+      targetWindowId: '@2',
+      groupId: 'sg-transfer',
+      stageGroup: groupTree,
+      targetLabel: 'logs',
+    });
+
+    expect(f.api.isWarm(targetView.id)).toBe(false); // stale warmCache evicted for clean remount
+    const updatedTarget = f.api.get(targetView.id);
+    expect(updatedTarget.stageView.mode).toBe('deck'); // preserves existing spatial mode
+    expect(updatedTarget.stageView.stageGroup).toEqual(groupTree);
+    expect(updatedTarget.stageView.activeStageGroupId).toBe('sg-transfer');
+    expect(updatedTarget.stageView.stageGroups.map((g) => g.id)).toEqual(['sg-old', 'sg-transfer']);
+    f.close();
+  });
+
+  it('movePanesToTarget follows cross-session single-pane window move and reports API failures with error toast', async () => {
+    const f = fixture();
+    f.win.MsApp = { refreshWorkspace: vi.fn(async () => {}) };
+    f.win.showToast = vi.fn();
+    const view = await f.api.create({ serverId: 'dev', ...remote });
+    await f.api.render('dev', view.id, { container: f.host });
+
+    // Cross-session single-pane move keeps windowId=@1 under new sessionId=$2 and disposes mounted so render remounts with new sessionId
+    const oldSession = f.sessions[0];
+    f.win.Api.post.mockResolvedValueOnce({
+      paneId: '%1',
+      sourceWindowId: '@1',
+      sourceSessionId: '$1',
+      sourceWindowClosed: false,
+      targetSessionId: '$2',
+      targetWindowId: '@1',
+    });
+    await f.api.movePanesToTarget({
+      serverId: 'dev',
+      sourceWindowId: '@1',
+      paneId: '%1',
+      targetSessionId: '$2',
+      targetLabel: 'ops',
+    });
+    expect(f.api.get(view.id)?.sessionId).toBe('$2');
+    expect(oldSession.disposed).toBe(true);
+    expect(f.api.focusedSession()).toBeNull();
+    await f.api.render('dev', view.id, { container: f.host });
+    expect(f.sessions).toHaveLength(2);
+    expect(f.sessions[1].target.sessionId).toBe('$2');
+
+    // Moving a multi-pane group into the currently mounted target window updates it via applyStageViewPrefs
+    const mountedTargetSession = f.sessions[1];
+    mountedTargetSession.applyStageViewPrefs = vi.fn();
+    const groupTree = {
+      type: 'split',
+      dir: 'row',
+      ratios: [0.5, 0.5],
+      children: [{ type: 'pane', paneId: '%7' }, { type: 'pane', paneId: '%8' }],
+    };
+    f.win.Api.post
+      .mockResolvedValueOnce({ paneId: '%7', sourceWindowId: '@4', sourceSessionId: '$1', sourceWindowClosed: false, targetSessionId: '$2', targetWindowId: '@1' })
+      .mockResolvedValueOnce({ paneId: '%8', sourceWindowId: '@4', sourceSessionId: '$1', sourceWindowClosed: false, targetSessionId: '$2', targetWindowId: '@1' });
+    await f.api.movePanesToTarget({
+      serverId: 'dev',
+      sourceWindowId: '@4',
+      paneId: '%7',
+      paneIds: ['%7', '%8'],
+      targetWindowId: '@1',
+      groupId: 'sg-live-target',
+      stageGroup: groupTree,
+      targetLabel: 'ops',
+    });
+    expect(mountedTargetSession.applyStageViewPrefs).toHaveBeenCalledWith(expect.objectContaining({
+      stageGroup: groupTree,
+      activeStageGroupId: 'sg-live-target',
+    }));
+
+    // Error surfaces friendly toast and rejects without swallowing
+    f.win.Api.post.mockRejectedValueOnce(new Error('目标窗口不存在'));
+    await expect(f.api.movePanesToTarget({
+      serverId: 'dev',
+      sourceWindowId: '@1',
+      paneId: '%1',
+      targetWindowId: '@99',
+    })).rejects.toThrow('目标窗口不存在');
+    expect(f.win.showToast).toHaveBeenLastCalledWith('移动窗格失败：目标窗口不存在', 'error');
+
+    // onAction('move-to-window') invokes movePanesToTarget
+    f.win.Api.post.mockResolvedValueOnce({
+      paneId: '%1',
+      sourceWindowId: '@1',
+      sourceSessionId: '$2',
+      sourceWindowClosed: false,
+      targetSessionId: '$1',
+      targetWindowId: '@2',
+    });
+    await f.sessions[1].options.onAction('move-to-window', {
+      serverId: 'dev',
+      sourceWindowId: '@1',
+      paneId: '%1',
+      targetWindowId: '@2',
+      targetLabel: 'logs',
+    });
+    expect(f.win.Api.post).toHaveBeenLastCalledWith('/n/dev/api/workspace/panes/%251/move', { targetWindowId: '@2' });
+    f.close();
+  });
+
+  it('exposes getStageMode(serverId, windowId) across mounted, warm, saved, and server stage-views, and triggers AppShell.render on stageMode mount/switch', async () => {
+    const f = fixture();
+    const renderSpy = vi.fn();
+    f.win.AppShell = {
+      render: renderSpy,
+      workspace: () => ({ instanceId: '42:123', sessions: [] }),
+    };
+    f.win.Api.put = vi.fn(async () => ({}));
+    f.win.Api.get = vi.fn(async (url) => {
+      if (url.includes('/api/workbench/stage-views')) {
+        return {
+          version: 1,
+          instanceId: '42:123',
+          windows: {
+            '@3': { mode: 'workplane', cockpitLayout: 'right', ribbonWidthPct: 68 },
+          },
+        };
+      }
+      return { available: true, protocol: 1 };
+    });
+
+    expect(f.api.getStageMode('dev', '@99')).toBeNull();
+
+    // Saved view mode before mount
+    const savedOnly = await f.api.create({
+      serverId: 'dev',
+      instanceId: '42:123',
+      sessionId: '$1',
+      windowId: '@2',
+      stageView: { mode: 'deck', cockpitLayout: 'right', ribbonWidthPct: 68 },
+    });
+    expect(f.api.getStageMode('dev', '@2')).toBe('deck');
+
+    // Mount @1 -> triggers AppShell.render once with initial mode
+    const view1 = await f.api.create({
+      serverId: 'dev',
+      ...remote,
+      stageView: { mode: 'tile', cockpitLayout: 'right', ribbonWidthPct: 68 },
+    });
+    renderSpy.mockClear();
+    await f.api.render('dev', view1.id, { container: f.host });
+    const session1 = f.sessions[0];
+    session1.stageMode = 'tile';
+    session1.getStageViewState = () => ({ mode: session1.stageMode, cockpitLayout: 'right', ribbonWidthPct: 68 });
+    expect(f.api.getStageMode('dev', '@1')).toBe('tile');
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+
+    // Server stage-views hydrated cache answers unknown local window @3
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(f.api.getStageMode('dev', '@3')).toBe('workplane');
+
+    // Switching stageMode via onStageViewChange updates getStageMode and triggers AppShell.render
+    renderSpy.mockClear();
+    session1.stageMode = 'cockpit';
+    session1.options.onStageViewChange({ mode: 'cockpit', cockpitLayout: 'right', ribbonWidthPct: 68 }, { persist: true });
+    expect(f.api.getStageMode('dev', '@1')).toBe('cockpit');
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+
+    // Redundant onStageViewChange with same mode does NOT spam AppShell.render
+    session1.options.onStageViewChange({ mode: 'cockpit', cockpitLayout: 'left', ribbonWidthPct: 68 }, { persist: true });
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+
+    // Switching to @2 parks @1 in warmCache; getStageMode still reads both mounted @2 and warm @1
+    renderSpy.mockClear();
+    await f.api.render('dev', savedOnly.id, { container: f.host });
+    expect(f.api.isWarm(view1.id)).toBe(true);
+    expect(f.api.getStageMode('dev', '@1')).toBe('cockpit');
+    expect(f.api.getStageMode('dev', '@2')).toBe('deck');
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    f.close();
+  });
 });

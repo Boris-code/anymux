@@ -35,6 +35,14 @@ describe('machine API (node)', () => {
       splitPane: vi.fn(async () => ({ id: '%33' })),
       updatePane: vi.fn(async () => ({ id: '%12' })),
       closePane: vi.fn(async () => {}),
+      movePane: vi.fn(async () => ({
+        paneId: '%12',
+        sourceWindowId: '@5',
+        sourceSessionId: '$1',
+        sourceWindowClosed: false,
+        targetSessionId: '$1',
+        targetWindowId: '@8',
+      })),
     };
     metricsService = {
       current: vi.fn(async () => ({ cpuPercent: 18.4, availability: { cpu: 'available' } })),
@@ -78,6 +86,7 @@ describe('machine API (node)', () => {
         ['DELETE', '/api/workspace/windows/%405', undefined, 'closeWindow', 204],
         ['POST', '/api/workspace/windows/%405/panes', { direction: 'horizontal' }, 'splitPane', 201],
         ['PATCH', '/api/workspace/panes/%2512', { label: 'l' }, 'updatePane', 200],
+        ['POST', '/api/workspace/panes/%2512/move', { targetWindowId: '@8' }, 'movePane', 200],
         ['DELETE', '/api/workspace/panes/%2512', undefined, 'closePane', 204],
       ];
 
@@ -91,6 +100,11 @@ describe('machine API (node)', () => {
     it('decodes tmux ids from the path', async () => {
       await request(port, 'PATCH', '/api/workspace/panes/%2512', { label: 'build' });
       expect(workspaceService.updatePane).toHaveBeenCalledWith('%12', { label: 'build' });
+
+      const moveRes = await request(port, 'POST', '/api/workspace/panes/%2512/move', { targetWindowId: '@8', direction: 'vertical' });
+      expect(moveRes.status).toBe(200);
+      expect(workspaceService.movePane).toHaveBeenCalledWith('%12', { targetWindowId: '@8', direction: 'vertical' });
+      expect(moveRes.body.data).toMatchObject({ paneId: '%12', targetWindowId: '@8' });
     });
 
     it('rejects a control character in an id', async () => {

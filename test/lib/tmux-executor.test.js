@@ -257,9 +257,50 @@ describe('createTmuxApi', () => {
 
     await api.moveWindowById('@4', '$2');
     await api.moveWindowById('@4', 'other');
+    await api.moveWindowById('@4', '$2', { detached: true });
+    await api.moveWindowById('@4', 'other', { detached: true });
 
     expect(calls[0].args).toEqual(['move-window', '-s', '@4', '-t', '$2:']);
     expect(calls[1].args).toEqual(['move-window', '-s', '@4', '-t', '=other:']);
+    expect(calls[2].args).toEqual(['move-window', '-d', '-s', '@4', '-t', '$2:']);
+    expect(calls[3].args).toEqual(['move-window', '-d', '-s', '@4', '-t', '=other:']);
+  });
+
+  it('unzooms, inspects windows by stable id, and resolves canonical session ids', async () => {
+    const { executor, calls } = fakeExecutor({
+      'list-panes': [
+        ['$2', `work${SEP}name`, '@8', '1', '%10', '0'].join(SEP),
+        ['$2', `work${SEP}name`, '@8', '1', '%11', '1'].join(SEP),
+      ].join('\n') + '\n',
+      'list-windows': ['$2', 'work'].join(SEP) + '\n',
+    });
+    const api = createTmuxApi(executor);
+
+    await api.unzoomWindowById('@8');
+    expect(calls[0].args).toEqual(['if-shell', '-F', '-t', '@8', '#{window_zoomed_flag}', 'resize-pane -Z -t @8', '']);
+
+    const info = await api.inspectWindowById('@8');
+    expect(info).toEqual({
+      sessionId: '$2',
+      windowId: '@8',
+      zoomed: true,
+      activePaneId: '%11',
+      paneCount: 2,
+      panes: [
+        { id: '%10', active: false },
+        { id: '%11', active: true },
+      ],
+    });
+
+    expect(await api.resolveSessionId('$2')).toBe('$2');
+    expect(calls.at(-1).args).toEqual(['list-windows', '-t', '$2', '-F', `#{session_id}${SEP}#{session_name}`]);
+
+    expect(await api.resolveSessionId('work')).toBe('$2');
+    expect(calls.at(-1).args).toEqual(['list-windows', '-t', '=work', '-F', `#{session_id}${SEP}#{session_name}`]);
+
+    await expect(api.unzoomWindowById('bad')).rejects.toThrow(/Invalid window ID/);
+    await expect(api.inspectWindowById('bad')).rejects.toThrow(/Invalid window ID/);
+    await expect(api.resolveSessionId('bad:name')).rejects.toThrow(/Invalid session name/);
   });
 
   describe('split space recovery', () => {
@@ -383,6 +424,33 @@ describe('createTmuxApi', () => {
       };
       await expect(createTmuxApi(execMissing).splitPaneReturningId('%99', 'horizontal')).rejects.toThrow(/can't find pane/);
       expect(callsMissing.some((a) => a[0] === 'select-layout')).toBe(false);
+    });
+
+    it('reuses space recovery for joinPane when target window has no space for new pane', async () => {
+      let joinAttempts = 0;
+      const calls = [];
+      const executor = {
+        exec: vi.fn(async (_bin, args) => {
+          calls.push(args);
+          if (args[0] === 'display-message' && args.includes(';')) {
+            return { stdout: `${['W', '@5', '120', '40', '', ''].join(SEP)}\nP${SEP}%10\nP${SEP}%11\n`, stderr: '' };
+          }
+          if (args[0] === 'join-pane') {
+            joinAttempts += 1;
+            if (joinAttempts === 1) throw Object.assign(new Error('no space'), { stderr: 'no space for new pane' });
+            return { stdout: '', stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        }),
+      };
+      const api = createTmuxApi(executor);
+      await api.joinPane('%20', '%10', { direction: 'horizontal', detached: true });
+      expect(joinAttempts).toBe(2);
+      expect(calls.some((a) => a[0] === 'select-layout' && a[1] === '-E' && a[2] === '-t' && a[3] === '%10')).toBe(true);
+      expect(calls.filter((a) => a[0] === 'join-pane')).toEqual([
+        ['join-pane', '-h', '-d', '-s', '%20', '-t', '%10'],
+        ['join-pane', '-h', '-d', '-s', '%20', '-t', '%10'],
+      ]);
     });
   });
 });

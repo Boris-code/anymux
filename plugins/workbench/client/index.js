@@ -4,7 +4,18 @@ import { TileRegistry } from './tile-registry.js';
 import { openHistory } from './history.js';
 import { registerWorkbenchShell } from './shell.js';
 import { STAGE_MODE_ICONS, STAGE_MODE_LABELS } from './stage-view.js';
-import { containsStagePane, findStageGroupByPane } from './stage-group.js';
+import {
+  containsStagePane,
+  countStagePanes,
+  deserializeStageGroup,
+  findStageGroupByPane,
+  pruneStageGroup,
+  removePaneFromStageGroup,
+  removePaneFromStageGroups,
+  serializeStageGroup,
+  serializeStageGroups,
+  upsertStageGroup,
+} from './stage-group.js';
 import {
   STICKY_MODIFIER_DOUBLE_TAP_MS,
   encodeTerminalKeyForModes,
@@ -95,7 +106,21 @@ export function createWorkbench(global, options = {}) {
       : 5 * 60 * 1000);
   const tab = tabIdentity(global), pending = new Map(), warmCache = new Map(), supportedCache = new Map();
   const serverStageViews = new Map(), stageViewFetchPromises = new Map(), stageViewsUnsupported = new Set(), pendingStageViewSaves = new Map();
-  let mounted = null, generation = 0, pendingFocusPane = null, pendingOpenViewId = null, parkIdleTimer = null, warmEvictTimer = null, lastAnnouncedSig = null, lastHeaderTitleSig = null;
+  const movingSourceWindows = new Set(), pendingTargetStageViews = new Map();
+  let mounted = null, generation = 0, pendingFocusPane = null, pendingOpenViewId = null, parkIdleTimer = null, warmEvictTimer = null, lastAnnouncedSig = null, lastHeaderTitleSig = null, lastRenderedStageModeSig = null;
+  const VALID_STAGE_MODES = new Set(['tile', 'cockpit', 'deck', 'ribbon', 'workplane']);
+  const normalizeStageMode = (raw) => (VALID_STAGE_MODES.has(raw) ? raw : null);
+  function syncSidebarStageMode(owner, st) {
+    if (mounted !== owner) return;
+    const mode = normalizeStageMode(st?.mode) || normalizeStageMode(owner?.session?.stageMode) || normalizeStageMode(store.get(owner?.viewId)?.stageView?.mode);
+    if (!mode) return;
+    const view = store.get(owner.viewId);
+    const winId = view?.windowId || owner.session?.target?.windowId || '';
+    const sig = owner.serverId + '\u0000' + winId + '\u0000' + mode;
+    if (sig === lastRenderedStageModeSig) return;
+    lastRenderedStageModeSig = sig;
+    global.AppShell?.render?.();
+  }
   function clearParkIdleTimer() {
     if (parkIdleTimer != null) {
       global.clearTimeout(parkIdleTimer);
@@ -249,7 +274,9 @@ export function createWorkbench(global, options = {}) {
       }
       store.update(view.id, (saved) => { saved.stageView = restored; });
       owner.session.applyStageViewPrefs?.(restored);
-      syncLayoutBtn(owner, owner.session.getStageViewState?.());
+      const nextSt = owner.session.getStageViewState?.() || restored;
+      syncLayoutBtn(owner, nextSt);
+      syncSidebarStageMode(owner, nextSt);
     } else if (localStage && !remoteRaw) {
       scheduleSaveStageView(currentView, localStage);
     }
@@ -338,6 +365,82 @@ export function createWorkbench(global, options = {}) {
       }
     }
     global._showToast?.(message, 3500);
+  }
+  function showMoveToast(message, isError = false) {
+    if (typeof global.showToast === 'function') {
+      global.showToast(message, isError ? 'error' : 'info');
+      return;
+    }
+    if (typeof global.Blocks?.ui?.toast === 'function') {
+      global.Blocks.ui.toast(message, isError ? { error: true } : undefined);
+      return;
+    }
+    if (typeof global.AppShell?.toast === 'function') {
+      global.AppShell.toast(message);
+      return;
+    }
+    if (typeof global._showToast === 'function') {
+      global._showToast(message, isError ? 3500 : 2500);
+      return;
+    }
+    notify(message, isError ? { level: 'error' } : {});
+  }
+  function remapStageGroupLeafIds(node, idMap) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.type === 'pane') {
+      const mapped = idMap.get(node.paneId) || node.paneId;
+      return mapped ? { type: 'pane', paneId: mapped } : null;
+    }
+    if (node.type === 'split' && Array.isArray(node.children)) {
+      return {
+        ...node,
+        children: node.children.map((child) => remapStageGroupLeafIds(child, idMap)).filter(Boolean),
+      };
+    }
+    return null;
+  }
+  function pruneMovedPanesFromStageView(stageView, movedSet) {
+    if (!stageView || typeof stageView !== 'object') return null;
+    let nextGroups = Array.isArray(stageView.stageGroups) ? stageView.stageGroups : [];
+    for (const pid of movedSet) {
+      nextGroups = removePaneFromStageGroups(nextGroups, pid);
+    }
+    const cleanGroups = serializeStageGroups(nextGroups);
+    let nextStageGroup = stageView.stageGroup ? deserializeStageGroup(stageView.stageGroup) : null;
+    if (nextStageGroup) {
+      for (const pid of movedSet) {
+        if (!nextStageGroup) break;
+        if (containsStagePane(nextStageGroup, pid)) {
+          nextStageGroup = removePaneFromStageGroup(nextStageGroup, pid).root;
+        }
+      }
+    }
+    const cleanStageGroup = nextStageGroup ? serializeStageGroup(nextStageGroup) : null;
+    const nextActiveGroupId = (typeof stageView.activeStageGroupId === 'string'
+      && cleanGroups.some((g) => g.id === stageView.activeStageGroupId))
+      ? stageView.activeStageGroupId
+      : null;
+    return {
+      mode: ['tile', 'cockpit', 'deck', 'ribbon', 'workplane'].includes(stageView.mode) ? stageView.mode : 'tile',
+      cockpitLayout: ['right', 'left', 'both', 'edge'].includes(stageView.cockpitLayout) ? stageView.cockpitLayout : 'right',
+      ribbonWidthPct: [55, 68, 82].includes(Number(stageView.ribbonWidthPct)) ? Number(stageView.ribbonWidthPct) : 68,
+      ...(cleanStageGroup ? { stageGroup: cleanStageGroup } : {}),
+      ...(cleanGroups.length ? { stageGroups: cleanGroups } : {}),
+      ...(nextActiveGroupId ? { activeStageGroupId: nextActiveGroupId } : {}),
+    };
+  }
+  function cancelPendingStageViewSave(serverId, windowId) {
+    if (!serverId || !windowId) return;
+    const key = serverId + '\u0000' + windowId;
+    const pendingItem = pendingStageViewSaves.get(key);
+    if (pendingItem) {
+      global.clearTimeout(pendingItem.timer);
+      pendingStageViewSaves.delete(key);
+    }
+    const cached = serverStageViews.get(serverId);
+    if (cached?.windows && Object.hasOwn(cached.windows, windowId)) {
+      delete cached.windows[windowId];
+    }
   }
   function context() {
     const session = mounted?.session;
@@ -776,7 +879,15 @@ export function createWorkbench(global, options = {}) {
   function mountSession(owner, view, tabId) {
     if (!view?.windowId || mounted !== owner || owner.session) return;
     const target = validateWindowTarget({ ...view, clientId: view.clientId + '-' + tabId });
-    const savedStageView = view.stageView || null;
+    const pendingKey = view.serverId + '\u0000' + view.windowId;
+    const pendingStageView = pendingTargetStageViews.get(pendingKey) || null;
+    if (pendingStageView) {
+      pendingTargetStageViews.delete(pendingKey);
+      if (store.get(view.id)) {
+        store.update(view.id, (saved) => { saved.stageView = pendingStageView; });
+      }
+    }
+    const savedStageView = pendingStageView || view.stageView || null;
     const initialPaneId = pendingFocusPane || null;
     owner.initialTargetPaneId = initialPaneId;
     owner.stageViewDirty = false;
@@ -802,9 +913,14 @@ export function createWorkbench(global, options = {}) {
       onStickyModifierChange: (state) => { owner.syncStickyModifiers?.(state); },
       onStickyStateChange: (state) => { owner.syncStickyModifiers?.(state); },
       onPaneCount: (count) => {
-        if (mounted === owner && owner.layoutBtn) {
-          const st = owner.session?.getStageViewState?.();
-          owner.layoutBtn.hidden = count < 2 && (!st || st.mode === 'tile');
+        if (mounted === owner) {
+          if (pendingFocusPane && owner.session?.selectPane?.(pendingFocusPane)) {
+            pendingFocusPane = null;
+          }
+          if (owner.layoutBtn) {
+            const st = owner.session?.getStageViewState?.();
+            owner.layoutBtn.hidden = count < 2 && (!st || st.mode === 'tile');
+          }
         }
       },
       onStageViewChange: (st, meta) => {
@@ -824,6 +940,7 @@ export function createWorkbench(global, options = {}) {
           scheduleSaveStageView(store.get(view.id) || view, nextStageView);
         }
         syncLayoutBtn(owner, st);
+        syncSidebarStageMode(owner, st);
       },
       onContext: (confirmed) => {
         if (mounted !== owner || !store.get(view.id)) return;
@@ -903,6 +1020,7 @@ export function createWorkbench(global, options = {}) {
           if (action === 'rename-pane') return api.renamePane(detail.paneId, detail.label);
           if (action === 'equalize') return api.equalizeLayout(detail.layout || 'tiled');
           if (action === 'swap-panes') return api.swapPanes(detail.paneId, detail.targetPaneId);
+          if (action === 'move-to-window') return api.movePanesToTarget(detail).catch(() => null);
           if (action === 'history') return api.openHistory(detail.paneId);
           if (action === 'close-window') {
             const closingView = viewNow() || view;
@@ -964,6 +1082,10 @@ export function createWorkbench(global, options = {}) {
         announceFocus();
         if (status === 'exited' && reason === 'window_closed' && global.MsApp && global.Router) {
           const closedView = viewNow() || view;
+          const closedWinId = closedView?.windowId || view?.windowId || null;
+          if (closedWinId && movingSourceWindows.has(owner.serverId + '\u0000' + closedWinId)) {
+            return;
+          }
           const routeBefore = global.Router.current();
           if (closedView) {
             global.FilePreview?.forgetWindow?.(owner.serverId, closedView.windowId, closedView.instanceId);
@@ -981,7 +1103,9 @@ export function createWorkbench(global, options = {}) {
     });
     // A pasted image (or a dropped file) goes to this window's machine; its path is pasted.
     const session = owner.session;
-    syncLayoutBtn(owner, session.getStageViewState?.());
+    const initialStageState = session.getStageViewState?.() || (savedStageView ? { mode: savedStageView.mode } : { mode: session.stageMode || 'tile' });
+    syncLayoutBtn(owner, initialStageState);
+    syncSidebarStageMode(owner, initialStageState);
     hydrateStageViewFromServer(owner, view).catch(() => {});
     owner.uploadCleanup = global.TerminalUpload?.install(owner.terminal, {
       serverId: () => (hasPlugin('upload', owner.serverId) ? owner.serverId : null),
@@ -1138,6 +1262,52 @@ export function createWorkbench(global, options = {}) {
   const api = {
     list: (serverId) => store.list(serverId), get: (id) => store.get(id), supported,
     isWarm: (id) => Boolean(id && (mounted?.viewId === id || warmCache.has(id))),
+    getStageMode(serverId, windowId) {
+      if (!serverId) {
+        if (!mounted) return null;
+        return normalizeStageMode(mounted.session?.getStageViewState?.()?.mode)
+          || normalizeStageMode(mounted.session?.stageMode)
+          || normalizeStageMode(viewNow()?.stageView?.mode)
+          || null;
+      }
+      if (!windowId) {
+        if (mounted?.serverId !== serverId) return null;
+        return normalizeStageMode(mounted.session?.getStageViewState?.()?.mode)
+          || normalizeStageMode(mounted.session?.stageMode)
+          || normalizeStageMode(viewNow()?.stageView?.mode)
+          || null;
+      }
+      const ownerMatches = (owner) => {
+        if (!owner || owner.serverId !== serverId) return false;
+        const saved = store.get(owner.viewId);
+        return (saved?.windowId || owner.session?.target?.windowId) === windowId;
+      };
+      if (ownerMatches(mounted)) {
+        const mode = normalizeStageMode(mounted.session?.getStageViewState?.()?.mode)
+          || normalizeStageMode(mounted.session?.stageMode);
+        if (mode) return mode;
+      }
+      for (const cached of warmCache.values()) {
+        if (!ownerMatches(cached)) continue;
+        const mode = normalizeStageMode(cached.session?.getStageViewState?.()?.mode)
+          || normalizeStageMode(cached.session?.stageMode);
+        if (mode) return mode;
+      }
+      const wsInstanceId = global.AppShell?.workspace?.(serverId)?.instanceId
+        || global.Store?.getState?.()?.entities?.workspaceByServerId?.[serverId]?.instanceId
+        || null;
+      const savedViews = store.list(serverId).filter((v) => v.windowId === windowId);
+      const preferredView = (wsInstanceId && savedViews.find((v) => v.instanceId === wsInstanceId)) || savedViews[0] || null;
+      const savedMode = normalizeStageMode(preferredView?.stageView?.mode);
+      if (savedMode) return savedMode;
+      const pendingMode = normalizeStageMode(pendingTargetStageViews.get(serverId + '\u0000' + windowId)?.mode);
+      if (pendingMode) return pendingMode;
+      const cachedServer = serverStageViews.get(serverId);
+      const remoteMode = (!wsInstanceId || !cachedServer?.instanceId || cachedServer.instanceId === wsInstanceId)
+        ? normalizeStageMode(cachedServer?.windows?.[windowId]?.mode)
+        : null;
+      return remoteMode || null;
+    },
     currentContext: context,
     async focusedContext() {
       const owner = mounted, selected = context();
@@ -1159,6 +1329,14 @@ export function createWorkbench(global, options = {}) {
     },
     async create(input) {
       input = { ...input, ...(input.target || {}) }; await supported(input.serverId);
+      if (input.serverId && input.windowId && !input.stageView) {
+        const pendingKey = input.serverId + '\u0000' + input.windowId;
+        const pendingStageView = pendingTargetStageViews.get(pendingKey);
+        if (pendingStageView) {
+          pendingTargetStageViews.delete(pendingKey);
+          input = { ...input, stageView: pendingStageView };
+        }
+      }
       const view = store.create(input); changed();
       if (!view.windowId) await ensureWindow(view.id).catch(notify);
       return store.get(view.id);
@@ -1234,7 +1412,9 @@ export function createWorkbench(global, options = {}) {
           if (pendingFocusPane && cached.session.selectPane?.(pendingFocusPane)) {
             pendingFocusPane = null;
           }
-          syncLayoutBtn(cached, cached.session.getStageViewState?.());
+          const cachedStageState = cached.session.getStageViewState?.() || (view.stageView ? { mode: view.stageView.mode } : { mode: cached.session.stageMode || 'tile' });
+          syncLayoutBtn(cached, cachedStageState);
+          syncSidebarStageMode(cached, cachedStageState);
           announceFocus();
           if (!mobile() && (doc.activeElement === doc.body || cached.root.contains(doc.activeElement))) {
             cached.session.focus();
@@ -1485,6 +1665,7 @@ export function createWorkbench(global, options = {}) {
       generation++;
       pendingOpenViewId = null;
       pendingFocusPane = null;
+      lastRenderedStageModeSig = null;
       const prev = mounted;
       mounted = null;
       if (prev) {
@@ -1510,6 +1691,7 @@ export function createWorkbench(global, options = {}) {
       generation++; const owner = mounted; mounted = null;
       pendingOpenViewId = null;
       pendingFocusPane = null;
+      lastRenderedStageModeSig = null;
       disposeOwner(owner);
       clearWarmCache();
       doc.body.classList.remove('terminal-active');
@@ -1687,6 +1869,336 @@ export function createWorkbench(global, options = {}) {
       if (!current.serverId || !paneId || !targetPaneId || paneId === targetPaneId) return;
       return global.Api.post(workspaceApiUrl(current.serverId, '/panes/' + encodeURIComponent(paneId) + '/swap'), { target: targetPaneId });
     },
+    async movePanesToTarget(options = {}) {
+      if (global.__anymuxPaneDrag?.kind === 'stage-pane') {
+        global.__anymuxPaneDrag = null;
+      }
+      doc?.body?.classList?.remove('is-dragging-pane');
+
+      const current = context();
+      const serverId = options.serverId || current.serverId;
+      const sourceWindowId = options.sourceWindowId || current.windowId || null;
+      const rawIds = Array.isArray(options.paneIds) && options.paneIds.length
+        ? options.paneIds
+        : (options.paneId ? [options.paneId] : []);
+      const ids = [];
+      const seenIds = new Set();
+      for (const raw of rawIds) {
+        const id = typeof raw === 'string' ? raw.trim() : '';
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+        ids.push(id);
+      }
+      const requestedPaneId = typeof options.paneId === 'string' ? options.paneId.trim() : '';
+      if (requestedPaneId && !seenIds.has(requestedPaneId)) {
+        seenIds.add(requestedPaneId);
+        ids.unshift(requestedPaneId);
+      }
+      const primaryPaneId = (requestedPaneId && seenIds.has(requestedPaneId)) ? requestedPaneId : (ids[0] || '');
+      const hasTargetWindow = Boolean(options.targetWindowId);
+      const hasTargetSession = Boolean(options.targetSessionId);
+
+      const fail = (error) => {
+        const err = error instanceof Error ? error : new Error(String(error || '移动失败'));
+        showMoveToast('移动窗格失败：' + (err.message || '操作失败'), true);
+        throw err;
+      };
+
+      if (!serverId || !ids.length) fail('缺少待移动的窗格信息');
+      if (hasTargetWindow === hasTargetSession) fail('必须指定目标窗口或目标会话');
+      if (hasTargetWindow && sourceWindowId && options.targetWindowId === sourceWindowId) {
+        fail('窗格已在目标窗口中');
+      }
+
+      const sourceGuardKey = sourceWindowId ? (serverId + '\u0000' + sourceWindowId) : null;
+      if (sourceGuardKey) movingSourceWindows.add(sourceGuardKey);
+
+      let resolvedSourceWindowId = sourceWindowId;
+      let resolvedSourceSessionId = null;
+      let resolvedTargetWindowId = hasTargetWindow ? options.targetWindowId : null;
+      let resolvedTargetSessionId = hasTargetSession ? options.targetSessionId : null;
+      let sourceWindowClosed = false;
+      let createdWindowId = null;
+      const movedIds = [];
+      const idRemap = new Map();
+      let moveError = null;
+
+      try {
+        for (let i = 0; i < ids.length; i += 1) {
+          const id = ids[i];
+          let body;
+          if (hasTargetWindow) {
+            body = { targetWindowId: options.targetWindowId };
+            if (options.direction) body.direction = options.direction;
+          } else if (i === 0) {
+            body = { targetSessionId: options.targetSessionId };
+            if (options.windowName) body.windowName = options.windowName;
+          } else {
+            if (createdWindowId && resolvedSourceWindowId && createdWindowId === resolvedSourceWindowId) {
+              movedIds.push(id);
+              idRemap.set(id, id);
+              continue;
+            }
+            body = { targetWindowId: createdWindowId };
+          }
+          try {
+            const res = await global.Api.post(
+              workspaceApiUrl(serverId, '/panes/' + encodeURIComponent(id) + '/move'),
+              body,
+            );
+            const movedPaneId = res?.paneId || id;
+            movedIds.push(movedPaneId);
+            idRemap.set(id, movedPaneId);
+            if (res?.sourceWindowId) {
+              resolvedSourceWindowId = res.sourceWindowId;
+              movingSourceWindows.add(serverId + '\u0000' + resolvedSourceWindowId);
+            }
+            if (res?.sourceSessionId) resolvedSourceSessionId = res.sourceSessionId;
+            if (res?.targetWindowId) resolvedTargetWindowId = res.targetWindowId;
+            if (res?.targetSessionId) resolvedTargetSessionId = res.targetSessionId;
+            if (i === 0 && !hasTargetWindow) {
+              createdWindowId = res?.targetWindowId || null;
+              if (!createdWindowId && ids.length > 1) {
+                throw new Error('创建目标窗口失败，未能合并剩余窗格');
+              }
+            }
+            if (res?.sourceWindowClosed) sourceWindowClosed = true;
+          } catch (error) {
+            moveError = error;
+            break;
+          }
+        }
+
+        if (!movedIds.length && moveError) {
+          fail(moveError);
+        }
+
+        const resolvedPrimaryPaneId = idRemap.get(primaryPaneId) || movedIds[0] || primaryPaneId;
+        const workspaceNow = global.AppShell?.workspace?.(serverId)
+          || global.Store?.getState?.()?.entities?.workspaceByServerId?.[serverId]
+          || null;
+        const allServerViews = store.list(serverId);
+        const sourceViews = resolvedSourceWindowId
+          ? allServerViews.filter((v) => v.windowId === resolvedSourceWindowId)
+          : [];
+        const resolvedInstanceId = sourceViews[0]?.instanceId
+          || (mounted?.serverId === serverId ? mounted.session?.target?.instanceId : null)
+          || workspaceNow?.instanceId
+          || null;
+
+        const matchingOwnersForWindow = (winId) => {
+          if (!winId) return [];
+          const out = [];
+          const check = (owner) => {
+            if (!owner || owner.serverId !== serverId) return;
+            const saved = store.get(owner.viewId);
+            const ownerWinId = saved?.windowId || owner.session?.target?.windowId;
+            if (ownerWinId === winId) out.push(owner);
+          };
+          check(mounted);
+          for (const cached of warmCache.values()) check(cached);
+          return out;
+        };
+
+        // 1. Source window state synchronization
+        if (resolvedSourceWindowId) {
+          if (sourceWindowClosed) {
+            cancelPendingStageViewSave(serverId, resolvedSourceWindowId);
+            if (sourceViews.length) {
+              for (const v of sourceViews) {
+                global.FilePreview?.forgetWindow?.(serverId, v.windowId, v.instanceId);
+                api.closeView(v.id);
+              }
+            } else {
+              global.FilePreview?.forgetWindow?.(serverId, resolvedSourceWindowId, resolvedInstanceId);
+              for (const owner of matchingOwnersForWindow(resolvedSourceWindowId)) {
+                if (owner === mounted) {
+                  generation++;
+                  mounted = null;
+                  lastRenderedStageModeSig = null;
+                  disposeOwner(owner);
+                  doc.body.classList.remove('terminal-active');
+                  announceFocus();
+                } else if (warmCache.get(owner.viewId) === owner) {
+                  warmCache.delete(owner.viewId);
+                  disposeOwner(owner);
+                  scheduleWarmEvictTimer();
+                }
+              }
+            }
+          } else if (resolvedSourceWindowId === resolvedTargetWindowId) {
+            // Single-pane (or whole) window moved across sessions with tmux move-window.
+            if (resolvedTargetSessionId && /^\$\d+$/.test(resolvedTargetSessionId)) {
+              for (const v of sourceViews) {
+                if (v.sessionId !== resolvedTargetSessionId) {
+                  store.follow(v.id, {
+                    serverId,
+                    instanceId: v.instanceId,
+                    sessionId: resolvedTargetSessionId,
+                    windowId: resolvedTargetWindowId,
+                  });
+                  changed();
+                }
+              }
+              for (const owner of matchingOwnersForWindow(resolvedSourceWindowId)) {
+                const ownerSessionId = owner.session?.target?.sessionId || null;
+                if (ownerSessionId === resolvedTargetSessionId) continue;
+                if (owner === mounted) {
+                  generation++;
+                  mounted = null;
+                  lastRenderedStageModeSig = null;
+                  disposeOwner(owner);
+                  doc.body.classList.remove('terminal-active');
+                  announceFocus();
+                } else if (warmCache.get(owner.viewId) === owner) {
+                  warmCache.delete(owner.viewId);
+                  disposeOwner(owner);
+                  scheduleWarmEvictTimer();
+                }
+              }
+            }
+          } else {
+            const movedSet = new Set([...idRemap.keys(), ...movedIds]);
+            const handledViewIds = new Set();
+            for (const owner of matchingOwnersForWindow(resolvedSourceWindowId)) {
+              if (owner.viewId) handledViewIds.add(owner.viewId);
+              if (typeof owner.session?.removeMovedPanesFromStage === 'function') {
+                owner.session.removeMovedPanesFromStage([...movedSet]);
+              } else if (owner.viewId) {
+                const saved = store.get(owner.viewId);
+                if (saved?.stageView) {
+                  const pruned = pruneMovedPanesFromStageView(saved.stageView, movedSet);
+                  store.update(owner.viewId, (next) => { next.stageView = pruned; });
+                  scheduleSaveStageView(store.get(owner.viewId) || saved, pruned);
+                }
+              }
+            }
+            for (const v of sourceViews) {
+              if (handledViewIds.has(v.id) || !v.stageView) continue;
+              const pruned = pruneMovedPanesFromStageView(v.stageView, movedSet);
+              store.update(v.id, (next) => { next.stageView = pruned; });
+              scheduleSaveStageView(store.get(v.id) || v, pruned);
+            }
+          }
+        }
+
+        // 2. Target window multi-pane group topology transfer
+        if (movedIds.length >= 2 && options.stageGroup && resolvedTargetWindowId && resolvedTargetWindowId !== resolvedSourceWindowId) {
+          const remapped = remapStageGroupLeafIds(deserializeStageGroup(options.stageGroup), idRemap);
+          const cleanedGroup = pruneStageGroup(remapped, new Set(movedIds), resolvedPrimaryPaneId);
+          if (cleanedGroup && countStagePanes(cleanedGroup) >= 2) {
+            const targetViews = store.list(serverId).filter(
+              (v) => v.windowId === resolvedTargetWindowId && (!resolvedInstanceId || v.instanceId === resolvedInstanceId),
+            );
+            const targetView = targetViews[0] || null;
+            if (!targetView && hasTargetWindow && stageViewsSupported(serverId) && !serverStageViews.has(serverId)) {
+              await ensureServerStageViews(serverId);
+            }
+            const cachedRemote = normalizeStageViewSnapshot(serverStageViews.get(serverId)?.windows?.[resolvedTargetWindowId]);
+            const baseStageView = targetView?.stageView || cachedRemote || null;
+            const merged = upsertStageGroup(baseStageView?.stageGroups || [], {
+              id: options.groupId || null,
+              root: cleanedGroup,
+              activePaneId: resolvedPrimaryPaneId,
+            });
+            const targetMode = (baseStageView?.mode === 'cockpit' || baseStageView?.mode === 'deck')
+              ? baseStageView.mode
+              : 'cockpit';
+            const nextTargetStageView = {
+              mode: targetMode,
+              cockpitLayout: baseStageView?.cockpitLayout || 'right',
+              ribbonWidthPct: baseStageView?.ribbonWidthPct || 68,
+              stageGroup: serializeStageGroup(cleanedGroup),
+              stageGroups: serializeStageGroups(merged.groups),
+              activeStageGroupId: merged.activeGroupId,
+            };
+
+            if (targetView) {
+              store.update(targetView.id, (saved) => { saved.stageView = nextTargetStageView; });
+              if (mounted?.viewId === targetView.id) {
+                mounted.session?.applyStageViewPrefs?.(nextTargetStageView);
+              }
+              if (warmCache.has(targetView.id)) {
+                const cached = warmCache.get(targetView.id);
+                warmCache.delete(targetView.id);
+                disposeOwner(cached);
+                scheduleWarmEvictTimer();
+              }
+              scheduleSaveStageView(store.get(targetView.id) || targetView, nextTargetStageView);
+              flushPendingStageViewSaves({ keepalive: false });
+            } else {
+              pendingTargetStageViews.set(serverId + '\u0000' + resolvedTargetWindowId, nextTargetStageView);
+              scheduleSaveStageView({
+                serverId,
+                instanceId: resolvedInstanceId,
+                sessionId: resolvedTargetSessionId,
+                windowId: resolvedTargetWindowId,
+              }, nextTargetStageView);
+              flushPendingStageViewSaves({ keepalive: false });
+            }
+          }
+        }
+
+        // 3. Refresh sidebar workspace tree
+        await global.MsApp?.refreshWorkspace?.(serverId);
+
+        if (moveError) {
+          fail(moveError);
+        }
+
+        // Resolve targetSessionId from refreshed workspace if backend omitted it
+        const refreshedWorkspace = global.AppShell?.workspace?.(serverId)
+          || global.Store?.getState?.()?.entities?.workspaceByServerId?.[serverId]
+          || workspaceNow;
+        if (!resolvedTargetSessionId && resolvedTargetWindowId && Array.isArray(refreshedWorkspace?.sessions)) {
+          const ownerSess = refreshedWorkspace.sessions.find(
+            (s) => Array.isArray(s.windows) && s.windows.some((w) => w.id === resolvedTargetWindowId),
+          );
+          if (ownerSess?.id) resolvedTargetSessionId = ownerSess.id;
+        }
+
+        // 4. Auto-switch and focus moved pane (Option 2)
+        global.Router?.go?.({
+          name: 'terminal',
+          params: {
+            serverId,
+            ...(resolvedTargetSessionId ? { sessionId: resolvedTargetSessionId } : {}),
+            ...(resolvedTargetWindowId ? { windowId: resolvedTargetWindowId } : {}),
+            ...(resolvedPrimaryPaneId ? { paneId: resolvedPrimaryPaneId } : {}),
+          },
+        }, { replace: Boolean(sourceWindowClosed) });
+
+        // 5. Concise success toast
+        let targetDisplay = typeof options.targetLabel === 'string' && options.targetLabel.trim()
+          ? options.targetLabel.trim()
+          : '';
+        if (!targetDisplay && Array.isArray(refreshedWorkspace?.sessions)) {
+          const targetSess = refreshedWorkspace.sessions.find((s) => s.id === resolvedTargetSessionId);
+          const targetWin = targetSess?.windows?.find((w) => w.id === resolvedTargetWindowId);
+          targetDisplay = hasTargetWindow
+            ? (targetWin?.name || resolvedTargetWindowId || '')
+            : (targetSess?.name || resolvedTargetSessionId || '');
+        }
+        if (!targetDisplay) targetDisplay = resolvedTargetWindowId || resolvedTargetSessionId || '目标窗口';
+        const toastMsg = hasTargetWindow
+          ? (movedIds.length >= 2 ? `已将 ${movedIds.length} 个窗格移至「${targetDisplay}」` : `已将窗格移至「${targetDisplay}」`)
+          : (movedIds.length >= 2 ? `已将 ${movedIds.length} 个窗格移至「${targetDisplay}」新窗口` : `已将窗格移至「${targetDisplay}」新窗口`);
+        showMoveToast(toastMsg, false);
+
+        return {
+          paneId: resolvedPrimaryPaneId,
+          paneIds: movedIds,
+          sourceWindowId: resolvedSourceWindowId,
+          sourceSessionId: resolvedSourceSessionId,
+          sourceWindowClosed,
+          targetSessionId: resolvedTargetSessionId,
+          targetWindowId: resolvedTargetWindowId,
+        };
+      } finally {
+        if (sourceGuardKey) movingSourceWindows.delete(sourceGuardKey);
+        if (resolvedSourceWindowId) movingSourceWindows.delete(serverId + '\u0000' + resolvedSourceWindowId);
+      }
+    },
     async renameView(id, title) {
       const view = store.get(id); if (!view) return;
       if (title === undefined) title = global.showPrompt ? await global.showPrompt({ title: '重命名工作台', value: view.title }) : global.prompt('工作台名称', view.title);
@@ -1709,6 +2221,7 @@ export function createWorkbench(global, options = {}) {
       if (mounted?.viewId === id) {
         generation++; const owner = mounted; mounted = null;
         pendingFocusPane = null;
+        lastRenderedStageModeSig = null;
         disposeOwner(owner);
         doc.body.classList.remove('terminal-active');
         announceFocus();

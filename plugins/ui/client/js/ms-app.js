@@ -4,6 +4,8 @@
   var WORKSPACE_TIMEOUT_MS = 20000;
   /** After this the panes in a workspace still get used, and checked in the background. */
   var PANES_FRESH_MS = 15000;
+  var STAGE_PANE_MIME = 'application/x-anymux-stage-pane';
+  var SIDEBAR_HOVER_EXPAND_MS = 450;
 
   function promptDialog(options) {
     if (typeof global.showPrompt === 'function') return global.showPrompt(options);
@@ -1556,6 +1558,378 @@
       });
 
       this._bindResizer();
+      this._bindSidebarPaneDrop();
+    },
+
+    _bindSidebarPaneDrop() {
+      const container = global.document.getElementById('ms-server-context')
+        || global.document.querySelector('.ms-sidebar');
+      if (!container || container._paneDropBound) return;
+      container._paneDropBound = true;
+
+      const ROW_SELECTOR = '.tree-window-row[data-sidebar-entity="window"], .tree-session-row[data-sidebar-entity="session"]';
+      let activeDropRow = null;
+      let hoverRow = null;
+      let hoverDepth = 0;
+      let hoverExpandTimer = null;
+      let hoverExpandKey = null;
+      let startedOwnDrag = false;
+      let ownDragServerId = null;
+      let activeDragSource = null;
+
+      const normalizeEl = (node) => (node && (node.nodeType === 1 ? node : node.parentElement)) || null;
+      const resolveDropRow = (node) => {
+        const el = normalizeEl(node);
+        if (!el || typeof el.closest !== 'function') return null;
+        const direct = el.closest(ROW_SELECTOR);
+        if (direct) return direct;
+        const paneList = el.closest('.tree-pane-list[data-sidebar-pane-list="1"]');
+        if (!paneList) return null;
+        const prev = paneList.previousElementSibling;
+        if (prev && prev.matches && prev.matches('.tree-window-row[data-sidebar-entity="window"]')
+          && prev.dataset.serverId === paneList.dataset.serverId
+          && prev.dataset.window === paneList.dataset.window) {
+          return prev;
+        }
+        return Array.from(container.querySelectorAll('.tree-window-row[data-sidebar-entity="window"]'))
+          .find((candidate) => (
+            candidate.dataset.serverId === paneList.dataset.serverId
+            && candidate.dataset.window === paneList.dataset.window
+          )) || null;
+      };
+      const hasType = (dt, mime) => {
+        const types = dt && dt.types;
+        if (!types) return false;
+        if (typeof types.contains === 'function') return types.contains(mime);
+        if (typeof types.includes === 'function') return types.includes(mime);
+        try { return Array.from(types).includes(mime); } catch (_e) { return false; }
+      };
+      const readDrag = (event) => {
+        const dt = event && event.dataTransfer;
+        const hasMime = hasType(dt, STAGE_PANE_MIME);
+        if (!hasMime && hasType(dt, 'Files')) return null;
+
+        const active = global.__anymuxPaneDrag;
+        if (active && typeof active === 'object' && active.kind === 'stage-pane') {
+          return active;
+        }
+        if (dt && typeof dt.getData === 'function') {
+          try {
+            const raw = dt.getData(STAGE_PANE_MIME);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed && typeof parsed === 'object' && parsed.kind === 'stage-pane') {
+                return parsed;
+              }
+            }
+          } catch (_e) { /* ignore unreadable or non-JSON drag payload */ }
+        }
+        return null;
+      };
+      const isCollapsedSessionRow = (row) => {
+        if (!row) return false;
+        const toggle = row.querySelector('[data-session-toggle]');
+        if (toggle) return toggle.getAttribute('aria-expanded') === 'false';
+        return row.getAttribute('aria-expanded') === 'false';
+      };
+      const isSameSessionSinglePane = (drag, targetSessionId) => {
+        if (!drag || !targetSessionId || drag.sessionId !== targetSessionId) return false;
+        if (drag.sourcePaneCount === null || drag.sourcePaneCount === undefined || drag.sourcePaneCount === '') {
+          return false;
+        }
+        const count = Number(drag.sourcePaneCount);
+        return Number.isFinite(count) && count <= 1;
+      };
+      const cancelHoverExpand = () => {
+        if (hoverExpandTimer !== null) {
+          global.clearTimeout(hoverExpandTimer);
+          hoverExpandTimer = null;
+        }
+        hoverExpandKey = null;
+      };
+      const clearHighlight = () => {
+        if (activeDropRow) {
+          activeDropRow.classList.remove('is-pane-drop-target');
+          activeDropRow = null;
+        }
+        for (const el of container.querySelectorAll('.is-pane-drop-target')) {
+          el.classList.remove('is-pane-drop-target');
+        }
+      };
+      const setHighlight = (row) => {
+        if (activeDropRow === row && row && row.classList.contains('is-pane-drop-target')) return;
+        clearHighlight();
+        if (row) {
+          row.classList.add('is-pane-drop-target');
+          activeDropRow = row;
+        }
+      };
+      const clearOwnDrag = () => {
+        const dragServerId = ownDragServerId
+          || (global.__anymuxPaneDrag && global.__anymuxPaneDrag.serverId)
+          || null;
+        if (activeDragSource) {
+          activeDragSource.classList.remove('is-dragging-source');
+          activeDragSource = null;
+        }
+        for (const el of container.querySelectorAll('.is-dragging-source')) {
+          el.classList.remove('is-dragging-source');
+        }
+        if (startedOwnDrag) {
+          startedOwnDrag = false;
+          ownDragServerId = null;
+          global.__anymuxPaneDrag = null;
+          if (global.document && global.document.body && global.document.body.classList) {
+            global.document.body.classList.remove('is-dragging-pane');
+          }
+          if (global.AppShell && typeof global.AppShell.setCrossWindowActivityFrozen === 'function') {
+            const targetServerId = dragServerId
+              || (typeof global.AppShell.activeServerId === 'function' ? global.AppShell.activeServerId() : null);
+            if (targetServerId) global.AppShell.setCrossWindowActivityFrozen(targetServerId, false);
+          }
+        }
+      };
+      const clearAll = () => {
+        cancelHoverExpand();
+        clearHighlight();
+        hoverRow = null;
+        hoverDepth = 0;
+      };
+      const handleDragEnd = () => {
+        const dragServerId = ownDragServerId
+          || (global.__anymuxPaneDrag && global.__anymuxPaneDrag.serverId)
+          || (global.AppShell && typeof global.AppShell.activeServerId === 'function' ? global.AppShell.activeServerId() : null);
+        clearAll();
+        clearOwnDrag();
+        if (dragServerId && global.AppShell && typeof global.AppShell.setCrossWindowActivityFrozen === 'function') {
+          global.AppShell.setCrossWindowActivityFrozen(dragServerId, false);
+        }
+      };
+      const scheduleHoverExpand = (row, serverId, sessionId) => {
+        const key = serverId + '\0' + sessionId;
+        if (hoverExpandKey === key && hoverExpandTimer !== null) return;
+        cancelHoverExpand();
+        hoverExpandKey = key;
+        hoverExpandTimer = global.setTimeout(() => {
+          hoverExpandTimer = null;
+          hoverExpandKey = null;
+          const wasHighlighted = Boolean(row && row.classList.contains('is-pane-drop-target'));
+          if (global.Store && typeof global.Store.setSessionExpanded === 'function') {
+            global.Store.setSessionExpanded(serverId, sessionId, true);
+          } else if (global.Store && typeof global.Store.toggleSessionExpanded === 'function') {
+            if (!global.Store.isSessionExpanded || !global.Store.isSessionExpanded(serverId, sessionId)) {
+              global.Store.toggleSessionExpanded(serverId, sessionId);
+            }
+          }
+          if (wasHighlighted && row && !row.isConnected) {
+            const replacement = Array.from(
+              container.querySelectorAll('.tree-session-row[data-sidebar-entity="session"]'),
+            ).find((candidate) => (
+              candidate.dataset.serverId === serverId && candidate.dataset.session === sessionId
+            ));
+            if (replacement) {
+              setHighlight(replacement);
+              hoverRow = replacement;
+            }
+          }
+        }, SIDEBAR_HOVER_EXPAND_MS);
+      };
+      const evaluateTarget = (row, drag) => {
+        if (!row || !drag) return { kind: null, canDrop: false, canExpand: false };
+        const entity = row.dataset.sidebarEntity;
+        const provider = row.dataset.provider;
+        const serverId = row.dataset.serverId;
+        if (provider !== 'tmux' || !serverId || serverId !== drag.serverId) {
+          return { kind: entity, canDrop: false, canExpand: false };
+        }
+        if (entity === 'window') {
+          const targetWindowId = row.dataset.window;
+          const canDrop = Boolean(targetWindowId) && targetWindowId !== drag.windowId;
+          return { kind: 'window', serverId, targetWindowId, canDrop, canExpand: false };
+        }
+        if (entity === 'session') {
+          const targetSessionId = row.dataset.session;
+          if (!targetSessionId) return { kind: 'session', canDrop: false, canExpand: false };
+          const canExpand = isCollapsedSessionRow(row);
+          const canDrop = !isSameSessionSinglePane(drag, targetSessionId);
+          return { kind: 'session', serverId, targetSessionId, canDrop, canExpand };
+        }
+        return { kind: null, canDrop: false, canExpand: false };
+      };
+
+      container.addEventListener('dragstart', (event) => {
+        const targetEl = normalizeEl(event.target);
+        const source = targetEl && typeof targetEl.closest === 'function'
+          ? targetEl.closest('[data-pane-drag="1"]')
+          : null;
+        if (!source) return;
+        const provider = source.dataset.provider;
+        const serverId = source.dataset.serverId;
+        const sessionId = source.dataset.session || null;
+        const windowId = source.dataset.window;
+        const paneId = source.dataset.pane;
+        if (provider !== 'tmux' || !serverId || !windowId || !paneId) return;
+
+        const parsedCount = Number(source.dataset.paneCount);
+        const sourcePaneCount = Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 1;
+        const dragPayload = {
+          kind: 'stage-pane',
+          serverId,
+          sessionId,
+          windowId,
+          paneId,
+          paneIds: [paneId],
+          groupId: null,
+          stageGroup: null,
+          sourcePaneCount,
+        };
+
+        global.__anymuxPaneDrag = dragPayload;
+        startedOwnDrag = true;
+        ownDragServerId = serverId;
+        activeDragSource = source;
+        source.classList.add('is-dragging-source');
+        if (global.document && global.document.body && global.document.body.classList) {
+          global.document.body.classList.add('is-dragging-pane');
+        }
+
+        const dt = event.dataTransfer;
+        if (dt) {
+          try { dt.effectAllowed = 'move'; } catch (_e) { /* ignore */ }
+          if (typeof dt.setData === 'function') {
+            try { dt.setData('text/plain', 'stage-pane:' + paneId); } catch (_e) { /* ignore */ }
+            try { dt.setData(STAGE_PANE_MIME, JSON.stringify(dragPayload)); } catch (_e) { /* ignore */ }
+          }
+        }
+      });
+
+      container.addEventListener('dragenter', (event) => {
+        const drag = readDrag(event);
+        if (!drag) return;
+        const row = resolveDropRow(event.target);
+        if (!row) {
+          clearAll();
+          return;
+        }
+        if (row === hoverRow) {
+          hoverDepth += 1;
+        } else {
+          if (activeDropRow && activeDropRow !== row) clearHighlight();
+          if (hoverRow && hoverRow !== row) cancelHoverExpand();
+          hoverRow = row;
+          hoverDepth = 1;
+        }
+      });
+
+      container.addEventListener('dragover', (event) => {
+        const drag = readDrag(event);
+        if (!drag) {
+          if (activeDropRow || hoverExpandTimer !== null || hoverRow) clearAll();
+          return;
+        }
+        const row = resolveDropRow(event.target);
+        if (!row) {
+          clearAll();
+          return;
+        }
+        if (row !== hoverRow) {
+          hoverRow = row;
+          hoverDepth = 0;
+        }
+        const result = evaluateTarget(row, drag);
+        if (result.canExpand) {
+          scheduleHoverExpand(row, result.serverId, result.targetSessionId);
+        } else {
+          cancelHoverExpand();
+        }
+        if (!result.canDrop) {
+          clearHighlight();
+          return;
+        }
+        event.preventDefault();
+        if (event.dataTransfer) {
+          try { event.dataTransfer.dropEffect = 'move'; } catch (_e) { /* ignore read-only dropEffect */ }
+        }
+        setHighlight(row);
+      });
+
+      container.addEventListener('dragleave', (event) => {
+        const drag = readDrag(event);
+        if (!drag && !activeDropRow && hoverExpandTimer === null && !hoverRow) return;
+        const row = resolveDropRow(event.target);
+        const nextEl = normalizeEl(event.relatedTarget);
+        if (!row) {
+          if (!nextEl || !container.contains(nextEl)) clearAll();
+          return;
+        }
+        if (nextEl && (row.contains(nextEl) || resolveDropRow(nextEl) === row)) {
+          hoverDepth = Math.max(0, hoverDepth - 1);
+          return;
+        }
+        if (!nextEl && row === hoverRow && hoverDepth > 1) {
+          hoverDepth -= 1;
+          return;
+        }
+        const isSameSessionTimer = row.dataset.sidebarEntity === 'session'
+          && hoverExpandKey === (row.dataset.serverId + '\0' + row.dataset.session);
+        if (row === hoverRow || isSameSessionTimer) {
+          hoverRow = null;
+          hoverDepth = 0;
+          cancelHoverExpand();
+        }
+        if (row === activeDropRow) {
+          clearHighlight();
+        }
+      });
+
+      container.addEventListener('drop', (event) => {
+        const drag = readDrag(event);
+        if (!drag) {
+          if (activeDropRow || hoverExpandTimer !== null || hoverRow) clearAll();
+          return;
+        }
+        const row = resolveDropRow(event.target);
+        const result = evaluateTarget(row, drag);
+        clearAll();
+        if (!result.canDrop) return;
+
+        event.preventDefault();
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+        clearOwnDrag();
+
+        const moveFn = global.Workbench && global.Workbench.movePanesToTarget;
+        if (typeof moveFn !== 'function') return;
+
+        const payload = result.kind === 'window'
+          ? {
+            serverId: result.serverId,
+            sourceWindowId: drag.windowId,
+            paneId: drag.paneId,
+            paneIds: drag.paneIds,
+            targetWindowId: result.targetWindowId,
+            stageGroup: drag.stageGroup,
+            groupId: drag.groupId,
+            targetLabel: row.dataset.entityName,
+          }
+          : {
+            serverId: result.serverId,
+            sourceWindowId: drag.windowId,
+            paneId: drag.paneId,
+            paneIds: drag.paneIds,
+            targetSessionId: result.targetSessionId,
+            stageGroup: drag.stageGroup,
+            groupId: drag.groupId,
+            targetLabel: row.dataset.entityName,
+          };
+
+        Promise.resolve(moveFn.call(global.Workbench, payload)).catch((err) => {
+          // eslint-disable-next-line no-console
+          console.error('[MsApp] sidebar pane drop failed:', err);
+        });
+      });
+
+      global.document.addEventListener('dragend', handleDragEnd);
+      global.addEventListener('dragend', handleDragEnd);
     },
 
     _bindResizer() {

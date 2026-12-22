@@ -784,3 +784,224 @@ describe('notification viewport layout', () => {
     dom.window.close();
   });
 });
+
+describe('notification real-time auto-clear & multi-server sync', () => {
+  function bootPanelWithAgentStatus() {
+    dom = new JSDOM(
+      '<!doctype html><body>'
+      + '<button id="ms-needs-you-pill" hidden></button>'
+      + '<button id="bell" class="workspace-notification" data-action="notifications">通知<span class="notification-bell-count" style="display:none">0</span></button>'
+      + '</body>',
+      { url: 'https://panel.example/', runScripts: 'outside-only' },
+    );
+    const win = dom.window;
+    let activeServer = 'local';
+    const workspaces = {
+      local: {
+        instanceId: '100:1700000000',
+        complete: true,
+        sessions: [{
+          id: '$1', name: 'work',
+          windows: [{
+            id: '@1', index: 0, name: 'dev',
+            panes: [
+              { id: '%5', index: 0, command: 'claude' },
+              { id: '%6', index: 1, command: 'codex' },
+            ],
+          }],
+        }],
+      },
+      'gpu-2': {
+        instanceId: '200:1700000000',
+        complete: true,
+        sessions: [{
+          id: '$2', name: 'train',
+          windows: [{
+            id: '@2', index: 0, name: 'eval',
+            panes: [{ id: '%5', index: 0, command: 'codex' }],
+          }],
+        }],
+      },
+    };
+    win.Api = {
+      activeServerId: () => activeServer,
+      nodeUrl: (sid, p) => (sid && sid !== 'local' ? `/n/${sid}${p}` : p),
+      post: vi.fn(async () => ({ success: true })),
+    };
+    win.api = {
+      get: vi.fn(async () => ({ success: true, data: [] })),
+      post: vi.fn(async () => ({ success: true })),
+      delete: vi.fn(async () => ({ success: true })),
+    };
+    win.AppShell = {
+      render: vi.fn(),
+      toast: vi.fn(),
+      workspace: (sid) => workspaces[sid || activeServer] || null,
+    };
+    win.eval(readFileSync('plugins/ui/client/js/agent-status.js', 'utf8'));
+    win.eval(source);
+    return {
+      win,
+      workspaces,
+      setActiveServer: (sid) => { activeServer = sid; },
+      bell: win.document.getElementById('bell'),
+      pill: win.document.getElementById('ms-needs-you-pill'),
+      badge: win.document.querySelector('.notification-bell-count'),
+    };
+  }
+
+  it('removes items from open panel, badge, and pill immediately on WS remove push without touching preview docs', () => {
+    const { win, bell, pill, badge } = bootPanelWithAgentStatus();
+    win.NotificationPanel.addDocument({
+      id: 'doc-keep',
+      type: 'document',
+      path: '/repo/spec.md',
+      serverId: 'local',
+      session: 'work',
+      windowIndex: 0,
+      target: { serverId: 'local', instanceId: '100:1700000000', windowId: '@1' },
+      timestamp: Date.now() - 10,
+    });
+    win.NotificationPanel.handleServerPush([
+      { id: 'n-perm-5', type: 'agent-event', state: 'waiting_attention', source: 'claude', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%5', reason: 'Approve?', timestamp: Date.now(), read: false },
+      { id: 'n-done-6', type: 'agent-event', state: 'agent_stopped', source: 'codex', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%6', timestamp: Date.now() - 1, read: false },
+    ]);
+
+    win.NotificationPanel.render({ stopPropagation() {} }, bell);
+    const panel = win.document.getElementById('notification-panel');
+    expect(badge.textContent).toBe('3');
+    expect(pill.hidden).toBe(false);
+    expect(panel.querySelector('[data-notif-id="n-perm-5"]')).not.toBeNull();
+    expect(panel.querySelector('[data-notif-id="n-done-6"]')).not.toBeNull();
+
+    // Focus reply input on n-perm-5, then server pushes removal of n-perm-5 (resolved in another terminal)
+    const replyInput = panel.querySelector('.notification-reply-input');
+    replyInput.focus();
+    win.NotificationPanel.handleServerPush({ action: 'remove', ids: ['n-perm-5'], paneIds: ['%5'], reason: 'working' });
+
+    // Panel updates immediately even though its reply input was focused (that prompt is gone!)
+    expect(panel.querySelector('[data-notif-id="n-perm-5"]')).toBeNull();
+    expect(panel.querySelector('[data-notif-id="n-done-6"]')).not.toBeNull();
+    expect(panel.querySelector('[data-notif-id="doc-keep"]')).not.toBeNull();
+    expect(badge.textContent).toBe('2');
+    expect(pill.hidden).toBe(true);
+
+    // Server clears remaining server notifications -> doc preview still stays intact
+    win.NotificationPanel.handleServerPush({ action: 'clear', serverId: 'local' });
+    expect(panel.querySelector('[data-notif-id="n-done-6"]')).toBeNull();
+    expect(panel.querySelector('[data-notif-id="doc-keep"]')).not.toBeNull();
+    expect(badge.textContent).toBe('1');
+  });
+
+  it('hides pill and updates open panel when an ephemeral attention pane resolves (1 -> 0) and when persisted done/failed/blocking notices resolve via AgentStatus', () => {
+    const { win, bell, pill, badge } = bootPanelWithAgentStatus();
+
+    // 1. Ephemeral-only attention pane (_notifications is empty)
+    win.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '100:1700000000',
+      panes: {
+        '%5': { paneId: '%5', agentType: 'claude', status: 'permission', interactiveKind: 'plan', label: 'Review plan', updatedAt: Date.now() },
+      },
+      windows: { '@1': { windowId: '@1', status: 'permission', agentCount: 1, unread: true } },
+      sessions: { '$1': { sessionId: '$1', status: 'permission', agentCount: 1, unread: true } },
+    });
+    win.NotificationPanel.render({ stopPropagation() {} }, bell);
+    const panel = win.document.getElementById('notification-panel');
+    expect(pill.hidden).toBe(false);
+    expect(panel.querySelectorAll('.notification-needs-you-item')).toHaveLength(1);
+
+    // Resolves to monitoring (0 attention panes left) -> pill MUST hide and open panel MUST show empty state!
+    win.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '100:1700000000',
+      panes: {
+        '%5': { paneId: '%5', agentType: 'claude', status: 'monitoring', label: 'Watching build', updatedAt: Date.now() + 1000 },
+      },
+      windows: { '@1': { windowId: '@1', status: 'monitoring', agentCount: 1, unread: false } },
+      sessions: { '$1': { sessionId: '$1', status: 'monitoring', agentCount: 1, unread: false } },
+    });
+    expect(pill.hidden).toBe(true);
+    expect(panel.querySelector('.notification-empty')).not.toBeNull();
+
+    // 2. Persisted done notice clears immediately when AgentStatus flips unread -> false (acked elsewhere)
+    win.NotificationPanel.handleServerPush([
+      { id: 'n-done-6', type: 'agent-event', state: 'agent_stopped', source: 'codex', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%6', timestamp: Date.now(), read: false },
+    ]);
+    expect(badge.textContent).toBe('1');
+    win.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '100:1700000000',
+      panes: {
+        '%6': { paneId: '%6', agentType: 'codex', status: 'done', unread: false, updatedAt: Date.now() + 1000 },
+      },
+      windows: { '@1': { windowId: '@1', status: 'done', agentCount: 1, unread: false } },
+      sessions: { '$1': { sessionId: '$1', status: 'done', agentCount: 1, unread: false } },
+    });
+    expect(win.NotificationPanel.unreadCount()).toBe(0);
+    expect(badge.style.display).toBe('none');
+    expect(panel.querySelector('[data-notif-id="n-done-6"]')).toBeNull();
+  });
+
+  it('isolates multi-server notifications sharing paneId %5 and falls back to remote /dismiss when remote node does not push WS remove', async () => {
+    vi.useFakeTimers();
+    const { win, badge } = bootPanelWithAgentStatus();
+
+    win.NotificationPanel.handleServerPush([
+      { id: 'local-5', serverId: 'local', type: 'agent-event', state: 'waiting_attention', source: 'claude', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%5', reason: 'Local prompt', timestamp: Date.now(), read: false },
+      { id: 'gpu-5', serverId: 'gpu-2', type: 'agent-event', state: 'waiting_attention', source: 'codex', session: 'train', windowIndex: 0, windowId: '@2', paneId: '%5', reason: 'Remote prompt', timestamp: Date.now(), read: false },
+    ]);
+    expect(badge.textContent).toBe('2');
+
+    // Remote gpu-2 %5 transitions to working -> ONLY gpu-5 is removed; local-5 stays untouched!
+    win.AgentStatus.setSnapshot('gpu-2', {
+      hasAgents: true,
+      serverInstance: '200:1700000000',
+      panes: { '%5': { paneId: '%5', agentType: 'codex', status: 'working', updatedAt: Date.now() } },
+      windows: { '@2': { windowId: '@2', status: 'working', agentCount: 1, unread: false } },
+      sessions: { '$2': { sessionId: '$2', status: 'working', agentCount: 1, unread: false } },
+    });
+    expect(win.NotificationPanel.unreadCount()).toBe(1);
+    expect(win.NotificationPanel.needsYou().map((n) => n.id)).toEqual(['local-5']);
+
+    // If no WS removal arrives from gpu-2 within 150ms, fallback sync posts to /n/gpu-2/api/notifications/dismiss
+    await vi.advanceTimersByTimeAsync(200);
+    expect(win.Api.post).toHaveBeenCalledWith('/n/gpu-2/api/notifications/dismiss', { ids: ['gpu-5'] });
+
+    // If server DOES push WS remove within 150ms, fallback timer is cancelled (no redundant HTTP call)
+    win.Api.post.mockClear();
+    win.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '100:1700000000',
+      panes: { '%5': { paneId: '%5', agentType: 'claude', status: 'working', updatedAt: Date.now() } },
+      windows: { '@1': { windowId: '@1', status: 'working', agentCount: 1, unread: false } },
+      sessions: { '$1': { sessionId: '$1', status: 'working', agentCount: 1, unread: false } },
+    });
+    win.NotificationPanel.handleServerPush({ action: 'remove', ids: ['local-5'], paneIds: ['%5'] });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(win.Api.post).not.toHaveBeenCalled();
+    expect(win.NotificationPanel.unreadCount()).toBe(0);
+  });
+
+  it('preserves active live permission notice on window switch while clearing completed sibling pane notice', () => {
+    const { win } = bootPanelWithAgentStatus();
+    win.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '100:1700000000',
+      panes: {
+        '%5': { paneId: '%5', agentType: 'claude', status: 'permission', interactiveKind: 'approval', updatedAt: Date.now() },
+        '%6': { paneId: '%6', agentType: 'codex', status: 'done', unread: true, updatedAt: Date.now() },
+      },
+      windows: { '@1': { windowId: '@1', status: 'permission', agentCount: 2, unread: true } },
+      sessions: { '$1': { sessionId: '$1', status: 'permission', agentCount: 2, unread: true } },
+    });
+    win.NotificationPanel.handleServerPush([
+      { id: 'n-perm-5', serverId: 'local', type: 'agent-event', state: 'waiting_attention', source: 'claude', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%5', timestamp: Date.now(), read: false },
+      { id: 'n-done-6', serverId: 'local', type: 'agent-event', state: 'agent_stopped', source: 'codex', session: 'work', windowIndex: 0, windowId: '@1', paneId: '%6', timestamp: Date.now(), read: false },
+    ]);
+
+    win.NotificationPanel._markReadByWindow('work', 0);
+    expect(win.NotificationPanel.unreadCount()).toBe(1);
+    expect(win.NotificationPanel.needsYou().map((n) => n.id)).toEqual(['n-perm-5']);
+  });
+});

@@ -36,9 +36,11 @@ function fakeConnection({ detect = 'kernel=Linux\narch=x86_64\nhostname=box\ntmu
       if (script.includes("exec tmux list-sessions -F")) {
         return {
           stdout: [
-            ['S', '$1', '工作 区', '1', '0', '1700000000'].join(SEP),
-            ['W', '$1', '@2', '0', 'logs', '1', '80', '24', '0', '0'].join(SEP),
+            ['S', '$1', '工作 区', '2', '0', '1700000000'].join(SEP),
+            ['W', '$1', '@2', '0', 'logs', '1', '80', '24', '0', '0', '0', 'abcd,80x24,0,0,3', 'parked=0'].join(SEP),
+            ['W', '$1', '@4', '1', 'work', '0', '80', '24', '0', '0', '0', 'abcd,80x24,0,0,4', 'parked=0'].join(SEP),
             ['P', '@2', '%3', '0', '0', '80', '24', '1', 'bash', '0', ''].join(SEP),
+            ['P', '@4', '%4', '0', '0', '80', '24', '1', 'zsh', '0', ''].join(SEP),
           ].join('\n') + '\n',
           stderr: '',
         };
@@ -173,6 +175,7 @@ describe('BasicHost', () => {
       () => bare.resizePane('%3', { direction: 'left', amount: 1 }),
       () => bare.zoomPane('%3', { zoomed: true }),
       () => bare.breakPane('%3'),
+      () => bare.movePane('%3', { targetWindowId: '@4' }),
       () => bare.clearPane('%3', { scope: 'all' }),
       () => bare.respawnPane('%3'),
       () => bare.swapPanes('%3', { target: '%4' }),
@@ -200,8 +203,19 @@ describe('BasicHost', () => {
     expect(respawned).toEqual({ id: '%3', ok: true, windowId: '@2', sessionId: '$1' });
     expect(connection.scripts.at(-1)).toContain('respawn-pane');
 
-    // zoomPane, breakPane, and respawnPane mutate layout/process state (3 revision bumps); clearPane does not.
-    expect(changes).toEqual([1, 2, 3]);
+    const moved = await host.movePane('%3', { targetWindowId: '@4', direction: 'vertical' });
+    expect(moved).toEqual({
+      paneId: '%3',
+      sourceWindowId: '@2',
+      sourceSessionId: '$1',
+      sourceWindowClosed: true,
+      targetSessionId: '$1',
+      targetWindowId: '@4',
+    });
+    expect(connection.scripts.at(-1)).toContain('join-pane');
+
+    // zoomPane, breakPane, respawnPane, and movePane mutate layout/process state (4 revision bumps); clearPane does not.
+    expect(changes).toEqual([1, 2, 3, 4]);
   });
 
   it('bumps the revision once per mutation', async () => {

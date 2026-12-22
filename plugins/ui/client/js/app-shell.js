@@ -15,6 +15,7 @@
   var TREE_PLUS_SVG = '<svg class="tree-act-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   var TREE_DOTS_SVG = '<svg class="tree-dots-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>';
   var COLLAPSE_TRI_SVG = '<svg class="sb-collapse-tri" viewBox="0 0 8 8" aria-hidden="true"><path d="M2 1.2 6 4 2 6.8Z"/></svg>';
+  var WINDOW_CHEV_SVG = '<svg class="tree-win-chev" viewBox="0 0 8 8" aria-hidden="true"><path d="M2 1.2 6 4 2 6.8Z"/></svg>';
   var FALLBACK_SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'dash', 'ksh', 'csh', 'tcsh', 'nu', 'nushell', 'pwsh', 'powershell', 'cmd', 'login']);
 
   /** Health state -> the dot class and the words next to it. */
@@ -212,7 +213,7 @@
       this._syncMode(route);
       var context = el('ms-server-context');
       var focused = global.document.activeElement;
-      var attrs = ['data-route', 'data-session-toggle', 'data-action', 'data-session', 'data-window'];
+      var attrs = ['data-route', 'data-session-toggle', 'data-window-toggle', 'data-action', 'data-session', 'data-window', 'data-pane'];
       var identity = context && context.contains(focused) && focused.tagName === 'BUTTON'
         ? attrs.map(function (name) { return focused.getAttribute(name); }) : null;
       this._renderSidebar(route);
@@ -699,6 +700,8 @@
 
     _renderCrossWindowActivityStrip: function (serverId, sessions, params) {
       if (!global.AgentStatus || typeof global.AgentStatus.getWindowAgentPanes !== 'function' || !global.AgentIcons) return '';
+      var workspace = this.workspace(serverId);
+      var isTmuxProvider = Boolean(workspace && workspace.provider === 'tmux');
       var focused = global.Blocks?.ui?.selectedContext?.();
       var currentWindowId = params.windowId
         || (focused && focused.onTerminal && focused.serverId === serverId ? focused.windowId : null);
@@ -828,6 +831,13 @@
           ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '"'
             + ' data-session="' + esc(item.session.id) + '" data-window="' + esc(item.win.id) + '" data-pane="' + esc(pane.id) + '"'
           : ' data-route="' + esc(global.Router.serialize(target)) + '"';
+        var dragAttrs = isTmuxProvider
+          ? ' draggable="true" data-pane-drag="1" data-provider="tmux"'
+            + ' data-pane-count="' + esc(String((item.win.panes || []).length)) + '"'
+            + (windowAction
+              ? ''
+              : ' data-server-id="' + esc(serverId) + '" data-session="' + esc(item.session.id) + '" data-window="' + esc(item.win.id) + '" data-pane="' + esc(pane.id) + '"')
+          : '';
         var appKind = info.appKind || info.agentType || global.AgentIcons.resolveKind(pane.command || pane.name, pane.agentType);
         var iconHtml = global.AgentIcons.appIcon(appKind || 'shell', 'live-' + pane.id);
         var statusHtml = global.AgentIcons.statusIcon(item.status, info.unread, {
@@ -855,6 +865,7 @@
         );
         return '<button type="button" class="sb-live-item is-' + esc(itemCls) + (isCurrent ? ' is-active' : '') + '"'
           + (isCurrent ? ' aria-current="true"' : '')
+          + dragAttrs
           + navAttrs + ' data-locate="1" title="' + esc(tooltip) + '">'
           + iconHtml + '<span class="sb-live-title">' + titleHtml + '</span>'
           + (rightHtml ? '<span class="sb-live-right">' + rightHtml + '</span>' : '')
@@ -1238,14 +1249,173 @@
       return '<div class="tree-agent-list" data-window="' + esc(win.id) + '">' + rows + '</div>';
     },
 
+    _resolveWindowStageMode: function (serverId, windowId, isActive) {
+      if (global.Workbench && typeof global.Workbench.getStageMode === 'function') {
+        var wbMode = global.Workbench.getStageMode(serverId, windowId);
+        if (wbMode) return String(wbMode);
+      }
+      if (isActive && global.document && typeof global.document.querySelector === 'function') {
+        var modeNode = global.document.querySelector('[data-stage-mode]');
+        var domMode = modeNode && modeNode.getAttribute('data-stage-mode');
+        if (domMode) return String(domMode);
+      }
+      return null;
+    },
+
+    _renderPaneRows: function (serverId, session, win, params, windowAction) {
+      var workspace = this.workspace(serverId);
+      var provider = (workspace && workspace.provider) || '';
+      var isTmux = provider === 'tmux';
+      var panes = Array.isArray(win && win.panes) ? win.panes : [];
+      if (panes.length < 2) return '';
+
+      var infoByPaneId = Object.create(null);
+      if (global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function') {
+        global.AgentStatus.getWindowAgentPanes(serverId, win).forEach(function (entry) {
+          if (entry && entry.pane && entry.pane.id && entry.info) {
+            infoByPaneId[entry.pane.id] = entry.info;
+          }
+        });
+      }
+
+      var focused = global.Blocks?.ui?.selectedContext?.();
+      var activeWindow = params.windowId === win.id
+        || Boolean(focused && focused.onTerminal && focused.serverId === serverId && focused.windowId === win.id);
+      var activePaneId = (focused && focused.onTerminal && focused.serverId === serverId && focused.windowId === win.id && focused.paneId)
+        || (params.windowId === win.id ? params.paneId : null);
+
+      var selfPaneRows = this;
+      var hasIcons = Boolean(global.AgentIcons);
+      var rows = panes.map(function (pane, idx) {
+        var info = infoByPaneId[pane.id]
+          || (global.AgentStatus && typeof global.AgentStatus.getPane === 'function'
+            ? global.AgentStatus.getPane(serverId, pane.id)
+            : null);
+        var status = info && info.status === 'needs_you' ? 'permission' : (info && info.status) || '';
+        var isQuestion = status === 'permission' && selfPaneRows._isQuestionStatus(info);
+        var stateClass = isQuestion
+          ? ' is-question'
+          : (status === 'permission'
+              ? ' is-attention'
+              : (status === 'failed'
+                  ? ' is-failed'
+                  : (status === 'done' && info && info.unread ? ' is-done-unread' : '')));
+        var isPaneActive = Boolean(activeWindow && (activePaneId ? pane.id === activePaneId : Boolean(pane.active)));
+
+        var customLabel = pane && pane.label && String(pane.label).trim();
+        var strippedTitle = pane && pane.title
+          ? (hasIcons && typeof global.AgentIcons.stripTitle === 'function'
+              ? global.AgentIcons.stripTitle(pane.title)
+              : String(pane.title))
+          : '';
+        strippedTitle = String(strippedTitle || '').replace(/\s+/g, ' ').trim();
+        var cmdBase = pane ? String(pane.command || pane.name || '').split(/[\\/]+/).filter(Boolean).pop() || '' : '';
+        cmdBase = cmdBase.replace(/\.exe$/i, '').trim();
+        var agentLabel = info && (info.label
+          || (hasIcons && typeof global.AgentIcons.labelOf === 'function' && (info.agentType || info.appKind)
+            ? global.AgentIcons.labelOf(info.agentType || info.appKind)
+            : ''));
+        var paneName = customLabel
+          || (info && info.label && String(info.label).trim())
+          || strippedTitle
+          || cmdBase
+          || agentLabel
+          || ('窗格 ' + (pane && pane.index != null ? pane.index : idx));
+
+        var statusHtml = (hasIcons && status)
+          ? global.AgentIcons.statusIcon(status, Boolean(info && info.unread), {
+              surface: 'pane',
+              updatedAt: info && info.updatedAt,
+              interactiveKind: info && info.interactiveKind,
+            })
+          : '';
+        var appKind = (info && (info.appKind || info.agentType))
+          || (hasIcons && typeof global.AgentIcons.resolveKind === 'function'
+            ? global.AgentIcons.resolveKind((pane && (pane.command || pane.name)) || '', pane && pane.agentType)
+            : '');
+        var appIconHtml = (hasIcons && appKind)
+          ? global.AgentIcons.appIcon(appKind, 'pane-' + pane.id)
+          : '';
+
+        var cue = isQuestion
+          ? (info && info.interactiveKind === 'plan' ? '待审方案' : '待回答')
+          : status === 'permission' ? '需确认'
+            : status === 'failed' ? '失败'
+              : status === 'monitoring' ? '监控'
+                : status === 'unconfirmed' ? '待确认'
+                  : (status === 'done' && info && info.unread) ? '已完成' : '';
+
+        var subagentHtml = (info && info.subagentCount > 0)
+          ? '<span class="agent-row-subagents" title="活跃子代理">×' + esc(String(info.subagentCount)) + '</span>'
+          : '';
+        var tsBucket = (info && info.updatedAt) ? Math.floor(Number(info.updatedAt) / 15000) * 15000 : 0;
+        var relTime = (tsBucket && hasIcons && typeof global.AgentIcons.formatRelativeTime === 'function')
+          ? global.AgentIcons.formatRelativeTime(tsBucket)
+          : '';
+        if (relTime === 'now') relTime = '';
+        var metaHtml = (cue || relTime)
+          ? '<span class="agent-row-meta">'
+            + (cue ? '<span class="tree-pane-cue">' + esc(cue) + '</span>' : '')
+            + (relTime ? '<span class="agent-row-time" data-ts="' + esc(String(tsBucket)) + '">' + esc(relTime) + '</span>' : '')
+            + '</span>'
+          : '';
+
+        var target = {
+          name: 'terminal',
+          params: {
+            serverId: serverId,
+            sessionId: session.id,
+            windowId: win.id,
+            paneId: pane.id,
+          },
+        };
+        var navAttrs = windowAction
+          ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '"'
+            + ' data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '" data-pane="' + esc(pane.id) + '"'
+          : ' data-route="' + esc(global.Router.serialize(target)) + '"'
+            + ' data-server-id="' + esc(serverId) + '" data-session="' + esc(session.id) + '"'
+            + ' data-window="' + esc(win.id) + '" data-pane="' + esc(pane.id) + '"';
+        var dragAttrs = isTmux
+          ? ' draggable="true" data-pane-drag="1" data-provider="tmux" data-pane-count="' + esc(String(panes.length)) + '"'
+          : ' data-provider="' + esc(provider) + '"';
+
+        return '<button type="button" class="tree-pane-row' + stateClass + (isPaneActive ? ' active' : '') + '"'
+          + (isPaneActive ? ' aria-current="true"' : '')
+          + dragAttrs
+          + navAttrs
+          + ' data-locate="1"'
+          + ' title="' + esc(paneName) + '">'
+          + statusHtml
+          + appIconHtml
+          + '<span class="agent-row-title">' + esc(paneName) + '</span>'
+          + subagentHtml
+          + metaHtml
+          + '</button>';
+      }).join('');
+
+      return '<div class="tree-pane-list" data-sidebar-pane-list="1"'
+        + ' data-server-id="' + esc(serverId) + '" data-provider="' + esc(provider) + '"'
+        + ' data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"'
+        + ' data-entity-name="' + esc(win.name) + '">'
+        + rows
+        + '</div>';
+    },
+
     _renderWindowRow: function (serverId, session, win, params) {
       var workspace = this.workspace(serverId);
       var actions = (workspace && workspace.actions) || {};
       var windowAction = terminalViews().map(function (entry) { return entry.windowAction && entry.windowAction(serverId); }).find(Boolean);
       var focused = global.Blocks?.ui?.selectedContext();
       var active = params.windowId === win.id || !!(focused && focused.onTerminal && focused.serverId === serverId && focused.windowId === win.id);
-      var pane = (win.panes || [])[0];
-      var displayPane = (win.panes || []).find(function (item) { return item.active; }) || pane;
+      var panes = Array.isArray(win.panes) ? win.panes : [];
+      var isMultiPane = panes.length >= 2;
+      var stageMode = isMultiPane ? this._resolveWindowStageMode(serverId, win.id, active) : null;
+      var windowExpanded = isMultiPane && Boolean(
+        global.Store && typeof global.Store.isWindowExpanded === 'function'
+        && global.Store.isWindowExpanded(serverId, win.id, { active: active, stageMode: stageMode })
+      );
+      var pane = panes[0];
+      var displayPane = panes.find(function (item) { return item.active; }) || pane;
       var targetPane = this.resolveWindowPane(serverId, win);
       var target = {
         name: 'terminal',
@@ -1292,12 +1462,27 @@
           + ' aria-label="' + esc(win.name) + ' 的窗口操作" aria-haspopup="menu" aria-expanded="false"'
           + ' aria-controls="ms-sidebar-context-menu">' + TREE_DOTS_SVG + '</button></span>'
         : '';
+      var toggleHtml = isMultiPane
+        ? '<button type="button" class="tree-window-toggle"'
+          + ' data-window-toggle="' + esc(win.id) + '"'
+          + ' data-server-id="' + esc(serverId) + '"'
+          + ' data-window-active="' + (active ? '1' : '0') + '"'
+          + ' aria-expanded="' + (windowExpanded ? 'true' : 'false') + '"'
+          + ' aria-label="' + (windowExpanded ? '折叠 ' : '展开 ') + esc(win.name) + ' 的窗格"'
+          + ' title="' + (windowExpanded ? '折叠窗格' : '展开窗格') + '">'
+          + WINDOW_CHEV_SVG
+          + '</button>'
+        : '';
+      var paneListHtml = windowExpanded
+        ? this._renderPaneRows(serverId, session, win, params, windowAction)
+        : '';
 
-      return '<div class="tree-window-row" data-sidebar-entity="window"'
+      return '<div class="tree-window-row' + (isMultiPane ? ' has-panes' : '') + (windowExpanded ? ' is-expanded' : '') + '" data-sidebar-entity="window"'
         + ' data-server-id="' + esc(serverId) + '" data-provider="' + esc(workspace.provider) + '"'
         + ' data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"'
         + ' data-window-index="' + esc(String(win.index)) + '"'
         + ' data-entity-name="' + esc(win.name) + '">'
+        + toggleHtml
         + '<button type="button" class="tree-item ' + (active ? 'active' : '') + stateCls + '"'
         + (windowAction ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '" data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"' : ' data-route="' + esc(global.Router.serialize(target)) + '"')
         + ' title="' + esc(win.name) + '"'
@@ -1308,7 +1493,8 @@
         + (active ? '<span class="sb-active-bar sb-active-dot" aria-hidden="true"></span>' : '')
         + winRightHtml + '</button>'
         + menuHtml
-        + '</div>';
+        + '</div>'
+        + paneListHtml;
     },
 
     _renderWindows: function (serverId, session, params, mobile) {
@@ -1487,7 +1673,7 @@
           for (var r = 0; r < allRows.length; r += 1) {
             allRows[r].hidden = false;
             var al = allRows[r].nextElementSibling;
-            if (al && al.classList && al.classList.contains('tree-agent-list')) al.hidden = false;
+            if (al && al.classList && (al.classList.contains('tree-pane-list') || al.classList.contains('tree-agent-list'))) al.hidden = false;
           }
           visibleGroups += 1;
           continue;
@@ -1546,7 +1732,7 @@
           var hit = sessMatch || winName.indexOf(q) >= 0;
           row.hidden = !hit;
           var agentList = row.nextElementSibling;
-          if (agentList && agentList.classList && agentList.classList.contains('tree-agent-list')) {
+          if (agentList && agentList.classList && (agentList.classList.contains('tree-pane-list') || agentList.classList.contains('tree-agent-list'))) {
             agentList.hidden = !hit;
           }
           if (hit) anyWinMatch = true;
@@ -2970,6 +3156,21 @@
       event.preventDefault();
       var wtKey = wtGroupToggle.getAttribute('data-worktree-toggle');
       if (wtKey) AppShell.toggleWorktreeGroup(wtKey);
+      return;
+    }
+    var winToggle = event.target.closest('[data-window-toggle]');
+    if (winToggle) {
+      event.preventDefault();
+      var winId = winToggle.getAttribute('data-window-toggle');
+      var sid = winToggle.getAttribute('data-server-id') || AppShell.activeServerId();
+      var isWinActive = winToggle.getAttribute('data-window-active') === '1';
+      var stageMode = AppShell._resolveWindowStageMode(sid, winId, isWinActive);
+      if (winId && global.Store && typeof global.Store.toggleWindowExpanded === 'function') {
+        global.Store.toggleWindowExpanded(sid, winId, { active: isWinActive, stageMode: stageMode });
+        if (typeof AppShell.render === 'function') {
+          AppShell.render();
+        }
+      }
     }
   });
 
