@@ -5,6 +5,7 @@ import express from 'express';
 import { ControlPool } from '../../lib/terminal/control-pool.js';
 import { ControlGateway } from '../../lib/terminal/control-gateway.js';
 import { WindowStreamGateway } from '../../lib/terminal/window-gateway.js';
+import { canUseLocalWindowStream, LocalWindowStream } from '../../lib/terminal/local-window-stream.js';
 import { WorkbenchService } from '../../lib/terminal/control-service.js';
 import { StageViewStore } from '../../lib/terminal/stage-view-store.js';
 import { handle } from '../../lib/servers/errors.js';
@@ -13,7 +14,7 @@ import { requireSameOrigin } from '../../lib/api/same-origin.js';
 export const name = 'control-terminal';
 export const inject = ['launch', 'http', 'tmux', 'workspace', 'node'];
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   const pool = new ControlPool({
     tmux: ctx.tmux,
     workspace: ctx.workspace,
@@ -51,8 +52,16 @@ export function apply(ctx) {
   }
   const gateway = new ControlGateway({ pool });
   const windowGateway = new WindowStreamGateway({ pool });
+  const localStreams = new Set();
   ctx.http.websocket('/ws/pane-stream/*', ({ ws, url }) => gateway.handle(ws, url.pathname, url.searchParams));
-  ctx.http.websocket('/ws/window-stream/*', ({ ws, url }) => windowGateway.handle(ws, url.pathname, url.searchParams));
+  ctx.http.websocket('/ws/window-stream/*', ({ ws, req, url }) => {
+    const handle = socket => windowGateway.handle(socket, url.pathname, url.searchParams);
+    if (config.localIpc === false || !canUseLocalWindowStream(req, url, ctx.launch.nodeOnly, ctx.node.isNodeToken)) return handle(ws);
+    const stream = new LocalWindowStream(ws);
+    localStreams.add(stream);
+    stream.once('close', () => localStreams.delete(stream));
+    return stream.offer(handle);
+  });
   const router = express.Router();
   router.use(requireSameOrigin);
   router.get('/capability', handle(() => service.capability()));
@@ -205,6 +214,10 @@ export function apply(ctx) {
       };
     }, 'control-terminal.program-status');
   });
-  ctx.effect(() => () => { service.dispose(); pool.dispose(); }, 'control-terminal.sessions');
+  ctx.effect(() => () => {
+    for (const stream of localStreams) stream.close(1001, 'Terminal service stopped');
+    service.dispose();
+    pool.dispose();
+  }, 'control-terminal.sessions');
   ctx.provide('controlTerminals', Object.freeze({ pool, gateway, windowGateway, service, stageViewStore }));
 }

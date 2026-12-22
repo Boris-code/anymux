@@ -50,7 +50,8 @@ describe.skipIf(!binary || !existsSync(binary) || process.platform === 'win32')(
     const f = await fixture("let i=0; setInterval(()=>process.stdout.write('TICK:'+String(++i).padStart(6,'0')+'\\r\\n'),3);");
     let error;
     try {
-      await until(() => f.run(['capture-pane', '-p', '-t', f.target.paneId]), text => text.includes('TICK:000010'));
+      // At 3 ms per tick the marker can scroll out of 24 rows during setup.
+      await until(() => f.run(['capture-pane', '-p', '-S', '-', '-t', f.target.paneId]), text => text.includes('TICK:000010'));
       const first = [];
       const lease = await f.pool.subscribe(f.target, frame => first.push(frame));
       await until(() => first.filter(frame => frame.type === 'output').map(frame => Buffer.from(frame.data, 'base64').toString()).join(''), text => (text.match(/TICK:\d{6}/g) || []).length >= 20);

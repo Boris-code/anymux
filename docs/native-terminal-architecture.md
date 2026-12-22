@@ -12,6 +12,12 @@ SwiftTerm 的鼠标模式服务于 tmux。Option 拖动切换本地选区，支�
 
 ## 连接与隔离
 
+Mac 客户端默认的 xterm 工作台连接 `127.0.0.1` 上的本机窗口时，先用原有的 WebSocket 完成认证。面板可以在首帧提供一次性 Unix socket，主 WebView 经 Swift 桥收发终端数据。服务端只接受同源本机请求，为每个连接创建独立的 0700 目录和 0600 socket，校验一次性令牌后再接入原有窗口网关。WebSocket 继续承担心跳和关闭状态。旧客户端、旧面板、远端窗口以及普通浏览器沿用 WebSocket。通道中断后工作台重新连接并从快照恢复，已发送的按键不会重放。
+
+有输入权限的前台终端在首次快照期间预热专用 tmux 输入连接。同一窗格在这条连接上可按顺序发出最多 8 条尚未确认的短输入，每条最多 64 字节。连接切换、已有排队数据或大段粘贴时，先清空前面的写入。tmux 确认后服务端才回送按键确认。Mac 本机桥接层直接消费工作台忽略的标准确认帧，减少回显前的 WebKit 往返。工作台收到小段回显后，可以提前提交 xterm 已解析的绘制任务。字符内容来自实际终端输出，密码输入、中文输入法和全屏程序仍由原有终端处理。
+
+macOS 的面板和 tmux LaunchAgent 都使用 `ProcessType=Interactive`。旧安装若把 tmux 标为 `Background`，窗格中的程序也会受到后台调度限制。排查时分别检查磁盘上的 plist 和 `launchctl print` 中生效的 `spawn type`。保留现有会话时，只重新加载面板，tmux 的新设置等到下次正常登录加载服务时生效。
+
 方案 1 的回环监听默认是 `127.0.0.1:7682`，该监听关闭 WebSocket 压缩。原生窗格复用当前页面来源，HTTPS 或 Hub 地址由既有 Web 控制面选择。Swift 接受同源的 `/ws/window-stream/@N` 和 `/n/:serverId/ws/window-stream/@N`，复用 WK 的目标 Cookie 或 Web 传入的 token。回环 HTTPS 使用已配置的证书固定，其他 HTTPS 按系统信任验证。连接拒绝重定向。Web 沿用断线重连、接管与快照流程。
 
 验收使用私有 patched tmux、随机回环端口、一次性 HTTPS 证书和私有 Hub/Node。私有 Hub 经过实际的 NodeLink 认证、证书固定与 WebSocket 代理，测试中的端口转发对端在同一台 Mac。测试程序核对 tmux socket 和 PID 后回收夹具。选择随机端口可以与运行中的 7681、7682 监听并行运行。
@@ -74,6 +80,8 @@ ANYMUX_CODESIGN_IDENTITY='Anymux Dev' ANYMUX_BUNDLE_RUNTIME=0 bash scripts/build
 codesign --verify --deep --strict dist/macos/Anymux.app
 ANYMUX_CODESIGN_IDENTITY='Anymux Dev' bash scripts/test-native-terminal-surface.sh
 env -u TMUX -u TMUX_PANE node test/helpers/run-native-terminal-benchmark.mjs metal xterm-loopback xterm-https metal-hub
+ANYMUX_BENCHMARK_STALL_TCP=1 ANYMUX_BENCHMARK_SAMPLES=64 ANYMUX_BENCHMARK_BURST_MS=3500 \
+  env -u TMUX -u TMUX_PANE node test/helpers/run-native-terminal-benchmark.mjs xterm-loopback xterm-ipc
 ANYMUX_BENCHMARK_INTERACTION_SMOKE=1 ANYMUX_BENCHMARK_SAMPLES=5 ANYMUX_BENCHMARK_BURST_MS=2500 \
   env -u TMUX -u TMUX_PANE node test/helpers/run-native-terminal-benchmark.mjs metal
 ANYMUX_BENCHMARK_SWITCH_RENDERER=1 ANYMUX_BENCHMARK_SAMPLES=5 ANYMUX_BENCHMARK_BURST_MS=2500 \
@@ -81,6 +89,8 @@ ANYMUX_BENCHMARK_SWITCH_RENDERER=1 ANYMUX_BENCHMARK_SAMPLES=5 ANYMUX_BENCHMARK_B
 ```
 
 基准对每条链路启动同一个签名应用和一个全新的双窗格夹具。程序向本次应用 PID 注入按键，私有 tmux 内的 raw-mode 程序转换为 ANSI 色块。用同一个单调时钟计算按键注入到 ScreenCaptureKit 捕获的可见帧。持续输出混合 ANSI、Unicode 和 DEC 2026 同步重绘，并连续调整应用窗口尺寸。判定依据包括实际颜色、末尾文本、压缩扩展、网格变化及快照计数。
+
+`xterm-loopback` 强制保留 WebSocket 数据传输，`xterm-ipc` 校验整个测试只有一条本机 Unix 数据连接。设置 `ANYMUX_BENCHMARK_STALL_TCP=1` 会在首个输入后暂停测试服务端读取这条 WebSocket 1.3 秒，模拟本机 TCP 卡顿。统计时要同时看 500 毫秒内未捕获回显的次数和已捕获帧的延迟分位数。省略该变量即可对比正常传输。
 
 Xcode 27.2 重新构建的签名包（可执行文件 SHA-256 前缀 `e8c9018d18cf`）通过双窗格交互验收。第二个 Metal 画布被点按后，Web 激活态和工具来源指向第二窗格，按键只到达该窗格。`⌘K` 打开命令面板时，ScreenCaptureKit 验证后方终端色块被遮挡。菜单切换验收用真实 AppKit 菜单执行 xterm WebGL → Metal → xterm WebGL，同时核对 Web 文档、工作台路由和 tmux 窗口保持，回到 xterm 后从实际缓冲读出 Metal 阶段在副窗格输入的文字。回退后 5 次按键全部上屏。SwiftTerm 表面测试覆盖输入法组合与提交、选区、OSC 8、粘贴、透明度和鼠标穿透。Web 自动化覆盖上传目标锁定和 FilePreview 来源。
 

@@ -197,6 +197,7 @@ describe('macos-executable-uuid & helper bundle', () => {
       installer.indexOf('uninstall_launchd()'),
     );
     expect(panelPart).toContain('<key>AssociatedBundleIdentifiers</key>');
+    expect(panelPart).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
     expect(panelPart).toContain('<key>MaterializeDatalessFiles</key>');
   });
 });

@@ -58,6 +58,7 @@ import {
   createTerminalKeyHandler,
 } from './terminal/keyboard.js';
 import { createPaneSearchController } from './terminal/search.js';
+import { createWindowSocket } from './terminal/local-stream.js';
 import {
   createNativeTerminalSocket,
   isNativeTerminalTransient,
@@ -68,6 +69,7 @@ import {
 import {
   applyDomBlockFills,
   createWebglRecoveryPolicy,
+  flushPendingEcho,
   forceRepaintThroughRenderPause,
   openTerminalWithHoistedStyles,
   readStableCellSize,
@@ -1390,10 +1392,15 @@ export class SeamWindowSession {
       ? createNativeTerminalSocket(this.global, url, (event) => {
         if (current()) this._handleNativeEvent(event);
       })
-      : new this.global.WebSocket(url);
+      : createWindowSocket(this.global, url, this.target.serverId,
+        this.localStreamFailed ? null : () => { this.localStreamFailed = true; });
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
-    this.connectTimer = this.global.setTimeout(() => { if (current()) this._drop(true, '连接超时'); }, 20_000);
+    this.connectTimer = this.global.setTimeout(() => {
+      if (!current()) return;
+      if (ws.localIpc) this.localStreamFailed = true;
+      this._drop(true, '连接超时');
+    }, 20_000);
     ws.onopen = () => {};
     ws.onmessage = (event) => {
       if (!current()) return;
@@ -2613,6 +2620,7 @@ export class SeamWindowSession {
     entry.restoring = true;
     entry.pendingWrites = [];
     entry.pendingBytes = 0;
+    entry.echoUntil = 0;
     entry.liveChunks = [];
     entry.liveBytes = 0;
     const snapEpoch = (entry.snapshotEpoch = (entry.snapshotEpoch || 0) + 1);
@@ -2747,11 +2755,19 @@ export class SeamWindowSession {
       if (this.disposed || epoch !== this.epoch || entry.restoring || !this.panes.has(entry.paneId)) return;
       if (!entry.liveChunks.length) return;
       const chunks = entry.liveChunks.splice(0);
+      const echoUntil = entry.echoUntil;
+      entry.echoUntil = 0;
       entry.liveBytes = 0;
       if (chunks.length === 1) {
         const len = chunks[0].byteLength;
         entry.term.write(chunks[0], () => {
-          if (!this.disposed && epoch === this.epoch) this._ackOutput(entry.paneId, len);
+          if (this.disposed || epoch !== this.epoch) return;
+          this._ackOutput(entry.paneId, len);
+          if (echoUntil && len <= 4096 && this.global.performance.now() <= echoUntil
+            && this.visible && !this.parked && !entry.restoring && entry.webglAddon
+            && entry.paneId === this.activePaneId && entry.el.isConnected) {
+            flushPendingEcho(entry.term);
+          }
         });
       } else {
         let total = 0;
@@ -2817,30 +2833,21 @@ export class SeamWindowSession {
 
   _syncHistoryPill(entry) {
     const pill = entry?.historyPill;
-    const wasHidden = pill?.hidden;
+    if (!pill) return;
     const buf = this._historyViewport(entry);
-    if (!pill || !buf || entry.isRich || buf.type === 'alternate') {
-      if (pill) {
-        pill.hidden = true;
-        if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
+    let label = '';
+    if (buf && !entry.isRich && buf.type !== 'alternate') {
+      const remaining = (entry.historyTotal || 0) - (entry.historyLines || 0);
+      if (entry.historyLoading) {
+        label = '正在加载更早历史…';
+      } else if (remaining > 0 && Number(buf.viewportY) <= 4 && (entry.historyLines >= 10_000 || entry.historyExhausted)) {
+        label = `还有 ${remaining} 行更早历史 · 打开完整历史`;
       }
-      return;
     }
-    if (entry.historyLoading) {
-      pill.textContent = '正在加载更早历史…';
-      pill.hidden = false;
-      if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
-      return;
-    }
-    const remaining = (entry.historyTotal || 0) - (entry.historyLines || 0);
-    if (remaining > 0 && Number(buf.viewportY) <= 4 && ((entry.historyLines || 0) >= 10_000 || entry.historyExhausted)) {
-      pill.textContent = `还有 ${remaining} 行更早历史 · 打开完整历史`;
-      pill.hidden = false;
-      if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
-      return;
-    }
-    pill.hidden = true;
-    if (this.nativeTerminal && pill.hidden !== wasHidden) this._scheduleNativeGeometry();
+    if (label && pill.textContent !== label) pill.textContent = label;
+    if (pill.hidden === !label) return;
+    pill.hidden = !label;
+    if (this.nativeTerminal) this._scheduleNativeGeometry();
   }
 
   _checkHistoryExpand(entry) {
@@ -3451,7 +3458,7 @@ export class SeamWindowSession {
     }
     if (!text) return;
     entry.kittyTracker?.scan(text);
-    if (this._isMobile()) {
+    if (this._lastMobileMode) {
       scanMobileTerminalModes(entry.mobileModes, text);
     }
     observeTerminalBracketedPasteModeOutput(entry.term, text);
@@ -7933,8 +7940,7 @@ export class SeamWindowSession {
 
   _send(message) {
     if (!this.disposed && this.ws?.readyState === 1) {
-      this.ws.send(JSON.stringify(message));
-      return true;
+      return this.ws.send(JSON.stringify(message)) !== false;
     }
     return false;
   }
@@ -8072,7 +8078,12 @@ export class SeamWindowSession {
       this._emitStickyState(prevCtrl, prevSerialized);
     }
     if (trackIntent) this.inputVersion++;
-    return this._sendInput(paneId, data, false);
+    const sent = this._sendInput(paneId, data, false);
+    if (sent && trackIntent && data.length <= 32 && entry.webglAddon
+      && this.global.__anymuxNativeTerminal === false && !this._lastMobileMode) {
+      entry.echoUntil = this.global.performance.now() + 80;
+    }
+    return sent;
   }
 
   canSendInput(paneId = this.activePaneId) {
@@ -9938,7 +9949,7 @@ export class SeamWindowSession {
     entry.selectionOverlay = selectionOverlay;
 
     const syncScrollBottom = () => {
-      if (!this._isMobile()) return;
+      if (!this._lastMobileMode) return;
       const buf = term.buffer?.active;
       const scrolledUp = Boolean(
         buf

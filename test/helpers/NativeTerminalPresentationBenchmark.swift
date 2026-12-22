@@ -111,7 +111,8 @@ private struct Fixture: Decodable {
 
     func call(_ endpoint: String, parameters: [String: Int]? = nil) async throws -> [String: Any] {
         var request = URLRequest(url: URL(string: "/__fixture/" + endpoint, relativeTo: loopbackURL)!)
-        request.timeoutInterval = 2
+        // Control-plane probes can stall independently of the 500 ms echo deadline.
+        request.timeoutInterval = 8
         if let parameters {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -261,10 +262,11 @@ private func rendererMenuItem(in root: AXUIElement, depth: Int = 3) -> AXUIEleme
         try await stream.startCapture()
         do {
             let ready = try await waitForWorkbench(fixture, metal: metal)
-            guard let initial = try await frames.wait(for: .yellow, after: 0, timeoutMilliseconds: 5_000), let point = initial.location else {
-                throw ProbeError("workbench ready but the initial yellow PTY swatch was never presented")
-            }
             _ = NSRunningApplication(processIdentifier: pid)?.activate()
+            guard let initial = try await frames.wait(for: .yellow, after: 0, timeoutMilliseconds: 5_000), let point = initial.location else {
+                let debug = try await fixture.call("status")
+                throw ProbeError("workbench ready but the initial yellow PTY swatch was never presented. \(debug)")
+            }
             if metal || !(ready["focus"] as? String ?? "").contains("xterm-helper-textarea") {
                 focus(point, window: window, pid: pid)
             }
@@ -472,7 +474,7 @@ private func rendererMenuItem(in root: AXUIElement, depth: Int = 3) -> AXUIEleme
     private static func waitForWorkbench(_ fixture: Fixture, metal: Bool) async throws -> [String: Any] {
         var last: [String: Any] = [:]
         for _ in 0..<120 {
-            let state = try await fixture.call("status")
+            let state = try await fixture.call("page")
             if let page = state["page"] as? [String: Any] {
                 last = page
                 let panes = page["panes"] as? [[String: Any]] ?? []

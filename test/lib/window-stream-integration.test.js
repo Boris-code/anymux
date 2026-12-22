@@ -329,7 +329,10 @@ describe.skipIf(!binary || !existsSync(binary) || process.platform === 'win32')(
       );
       expect(layout.zoomed).toBe(false);
       expect(frames.some(m => m.type === 'pane-exit' && m.paneId === p2)).toBe(true);
-      expect(frames.some(m => m.kind === 'snapshot' && m.paneId === f.paneId)).toBe(true);
+      await until(
+        () => frames.some(m => m.kind === 'snapshot' && m.paneId === f.paneId),
+        received => received,
+      );
 
       // Stale input/focus to killed p2 must not kill the connection; surviving f.paneId still accepts input & streams output
       expect(await lease.input(p2, 'stale\r')).toBe(false);

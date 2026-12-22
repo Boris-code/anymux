@@ -25,6 +25,7 @@ const sourceBundle = await realpath(resolve(root, env.ANYMUX_BENCHMARK_APP_BUNDL
 assert.ok(sourceBundle.startsWith(root) && sourceBundle.endsWith('.app'), 'Select an app bundle inside this worktree');
 const lanes = {
   metal: ['metal', 'loopbackURL'],
+  'xterm-ipc': ['web', 'loopbackURL'],
   'xterm-loopback': ['web', 'loopbackURL'],
   'xterm-https': ['web', 'httpsURL'],
   'metal-hub': ['metal', 'hubURL'],
@@ -133,7 +134,9 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
 let failed = false;
 for (const name of names) {
   const [renderer, endpoint] = lanes[name];
-  const fixture = launch(process.execPath, [join(root, 'test/helpers/native-terminal-workbench-fixture.mjs')]);
+  const fixture = launch(process.execPath, [join(root, 'test/helpers/native-terminal-workbench-fixture.mjs')], {
+    ANYMUX_BENCHMARK_LOCAL_IPC: name === 'xterm-ipc' ? '1' : '0',
+  });
   let desktop, probe, info;
   closing = async () => {
     await stop(probe);
@@ -151,7 +154,7 @@ for (const name of names) {
     const dataDirectory = join(info.dir, 'desktop');
     await mkdir(dataDirectory);
     await writeFile(configuration, JSON.stringify(info, null, 2), { mode: 0o600 });
-    desktop = launch(app, [], { ANYMUX_URL: info[endpoint], ANYMUX_URL_CERT: info.certificate,
+    desktop = launch(app, ['-ApplePersistenceIgnoreState', 'YES'], { ANYMUX_URL: info[endpoint], ANYMUX_URL_CERT: info.certificate,
       ANYMUX_DATA_DIR: dataDirectory, ANYMUX_TERMINAL_RENDERER: renderer });
     desktop.stdout.resume();
     probe = launch(swift, [String(desktop.pid), configuration, renderer === 'metal' ? 'metal' : 'xterm', String(samples), String(burstMs)]);
@@ -169,6 +172,12 @@ for (const name of names) {
       }
       const [code] = await probe.done;
       assert.ok(code === 0 && result, `${name}: presentation benchmark failed`);
+      if (name === 'xterm-ipc') {
+        assert.deepEqual(result.after.streams.map(stream => stream.lane), ['local-ipc'], 'IPC was not used throughout the benchmark');
+      }
+      if (env.ANYMUX_BENCHMARK_STALL_TCP === '1') {
+        assert.ok(result.before.streams.some(stream => stream.pausedControlMs === 1300), 'TCP pause was not applied during input');
+      }
       if (testSwitch) assert.equal(result.rendererSwitch?.secondaryTextRestored, true, 'Renderer switch smoke did not validate restored text');
     } finally {
       clearInterval(timer);

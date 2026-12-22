@@ -340,13 +340,16 @@ export function createWorkbench(global, options = {}) {
     global._showToast?.(message, 3500);
   }
   function context() {
-    const view = viewNow(), session = mounted?.session;
+    const session = mounted?.session;
     const target = session?.status === 'live' ? session.context : null;
-    return Object.freeze({ onTerminal: !!mounted, serverId: view?.serverId || null, viewId: view?.id || null,
-      instanceId: view?.instanceId || null, sessionId: target?.sessionId || view?.sessionId || null,
-      windowId: target?.windowId || view?.windowId || null, paneId: target?.paneId || null, clientId: target?.clientId || null,
+    // The shell checks this on keydown. The live session already has the confirmed identity.
+    const identity = target || viewNow();
+    const viewId = target ? mounted.viewId : identity?.id;
+    return Object.freeze({ onTerminal: !!mounted, serverId: identity?.serverId || null, viewId: viewId || null,
+      instanceId: identity?.instanceId || null, sessionId: identity?.sessionId || null,
+      windowId: identity?.windowId || null, paneId: target?.paneId || null, clientId: target?.clientId || null,
       paneTitle: target?.paneTitle || null, paneLabel: target?.label || null,
-      target, key: [generation, view?.id, target?.instanceId, target?.clientId, target?.sessionId, target?.windowId, target?.paneId, session?.status].join('\u0000'),
+      target, key: [generation, viewId, target?.instanceId, target?.clientId, target?.sessionId, target?.windowId, target?.paneId, session?.status].join('\u0000'),
       source: target ? Object.freeze({ serverId: target.serverId, paneId: target.paneId }) : null });
   }
   const workspaceApiUrl = (serverId, path) => global.Api.workspaceUrl ? global.Api.workspaceUrl(serverId, path) : nodeUrl(serverId, '/api/workspace' + path);

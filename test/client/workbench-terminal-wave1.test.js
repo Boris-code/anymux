@@ -216,6 +216,19 @@ describe('Wave 1: Keyboard shortcuts, Kitty CSI-u tracker, non-Latin Ctrl, IME d
     expect(scrolled).toEqual(['top']);
   });
 
+  it('reads the selection only for copy shortcuts', () => {
+    const getSelection = vi.fn(() => 'selected');
+    const onCopySelection = vi.fn();
+    const handle = createTerminalKeyHandler({ isMac: true, getSelection, onCopySelection });
+    for (const key of ['a', 'c', 'Backspace', 'ArrowLeft']) expect(handle({ type: 'keydown', key })).toBe(true);
+    expect(handle({ type: 'keydown', key: 'c', ctrlKey: true })).toBe(true);
+    expect(getSelection).not.toHaveBeenCalled();
+    expect(handle({ type: 'keydown', key: 'c', metaKey: true })).toBe(false);
+    expect(handle({ type: 'keydown', key: 'C', ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(getSelection).toHaveBeenCalledTimes(2);
+    expect(onCopySelection.mock.calls).toEqual([['selected'], ['selected']]);
+  });
+
   it('defers Shift+Enter during IME composition until compositionend', () => {
     vi.useFakeTimers();
     try {

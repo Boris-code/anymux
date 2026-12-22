@@ -162,14 +162,19 @@ describe('native workbench UI', () => {
   it('takes tool context only from confirmed native focus and keeps same metadata updates stable', async () => {
     const f = fixture(); const view = await f.api.create({ serverId: 'dev', ...remote });
     await f.api.render('dev', view.id, { container: f.host });
+    const read = vi.spyOn(f.win.Storage.prototype, 'getItem');
     const old = f.api.currentContext();
+    expect(old).toMatchObject({ ...remote, serverId: 'dev', viewId: view.id });
+    expect(read).not.toHaveBeenCalled();
     f.sessions[0].options.onState({ status: 'live' }); expect(f.api.currentContext().key).toBe(old.key);
     f.sessions[0].context = { ...f.sessions[0].target, paneId: '%2' };
     f.sessions[0].options.onContext(f.sessions[0].context);
     expect(f.api.currentContext().paneId).toBe('%2'); expect(f.api.currentContext().key).not.toBe(old.key);
     expect(old.source.paneId).toBe('%1');
     f.sessions[0].status = 'connecting'; f.sessions[0].options.onState({ status: 'connecting' });
-    expect(f.api.currentContext().paneId).toBeNull(); f.close();
+    expect(f.api.currentContext()).toMatchObject({ paneId: null, windowId: '@1', viewId: view.id });
+    read.mockRestore();
+    f.close();
   });
   it('splits the actual remote pane and leaves layout/status rendering to tmux', async () => {
     const f = fixture(); const view = await f.api.create({ serverId: 'dev', ...remote });

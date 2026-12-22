@@ -140,6 +140,7 @@ describe('desktop settings and lifecycle', () => {
     expect(file).toContain('AssociatedBundleIdentifiers');
     expect(file).toContain('com.anymux.app');
     expect(file).toContain('MaterializeDatalessFiles');
+    expect(file).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
     expect(file).not.toContain('test-password-2026');
     const tmuxPlist = await readFile(join(manager.root, 'launchd', manager.tmuxLabel + '.plist'), 'utf8');
     expect(tmuxPlist).toContain('AssociatedBundleIdentifiers');
