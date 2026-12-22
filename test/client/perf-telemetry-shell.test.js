@@ -258,19 +258,15 @@ describe('PerfTelemetry unified Host & Pane popovers', () => {
     expect(pop.textContent).toContain('tmux');
     expect(pop.textContent).toContain('外部');
 
-    const modeBtns = [...pop.querySelectorAll('.perf-pop-modes [data-perf-mode]')];
-    expect(modeBtns.map((b) => b.dataset.perfMode)).toEqual(['standard', 'single', 'hot-only']);
-    expect(modeBtns.map((b) => b.textContent.trim())).toEqual(['常规双值', '极简单值', '仅异常']);
-    expect(modeBtns[0].classList.contains('is-active')).toBe(true);
-    // "关闭显示" is separated in the footer rather than inside the 3-mode density segmented row
-    expect(pop.querySelector('.perf-pop-modes [data-perf-mode="off"]')).toBeNull();
+    // Popover omits display-mode switcher (managed in full performance panel)
+    expect(pop.querySelector('.perf-pop-modes')).toBeNull();
     expect(pop.querySelector('.perf-pop-foot .perf-pop-off-btn[data-perf-mode="off"]')?.textContent.trim()).toBe('关闭显示');
 
-    // Clicking mode button updates mode & active button
-    modeBtns[1].click();
+    // Programmatic mode change still updates telemetry state and topbar chip
+    P.setMode('single');
     expect(P.getMode()).toBe('single');
-    expect(modeBtns[1].classList.contains('is-active')).toBe(true);
-    expect(modeBtns[0].classList.contains('is-active')).toBe(false);
+    P.setMode('standard');
+    expect(P.getMode()).toBe('standard');
 
     // Windows ranked by pressure: @4 (dev) before @5 (idle)
     const winRows = [...pop.querySelectorAll('.perf-pop-win-row')];
@@ -320,13 +316,13 @@ describe('PerfTelemetry unified Host & Pane popovers', () => {
     expect(chip.hidden).toBe(false);
     expect(chip.classList.contains('is-off')).toBe(true);
 
-    // Clicking the muted icon-only chip re-opens paused popover; picking a mode restores live KPIs immediately
+    // Clicking the muted icon-only chip re-opens paused popover linking back to full perf panel
     chip.click();
     const pausedPop = doc.querySelector('.perf-popover');
     expect(pausedPop).not.toBeNull();
-    expect(pausedPop.textContent).toContain('已关闭终端实时性能显示');
+    expect(pausedPop.textContent).toContain('已关闭终端实时性能显示，后台遥测已暂停。可在完整性能面板中重新开启。');
     expect(pausedPop.querySelector('[data-perf-mode="off"]')).toBeNull();
-    pausedPop.querySelector('[data-perf-mode="standard"]').click();
+    P.setMode('standard');
     expect(P.getMode()).toBe('standard');
     expect(chip.classList.contains('is-off')).toBe(false);
     expect(doc.querySelector('.perf-popover .perf-pop-kpis')).not.toBeNull();

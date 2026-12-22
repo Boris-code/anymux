@@ -851,12 +851,6 @@
         }).join('') + '</div>'
       : '<div class="blk-menu-empty">' + (state.loading ? '正在加载 Agent 余量…' : '暂无已配置的 Agent 余量数据源') + '</div>';
 
-    var modes = [
-      ['always', '常驻'],
-      ['warn-only', '仅预警'],
-      ['off', '隐藏'],
-    ];
-
     state.el.innerHTML = ''
       + '<div class="qp-head">'
       + '<div class="qp-head-left">' + serverSelect + '</div>'
@@ -870,11 +864,6 @@
       + '</div></div>'
       + '<div class="qp-body">' + bodyHtml + '</div>'
       + '<div class="qp-foot">'
-      + '<div class="qp-mode-seg" role="group" aria-label="顶栏显示模式">'
-      + modes.map(function (m) {
-          return '<button type="button" class="qp-mode-btn' + (ui.mode === m[0] ? ' is-active' : '') + '" data-qp-mode="' + m[0] + '">' + m[1] + '</button>';
-        }).join('')
-      + '</div>'
       + '<button type="button" class="blk-menu-item qp-console-link" data-qp-action="open-console">打开 Agent 控制台 →</button>'
       + '</div>';
 
@@ -1067,12 +1056,6 @@
       var metricBtn = target.closest('[data-qp-metric]');
       if (metricBtn) {
         setUiPref({ agentQuotaMetric: metricBtn.getAttribute('data-qp-metric') });
-        return;
-      }
-
-      var modeBtn = target.closest('[data-qp-mode]');
-      if (modeBtn) {
-        setUiPref({ agentQuotaMode: modeBtn.getAttribute('data-qp-mode') });
         return;
       }
 

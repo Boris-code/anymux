@@ -479,33 +479,6 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
   border-top: 1px solid var(--workspace-line, var(--border-subtle));
 }
 
-.qp-mode-seg {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--workspace-line, var(--border-subtle));
-  background: color-mix(in srgb, var(--workspace-text, var(--text-primary)) 5%, transparent);
-}
-
-.qp-mode-btn {
-  border: 0;
-  border-radius: 5px;
-  padding: 4px;
-  background: transparent;
-  color: var(--workspace-muted, var(--text-secondary));
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.qp-mode-btn.is-active {
-  background: var(--workspace-accent, var(--accent-blue));
-  color: var(--ui-on-accent, var(--workspace-bg, var(--bg-primary)));
-  font-weight: 600;
-}
-
 .quota-popover .qp-console-link {
   justify-content: center;
   height: 28px;
@@ -530,7 +503,6 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
     padding: 12px 14px calc(14px + env(safe-area-inset-bottom, 0px));
   }
 
-  .blk-menu.quota-popover.is-sheet .qp-mode-btn,
   .blk-menu.quota-popover.is-sheet .qp-console-link,
   .blk-menu.quota-popover.is-sheet .qp-seg-btn,
   .blk-menu.quota-popover.is-sheet .qp-switch-btn,
@@ -546,8 +518,7 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
 
 @media (prefers-reduced-motion: reduce) {
   .topbar-quota-chip,
-  .qp-seg-btn,
-  .qp-mode-btn {
+  .qp-seg-btn {
     transition: none;
   }
 }

@@ -727,45 +727,6 @@ body.fp-side-open .topbar-perf-chip.is-off .perf-ico,
   color: var(--workspace-muted, var(--text-secondary));
 }
 
-.perf-pop-modes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--workspace-line, var(--border-subtle));
-  background: color-mix(in srgb, var(--workspace-text, var(--text-primary)) 5%, transparent);
-}
-
-.perf-pop-mode-btn {
-  border: 0;
-  border-radius: 5px;
-  padding: 5px 4px;
-  background: transparent;
-  color: var(--workspace-muted, var(--text-secondary));
-  font: 500 11px/1.2 var(--font-ui);
-  white-space: nowrap;
-  text-align: center;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.perf-pop-mode-btn:hover {
-  background: var(--workspace-hover, var(--bg-hover));
-  color: var(--workspace-text, var(--text-primary));
-}
-
-.perf-pop-mode-btn.is-active {
-  background: var(--workspace-accent, var(--accent-blue));
-  color: var(--ui-on-accent, var(--workspace-bg, var(--bg-primary)));
-  font-weight: 600;
-}
-
-.perf-pop-mode-btn:focus-visible {
-  outline: 2px solid var(--workspace-accent, var(--accent-blue));
-  outline-offset: -1px;
-}
-
 .blk-menu-section.perf-pop-win-head {
   display: flex;
   align-items: center;
@@ -1079,7 +1040,6 @@ body.fp-side-open .topbar-perf-chip.is-off .perf-ico,
   .seam-perf-chip,
   .seam-member-perf,
   .radar-perf-bar,
-  .perf-pop-mode-btn,
   .pp-tm-btn,
   .perf-cpu,
   .perf-mem {

@@ -171,12 +171,19 @@ describe('AgentQuotaTelemetry frontend twin telemetry layer', () => {
     w.AgentQuotaTelemetry.schedulePatch();
     expect(chip.dataset.quotaTier).toBe('icon-only');
 
-    // Open popover, switch to warn-only (hides healthy chip) and off (26x26 icon)
+    // Popover omits display-mode switcher (managed in Agent Hub console)
     chip.click();
-    w.document.querySelector('[data-qp-mode="warn-only"]').click();
+    const pop = w.document.querySelector('.quota-popover');
+    expect(pop.querySelector('.qp-mode-seg')).toBeNull();
+    expect(pop.querySelector('[data-qp-mode]')).toBeNull();
+
+    // Respect warn-only (hides healthy chip) and off (26x26 icon) via persisted UI pref
+    w.localStorage.setItem('anymux.agentQuota.mode', 'warn-only');
+    w.AgentQuotaTelemetry.schedulePatch();
     expect(chip.hidden).toBe(true);
 
-    w.document.querySelector('[data-qp-mode="off"]').click();
+    w.localStorage.setItem('anymux.agentQuota.mode', 'off');
+    w.AgentQuotaTelemetry.schedulePatch();
     expect(chip.hidden).toBe(false);
     expect(chip.classList.contains('is-off')).toBe(true);
   });

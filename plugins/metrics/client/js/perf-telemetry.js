@@ -18,11 +18,6 @@
     pgid: 'PGID',
     env: 'ENV',
   };
-  var MODE_OPTIONS = [
-    { id: 'standard', label: '常规双值' },
-    { id: 'single', label: '极简单值' },
-    { id: 'hot-only', label: '仅异常' },
-  ];
 
   var _snapshots = new Map();
   var _mode = readStoredMode();
@@ -396,16 +391,6 @@
     return _mode;
   }
 
-  function syncHostModeButtons(pop) {
-    if (!pop) return;
-    var btns = pop.querySelectorAll('[data-perf-mode]');
-    for (var i = 0; i < btns.length; i += 1) {
-      var active = btns[i].getAttribute('data-perf-mode') === _mode;
-      btns[i].classList.toggle('is-active', active);
-      btns[i].setAttribute('aria-pressed', active ? 'true' : 'false');
-    }
-  }
-
   function setMode(mode) {
     var next = String(mode || '');
     if (!VALID_MODES[next]) return _mode;
@@ -415,12 +400,8 @@
     sendSubscription();
     if (next === 'off') {
       closePopover();
-    } else if (_popoverState && _popoverState.kind === 'host') {
-      if (prev === 'off') {
-        refreshOpenPopover();
-      } else {
-        syncHostModeButtons(_popoverState.el);
-      }
+    } else if (_popoverState && _popoverState.kind === 'host' && prev === 'off') {
+      refreshOpenPopover();
     }
     notifyListeners(_modeListeners, next);
     schedulePatch();
@@ -1196,32 +1177,10 @@
       var unavail = doc.createElement('div');
       unavail.className = 'blk-menu-empty';
       unavail.textContent = isOff
-        ? '已关闭终端实时性能显示，后台遥测已暂停。选择下方模式即可重新开启。'
+        ? '已关闭终端实时性能显示，后台遥测已暂停。可在完整性能面板中重新开启。'
         : '暂无实时主机性能数据';
       children.push(unavail);
     }
-
-    var modes = doc.createElement('div');
-    modes.className = 'perf-pop-modes';
-    modes.setAttribute('role', 'group');
-    modes.setAttribute('aria-label', '显示模式');
-    for (var m = 0; m < MODE_OPTIONS.length; m += 1) {
-      (function (opt) {
-        var btn = doc.createElement('button');
-        btn.type = 'button';
-        var active = _mode === opt.id;
-        btn.className = 'perf-pop-mode-btn' + (active ? ' is-active' : '');
-        btn.setAttribute('data-perf-mode', opt.id);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-        btn.textContent = opt.label;
-        btn.addEventListener('click', function (e) {
-          e.stopPropagation();
-          setMode(opt.id);
-        });
-        modes.appendChild(btn);
-      })(MODE_OPTIONS[m]);
-    }
-    children.push(modes);
 
     if (host) {
       var winHead = doc.createElement('div');
