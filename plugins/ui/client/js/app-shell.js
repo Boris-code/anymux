@@ -2808,7 +2808,7 @@
         var controls = Array.from(chrome.querySelectorAll('button,a,input,select,textarea,summary,[role="button"],[contenteditable="true"]'));
         var dockControls = Array.from(global.document.querySelectorAll('.fp-dock:not(.fp-side-maximized) .fp-dock-tabs button, .fp-dock:not(.fp-side-maximized) .fp-dock-tabs [role="tab"], .fp-dock:not(.fp-side-maximized) .fp-side-resizer'));
         if (dockControls.length) controls = controls.concat(dockControls);
-        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover:not([hidden]),.quota-popover:not([hidden]),.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),dialog[open]');
+        var covered = global.document.querySelector('.fp-overlay:not(.fp-side):not(.fp-restoring),.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover:not([hidden]),.quota-popover:not([hidden]),.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop:not([hidden]),.notification-panel,#ms-server-popover:not([hidden]),#ms-rail-radar-popover:not([hidden]),#ms-sidebar-context-menu:not([hidden]),.seam-context-menu:not([hidden]),#lp-view-popover:not([hidden]),.am-roster-popover:not([hidden]),.blk-picker-overlay:not([hidden]),.blk-dialog-overlay:not([hidden]),.git-tool-menu,.git-branch-menu,.git-wt-menu,.git-ref-menu:not([hidden]),dialog[open]');
         var height = covered ? 0 : rect.height;
         var exclusions = [];
         if (height > 0) {
@@ -2847,7 +2847,7 @@
       });
     };
     requestTitlebarSync = syncTitlebar;
-    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover,.quota-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,#ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,dialog';
+    var OVERLAY_MUTATION_SELECTOR = '.fp-overlay,.fp-side-maximized,.fp-mermaid-dialog,.fp-svg-dialog,.fp-colfilter-pop,.fp-menu,.pane-git-popover,.perf-popover,.quota-popover,.fp-share-overlay,.cmd-palette-overlay,.modal-overlay,.ms-modal-backdrop,.notification-panel,#ms-server-popover,#ms-rail-radar-popover,#ms-sidebar-context-menu,.seam-context-menu,#lp-view-popover,.am-roster-popover,.blk-picker-overlay,.blk-dialog-overlay,.git-tool-menu,.git-branch-menu,.git-wt-menu,.git-ref-menu,dialog';
     var observedOverlays = typeof global.WeakSet === 'function' ? new global.WeakSet() : null;
     var overlayAttrObserver = new global.MutationObserver(syncTitlebar);
     var watchOverlayNode = function (node) {

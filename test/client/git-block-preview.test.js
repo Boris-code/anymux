@@ -2066,4 +2066,125 @@ describe('Git workbench extensions (modes, filters, split diff, conflicts, stash
     const names = [...frame.querySelectorAll('.git-branch-name')].map((n) => n.textContent);
     expect(names).toEqual(['feat/search', 'feat/new-ui']);
   });
+
+  it('disables merge for HEAD/ancestors in commit menu, names target branch, clears logRef on merge, and handles up_to_date/squash feedback', async () => {
+    let mergeCalls = 0;
+    let mergeReply = () => ({ status: 'ok', head: 'eeeeeeeeeeeeeeee' });
+    let headHash = 'aaaaaaaaaaaaaaaa';
+    const context = setup({
+      '/api/git/status': () => ({
+        root: '/repo', branch: 'main', upstream: null, ahead: 0, behind: 0, detached: false,
+        head: { hash: headHash.slice(0, 7), fullHash: headHash, subject: 'head' },
+        files: [{ path: 'notes.md', staged: false, unstaged: true, index: ' ', worktree: 'M' }],
+      }),
+      '/api/git/branches': () => ({
+        branches: [
+          { name: 'main', remote: false, current: true, date: 'now', subject: 'head', short: 'aaaaaaa' },
+          { name: 'feat', remote: false, current: false, date: 'now', subject: 'side work', short: 'ddddddd' },
+        ],
+      }),
+      '/api/git/log': () => ({
+        rows: [
+          mk('aaaaaaaaaaaaaaaa', ['bbbbbbbb'], ['HEAD -> main'], 'head commit'),
+          mk('bbbbbbbbbbbbbbbb', ['cccccccc'], [], 'ancestor commit'),
+          mk('dddddddddddddddd', ['cccccccc'], ['feat'], 'side commit'),
+          mk('cccccccccccccccc', [], [], 'common base'),
+        ].map((r) => ({
+          ...r,
+          commit: {
+            ...r.commit,
+            parents: r.commit.parents.map((p) => (p.length === 8 ? p + p : p)),
+          },
+        })),
+      }),
+    });
+    const toastHost = context.doc.createElement('div');
+    toastHost.id = 'ms-toast';
+    toastHost.className = 'ms-toast';
+    context.doc.body.appendChild(toastHost);
+
+    context.send.mockImplementation(async (method, path, body) => {
+      if (path === '/api/git/merge') {
+        mergeCalls += 1;
+        return mergeReply(body);
+      }
+      return {};
+    });
+
+    await settled();
+    const frame = context.frame();
+
+    // View branch 'feat' in history first (sets logRef='feat'), then switch back via merge
+    context.press('分支');
+    await settled();
+    const featRow = [...frame.querySelectorAll('.git-branch-row')].find((r) => r.querySelector('.git-branch-name')?.textContent === 'feat');
+    featRow.querySelector('[aria-label="在历史中查看此分支"]').click();
+    await settled();
+    expect(frame.querySelector('.git-log-scope-bar')).not.toBeNull();
+
+    // Check commit context menu on HEAD (disabled), ancestor (disabled), and side branch (enabled)
+    const rows = [...frame.querySelectorAll('.git-log-row.has-commit')];
+    const openMenuFor = (row) => {
+      row.dispatchEvent(new context.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }));
+      return context.doc.querySelector('.git-commit-menu');
+    };
+
+    const headMenu = openMenuFor(rows[0]);
+    const headMergeBtn = [...headMenu.querySelectorAll('.blk-menu-item')].find((b) => b.textContent.includes('合并到'));
+    expect(headMergeBtn.disabled).toBe(true);
+    expect(headMergeBtn.textContent).toContain('合并到 main（当前提交）');
+
+    const ancMenu = openMenuFor(rows[1]);
+    const ancMergeBtn = [...ancMenu.querySelectorAll('.blk-menu-item')].find((b) => b.textContent.includes('合并到'));
+    expect(ancMergeBtn.disabled).toBe(true);
+    expect(ancMergeBtn.textContent).toContain('合并到 main（已包含）');
+
+    const sideMenu = openMenuFor(rows[2]);
+    const sideMergeBtn = [...sideMenu.querySelectorAll('.blk-menu-item')].find((b) => b.textContent.includes('合并到'));
+    expect(sideMergeBtn.disabled).toBe(false);
+    expect(sideMergeBtn.textContent).toContain('合并到当前分支（main）');
+
+    // Click enabled merge item on side commit -> sends POST /api/git/merge, clears logRef, shows toast
+    sideMergeBtn.click();
+    await settled();
+    expect(mergeCalls).toBe(1);
+    expect(context.send).toHaveBeenCalledWith('POST', '/api/git/merge', expect.objectContaining({
+      source: 'dddddddddddddddd', strategy: 'no-ff', path: '/repo',
+    }));
+    expect(frame.querySelector('.git-log-scope-bar')).toBeNull();
+    expect(toastHost.textContent).toContain('已将 ddddddd 合并到 main');
+
+    // Branches tab merge when backend returns up_to_date
+    mergeReply = () => ({ status: 'up_to_date', alreadyUpToDate: true });
+    context.press('分支');
+    await settled();
+    context.press('合并');
+    await settled();
+    expect(toastHost.textContent).toContain('当前分支 main 已包含 feat，无需合并');
+
+    // Legacy Node fallback: status='ok' with 'Already up to date.' output
+    mergeReply = () => ({ status: 'ok', output: 'Already up to date.' });
+    context.press('合并');
+    await settled();
+    expect(toastHost.textContent).toContain('当前分支 main 已包含 feat，无需合并');
+
+    // Squash merge via dialog switches to Changes view and prompts to commit
+    mergeReply = () => ({ status: 'ok', squashed: true, hasChanges: true });
+    const moreWinMenu = frame.querySelector('.blk-window-menu');
+    const mergeDialogBtn = [...moreWinMenu.querySelectorAll('button')].find((b) => b.textContent.includes('合并分支'));
+    mergeDialogBtn.click();
+    await settled();
+    const dialog = context.doc.querySelector('.git-action-dialog');
+    expect(dialog).not.toBeNull();
+    const squashRadio = [...dialog.querySelectorAll('input[type="radio"]')].find((r) => r.value === 'squash');
+    squashRadio.checked = true;
+    squashRadio.dispatchEvent(new context.win.Event('change', { bubbles: true }));
+    context.press('开始合并', dialog);
+    await settled();
+    expect(context.send).toHaveBeenCalledWith('POST', '/api/git/merge', expect.objectContaining({
+      source: 'feat', strategy: 'squash', path: '/repo',
+    }));
+    expect(frame.querySelector('.git-changes').hidden).toBe(false);
+    expect(toastHost.textContent).toContain('已将 feat 压缩合并到暂存区，请提交');
+  });
 });

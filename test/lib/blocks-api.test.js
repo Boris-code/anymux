@@ -570,6 +570,63 @@ describe('git block API', () => {
       res = await request(app).post('/api/git/branch-delete').send({ path: workPath, branch: 'side-renamed' });
       expect(res.body.data.deleted).toBe('side-renamed');
     });
+
+    it('reports up_to_date for ancestor merges/rebases without writing ORIG_HEAD, and distinguishes real/squash merges', async () => {
+      const mRepo = join(dir, 'merge-up-to-date');
+      const mPath = apiPath(mRepo);
+      execFileSync('git', ['init', '-q', '-b', 'main', mRepo]);
+      const git = (...args) => execFileSync('git', ['-C', mRepo, '-c', 'user.name=T', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' });
+      await writeFile(join(mRepo, 'base.txt'), 'v1\n');
+      git('add', 'base.txt');
+      git('commit', '-q', '-m', 'base');
+      const baseCommit = git('rev-parse', 'HEAD').trim();
+
+      git('checkout', '-q', '-b', 'side');
+      await writeFile(join(mRepo, 'side.txt'), 'from side\n');
+      git('add', 'side.txt');
+      git('commit', '-q', '-m', 'side commit');
+
+      git('checkout', '-q', '-b', 'squash-side', baseCommit);
+      await writeFile(join(mRepo, 'sq.txt'), 'from squash\n');
+      git('add', 'sq.txt');
+      git('commit', '-q', '-m', 'squash commit');
+
+      git('checkout', '-q', 'main');
+      await writeFile(join(mRepo, 'main.txt'), 'on main\n');
+      git('add', 'main.txt');
+      git('commit', '-q', '-m', 'main ahead');
+      const headBefore = git('rev-parse', 'HEAD').trim();
+      const origHeadPath = join(mRepo, '.git', 'ORIG_HEAD');
+      await rm(origHeadPath, { force: true });
+
+      // Merging an ancestor commit or HEAD itself returns up_to_date without touching ORIG_HEAD or HEAD
+      let res = await request(app).post('/api/git/merge').send({ path: mPath, source: baseCommit, strategy: 'no-ff' });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ status: 'up_to_date', alreadyUpToDate: true, sameCommit: false, head: headBefore, sourceCommit: baseCommit });
+      expect(await stat(origHeadPath).then(() => true, () => false)).toBe(false);
+
+      res = await request(app).post('/api/git/merge').send({ path: mPath, source: headBefore, strategy: 'no-ff' });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ status: 'up_to_date', alreadyUpToDate: true, sameCommit: true, head: headBefore });
+      expect(await stat(origHeadPath).then(() => true, () => false)).toBe(false);
+
+      // Rebasing onto an already-contained commit returns up_to_date
+      res = await request(app).post('/api/git/rebase').send({ path: mPath, onto: baseCommit });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ status: 'up_to_date', alreadyUpToDate: true, head: headBefore });
+
+      // Merging a non-ancestor branch creates a new merge commit
+      res = await request(app).post('/api/git/merge').send({ path: mPath, source: 'side', strategy: 'no-ff' });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ status: 'ok', previousHead: headBefore, strategy: 'no-ff' });
+      expect(res.body.data.head).toBeTruthy();
+      expect(res.body.data.head).not.toBe(headBefore);
+
+      // Squash-merging a branch with changes reports squashed + hasChanges
+      res = await request(app).post('/api/git/merge').send({ path: mPath, source: 'squash-side', strategy: 'squash' });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ status: 'ok', squashed: true, hasChanges: true, strategy: 'squash' });
+    });
   });
 });
 

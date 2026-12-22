@@ -1651,6 +1651,34 @@
     var pendingJumpToHead = false;
     var scrollToVisibleHead = null;
     var headPulseTimer = null;
+    var headAncestorsFor = null;
+    var headAncestors = new Set();
+    var mergeOrRebaseBusy = false;
+
+    function currentBranchTarget() {
+      if (status && !status.detached && status.branch) return status.branch;
+      if (status && status.detached && status.head && status.head.hash) {
+        return '分离 HEAD (' + status.head.hash + ')';
+      }
+      return '当前分支';
+    }
+
+    function formatSourceLabel(source, explicitLabel) {
+      if (explicitLabel) return explicitLabel;
+      var text = String(source || '');
+      if (/^[0-9a-f]{12,64}$/i.test(text)) return text.slice(0, 7);
+      return text;
+    }
+
+    function isCommitAncestorOfHead(hash) {
+      if (!hash) return false;
+      var currentHead = status && status.head && status.head.fullHash;
+      if (currentHead) {
+        if (hash === currentHead) return true;
+        return headAncestorsFor === currentHead && headAncestors.has(hash);
+      }
+      return Boolean(headAncestorsFor && headAncestors.has(hash));
+    }
 
     function isHeadRef(ref) {
       return ref === 'HEAD' || String(ref || '').indexOf('HEAD -> ') === 0;
@@ -1965,24 +1993,72 @@
           value: function () { return { branch: pickedBranch, strategy: strategy }; },
         }).then(function (res) {
           if (!res || !res.branch) return;
-          runMergeOrRebase(kind, res.branch, res.strategy);
+          runMergeOrRebase(kind, res.branch, res.strategy, res.branch);
         });
       }).catch(function (err) { toast(errorText(err), { error: true }); });
     }
 
-    function runMergeOrRebase(kind, source, strategy) {
+    function runMergeOrRebase(kind, source, strategy, displayLabel) {
+      if (mergeOrRebaseBusy) return Promise.resolve();
+      mergeOrRebaseBusy = true;
       var endpoint = kind === 'merge' ? '/api/git/merge' : '/api/git/rebase';
       var body = kind === 'merge' ? { source: source, strategy: strategy || 'no-ff' } : { onto: source };
-      c.send('POST', endpoint, Object.assign(body, target)).then(function (res) {
+      var label = formatSourceLabel(source, displayLabel);
+      var targetBranch = currentBranchTarget();
+      var done = ui.busy(branchBtn, kind === 'merge' ? '合并中' : '变基中');
+      return c.send('POST', endpoint, Object.assign(body, target)).then(function (res) {
+        done();
+        mergeOrRebaseBusy = false;
+        var isUpToDate = Boolean(
+          res && (
+            res.status === 'up_to_date'
+            || res.alreadyUpToDate
+            || (typeof res.output === 'string' && /already up[- ]to[- ]date|is up to date|已经是最新/i.test(res.output))
+          )
+        );
         if (res && res.status === 'conflict') {
-          toast((kind === 'merge' ? '合并 ' : '变基到 ') + source + ' 存在冲突，请在更改视图中解决', { error: true });
+          toast((kind === 'merge' ? '合并 ' : '变基到 ') + label + ' 存在冲突，请在更改视图中解决', { error: true });
+          historyAnchor = null;
+          pendingCommit = null;
+          historyJson = '';
+          historyLoaded = false;
+          show('changes');
+        } else if (isUpToDate) {
+          if (kind === 'merge' && (strategy === 'squash' || res.squashed) && res.hasChanges === false) {
+            toast('当前分支 ' + targetBranch + ' 与 ' + label + ' 没有可压缩的差异');
+          } else {
+            toast(kind === 'merge'
+              ? ('当前分支 ' + targetBranch + ' 已包含 ' + label + '，无需合并')
+              : ('当前分支 ' + targetBranch + ' 已基于 ' + label + '，无需变基'));
+          }
+        } else if (kind === 'merge' && (strategy === 'squash' || (res && res.squashed))) {
+          toast('已将 ' + label + ' 压缩合并到暂存区，请提交');
+          historyAnchor = null;
+          pendingCommit = null;
+          historyJson = '';
+          historyLoaded = false;
           show('changes');
         } else {
-          toast((kind === 'merge' ? '已合并 ' : '已变基到 ') + source);
+          toast(kind === 'merge'
+            ? ('已将 ' + label + ' 合并到 ' + targetBranch)
+            : ('已将当前分支变基到 ' + label));
+          historyAnchor = null;
+          pendingCommit = null;
+          setSavedCommit(null);
+          if (logRef && (!status || logRef !== status.branch)) {
+            logRef = null;
+            api.setParams({ logRef: null });
+            syncHistoryTools();
+          }
+          historyJson = '';
           historyLoaded = false;
         }
         return load(true);
-      }).catch(function (err) { toast(errorText(err), { error: true }); });
+      }).catch(function (err) {
+        done();
+        mergeOrRebaseBusy = false;
+        toast(errorText(err), { error: true });
+      });
     }
 
     function promptCreateTag(commitHash) {
@@ -2093,6 +2169,25 @@
     function openCommitContextMenu(commit, triggerOrEvent) {
       var menu = el('div', 'blk-menu git-tool-menu git-commit-menu');
       menu.setAttribute('role', 'menu');
+      var targetBranch = currentBranchTarget();
+      var isSelfHead = isHeadCommit(commit);
+      var alreadyInHead = isSelfHead || isCommitAncestorOfHead(commit.hash);
+      var hasActiveOp = Boolean(status && status.mergeState);
+      var mergeDisabled = hasActiveOp || alreadyInHead;
+      var mergeLabel = hasActiveOp
+        ? '合并到当前分支（有未完成操作）'
+        : isSelfHead
+          ? ('合并到 ' + targetBranch + '（当前提交）')
+          : alreadyInHead
+            ? ('合并到 ' + targetBranch + '（已包含）')
+            : ('合并到当前分支（' + targetBranch + '）');
+      var mergeTitle = hasActiveOp
+        ? '当前仓库有未完成的合并/变基操作，请先在更改视图处理'
+        : isSelfHead
+          ? ('当前分支 ' + targetBranch + ' 就在该提交上')
+          : alreadyInHead
+            ? ('当前分支 ' + targetBranch + ' 已包含该提交，无需合并')
+            : ('将提交 ' + (commit.short || commit.hash.slice(0, 7)) + ' 合并到 ' + targetBranch);
       var entries = [
         { icon: 'plus', label: '从此提交新建分支…', run: function () {
           ui.promptText({ title: '基于 ' + commit.short + ' 新建分支', placeholder: '新分支名…', confirmLabel: '创建并切换' })
@@ -2103,7 +2198,7 @@
                 .catch(function (err) { toast(errorText(err), { error: true }); });
             });
         } },
-        { icon: 'merge', label: '合并到当前分支', run: function () { runMergeOrRebase('merge', commit.hash, 'no-ff'); } },
+        { icon: 'merge', label: mergeLabel, title: mergeTitle, disabled: mergeDisabled, run: function () { runMergeOrRebase('merge', commit.hash, 'no-ff', commit.short || commit.hash.slice(0, 7)); } },
         { icon: 'cherryPick', label: '遴选此提交', run: function () {
           c.send('POST', '/api/git/cherry-pick', Object.assign({ commit: commit.hash }, target)).then(function (res) {
             if (res && res.status === 'conflict') { toast('遴选发生冲突，请在更改视图解决', { error: true }); show('changes'); }
@@ -2139,9 +2234,12 @@
         var row = el('button', 'blk-menu-item' + (item.danger ? ' blk-btn-danger' : ''));
         row.type = 'button';
         row.setAttribute('role', 'menuitem');
+        if (item.disabled) row.disabled = true;
+        if (item.title) row.title = item.title;
         row.innerHTML = icon(item.icon);
         row.appendChild(el('span', 'blk-menu-label', item.label));
         row.addEventListener('click', function () {
+          if (row.disabled) return;
           closeToolMenu();
           item.run();
         });
@@ -2416,6 +2514,34 @@
         }
         lineageCache.set(hash, lineage);
         return lineage;
+      }
+
+      var headRowCommit = commits.find(isHeadCommit) || null;
+      var headLineageHash = (headRowCommit && headRowCommit.hash) || (status && status.head && status.head.fullHash) || null;
+      var headLineage = headLineageHash ? getLineage(headLineageHash) : null;
+      if (headLineage && headLineage.ancestors && headLineage.ancestors.size) {
+        headAncestorsFor = headLineageHash;
+        headAncestors = headLineage.ancestors;
+      } else if (headLineageHash && commits.some(function (c) { return c.hash === headLineageHash; })) {
+        var byHashFallback = new Map(commits.map(function (c) { return [c.hash, c]; }));
+        var fallbackAncestors = new Set([headLineageHash]);
+        var queue = [headLineageHash];
+        while (queue.length) {
+          var curHash = queue.shift();
+          var curCommit = byHashFallback.get(curHash);
+          if (!curCommit || !Array.isArray(curCommit.parents)) continue;
+          curCommit.parents.forEach(function (p) {
+            if (!fallbackAncestors.has(p)) {
+              fallbackAncestors.add(p);
+              if (byHashFallback.has(p)) queue.push(p);
+            }
+          });
+        }
+        headAncestorsFor = headLineageHash;
+        headAncestors = fallbackAncestors;
+      } else {
+        headAncestorsFor = null;
+        headAncestors = new Set();
       }
 
       function traceGraph(hash) {
@@ -3399,8 +3525,8 @@
                 .catch(function (err) { toast(errorText(err), { error: true }); });
             }, { className: 'blk-btn-ghost blk-btn-small' }));
             ops.appendChild(button('合并', function () {
-              runMergeOrRebase('merge', b.name, 'no-ff');
-            }, { icon: 'merge', className: 'blk-btn-ghost blk-btn-small' }));
+              runMergeOrRebase('merge', b.name, 'no-ff', b.name);
+            }, { icon: 'merge', className: 'blk-btn-ghost blk-btn-small', title: '将 ' + b.name + ' 合并到 ' + currentBranchTarget() }));
           }
           ops.appendChild(iconButton('history', '在历史中查看此分支', function () {
             logRef = b.name;
