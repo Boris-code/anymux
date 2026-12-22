@@ -841,12 +841,12 @@ export function createWorkbench(global, options = {}) {
           if (action === 'add-pane') {
             const { kind, paneId, label } = detail;
             const targetId = paneId || context().paneId;
-            const meta = targetId ? owner.session?.getPaneMeta?.(targetId) : null;
+            const size = targetId ? (owner.session?.getPaneLayoutSize?.(targetId) || owner.session?.getPaneMeta?.(targetId)) : null;
             const preferVertical = Boolean(
-              meta
-              && Number(meta.width) > 0
-              && Number(meta.width) < NARROW_SPLIT_COLS_THRESHOLD
-              && Number(meta.height) >= NARROW_SPLIT_MIN_ROWS,
+              size
+              && Number(size.width) > 0
+              && Number(size.width) < NARROW_SPLIT_COLS_THRESHOLD
+              && Number(size.height) >= NARROW_SPLIT_MIN_ROWS,
             );
             const direction = preferVertical ? 'vertical' : 'horizontal';
             if (kind === 'browser' || kind === 'doc') return api.splitRich({ direction, paneId, kind, label });

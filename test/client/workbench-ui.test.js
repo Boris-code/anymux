@@ -1301,6 +1301,12 @@ describe('native workbench UI', () => {
       paneMeta = { width: 60, height: 26 };
       await session.options.onAction('add-pane', { paneId: '%1', kind: 'terminal', label: '' });
       expect(posts.at(-1)?.body).toMatchObject({ paneId: '%1', direction: 'horizontal' });
+
+      // 7. Zoomed pane with narrow underlying layout cell uses getPaneLayoutSize instead of zoomed meta.width
+      paneMeta = { width: 148, height: 62 };
+      session.getPaneLayoutSize = vi.fn(() => ({ width: 2, height: 63 }));
+      await session.options.onAction('add-pane', { paneId: '%1', kind: 'terminal', label: '' });
+      expect(posts.at(-1)?.body).toMatchObject({ paneId: '%1', direction: 'vertical' });
       f.win.Api.post = origPost;
     } finally {
       vi.useRealTimers();

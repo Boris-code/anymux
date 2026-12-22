@@ -2171,4 +2171,77 @@ describe('ControlPool multi-pane window-stream', () => {
     mobile.close();
     pool.dispose();
   });
+
+  it('preserves savedTileLayout across zoomed resizeWindow calls and restores it on zoomPane(false)', async () => {
+    const { pool, controls, target, setWindowSpec } = makeFixture();
+    const initialPanes = [
+      { id: '%3', index: 0, x: 0, y: 0, width: 30, height: 40, command: 'zsh', label: 'left', cwd: '/a' },
+      { id: '%4', index: 1, x: 31, y: 0, width: 90, height: 40, command: 'codex', label: 'right', cwd: '/b' },
+    ];
+    let currentSpec = { cols: 121, rows: 40, zoomed: false, activePaneId: '%3', panes: initialPanes };
+    setWindowSpec(currentSpec);
+
+    const lease = await pool.subscribeWindow(target, () => {});
+    const origCmd = controls[0].command.bind(controls[0]);
+    controls[0].command = async (text, opts) => {
+      if (text.includes('resize-window -t @2 -x 131 -y 58')) {
+        currentSpec = {
+          cols: 131,
+          rows: 58,
+          zoomed: false,
+          activePaneId: '%3',
+          panes: [
+            { id: '%3', index: 0, x: 0, y: 0, width: 65, height: 58, command: 'zsh', label: 'left', cwd: '/a' },
+            { id: '%4', index: 1, x: 66, y: 0, width: 65, height: 58, command: 'codex', label: 'right', cwd: '/b' },
+          ],
+        };
+        setWindowSpec(currentSpec);
+      } else if (text.includes('resize-pane -Z -t %3')) {
+        currentSpec = { ...currentSpec, zoomed: !currentSpec.zoomed, activePaneId: '%3' };
+        setWindowSpec(currentSpec);
+      } else if (text.startsWith('resize-window -t @2 -x 148 -y 63')) {
+        currentSpec = { ...currentSpec, cols: 148, rows: 63 };
+        setWindowSpec(currentSpec);
+      } else if (text.startsWith("select-layout -t @2 '")) {
+        const match = /select-layout -t @2 '([^']+)'/.exec(text);
+        if (match) {
+          currentSpec = {
+            ...currentSpec,
+            layoutBody: match[1].replace(/^[0-9a-fA-F]{4},/, ''),
+            panes: [
+              { id: '%3', index: 0, x: 0, y: 0, width: 37, height: 63, command: 'zsh', label: 'left', cwd: '/a' },
+              { id: '%4', index: 1, x: 38, y: 0, width: 110, height: 63, command: 'codex', label: 'right', cwd: '/b' },
+            ],
+          };
+          setWindowSpec(currentSpec);
+        }
+      }
+      return origCmd(text, opts);
+    };
+
+    expect(await lease.syncStagePanes({
+      panes: [{ paneId: '%3', cols: 65, rows: 58 }, { paneId: '%4', cols: 65, rows: 58 }],
+      activePaneId: '%3',
+    })).toBe(true);
+    expect(await lease.zoomPane('%3', true)).toBe(true);
+
+    const mark = controls[0].commands.length;
+    expect(await lease.resizeWindow(131, 58)).toBe(true);
+    expect(await lease.resizeWindow(148, 63)).toBe(true);
+    const zoomedCmds = controls[0].commands.slice(mark);
+    expect(zoomedCmds.some(c => c.includes('select-layout'))).toBe(false);
+    expect(zoomedCmds.some(c => c.includes('@anymux_saved_tile_layout'))).toBe(false);
+    expect(zoomedCmds.some(c => c.includes('@anymux_layout_ratios'))).toBe(false);
+
+    const unzoomMark = controls[0].commands.length;
+    expect(await lease.zoomPane('%3', false)).toBe(true);
+    const unzoomCmds = controls[0].commands.slice(unzoomMark);
+    expect(unzoomCmds.some(c => c.includes('set-window-option -q -u -t @2 @anymux_saved_tile_layout'))).toBe(true);
+    const selectCmd = unzoomCmds.find(c => c.startsWith("select-layout -t @2 '"));
+    expect(selectCmd).toBeTruthy();
+    expect(selectCmd).toContain('148x63,0,0{37x63,0,0,3,110x63,38,0,4}');
+
+    lease.close();
+    pool.dispose();
+  });
 });

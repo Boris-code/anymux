@@ -333,4 +333,25 @@ describe('WorkspaceService reading the tree in one tmux call', () => {
       .rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR });
     expect(calls).toHaveLength(0);
   });
+
+  it('maps unrecoverable no-space split errors to a structured 409 BAD_REQUEST AppError', async () => {
+    const executor = {
+      exec: vi.fn(async (_bin, args) => {
+        if (args[0] === 'split-window') {
+          throw Object.assign(new Error('no space for a new pane'), { stderr: 'no space for a new pane' });
+        }
+        if (args[0] === 'display-message' && args.includes(';')) {
+          return { stdout: `W${SEP}@5${SEP}2${SEP}2${SEP}${SEP}\nP${SEP}%12\n`, stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      }),
+    };
+    const service = new WorkspaceService({ tmux: createTmuxApi(executor) });
+    await expect(service.splitPane('@5', { paneId: '%12', direction: 'horizontal' })).rejects.toMatchObject({
+      code: ErrorCode.BAD_REQUEST,
+      status: 409,
+      retryable: false,
+      message: 'Not enough space in this window to split the pane',
+    });
+  });
 });

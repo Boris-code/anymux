@@ -4521,4 +4521,49 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       f.close();
     }
   });
+
+  it('getPaneLayoutSize reads unzoomed cell dimensions from layoutTree while zoomed and falls back to getPaneMeta', async () => {
+    const f = fixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      socket.readyState = 1;
+      socket.onopen?.();
+      socket.onmessage({ data: JSON.stringify({
+        type: 'ready', protocol: 1, instanceId: '42:123', sessionId: '$1', windowId: '@1',
+        windowCols: 148, windowRows: 63, zoomed: true, sizeLease: 'owner', inputAllowed: true, foreignClient: false, soloClient: true,
+      }) });
+      sendLayout(socket, {
+        windowCols: 148,
+        windowRows: 63,
+        zoomed: true,
+        activePaneId: '%1',
+        panes: [
+          { id: '%1', index: 0, active: true, width: 148, height: 62, title: 'Narrow Zoomed', command: 'zsh', cwd: '/repo' },
+          { id: '%2', index: 1, active: false, width: 145, height: 62, title: 'Wide', command: 'zsh', cwd: '/repo' },
+        ],
+        tree: {
+          type: 'split',
+          dir: 'row',
+          width: 148,
+          height: 63,
+          children: [
+            { type: 'pane', paneId: '%1', width: 2, height: 63 },
+            { type: 'pane', paneId: '%2', width: 145, height: 63 },
+          ],
+        },
+      });
+
+      expect(session.getPaneMeta('%1')).toMatchObject({ width: 148, height: 62 });
+      expect(session.getPaneLayoutSize('%1')).toEqual({ width: 2, height: 63 });
+
+      session.layoutTree = null;
+      expect(session.getPaneLayoutSize('%1')).toEqual({ width: 148, height: 62 });
+      expect(session.getPaneLayoutSize('%999')).toBeNull();
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
 });

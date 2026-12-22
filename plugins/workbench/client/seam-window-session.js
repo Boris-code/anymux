@@ -642,6 +642,16 @@ function firstLeafPaneId(node, side = 'start') {
   return firstLeafPaneId(side === 'end' ? children[children.length - 1] : children[0], side);
 }
 
+function findLayoutPaneNode(node, paneId) {
+  if (!node || !paneId) return null;
+  if (node.type === 'pane') return (node.paneId === paneId || node.id === paneId) ? node : null;
+  for (const child of node.children || []) {
+    const hit = findLayoutPaneNode(child, paneId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 function layoutTreeTopologySignature(node) {
   if (!node) return '';
   if (node.type === 'pane') return 'pane(' + (node.paneId || '') + ')';
@@ -7691,6 +7701,16 @@ export class SeamWindowSession {
 
   getPaneMeta(paneId) {
     return this.panes.get(paneId)?.meta || null;
+  }
+
+  /** Returns unzoomed layout cell dimensions when available, falling back to pane metadata. */
+  getPaneLayoutSize(paneId) {
+    const cell = findLayoutPaneNode(this.layoutTree, paneId);
+    if (cell && Number(cell.width) > 0 && Number(cell.height) > 0) {
+      return { width: Number(cell.width), height: Number(cell.height) };
+    }
+    const meta = this.getPaneMeta(paneId);
+    return meta ? { width: meta.width, height: meta.height } : null;
   }
 
   getPaneRailSlots() {

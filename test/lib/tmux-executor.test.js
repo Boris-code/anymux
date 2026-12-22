@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 import { createTmuxApi, sessionTarget, validateSessionId, PANE_BORDER_FORMAT } from '../../lib/tmux.js';
+import { tmuxLayoutChecksum } from '../../lib/terminal/tmux-layout.js';
 
 /** Records every argv the API sends and replays canned stdout. */
 function fakeExecutor(responses = {}) {
@@ -259,6 +260,130 @@ describe('createTmuxApi', () => {
 
     expect(calls[0].args).toEqual(['move-window', '-s', '@4', '-t', '$2:']);
     expect(calls[1].args).toEqual(['move-window', '-s', '@4', '-t', '=other:']);
+  });
+
+  describe('split space recovery', () => {
+    const noSpaceErr = () => Object.assign(new Error('no space'), { stderr: 'no space for a new pane' });
+    const withChecksum = (body) => `${tmuxLayoutChecksum(body)},${body}`;
+
+    it('restores @anymux_saved_tile_layout first when split-window fails with no space', async () => {
+      const savedLayout = withChecksum('120x40,0,0{60x40,0,0,0,59x40,61,0,1}');
+      const savedJson = JSON.stringify({
+        layoutString: savedLayout,
+        windowCols: 120,
+        windowRows: 40,
+        paneIds: ['%0', '%1'],
+      });
+      let splitAttempt = 0;
+      const calls = [];
+      const executor = {
+        exec: vi.fn(async (_bin, args) => {
+          calls.push(args);
+          if (args[0] === 'display-message' && args.includes('#{pane_current_path}')) {
+            return { stdout: '/repo\n', stderr: '' };
+          }
+          if (args[0] === 'display-message' && args.includes(';')) {
+            return {
+              stdout: [
+                ['W', '@0', '148', '63', '', savedJson].join(SEP),
+                ['P', '%0'].join(SEP),
+                ['P', '%1'].join(SEP),
+              ].join('\n') + '\n',
+              stderr: '',
+            };
+          }
+          if (args[0] === 'split-window') {
+            splitAttempt++;
+            if (splitAttempt === 1) throw noSpaceErr();
+            return { stdout: '%2\n', stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        }),
+      };
+      const api = createTmuxApi(executor);
+      expect(await api.splitPaneReturningId('%0', 'horizontal')).toBe('%2');
+      const selectCall = calls.find((a) => a[0] === 'select-layout');
+      expect(selectCall).toBeTruthy();
+      expect(selectCall[1]).toBe('-t');
+      expect(selectCall[2]).toBe('@0');
+      expect(selectCall[3]).toContain('148x63,0,0{');
+      expect(selectCall).toContain('@anymux_saved_tile_layout');
+      expect(calls.some((a) => a[0] === 'select-layout' && a.includes('-E'))).toBe(false);
+    });
+
+    it('spreads via select-layout -E when no saved tile layout exists, and falls back to tiled when -E is not enough', async () => {
+      // Case 1: -E succeeds and enables splitRichPane retry
+      let splitAttempts1 = 0;
+      const calls1 = [];
+      const exec1 = {
+        exec: vi.fn(async (_bin, args) => {
+          calls1.push(args);
+          if (args[0] === 'display-message' && args.includes(';')) {
+            return { stdout: `${['W', '@0', '148', '63', '', ''].join(SEP)}\nP${SEP}%0\nP${SEP}%1\n`, stderr: '' };
+          }
+          if (args[0] === 'split-window') {
+            splitAttempts1++;
+            if (splitAttempts1 === 1) throw noSpaceErr();
+            return { stdout: '%9\n', stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        }),
+      };
+      expect(await createTmuxApi(exec1).splitRichPane('%0', { direction: 'horizontal', kind: 'browser' })).toBe('%9');
+      expect(calls1.some((a) => a[0] === 'select-layout' && a[1] === '-E' && a[2] === '-t' && a[3] === '%0')).toBe(true);
+      expect(calls1.some((a) => a[0] === 'select-layout' && a.includes('tiled'))).toBe(false);
+
+      // Case 2: -E still lacks space -> falls back to tiled and clears stale saved option if present
+      let splitAttempts2 = 0;
+      const calls2 = [];
+      const exec2 = {
+        exec: vi.fn(async (_bin, args) => {
+          calls2.push(args);
+          if (args[0] === 'display-message' && args.includes('#{pane_current_path}')) {
+            return { stdout: '/repo\n', stderr: '' };
+          }
+          if (args[0] === 'display-message' && args.includes(';')) {
+            return { stdout: `${['W', '@0', '148', '63', '', ''].join(SEP)}\nP${SEP}%0\nP${SEP}%1\n`, stderr: '' };
+          }
+          if (args[0] === 'split-window') {
+            splitAttempts2++;
+            if (splitAttempts2 <= 2) throw noSpaceErr();
+            return { stdout: '%10\n', stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        }),
+      };
+      expect(await createTmuxApi(exec2).splitPaneReturningId('%0', 'horizontal')).toBe('%10');
+      expect(calls2.some((a) => a[0] === 'select-layout' && a[1] === '-E')).toBe(true);
+      expect(calls2.some((a) => a[0] === 'select-layout' && a[2] === '@0' && a[3] === 'tiled')).toBe(true);
+    });
+
+    it('propagates no space when all recovery rungs fail and does not trigger recovery on non-no-space errors', async () => {
+      const callsUnrecoverable = [];
+      const execUnrecoverable = {
+        exec: vi.fn(async (_bin, args) => {
+          callsUnrecoverable.push(args);
+          if (args[0] === 'display-message' && args.includes('#{pane_current_path}')) return { stdout: '/repo\n', stderr: '' };
+          if (args[0] === 'display-message' && args.includes(';')) return { stdout: `${['W', '@0', '2', '2', '', ''].join(SEP)}\nP${SEP}%0\n`, stderr: '' };
+          if (args[0] === 'split-window') throw noSpaceErr();
+          return { stdout: '', stderr: '' };
+        }),
+      };
+      await expect(createTmuxApi(execUnrecoverable).splitPaneReturningId('%0', 'horizontal')).rejects.toThrow(/no space/);
+      expect(callsUnrecoverable.some((a) => a[0] === 'select-layout' && a.includes('tiled'))).toBe(true);
+
+      const callsMissing = [];
+      const execMissing = {
+        exec: vi.fn(async (_bin, args) => {
+          callsMissing.push(args);
+          if (args[0] === 'display-message') throw Object.assign(new Error("can't find pane: %99"), { stderr: "can't find pane: %99" });
+          if (args[0] === 'split-window') throw Object.assign(new Error("can't find pane: %99"), { stderr: "can't find pane: %99" });
+          return { stdout: '', stderr: '' };
+        }),
+      };
+      await expect(createTmuxApi(execMissing).splitPaneReturningId('%99', 'horizontal')).rejects.toThrow(/can't find pane/);
+      expect(callsMissing.some((a) => a[0] === 'select-layout')).toBe(false);
+    });
   });
 });
 
