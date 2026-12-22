@@ -63,13 +63,17 @@ async function createContext(configDir, nodeOnly) {
   await add(ctx, 'http');
   ctx.launch.port = ctx.http.port;
   servers.push(ctx.http);
-  const config = { files: { roots: [root] }, terminal: { disableLegacyTerminal: true } };
+  const config = {
+    files: { roots: [root] },
+    terminal: { disableLegacyTerminal: true },
+    'control-terminal': { localIpc: process.env.ANYMUX_BENCHMARK_LOCAL_IPC === '1' },
+  };
   for (const name of ids) await add(ctx, name, config[name]);
 
   const gateway = ctx.controlTerminals.windowGateway;
   const handle = gateway.handle.bind(gateway);
   gateway.handle = (ws, ...args) => {
-    const record = { lane: nodeOnly ? 'hub-node' : ws.extensions ? 'https' : 'loopback', extensions: ws.extensions,
+    const record = { lane: ws.transport || (nodeOnly ? 'hub-node' : ws.extensions ? 'https' : 'loopback'), extensions: ws.extensions,
       openedAt: performance.now(), outputBytes: 0, snapshots: 0, closed: null, resizes: 0 };
     observer.streams.push(record);
     const send = ws.send.bind(ws);
@@ -81,7 +85,15 @@ async function createContext(configDir, nodeOnly) {
     ws.on('message', (raw, binary) => {
       if (binary) return;
       try {
-        if (String(JSON.parse(raw).type).startsWith('resize-')) record.resizes++;
+        const { type } = JSON.parse(raw);
+        if (String(type).startsWith('resize-')) record.resizes++;
+        // Reproduce a stalled TCP read on this fixture only, after initial login.
+        if (type === 'input' && !record.pausedControlMs && process.env.ANYMUX_BENCHMARK_STALL_TCP === '1') {
+          const control = ws.transport === 'local-ipc' ? ws.ws : ws;
+          control.pause();
+          record.pausedControlMs = 1300;
+          setTimeout(() => control.resume(), record.pausedControlMs).unref();
+        }
       } catch { /* The real gateway validates the message. */ }
     });
     ws.once('close', (code) => { record.closed = code; });
@@ -134,11 +146,13 @@ try {
   const capabilities = (await remote.node.info()).capabilities;
   hub.provide('serverHealth', { getStatus: () => ({ state: 'online', mode: 'node', capabilities, plugins: ids }) });
   for (const name of ['hub-relay', 'servers', 'ui', 'client', 'workbench']) await add(hub, name);
-  hub.ui.part('head', 49, '<script src="/__fixture/observer.js"></script>');
+  // Run after the deferred xterm scripts and before the workbench boots.
+  hub.ui.part('body', 96, '<script defer src="/__fixture/observer.js"></script>');
   hub.http.get('/__fixture/observer.js', async ({ res }) => {
     res.type('application/javascript').send(await readFile(new URL('./native-terminal-workbench-observer.js', import.meta.url), 'utf8'));
   });
   hub.http.post('/__fixture/page', async ({ body }) => { observer.page = await body(); return { ok: true }; });
+  hub.http.get('/__fixture/page', () => ({ page: observer.page }));
   hub.http.get('/__fixture/status', async () => {
     const capture = await run(['capture-pane', '-p', '-t', primaryPane]);
     const geometry = await run(['list-panes', '-t', windowId, '-F', '#{pane_id}|#{pane_width}|#{pane_height}']);

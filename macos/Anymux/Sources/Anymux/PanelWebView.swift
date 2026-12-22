@@ -123,6 +123,8 @@ struct PanelWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> PanelBackgroundView {
         let configuration = WKWebViewConfiguration()
         for name in Coordinator.allHandlerNames {
+            if name == Coordinator.localTerminalHandlerName,
+               !LocalTerminalBridge.allows(model.endpoint.url, endpoint: model.endpoint.url) { continue }
             configuration.userContentController.add(context.coordinator, name: name)
         }
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -162,6 +164,7 @@ struct PanelWebView: NSViewRepresentable {
         static let openBrowserHandlerName = "anymuxOpenBrowser"
         static let appearanceHandlerName = "anymuxAppearance"
         static let nativeTerminalHandlerName = "anymuxNativeTerminal"
+        static let localTerminalHandlerName = "anymuxLocalTerminal"
         /// What a panel from before the rename calls each handler. The app answers
         /// both, so it keeps working with servers that have not been updated.
         static let legacyHandlerNames: [String: String] = [
@@ -181,10 +184,11 @@ struct PanelWebView: NSViewRepresentable {
                 openBrowserHandlerName,
                 appearanceHandlerName,
                 nativeTerminalHandlerName,
+                localTerminalHandlerName,
             ] + legacyHandlerNames.keys.sorted()
         }
         static var childHandlerNames: [String] {
-            allHandlerNames.filter { $0 != nativeTerminalHandlerName }
+            allHandlerNames.filter { $0 != nativeTerminalHandlerName && $0 != localTerminalHandlerName }
         }
         static let maximumClipboardBytes = 1_048_576
         static let maximumClipboardImageBytes = 16_777_216
@@ -197,6 +201,7 @@ struct PanelWebView: NSViewRepresentable {
         private var currentPinnedDER: Data?
         private var nativeTerminalEnabled: Bool?
         private var nativeTerminals: NativeTerminalWorkspace?
+        private var localTerminals: LocalTerminalBridge?
         private var childWindows: [ObjectIdentifier: NSWindowController] = [:]
         private var appearanceConfig = PanelBackgroundView.initialAppearance
         private var downloadDestinations: [ObjectIdentifier: (temporary: URL, final: URL)] = [:]
@@ -253,9 +258,15 @@ struct PanelWebView: NSViewRepresentable {
             }
         }
 
-        func resetTerminals() { nativeTerminals?.reset() }
+        func resetTerminals() {
+            localTerminals?.reset()
+            localTerminals = nil
+            nativeTerminals?.reset()
+        }
 
         func detachTerminals() {
+            localTerminals?.reset()
+            localTerminals = nil
             nativeTerminals?.detach()
             nativeTerminals = nil
         }
@@ -304,6 +315,38 @@ struct PanelWebView: NSViewRepresentable {
             model?.markLoading()
         }
 
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            let panel = endpoint.url
+            guard webView === primaryWebView, let page = webView.url,
+                  LocalTerminalBridge.allows(page, endpoint: panel),
+                  var origin = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return }
+            origin.query = nil
+            origin.fragment = nil
+            origin.path = ""
+            if origin.port == (origin.scheme == "https" ? 443 : 80) { origin.port = nil }
+            guard let expectedOrigin = origin.string else { return }
+            localTerminals = LocalTerminalBridge { [weak webView] event, done in
+                guard let webView, LocalTerminalBridge.allows(webView.url, endpoint: panel) else {
+                    done(false)
+                    return
+                }
+                // A navigation can commit between scheduling and executing the script.
+                webView.callAsyncJavaScript("""
+                    if (location.origin !== origin || location.pathname !== path ||
+                        typeof window.__anymuxLocalTerminalEvent !== 'function') return false;
+                    window.__anymuxLocalTerminalEvent?.(event);
+                    return true;
+                    """, arguments: ["event": event, "origin": expectedOrigin, "path": page.path],
+                    in: nil, in: .page) { result in
+                        done((try? result.get()) as? Bool == true)
+                    }
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if webView === primaryWebView { resetTerminals() }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             if webView === primaryWebView {
                 model?.markReady()
@@ -337,6 +380,14 @@ struct PanelWebView: NSViewRepresentable {
                 return
             }
             let name = Self.legacyHandlerNames[message.name] ?? message.name
+            if name == Self.localTerminalHandlerName {
+                guard let webView = message.webView, webView === primaryWebView,
+                      LocalTerminalBridge.allows(sourceURL, endpoint: endpoint.url),
+                      LocalTerminalBridge.allows(webView.url, endpoint: endpoint.url),
+                      let body = message.body as? [String: Any] else { return }
+                localTerminals?.receive(body)
+                return
+            }
             if name == Self.nativeTerminalHandlerName, message.webView === primaryWebView,
                PanelEndpointResolver.isAllowedPrimaryDocument(sourceURL, as: endpoint.url),
                let body = message.body as? [String: Any] {
@@ -455,6 +506,7 @@ struct PanelWebView: NSViewRepresentable {
         }
 
         func webViewDidClose(_ webView: WKWebView) {
+            if webView === primaryWebView { resetTerminals() }
             webView.window?.close()
         }
 

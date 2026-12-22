@@ -70,7 +70,7 @@ class FakeControl extends EventEmitter {
   dispose() { this.disposed = true; }
 }
 
-function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs, backgroundMuteDelayMs, idleMs, maxSessions, windowIdForSession } = {}) {
+function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs, backgroundMuteDelayMs, idleMs, maxSessions, windowIdForSession, dedicatedInputChannel } = {}) {
   const controls = [];
   let windowSpec = { cols: 160, rows: 48, zoomed: false, activePaneId: '%3' };
   let clientsOutput = clients;
@@ -91,6 +91,7 @@ function makeFixture({ clients = '', ownedPids = [], paneSummaryIntervalMs, back
     tmux,
     workspace: { invalidate },
     getOwnedClientPids: () => ownedPids,
+    dedicatedInputChannel,
     outputBatchMs: 0,
     paneSummaryIntervalMs,
     ...(backgroundMuteDelayMs !== undefined ? { backgroundMuteDelayMs } : {}),
@@ -772,6 +773,105 @@ describe('ControlPool multi-pane window-stream', () => {
     pool.dispose();
   });
 
+  it('skips input warmup for passive, rich-only and read-only views', async () => {
+    const { pool, controls, target, tmux } = makeFixture({ dedicatedInputChannel: true });
+    const view = { ...target, visiblePanesMode: 'active' };
+    const passive = await pool.subscribeWindow({ ...view, passive: true }, () => {});
+    expect(controls).toHaveLength(1);
+    passive.close();
+
+    vi.spyOn(tmux, 'run').mockResolvedValueOnce(makeWindowListOutput() + ['K', '%3', 'browser', ''].join(SEP) + '\n');
+    const rich = await pool.subscribeWindow(view, () => {});
+    expect(controls).toHaveLength(1);
+    rich.close();
+
+    const owner = await pool.subscribeWindow(view, () => {});
+    expect(controls).toHaveLength(2);
+    controls[1].emit('closed');
+    const observer = await pool.subscribeWindow(view, () => {});
+    expect(await observer.input('%3', 'x')).toBe(false);
+    expect(controls).toHaveLength(2);
+    observer.close();
+    owner.close();
+    pool.dispose();
+  });
+
+  it('pipes keys in order on the warm input client and waits for tmux before acknowledging them', async () => {
+    const { pool, controls, target } = makeFixture({ dedicatedInputChannel: true });
+    const lease = await pool.subscribeWindow(target, () => {});
+    try {
+      await lease.input('%3', 'x');
+      const pending = [];
+      const acks = [];
+      controls[1].command = line => new Promise(resolve => pending.push({ line, resolve }));
+      const input = (key, seq) => lease.input('%3', key, {
+        clientId: 'typing', seq, onAck: ack => acks.push(ack.ackSeq),
+      });
+      const sent = [...'abcdefghij'].map(input);
+      expect(pending.map(p => p.line)).toEqual([...'abcdefgh'].map(key =>
+        'send-keys -H -t %3 ' + Buffer.from(key).toString('hex')));
+      expect(acks).toEqual([]);
+      for (const command of pending) command.resolve('');
+      await Promise.all(sent.slice(0, 8));
+      expect(acks).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+      expect(pending).toHaveLength(9);
+      expect(pending[8].line).toBe('send-keys -H -t %3 69 6a');
+      pending[8].resolve('');
+      expect(await Promise.all(sent)).toEqual(Array(10).fill(true));
+      expect(acks.slice(8)).toEqual([8, 9]);
+    } finally {
+      lease.close();
+      pool.dispose();
+    }
+  });
+
+  it('keeps multi-command pastes contiguous even when more keys arrive', async () => {
+    const { pool, controls, target } = makeFixture({ dedicatedInputChannel: true });
+    const lease = await pool.subscribeWindow(target, () => {});
+    try {
+      await lease.input('%3', 'x');
+      const gate = Promise.withResolvers();
+      const lines = [];
+      controls[1].command = line => { lines.push(line); return gate.promise; };
+      const paste = lease.input('%3', 'p'.repeat(4097));
+      const key = lease.input('%3', 'k');
+      expect(lines).toHaveLength(1);
+      gate.resolve('');
+      expect(await Promise.all([paste, key])).toEqual([true, true]);
+      expect(lines.slice(1)).toEqual(['send-keys -H -t %3 70', 'send-keys -H -t %3 6b']);
+    } finally {
+      lease.close();
+      pool.dispose();
+    }
+  });
+
+  it('shares the pending warmup with the first input and falls back if the session check fails', async () => {
+    const { pool, controls, target } = makeFixture({ dedicatedInputChannel: true });
+    const gate = Promise.withResolvers();
+    const create = pool.createControl;
+    pool.createControl = opts => {
+      const ctrl = create(opts);
+      if (opts.flags === 'no-output,ignore-size') {
+        ctrl.sessionId = '$2';
+        const command = ctrl.command.bind(ctrl);
+        ctrl.command = (...args) => gate.promise.then(() => command(...args));
+      }
+      return ctrl;
+    };
+    const lease = await pool.subscribeWindow(target, () => {});
+    expect(controls).toHaveLength(2);
+    const firstInput = lease.input('%3', 'x');
+    expect(controls[0].commands).not.toContain('send-keys -H -t %3 78');
+    gate.resolve();
+    expect(await firstInput).toBe(true);
+    expect(controls).toHaveLength(2);
+    expect(controls[1].disposed).toBe(true);
+    expect(controls[1].commands).not.toContain('send-keys -H -t %3 78');
+    expect(controls[0].commands).toContain('send-keys -H -t %3 78');
+    lease.close();
+    pool.dispose();
+  });
+
   it('routes input over dedicated no-output client (excluded from foreign PIDs), mutes hidden panes via refresh-client -A, recovers ACK overflows, and retries TERMINAL_BUSY history', async () => {
     const controls = [];
     const tmuxRuns = [];
@@ -849,10 +949,11 @@ describe('ControlPool multi-pane window-stream', () => {
     expect(mainCtrl.commands.some(c => c.includes('capture-pane -Q -p -t %3 -S -2000'))).toBe(true);
     expect(frames.find(f => f.type === 'ready').foreignClient).toBe(false);
 
-    // Input lazily spawns dedicated no-output channel & its clientPid (552) is treated as owned
-    expect(await lease.input('%3', 'hi')).toBe(true);
+    // The first input reuses the prewarmed client, whose PID (552) is treated as owned.
     expect(controls).toHaveLength(2);
     expect(controls[1].flags).toBe('no-output,ignore-size');
+    expect(await lease.input('%3', 'hi')).toBe(true);
+    expect(controls).toHaveLength(2);
     expect(controls[1].commands.some(c => c.startsWith('send-keys -H -t %3 '))).toBe(true);
     expect(mainCtrl.commands.some(c => c.startsWith('send-keys -H '))).toBe(false);
     expect(frames.filter(f => f.type === 'ready').every(f => f.foreignClient === false)).toBe(true);

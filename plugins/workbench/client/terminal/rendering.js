@@ -274,6 +274,25 @@ export function createWebglRecoveryPolicy(limit = WEBGL_CONTEXT_LOSS_RETRY_LIMIT
   };
 }
 
+// xterm 6 schedules parsed rows for the next animation frame. In WKWebView,
+// submitting a small echo earlier can make the current compositor deadline.
+export function flushPendingEcho(term) {
+  const service = term?._core?._renderService;
+  const pending = service?._renderDebouncer;
+  const win = pending?._coreBrowserService?.window;
+  if (service?._isPaused || service?._coreService?.decPrivateModes?.synchronizedOutput
+    || pending?._animationFrame == null || pending._rowStart == null || pending._rowEnd == null
+    || typeof pending._innerRefresh !== 'function' || typeof win?.cancelAnimationFrame !== 'function') return;
+  const frame = pending._animationFrame;
+  try {
+    pending._innerRefresh();
+    win.cancelAnimationFrame(frame);
+  } catch {
+    // Keep the regular frame available if the renderer changed during parsing.
+    try { term.refresh(0, term.rows - 1); } catch { /* renderer disposed */ }
+  }
+}
+
 /** Release xterm's paused render latch and synchronously flush viewport repaint on reveal/unpark. */
 export function forceRepaintThroughRenderPause(term) {
   const service = term?._core?._renderService;

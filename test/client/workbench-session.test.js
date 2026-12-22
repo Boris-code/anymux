@@ -82,8 +82,8 @@ function hydrateWindow(socket, { sizeLease = 'owner', foreignClient = false, act
   socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 0, cols: 59, rows: 36, text: 'pane2' }) });
 }
 
-export function fixture({ runScripts = false } = {}) {
-  const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test', ...(runScripts ? { runScripts: 'outside-only' } : {}) });
+export function fixture({ runScripts = false, url = 'https://panel.test' } = {}) {
+  const dom = new JSDOM('<div id="host"></div>', { url, ...(runScripts ? { runScripts: 'outside-only' } : {}) });
   const win = dom.window;
   const sockets = [];
   const terminals = [];
@@ -556,6 +556,54 @@ describe('SeamWindowSession multi-pane workbench session', () => {
 
     session.dispose();
     f.close();
+  });
+
+  it('reports a rejected local input without resending it over the WebSocket', async () => {
+    const f = fixture({ url: 'http://127.0.0.1:7681' });
+    const postMessage = vi.fn();
+    f.win.webkit = { messageHandlers: { anymuxLocalTerminal: { postMessage } } };
+    const session = new SeamWindowSession(f.win, { container: f.host, target: { ...target, serverId: 'local' } });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      ws.onmessage({ data: JSON.stringify({ type: 'local-ipc', path: 'fixture', token: 'fixture' }) });
+      const [{ id }] = postMessage.mock.calls[0];
+      f.win.__anymuxLocalTerminalEvent({ id, type: 'text', data: '{"type":"ready","protocol":1}' });
+      postMessage.mockImplementationOnce(() => { throw new Error('bridge unavailable'); });
+      expect(session._sendInputImmediate('%1', 'x')).toBe(false);
+      expect(ws.sent.filter(m => m.type === 'input')).toEqual([]);
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('recovers over WebSocket when local IPC opens but the first snapshot never arrives', async () => {
+    vi.useFakeTimers();
+    const f = fixture({ url: 'http://127.0.0.1:7681' });
+    const postMessage = vi.fn();
+    f.win.webkit = { messageHandlers: { anymuxLocalTerminal: { postMessage } } };
+    const session = new SeamWindowSession(f.win, { container: f.host, target: { ...target, serverId: 'local' } });
+    try {
+      await session.ready;
+      const ws = f.sockets[0];
+      expect(ws.url).toContain('&localIpc=1');
+      ws.onmessage({ data: JSON.stringify({ type: 'local-ipc', path: 'fixture', token: 'fixture' }) });
+      const [{ id }] = postMessage.mock.calls[0];
+      f.win.__anymuxLocalTerminalEvent({ id, type: 'text', data: '{"type":"ready","protocol":1}' });
+      expect(session.send('x')).toBe(false);
+      await vi.advanceTimersByTimeAsync(21_001);
+      expect(f.sockets).toHaveLength(2);
+      expect(f.sockets[1].url).not.toContain('localIpc');
+      hydrateWindow(f.sockets[1]);
+      expect(session.status).toBe('live');
+      expect(f.sockets[1].sent.filter(m => m.type === 'input')).toEqual([]);
+      expect(session.send('y')).toBe(true);
+      expect(f.sockets[1].sent.at(-1)).toMatchObject({ type: 'input', data: 'y' });
+    } finally {
+      session.dispose();
+      f.close();
+    }
   });
 
   it('pauses cleanly on detach and only reconnects when refresh() is called', async () => {
@@ -2047,6 +2095,97 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     s2.dispose();
     s3.dispose();
     f.close();
+  });
+
+  it.each([
+    { name: 'Mac WebGL at 80 ms', age: 80, flushes: 1 },
+    { name: 'renderer changed during parse', failRefresh: true, flushes: 1 },
+    { name: 'expired input', age: 81 },
+    { name: 'ordinary browser', browser: true },
+    { name: 'mobile layout', mobile: true },
+    { name: 'inactive pane', inactive: true },
+    { name: 'paused renderer', paused: true },
+    { name: 'synchronized output', sync: true },
+    { name: 'large output', text: 'x'.repeat(4097) },
+    { name: 'unsolicited output', noInput: true },
+  ])('only accelerates the first eligible key echo ($name)', async ({
+    age = 1, browser, mobile, inactive, paused, sync, text = 'x', noInput, flushes = 0, failRefresh,
+  }) => {
+    const f = fixture();
+    if (!browser) f.win.__anymuxNativeTerminal = false;
+    f.win.MobileUI.isMobile = () => Boolean(mobile);
+    f.win.WebglAddon = { WebglAddon: class { onContextLoss() {} dispose() {} } };
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      const { term, webglAddon } = session.panes.get('%1');
+      expect(webglAddon).toBeTruthy();
+      const refresh = vi.fn(), cancelAnimationFrame = vi.fn();
+      if (failRefresh) refresh.mockImplementation(() => { throw new Error('renderer changed'); });
+      const fallback = vi.spyOn(term, 'refresh');
+      Object.assign(term._core._renderService, {
+        _isPaused: paused, _coreService: { decPrivateModes: { synchronizedOutput: sync } },
+        _renderDebouncer: { _animationFrame: 42, _rowStart: 0, _rowEnd: 0, _innerRefresh: refresh,
+          _coreBrowserService: { window: { cancelAnimationFrame } } },
+      });
+      const now = vi.spyOn(f.win.performance, 'now').mockReturnValue(100);
+      if (!noInput) term._core.coreService.triggerDataEvent('x', true);
+      if (inactive) sendLayout(socket, { activePaneId: '%2' });
+      now.mockReturnValue(100 + age);
+      for (const [seq, payload] of [[1, text], [2, 'tail']]) {
+        socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq, text: payload }) });
+        await Promise.resolve();
+        expect(new TextDecoder().decode(term.writes.at(-1))).toBe(payload);
+        expect(refresh).toHaveBeenCalledTimes(flushes);
+        expect(cancelAnimationFrame).toHaveBeenCalledTimes(failRefresh ? 0 : flushes);
+        if (failRefresh) expect(fallback).toHaveBeenCalledWith(0, term.rows - 1);
+      }
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
+  it('uses the cached layout mode on output and updates the history pill only when its state changes', async () => {
+    const f = fixture();
+    const isMobile = vi.spyOn(f.win.MobileUI, 'isMobile');
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      const pane = session.panes.get('%1');
+      const { historyPill, term } = pane;
+      const observer = new f.win.MutationObserver(() => {});
+      observer.observe(historyPill, { childList: true, attributes: true });
+      isMobile.mockClear();
+      socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 1, text: '\x1b[?1006h' }) });
+      term.listeners.writeParsed();
+      expect(pane.mobileModes.sgrMouseMode).toBe(false);
+      expect(isMobile).not.toHaveBeenCalled();
+      expect(observer.takeRecords()).toHaveLength(0);
+      pane.historyLoading = true;
+      term.listeners.writeParsed();
+      expect(historyPill.hidden).toBe(false);
+      expect(historyPill.textContent).toContain('正在加载');
+      observer.takeRecords();
+      term.listeners.writeParsed();
+      expect(observer.takeRecords()).toHaveLength(0);
+      observer.disconnect();
+
+      isMobile.mockReturnValue(true);
+      f.win.dispatchEvent(new f.win.Event('resize'));
+      isMobile.mockClear();
+      socket.onmessage({ data: encodeOutputBinary({ paneId: '%1', seq: 2, text: '\x1b[?1006h' }) });
+      term.listeners.writeParsed();
+      expect(pane.mobileModes.sgrMouseMode).toBe(true);
+      expect(isMobile).not.toHaveBeenCalled();
+    } finally {
+      session.dispose();
+      f.close();
+    }
   });
 
   it('uses Orca TUI wheel smoothing, batches replayed wheel input, throttles hover mousemove, and flushes live output via microtask', async () => {

@@ -44,6 +44,15 @@ swiftc -parse-as-library \
 codesign --force --sign "$IDENTITY" "$BRIDGE_TEST_BINARY" >/dev/null
 "$BRIDGE_TEST_BINARY"
 
+LOCAL_BRIDGE_TEST_BINARY="$TEST_DIRECTORY/local-bridge-self-test"
+swiftc -parse-as-library -swift-version 6 \
+  "$PACKAGE_DIR/Sources/Anymux/PanelEndpoint.swift" \
+  "$PACKAGE_DIR/Sources/Anymux/LocalTerminalBridge.swift" \
+  "$PACKAGE_DIR/Tests/LocalTerminalBridgeTests.swift" \
+  -o "$LOCAL_BRIDGE_TEST_BINARY"
+codesign --force --sign "$IDENTITY" "$LOCAL_BRIDGE_TEST_BINARY" >/dev/null
+"$LOCAL_BRIDGE_TEST_BINARY"
+
 SETUP_TEST_BINARY="$TEST_DIRECTORY/setup-self-test"
 swiftc -parse-as-library \
   "$PACKAGE_DIR/Sources/Anymux/PanelEndpoint.swift" \

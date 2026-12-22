@@ -588,6 +588,8 @@ ${env_xml}    </dict>
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>AssociatedBundleIdentifiers</key>
     <array>
         <string>com.anymux.app</string>

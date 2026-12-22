@@ -309,9 +309,12 @@ export function createTerminalKeyHandler({
     }
 
     // Copy active selection on Cmd+C (macOS) or Ctrl+Shift+C (all platforms)
-    const selection = getSelection?.();
-    if (selection && ((isMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && lowerKey === 'c')
-      || (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && lowerKey === 'c'))) {
+    const copyShortcut = lowerKey === 'c' && !event.altKey && (
+      (isMac && event.metaKey && !event.ctrlKey && !event.shiftKey)
+      || (event.ctrlKey && event.shiftKey && !event.metaKey)
+    );
+    const selection = copyShortcut && getSelection?.();
+    if (selection) {
       if (!event.repeat) onCopySelection?.(selection);
       event.preventDefault?.();
       return false;

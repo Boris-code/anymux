@@ -281,13 +281,15 @@ export class DesktopRuntime {
     const tmuxBin = await exists(tmuxHelper) ? tmuxHelper
       : (await exists(legacyTmuxHelper) ? legacyTmuxHelper : join(runtime, 'bin/tmux'));
     const files = {};
-    for (const [name, label, args, processType] of [
-      ['panel', this.label, [panelBin, join(runtime, 'app/bin/panel.js'), '--config', this.paths.configuration], 'Background'],
-      ['tmux', this.tmuxLabel, [tmuxBin, '-f', join(this.root, 'tmux.conf'), '-D'], 'Interactive'],
+    // Both processes handle every local keystroke. A background tmux also
+    // passes its scheduling restrictions to shells and programs in panes.
+    for (const [name, label, args] of [
+      ['panel', this.label, [panelBin, join(runtime, 'app/bin/panel.js'), '--config', this.paths.configuration]],
+      ['tmux', this.tmuxLabel, [tmuxBin, '-f', join(this.root, 'tmux.conf'), '-D']],
     ]) {
       const path = join(directory, label + '.plist');
       await writeFile(path, plist({ Label: label, ProgramArguments: args, WorkingDirectory: this.home, EnvironmentVariables: env,
-        RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, ProcessType: processType,
+        RunAtLoad: true, KeepAlive: true, ThrottleInterval: 5, ProcessType: 'Interactive',
         AssociatedBundleIdentifiers: ['com.anymux.app'], MaterializeDatalessFiles: true,
         StandardOutPath: join(this.paths.logs, name + '.stdout.log'), StandardErrorPath: join(this.paths.logs, name + '.stderr.log') }), { mode: 0o600 });
       const loginPath = join(this.home, 'Library/LaunchAgents', label + '.plist');
