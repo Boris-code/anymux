@@ -918,5 +918,53 @@ describe('agent-status core detection and fusion', () => {
       toolName: '',
       backgroundCommands: ['npm run watch'],
     });
+
+    // Antigravity custom statusLine with `· bg 1` and running timer tray detects monitoring and overrides done hook
+    const timerScreen = detectAgentFromScreen([
+      '已设置 25 分钟倒计时。',
+      '────────────────────────────────────────',
+      '>',
+      '────────────────────────────────────────',
+      '  ● [11:13:05] 25m timer running',
+      '────────────────────────────────────────',
+      '● READY [AUTO] ╱ Orchestrator (Neon) ╱ ~  │  ctx ████······ 42.0% · 5h 95%(4h) · bg 1',
+    ].join('\n'), 'antigravity');
+    expect(timerScreen).toMatchObject({
+      status: 'monitoring',
+      source: 'screen',
+      backgroundCommands: ['25m timer running'],
+    });
+
+    const timerFused = fusePaneAgentStatus({
+      pane: { id: '%58', command: 'agy', title: 'agy ~', path: '/Users/me', windowId: '@18' },
+      processMatch: { agentType: 'antigravity', pid: 958, command: 'agy' },
+      hookState: { status: 'done', agentType: 'antigravity', updatedAt: now - 1_000 },
+      screenMatch: timerScreen,
+      now,
+    });
+    expect(timerFused).toMatchObject({
+      status: 'monitoring',
+      source: 'screen',
+      workingMode: 'monitoring',
+      backgroundCommands: ['25m timer running'],
+    });
+
+    // Hook monitoring settles back to done once live READY screen shows no background tasks for > 15s
+    const timerCleared = fusePaneAgentStatus({
+      pane: { id: '%58', command: 'agy', title: 'agy ~', path: '/Users/me', windowId: '@18' },
+      processMatch: { agentType: 'antigravity', pid: 958, command: 'agy' },
+      hookState: {
+        status: 'monitoring',
+        mainStatus: 'done',
+        heldByChildWork: true,
+        workingMode: 'monitoring',
+        backgroundCommands: ['25m timer'],
+        agentType: 'antigravity',
+        updatedAt: now - 20_000,
+      },
+      screenMatch: { status: 'idle', model: '', source: 'screen' },
+      now,
+    });
+    expect(timerCleared).toMatchObject({ status: 'done', source: 'screen', workingMode: '', backgroundCommands: [] });
   });
 });

@@ -1152,6 +1152,42 @@ describe('agent events API', () => {
     now += 500;
     service.ingest({ agent: 'antigravity', event: 'Stop', paneId: '%71', conversationId: 'child-1' });
     expect(service.getPaneState('%71')).toMatchObject({ status: 'working', subagentCount: 0, helpersIdleAt: now });
+
+    // Antigravity schedule timer survives immediate PostToolUse + Stop and folds into monitoring until next turn wakes
+    service.ingest({ agent: 'antigravity', event: 'PreInvocation', paneId: '%72', conversationId: 'root-sched', lastUserInput: 'Wait 25m' });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%72',
+      conversationId: 'root-sched',
+      stepIdx: 10,
+      toolCall: { id: 'sched-1', name: 'schedule', args: { DurationSeconds: 1500, Prompt: 'Submit exam' } },
+    });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PostToolUse',
+      paneId: '%72',
+      conversationId: 'root-sched',
+      stepIdx: 10,
+      toolCall: { id: 'sched-1', name: 'schedule' },
+    });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%72',
+      conversationId: 'root-sched',
+      fullyIdle: true,
+    });
+    expect(service.getPaneState('%72')).toMatchObject({
+      status: 'monitoring',
+      mainStatus: 'done',
+      heldByChildWork: true,
+      workingMode: 'monitoring',
+      backgroundCommands: ['25m timer'],
+    });
+    service.ingest({ agent: 'antigravity', event: 'PreInvocation', paneId: '%72', conversationId: 'root-sched', lastUserInput: 'Timer fired' });
+    service.ingest({ agent: 'antigravity', event: 'Stop', paneId: '%72', conversationId: 'root-sched', fullyIdle: true });
+    expect(service.getPaneState('%72')).toMatchObject({ status: 'done', workingMode: '', backgroundCommands: [] });
   });
 
   it('dismisses single-select questions and clean Claude permissions on keystroke, and evaluates agent-aware interrupt gestures', () => {
