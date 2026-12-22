@@ -1188,6 +1188,26 @@ describe('agent events API', () => {
     service.ingest({ agent: 'antigravity', event: 'PreInvocation', paneId: '%72', conversationId: 'root-sched', lastUserInput: 'Timer fired' });
     service.ingest({ agent: 'antigravity', event: 'Stop', paneId: '%72', conversationId: 'root-sched', fullyIdle: true });
     expect(service.getPaneState('%72')).toMatchObject({ status: 'done', workingMode: '', backgroundCommands: [] });
+
+    // Antigravity terminal Stop (fullyIdle=true, not swarm_wait) clears sleeping swarm workers and settles to done
+    service.ingest({ agent: 'antigravity', event: 'PreInvocation', paneId: '%73', conversationId: 'root-swarm', lastUserInput: 'Finish swarm' });
+    service.ingest({ agent: 'antigravity', event: 'PreToolUse', paneId: '%73', conversationId: 'root-swarm', toolCall: { name: 'swarm', args: { action: 'add' } } });
+    service.ingest({ agent: 'antigravity', event: 'PreToolUse', paneId: '%73', conversationId: 'worker-designer', toolCall: { name: 'read_file', args: {} } });
+    expect(service.getPaneState('%73').subagentCount).toBe(1);
+    const swarmDone = service.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%73',
+      conversationId: 'root-swarm',
+      fullyIdle: true,
+    });
+    expect(swarmDone.heldByChildWork).toBeUndefined();
+    expect(service.getPaneState('%73')).toMatchObject({
+      status: 'done',
+      mainStatus: 'done',
+      heldByChildWork: false,
+      subagentCount: 0,
+    });
   });
 
   it('dismisses single-select questions and clean Claude permissions on keystroke, and evaluates agent-aware interrupt gestures', () => {
@@ -1322,6 +1342,35 @@ describe('agent events API', () => {
       writeFileSync(filePath, '{not-valid-json', 'utf8');
       const svc4 = new AgentEventService({ now: () => now + 13_000, filePath });
       expect(svc4.getPaneStates()).toEqual({});
+
+      // Legacy persisted agy entry stuck with sleeping swarm worker after terminal agent_stop heals to done on load
+      writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        savedAt: now + 14_000,
+        panes: {
+          '%46': {
+            paneId: '%46',
+            agentType: 'antigravity',
+            source: 'antigravity',
+            origin: 'hook',
+            state: 'agent_running',
+            status: 'working',
+            mainStatus: 'done',
+            heldByChildWork: true,
+            event: 'agent_stop',
+            swarmWaitParked: false,
+            subagents: [['worker-1', { state: 'working', updatedAt: now + 10_000 }]],
+            updatedAt: now + 14_000,
+          },
+        },
+      }), 'utf8');
+      const svc5 = new AgentEventService({ now: () => now + 15_000, filePath });
+      expect(svc5.getPaneState('%46')).toMatchObject({
+        status: 'done',
+        mainStatus: 'done',
+        heldByChildWork: false,
+        subagentCount: 0,
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
