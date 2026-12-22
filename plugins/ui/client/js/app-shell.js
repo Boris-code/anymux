@@ -570,23 +570,23 @@
         var rowActions = terminalViews().map(function (entry) { return entry.renderSessionActions ? entry.renderSessionActions(serverId, session) : ''; }).join('')
           + (actions.createWindow
             ? '<button type="button" class="tree-add-button tree-create-window" data-action="new-window"'
-              + ' data-session="' + esc(session.id) + '" title="新建窗口" aria-label="在 ' + esc(session.name) + ' 中新建窗口">' + TREE_PLUS_SVG + '</button>'
+              + ' data-session="' + esc(session.id) + '" title="新建窗口" aria-label="在 ' + esc(session.sshGroup || session.name) + ' 中新建窗口">' + TREE_PLUS_SVG + '</button>'
             : '')
           + ((actions.createWindow || actions.renameSession || actions.closeSession)
             ? '<button type="button" class="tree-add-button tree-menu-button" data-action="workspace-entity-menu"'
-              + ' aria-label="' + esc(session.name) + ' 的会话操作" aria-haspopup="menu" aria-expanded="false"'
+              + ' aria-label="' + esc(session.sshGroup || session.name) + ' 的会话操作" aria-haspopup="menu" aria-expanded="false"'
               + ' aria-controls="ms-sidebar-context-menu">' + TREE_DOTS_SVG + '</button>'
             : '');
         return '<div class="tree-session-group ' + (isActive ? 'active' : '') + '">'
           + '<div class="tree-session-row ' + (isActive ? 'active' : '') + '"'
           + ' data-sidebar-entity="session" data-server-id="' + esc(serverId) + '"'
           + ' data-provider="' + esc(workspace.provider) + '"'
-          + ' data-session="' + esc(session.id) + '" data-entity-name="' + esc(session.name) + '">'
+          + ' data-session="' + esc(session.id) + '" data-entity-name="' + esc(session.sshGroup || session.name) + '">'
           + '<button type="button" class="tree-item" data-session-toggle="' + esc(session.id) + '"'
-          + ' data-rail-label="' + esc(String(session.name || '?').charAt(0)) + '"'
-          + ' title="' + esc(session.name) + '"'
+          + ' data-rail-label="' + esc(String(session.sshGroup || session.name || '?').charAt(0)) + '"'
+          + ' title="' + esc(session.sshGroup || session.name) + '"'
           + ' aria-expanded="' + (expanded ? 'true' : 'false') + '">'
-          + '<span class="tree-session-name">' + esc(session.name) + '</span>'
+          + '<span class="tree-session-name">' + esc(session.sshGroup || session.name) + '</span>'
           + sessionRightHtml
           + '<span class="cmd">' + windows.length + ' 个窗口</span>'
           + '</button>'
@@ -962,7 +962,7 @@
         return '<button type="button" class="radar-dot-btn' + (entry.current ? ' is-current' : '') + '"'
           + navAttrs + ' data-locate="1"'
           + ' data-status="' + esc(radarDotStatus) + '"'
-          + ' aria-label="' + esc(entry.win.name + ' · ' + entry.session.name) + '"'
+          + ' aria-label="' + esc(entry.win.name + ' · ' + (entry.session.sshGroup || entry.session.name)) + '"'
           + ' aria-describedby="ms-rail-radar-popover">'
           + '<span class="radar-window-badge">' + esc(badge) + '</span>'
           + '<span class="radar-perf-bar" data-perf-radar-win="' + esc(entry.win.id) + '" data-perf-server="' + esc(serverId) + '" aria-hidden="true" hidden></span>'
@@ -1029,7 +1029,7 @@
       var moreHtml = overflowCount > 0
         ? '<small class="rail-radar-more">+' + esc(String(overflowCount)) + ' 个窗格</small>'
         : '';
-      popover.innerHTML = '<strong>' + esc(win.name || win.id) + '</strong><small>' + esc(session.name) + '</small>'
+      popover.innerHTML = '<strong>' + esc(win.name || win.id) + '</strong><small>' + esc(session.sshGroup || session.name) + '</small>'
         + (rows ? '<div class="rail-radar-rows">' + rows + moreHtml + '</div>' : '');
       if (global.PerfTelemetry && typeof global.PerfTelemetry.schedulePatch === 'function') {
         global.PerfTelemetry.schedulePatch(popover);
@@ -1087,7 +1087,7 @@
           var panes = win.panes || [];
           var ap = panes.find(function (p) { return p.active; }) || panes[0];
           var cwd = (ap && (ap.cwd || ap.path)) || '';
-          var folder = cwd ? (cwd.split(/[\\/]+/).filter(Boolean).pop() || cwd) : session.name;
+          var folder = cwd ? (cwd.split(/[\\/]+/).filter(Boolean).pop() || cwd) : (session.sshGroup || session.name);
           var key = cwd || ('session:' + session.id);
           if (!groups[key]) {
             groups[key] = { label: folder, cwd: cwd, items: [] };
@@ -1359,7 +1359,7 @@
           var session = this._findSession(workspace, params.sessionId);
           var win = this._findWindow(session, params.windowId);
           title.textContent = win ? (win.index + ' ' + win.name) : '选择工作区';
-          subtitle.textContent = session ? session.name : (server ? server.name : serverId);
+          subtitle.textContent = session ? (session.sshGroup || session.name) : (server ? server.name : serverId);
         }
       } else {
         title.textContent = this._titleFor(route);
@@ -1716,6 +1716,7 @@
       if (!route || !route.name) return '终端工作台';
       if (route.name === 'servers') return '状态';
       if (route.name === 'settings') return '设置';
+      if (route.name === 'ssh') return 'SSH 管理';
       if (route.name === 'server') {
         var slots = global.PanelSlots && global.PanelSlots.serverSections;
         var entry = slots && (slots.get(route.params.section) || slots.get(this.defaultStatusSection()));
@@ -1858,7 +1859,7 @@
         paneName = '';
       }
       var previousTitle = pageTitle.textContent;
-      var titleText = (win && paneName) ? paneName : (win ? win.name : (session ? session.name : '终端工作台'));
+      var titleText = (win && paneName) ? paneName : (win ? win.name : (session ? (session.sshGroup || session.name) : '终端工作台'));
       if (params.titleOnly && win) {
         var usePaneSwitcherFast = Boolean(paneName || (win.panes || []).length > 1);
         var titleActionFast = usePaneSwitcherFast ? 'pane-switcher' : 'window-switcher';
@@ -1881,7 +1882,7 @@
           existingTrigger.setAttribute('aria-label', (usePaneSwitcherFast ? '切换窗格，当前 ' : '切换窗口，当前 ') + titleText);
           this._setHeaderCopy(
             session && win
-              ? (paneName ? [hostMeta.text, session.name, win.name, paneName].join(' / ') : [hostMeta.text, session.name, win.name].join(' / '))
+              ? (paneName ? [hostMeta.text, session.sshGroup || session.name, win.name, paneName].join(' / ') : [hostMeta.text, session.sshGroup || session.name, win.name].join(' / '))
               : null
           );
           return;
@@ -1892,7 +1893,7 @@
         && pageTitle.contains(this._serverPickerAnchor)
         ? this._serverPickerAnchor.getAttribute('data-action') : null;
       var parts = [hostMeta];
-      if (session) parts.push({ text: session.name, kind: 'session', serverId: serverId, sessionId: session.id });
+      if (session) parts.push({ text: session.sshGroup || session.name, kind: 'session', serverId: serverId, sessionId: session.id });
       if (win && paneName) parts.push({ text: win.name, kind: 'window', serverId: serverId, sessionId: session.id, windowId: win.id });
       this._renderCrumb(crumb, parts);
       if (win) {
@@ -1943,7 +1944,7 @@
       this._animateTerminalWindowChange(workspace, session, win);
       this._setHeaderCopy(
         session && win
-          ? (paneName ? [hostMeta.text, session.name, win.name, paneName].join(' / ') : [hostMeta.text, session.name, win.name].join(' / '))
+          ? (paneName ? [hostMeta.text, session.sshGroup || session.name, win.name, paneName].join(' / ') : [hostMeta.text, session.sshGroup || session.name, win.name].join(' / '))
           : null
       );
     },
@@ -2455,7 +2456,7 @@
             + (win ? '' : ' disabled')
             + navAttrs + '>'
             + self._crumbOptionStatusHtml(statusInfo, isCurrent)
-            + '<span class="crumb-option-name">' + esc(session.name) + '</span>'
+            + '<span class="crumb-option-name">' + esc(session.sshGroup || session.name) + '</span>'
             + '<span class="crumb-option-meta">' + esc(String(winCount)) + ' 窗口</span>'
             + '</button>';
         }).join('')
@@ -2500,7 +2501,7 @@
         ? '<div class="crumb-popover-footer"><button type="button" class="crumb-popover-action" data-action="new-window"'
           + ' data-server-id="' + esc(sid) + '"'
           + ' data-session="' + esc(session.id) + '"'
-          + ' data-entity-name="' + esc(session.name) + '"'
+          + ' data-entity-name="' + esc(session.sshGroup || session.name) + '"'
           + ' data-provider="' + esc((workspace && workspace.provider) || '') + '">+ 新建窗口</button></div>'
         : '';
       popover.innerHTML = listHtml + footerHtml;

@@ -31,6 +31,7 @@ describe('isRelayable', () => {
     for (const path of ['/api/auth/login', '/api/servers', '/api/servers/x/probe', '/api/plugins/a/mcp',
       '/api/managed-resources', '/api/appearance', '/api/appearance/wallpapers/wp-1234567890abcdef.png',
       '/api/preview-sites', '/api/share', '/api/share/lan-host',
+      '/api/ssh', '/api/ssh/connections', '/api/ssh/export', '/api/SSH/connections', '/api/%73sh',
       '/api/scratch-hub', '/api/scratch-hub/state', '/api/scratch-hub/dict',
       '/api/SCRATCH-HUB/state', '/api/%73cratch-hub/state',
       '/api/%73ervers', '/api/SERVERS', '/api//auth/login', '/api/%73hare',

@@ -355,6 +355,53 @@ npm run build:android              # build the Android APK
 
 Questions, bugs, or feature ideas? Open an issue on [GitHub Issues](https://github.com/hungry-yue-s/anymux/issues).
 
+## SSH Management
+
+Open **SSH 管理** directly below **终端** in the desktop navigation, or **SSH** beside **终端** in the mobile navigation.
+
+- **Connections**: expandable groups, search by label/group/host/account, and Connect / Edit / Delete. Group and Keychain label accept existing choices or new text.
+- **Keychain**: reusable label, username, and password entries. Selecting a Keychain fills the connection form. **Save keychain** saves immediately, even when the connection form is later canceled. Saving a connection with a new Keychain label creates both records atomically; leaving it blank stores credentials only in that connection.
+- Connections reference saved Keychains by ID. Updating a Keychain applies to every referencing connection. A referenced Keychain must be unlinked from its connections before deletion.
+- Delete requires two clicks on the same button within five seconds.
+- **Connect** opens a window in the connection group's local tmux session and navigates to it in the workbench. OpenSSH performs host-key verification; first-time fingerprints, private-key passphrases, and MFA prompts remain interactive. A blank password uses regular OpenSSH authentication (including ssh-agent and local SSH config). Failed SSH attempts keep their error output visible until Enter is pressed.
+
+Pane shortcuts remain available: **Command/Ctrl+D** splits left/right, **Command/Ctrl+Shift+D** splits top/bottom, and **Command/Ctrl+Shift+X** closes the active pane when more than one exists. The macOS app also maps **Command+W** to closing the active pane. These actions keep the terminal and its WebSocket mounted.
+
+### Local encrypted storage
+
+Paths are relative to the home directory of the account running the **panel server**, including when accessing the panel from another computer:
+
+| File | Purpose |
+|------|---------|
+| `~/.ssh/ssh-store.json.aes` | Connections and Keychains encrypted with AES-256-GCM |
+| `~/.ssh/ssh-store.key` | Random 256-bit local encryption key, created on first save |
+| `~/.ssh/ssh-store-export.json.aes` | Default encrypted migration backup |
+
+The store and key are created with owner-only `0600` permissions. Writes are serialized and use an atomic file replacement. A missing key or invalid ciphertext is reported without resetting the existing store.
+
+The local key is protected by OS file permissions, not a separate unlock password or the OS Keychain application. Anyone who can read both files as the same OS account can decrypt the store. Access control follows the panel's existing authentication; use authenticated HTTPS when exposing the panel to other devices. List responses omit passwords; credentials are fetched only when opening an editor or selecting a Keychain and are never saved in browser storage.
+
+OpenSSH 8.4+ is required for saved-password login ([`SSH_ASKPASS_REQUIRE=force`](https://man.openbsd.org/OpenBSD-7.0/ssh.1)). Passwords travel from the local credential helper to OpenSSH through its askpass pipe, rather than command arguments or shell history. The helper must remain executable and uses the same Node runtime as the panel.
+
+### Export and import
+
+1. Choose **Export**, enter an absolute destination path (or `~/…`) and a strong migration password. The file must end in `.json.aes`. Existing files are preserved; choose a new filename for each backup.
+2. Copy the encrypted backup to the other computer.
+3. Choose **Import**, select the backup file, enter the same migration password, and confirm replacement of the destination's Connections and Keychain data. Export destination data first if it needs to be retained.
+
+Import also accepts Warp's machine-local `~/.warp/ssh/ssh-store.json.aes` without a migration password. Because its key is derived from the source directory, home directory, OS user, and operating system, it can only be decrypted by the same local environment that created it. Warp `Keychain` and inline credential references are converted to the panel store schema, then re-encrypted with the panel's local key.
+
+Migration backups use AES-256-GCM with a fresh salt and a password-derived scrypt key (`N=32768, r=8, p=1`). They contain connection data and ID references, with no source machine key, home path, or system metadata. Import re-encrypts with the destination's local key. Wrong passwords, invalid data, oversized files (8 MB maximum), and broken references leave the destination store unchanged. Host addresses and SSH usernames remain exactly the user-configured connection values; `known_hosts`, private keys, and SSH config files are not included.
+
+### SSH checks
+
+```bash
+npm run test:ssh
+npm run test:ssh:coverage
+```
+
+These cover temporary encrypted files, authenticated APIs, DOM interactions, migration, and the OpenSSH subprocess/askpass boundary using an isolated mock SSH executable. Core backend coverage thresholds are 80%. `test/fixtures/ssh-preview.html` is a read-only, server-free UI fixture with disposable sample data. Automated checks do not establish a real remote SSH login or a deployed service restart.
+
 ## License &amp; Credits
 
 - Code is licensed under the **ISC** license (see [package.json](package.json)).

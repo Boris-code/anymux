@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SSH manager · isolated UI fixture</title>
+  <link rel="stylesheet" href="../../plugins/ui/client/css/style.css">
+  <link rel="stylesheet" href="../../plugins/ssh-manager/client/css/ssh-manager.css">
+  <style>body { overflow: auto; } #content { height: 100vh; padding: 0; }</style>
+</head>
+<body>
+  <main id="content"></main>
+  <script>
+    // Disposable preview data, entirely in memory. This fixture never calls a server.
+    var data = {
+      connections: [
+        { id: 'c1', label: 'Build runner', group: 'Development', host: 'build.example.test', port: 22, username: 'developer', keychainId: 'k1', keychainLabel: 'Development account' },
+        { id: 'c2', label: 'API staging', group: 'Development', host: '192.0.2.15', port: 2222, username: 'developer', keychainId: 'k1', keychainLabel: 'Development account' },
+        { id: 'c3', label: 'Sandbox', group: 'Personal', host: 'sandbox.example.test', port: 22, username: 'tester', keychainId: null }
+      ],
+      keychains: [
+        { id: 'k1', label: 'Development account', username: 'developer', usedBy: 2 },
+        { id: 'k2', label: 'Sandbox account', username: 'tester', usedBy: 0 }
+      ]
+    };
+    var api = {
+      get: async function () { return { data: structuredClone(data) }; },
+      post: async function (path) {
+        var parts = path.split('/');
+        if (parts[5] === 'credentials') return { data: Object.assign({}, data[parts[3]].find(function (item) { return item.id === parts[4]; }), { password: 'preview-only' }) };
+        throw new Error('只读界面预览；保存、连接和迁移由自动化测试验证。');
+      },
+      put: async function () { throw new Error('只读界面预览'); },
+      delete: async function () { throw new Error('只读界面预览'); }
+    };
+  </script>
+  <script src="../../plugins/ssh-manager/client/js/ssh-manager.js"></script>
+  <script>SshManager.render(document.querySelector('#content'));</script>
+</body>
+</html>

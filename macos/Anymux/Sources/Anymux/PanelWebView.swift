@@ -663,6 +663,32 @@ struct PanelWebView: NSViewRepresentable {
 
 @MainActor
 final class PanelWKWebView: WKWebView {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let commandOnly = modifiers.contains(.command) &&
+            !modifiers.contains(.option) && !modifiers.contains(.control)
+        let isPaneShortcut = commandOnly &&
+            (key == "d" ||
+             (key == "w" && !modifiers.contains(.shift)) ||
+             (key == "x" && modifiers.contains(.shift)))
+        if isPaneShortcut {
+            if !event.isARepeat {
+                dispatchPaneShortcut(key: key, shift: modifiers.contains(.shift))
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func dispatchPaneShortcut(key: String, shift: Bool) {
+        let webKey = key == "w" ? "x" : key
+        let webShift = key == "w" ? true : shift
+        let script = "document.dispatchEvent(new KeyboardEvent('keydown',{key:'\(webKey)',metaKey:true,shiftKey:\(webShift)}))"
+        evaluateJavaScript(script)
+    }
+
+
     private var integratedTitlebar = false
     private weak var titlebarDragArea: PanelTitlebarDragView?
     private var titlebarDragHeight: NSLayoutConstraint?

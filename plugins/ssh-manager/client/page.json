@@ -1,0 +1,8 @@
+{
+  "serve": ["."],
+  "head": [{ "order": 58, "style": "/css/ssh-manager.css" }],
+  "body": [
+    { "order": 325, "script": "/js/ssh-manager.js" },
+    { "order": 397, "script": "/js/pane-shortcuts.js" }
+  ]
+}

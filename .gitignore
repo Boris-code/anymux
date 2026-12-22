@@ -10,6 +10,7 @@ node_modules/
 .claude/worktrees/
 docs/superpowers/
 /dist/
+/coverage/
 /macos/Anymux/.build/
 /macos/TmuxPanel/.build/
 

@@ -34,6 +34,8 @@ plugins:
   # Sessions, windows, panes and the terminals attached to them
   - id: workspace
     use: workspace
+  - id: ssh-manager
+    use: ssh-manager
   - id: status
     use: status
   - id: terminal

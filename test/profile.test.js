@@ -47,7 +47,7 @@ describe('readProfile', () => {
     expect(node.every((id) => panel.includes(id))).toBe(true);
     expect(panel.filter((id) => !node.includes(id)).sort()).toEqual([
       'basic-mode', 'browser', 'client', 'hub-links', 'hub-relay', 'lan-ip-sync', 'layouts', 'markdown', 'mosh-hub', 'node-installer',
-      'roaming', 'server-health', 'server-registry', 'servers', 'share', 'ui',
+      'roaming', 'server-health', 'server-registry', 'servers', 'share', 'ssh-manager', 'ui',
       'workbench',
     ]);
     // Same ids, same order: a user's patch applies to either.

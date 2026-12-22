@@ -349,6 +349,25 @@ npm run build:macos                # 构建 macOS 客户端（npm run test:macos
 npm run build:android              # 构建 Android APK
 ```
 
+## SSH 连接管理
+
+从主导航中“终端”下方的 **SSH 管理** 打开。连接可按分组展开，支持按名称、主机、账号搜索；Keychain 可在多个连接之间复用用户名与密码。
+
+- 点击 Connect，在面板所在机器的 tmux 中打开 SSH 窗口，再进入工作台；同一分组复用一个 Session。
+- Keychain 编辑会应用到所有引用它的连接；被引用的 Keychain 需要先解除引用才能删除。
+- 数据保存于运行面板账号的 `~/.ssh/ssh-store.json.aes`，使用 AES-256-GCM；本地密钥为 `~/.ssh/ssh-store.key`，权限为 `0600`。
+- 支持使用迁移密码导出、导入加密备份，以及导入同一机器、同一账号下的 Warp SSH store。导入需显式确认替换，错误密码或无效备份保持原数据。
+- 账号数据只由当前面板处理，沿用面板认证与本机信任设置；浏览器列表不保存密码。OpenSSH 的主机指纹、私钥口令和 MFA 提示继续在终端交互。
+
+窗格快捷键支持 **⌘/Ctrl+D** 左右分窗、**⌘/Ctrl+Shift+D** 上下分窗、**⌘/Ctrl+Shift+X** 关闭当前窗格。Mac 客户端也支持 **⌘W**。关闭操作保留最后一个窗格。
+
+```bash
+npm run test:ssh
+npm run test:ssh:coverage
+```
+
+存储、迁移及测试细节见 [English README — SSH Management](README.en.md#ssh-management)。
+
 遇到问题或有功能想法，欢迎在 [GitHub Issues](https://github.com/hungry-yue-s/anymux/issues) 提交反馈。
 
 ## 许可与致谢
