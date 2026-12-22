@@ -4174,6 +4174,19 @@
     });
   }
 
+  function isVisibleRailPane(pane, activePaneId) {
+    if (!pane) return false;
+    if (pane.visible === false || pane.hidden === true || pane.parked === true) return false;
+    var el = pane.paneEl || pane.railEl || pane.slotEl;
+    if (!el) return !activePaneId || pane.paneId === activePaneId;
+    if (el.isConnected === false) return false;
+    if (el.hidden) return false;
+    if (typeof el.closest === 'function' && el.closest('[hidden], .seam-stage-ghost, .is-offstage, .is-parked')) {
+      return false;
+    }
+    return true;
+  }
+
   function refreshPaneRail(force) {
     var session = window.Workbench && typeof window.Workbench.focusedSession === 'function'
       ? window.Workbench.focusedSession()
@@ -4183,13 +4196,18 @@
       return Promise.resolve();
     }
     var snapshot = session.getPaneRailSlots();
-    var panes = (snapshot && snapshot.panes) || [];
-    if (!panes.length || !PanelSlots.hasPlugin('git', snapshot.serverId)) {
+    var allPanes = (snapshot && snapshot.panes) || [];
+    if (!allPanes.length || !PanelSlots.hasPlugin('git', snapshot.serverId)) {
       closePopover();
       return Promise.resolve();
     }
-    if (!force && document.visibilityState !== 'visible') return Promise.resolve();
+    if (!force && (document.visibilityState !== 'visible' || document.hidden === true)) return Promise.resolve();
     if (railBusy && !force) return Promise.resolve();
+
+    var panes = allPanes.filter(function (pane) {
+      return isVisibleRailPane(pane, session.activePaneId);
+    });
+    if (!panes.length) return Promise.resolve();
 
     railBusy = true;
     var asked = ++railAsked;
@@ -4205,6 +4223,9 @@
       var paneMap = (data && data.panes) || {};
       var updatedPaneIds = [];
       var activeKeys = new Set();
+      allPanes.forEach(function (pane) {
+        activeKeys.add(railPaneKey(serverId, pane.paneId));
+      });
       panes.forEach(function (pane) {
         var key = railPaneKey(serverId, pane.paneId);
         activeKeys.add(key);
@@ -4452,7 +4473,11 @@
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') refreshPaneRail(false);
   });
-  setInterval(function () { refreshPaneRail(false); }, 15000);
+  setInterval(function () {
+    if (document.visibilityState === 'visible' && document.hidden !== true) {
+      refreshPaneRail(false);
+    }
+  }, 60000);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { schedulePaneRail(400); });
   else setTimeout(function () { schedulePaneRail(400); }, 0);
 })();

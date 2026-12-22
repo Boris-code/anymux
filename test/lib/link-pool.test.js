@@ -83,6 +83,7 @@ describe('LinkPool', () => {
   });
 
   it('reports basic mode when the panel is not installed, and trusts that briefly', async () => {
+    expect(NOT_INSTALLED_TTL_MS).toBe(300_000);
     ensure.mockRejectedValue(new AppError(ErrorCode.NODE_NOT_INSTALLED, 'no pairing file'));
     await expect(pool.mode('api-linux')).resolves.toBe('basic');
     await expect(pool.mode('api-linux')).resolves.toBe('basic');

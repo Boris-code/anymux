@@ -497,6 +497,41 @@ describe('agent-status core detection and fusion', () => {
       prompt: 'Keep metadata',
       shortModel: 'gemini-4',
     });
+
+    // Regression: exited shell with acknowledged done past DONE_FRESH_MS must NOT flip-flop when prevStatus is null
+    const hookExpired = { status: 'done', agentType: 'antigravity', cwd: '/repo', windowId: '@1', updatedAt: expired };
+    const ackedAfterDone = expired + 1_000;
+    expect(fusePaneAgentStatus({
+      pane: { id: '%27', command: 'fish', path: '/repo', windowId: '@1' },
+      hookState: hookExpired,
+      prevStatus: null,
+      ackedAt: ackedAfterDone,
+      now,
+    })).toBeNull();
+    // Second consecutive tick with prevStatus still null remains null (zero period-2 oscillation)
+    expect(fusePaneAgentStatus({
+      pane: { id: '%27', command: 'fish', path: '/repo', windowId: '@1' },
+      hookState: hookExpired,
+      prevStatus: null,
+      ackedAt: ackedAfterDone,
+      now: now + 3_000,
+    })).toBeNull();
+    // A newer done event after ackedAt stays visible & unread even past DONE_FRESH_MS
+    expect(fusePaneAgentStatus({
+      pane: { id: '%27', command: 'fish', path: '/repo', windowId: '@1' },
+      hookState: hookExpired,
+      prevStatus: null,
+      ackedAt: expired - 1_000,
+      now,
+    })).toMatchObject({ status: 'done', unread: true });
+    // Within DONE_FRESH_MS, ackedAt >= hookUpdatedAt keeps done visible with unread: false
+    expect(fusePaneAgentStatus({
+      pane: { id: '%27', command: 'fish', path: '/repo', windowId: '@1' },
+      hookState: { status: 'done', agentType: 'antigravity', cwd: '/repo', windowId: '@1', updatedAt: withinWindow },
+      prevStatus: null,
+      ackedAt: withinWindow + 500,
+      now,
+    })).toMatchObject({ status: 'done', unread: false });
   });
 
   it('detects Codex Action Required titles, queued follow-up question screens, and escalates working -> permission', () => {

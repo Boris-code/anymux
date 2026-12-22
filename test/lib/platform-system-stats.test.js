@@ -1,13 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   _resetSystemCpuForTests,
+  DISK_STATS_CACHE_MS,
   parseDarwinDf,
   parseDarwinIostat,
   parseDarwinSwap,
   parseDarwinVmStat,
+  readDiskStats,
   sampleDarwinDiskIoDelta,
   sampleSystemCpuPercent,
 } from '../../lib/platform-system-stats.js';
+import { sampleWindowStats, _resetWindowStatsCacheForTests } from '../../lib/api/window-stats.js';
 
 describe('Darwin host metric parsers', () => {
   it('parses swap units', () => {
@@ -84,5 +87,31 @@ describe('system CPU delta sampling', () => {
     expect(sampleDarwinDiskIoDelta(12_000_000, 3_000)).toBeCloseTo(1_000_000, 5);
     // Counter drop (e.g. external disk ejected) clamps to 0 instead of going negative
     expect(sampleDarwinDiskIoDelta(5_000_000, 4_000)).toBe(0);
+  });
+
+  it('caches readDiskStats for 30s and allows sampleWindowStats({ includeDiskAndSwap: false }) without poisoning full cache', async () => {
+    expect(DISK_STATS_CACHE_MS).toBe(30_000);
+    _resetSystemCpuForTests();
+    _resetWindowStatsCacheForTests();
+
+    const firstDisks = await readDiskStats();
+    const secondDisks = await readDiskStats();
+    expect(secondDisks).toEqual(firstDisks);
+    if (firstDisks.length > 0) {
+      expect(secondDisks[0]).not.toBe(firstDisks[0]); // defensive shallow clone
+    }
+
+    const light = await sampleWindowStats({ includeDiskAndSwap: false });
+    expect(light.disks).toEqual([]);
+    expect(light.total.systemSwapTotal).toBe(0);
+    expect(light.total.systemSwapUsed).toBe(0);
+
+    // Subsequent full request MUST NOT reuse the diskless lightweight snapshot
+    const full = await sampleWindowStats({ includeDiskAndSwap: true });
+    expect(Array.isArray(full.disks)).toBe(true);
+    if (firstDisks.length > 0) {
+      expect(full.disks.length).toBeGreaterThan(0);
+    }
+    _resetWindowStatsCacheForTests();
   });
 });

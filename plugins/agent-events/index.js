@@ -40,7 +40,7 @@ export function pruneSessionPaneMap(sessionPaneMap, livePanes = [], maxEntries =
   }
 }
 
-export function createTmuxEventValidator({ getTmux, now = () => Date.now(), cacheTtlMs = 2000 } = {}) {
+export function createTmuxEventValidator({ getTmux, getCachedServerInstance = null, now = () => Date.now(), cacheTtlMs = 2000 } = {}) {
   let cachedInstance = null;
   let cachedAt = 0;
   let inFlight = null;
@@ -76,8 +76,26 @@ export function createTmuxEventValidator({ getTmux, now = () => Date.now(), cach
     },
     async validate(body) {
       const incomingPid = extractTmuxServerPid(body);
+      const sharedInstance = typeof getCachedServerInstance === 'function'
+        ? (getCachedServerInstance() || null)
+        : null;
+      if (sharedInstance) {
+        const sharedPid = String(sharedInstance).split(':')[0];
+        if (!incomingPid || (sharedPid && incomingPid === sharedPid)) {
+          cachedInstance = sharedInstance;
+          cachedAt = now();
+          return { ignore: false, patch: { serverInstance: sharedInstance } };
+        }
+      }
       const tmux = typeof getTmux === 'function' ? getTmux() : null;
       if (!tmux || typeof tmux.getServerInstance !== 'function') {
+        if (sharedInstance) {
+          const sharedPid = String(sharedInstance).split(':')[0];
+          if (incomingPid && (!sharedPid || incomingPid !== sharedPid)) {
+            return { ignore: true, reason: 'tmux_server_mismatch' };
+          }
+          return { ignore: false, patch: { serverInstance: sharedInstance } };
+        }
         return { ignore: false, patch: null };
       }
       const currentNow = now();
@@ -178,7 +196,10 @@ export function apply(ctx, options = {}) {
   const inFlightHydrations = new Map();
   let hydrationEpoch = 0;
   const sessionPaneMap = new Map();
-  const validator = createTmuxEventValidator({ getTmux: () => activeTmux });
+  const validator = createTmuxEventValidator({
+    getTmux: () => activeTmux,
+    getCachedServerInstance: () => statusMonitor?.getServerInstance?.() ?? statusMonitor?._serverInstance ?? null,
+  });
 
   const resetHydrationState = () => {
     hydrationEpoch += 1;

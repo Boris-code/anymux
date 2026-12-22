@@ -249,6 +249,13 @@ body.blk-dragging iframe, body.blk-resizing iframe, body.blk-resizing-float ifra
   .blk-btn, .blk-input, .blk-switch-track, .blk-switch-track::after, .blk-diff-filehead .blk-svg,
   .git-head-jump, .git-graph-edge, .git-graph-dot, .git-log-row > * { transition: none !important; }
 }
+html.is-window-blurred .fp-dock-tab-item.is-busy .blk-svg,
+html.is-window-blurred .browser-stage.is-loading::after,
+html.is-window-blurred .theme-preview-cursor,
+html.is-window-blurred .host-dot.is-degraded,
+html.is-window-blurred .host-dot.is-checking {
+  animation-play-state: paused !important;
+}
 
 /* --- menus ------------------------------------------------------------------------- */
 

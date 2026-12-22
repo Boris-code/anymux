@@ -565,7 +565,8 @@ describe('pane_tty parsing', () => {
 
     const snap = await api.snapshotServerState();
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain(`Y${SEP}#{pane_id}${SEP}#{pane_tty}`);
+    const formatArg = calls[0].find((arg) => typeof arg === 'string' && arg.startsWith(`C${SEP}`));
+    expect(formatArg).toContain('#{pane_tty}');
     expect(snap.paneCommandsBySession.get('$1')[0].tty).toBe('/dev/pts/3');
   });
 

@@ -14,7 +14,7 @@ export const name = 'agent-docs';
 
 export const inject = ['http', 'fileAccess', 'tmux', 'timer'];
 
-const SCAN_MS = 2000;
+export const SCAN_MS = 5000;
 
 /** @param {{ watch?: boolean, scanMs?: number }} [config] */
 export function apply(ctx, config) {
@@ -29,6 +29,7 @@ export function apply(ctx, config) {
 
   let dockStore = null;
   let workspaceService = null;
+  let statusMonitor = null;
   ctx.inject(['dock'], (innerCtx) => {
     dockStore = innerCtx.dock;
     innerCtx.effect(() => () => {
@@ -40,6 +41,12 @@ export function apply(ctx, config) {
     innerCtx.effect(() => () => {
       if (workspaceService === innerCtx.workspace) workspaceService = null;
     }, 'agent-docs.workspace');
+  });
+  ctx.inject(['status'], (innerCtx) => {
+    statusMonitor = innerCtx.status;
+    innerCtx.effect(() => () => {
+      if (statusMonitor === innerCtx.status) statusMonitor = null;
+    }, 'agent-docs.status');
   });
 
   let disposed = false;
@@ -97,8 +104,19 @@ export function apply(ctx, config) {
   };
 
   if (config?.watch !== false) {
+    const listPanes = () => {
+      const live = statusMonitor?.getLivePaneDescriptors?.();
+      if (Array.isArray(live) && live.length > 0) {
+        return Promise.resolve(live.map((p) => ({
+          paneId: p.paneId,
+          windowId: p.windowId || '',
+          path: p.path || '',
+        })));
+      }
+      return ctx.tmux.listPanePaths();
+    };
     const watcher = new DocWatcher({
-      listPanes: () => ctx.tmux.listPanePaths(),
+      listPanes,
       roots,
       emit: (event) => { emitDocEvent(event); },
     });

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import http from 'node:http';
-import { AgentEventService, agentEventDedupeKey, extractTmuxServerPid, normalizeAgentEvent } from '../../lib/agent-events.js';
+import { AgentEventService, PERSIST_DEBOUNCE_MS, agentEventDedupeKey, extractTmuxServerPid, normalizeAgentEvent } from '../../lib/agent-events.js';
 import { createAgentEventsRouter } from '../../lib/api/agent-events.js';
 import { apply as applyAgentEventsPlugin, createTmuxEventValidator, pruneSessionPaneMap } from '../../plugins/agent-events/index.js';
 
@@ -1374,5 +1374,96 @@ describe('agent events API', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('skips redundant persistence on unchanged sidechain tool bumps, clears decayed exited done, and reuses cached serverInstance', async () => {
+    expect(PERSIST_DEBOUNCE_MS).toBe(2_000);
+    let now = 5_000_000;
+    const svc = new AgentEventService({ now: () => now });
+    const scheduleSpy = vi.spyOn(svc._store, 'schedule');
+
+    // Main conversation starts working
+    svc.ingest({
+      agent: 'antigravity',
+      event: 'PreInvocation',
+      paneId: '%27',
+      conversationId: 'root-27',
+      lastUserInput: 'Work',
+    });
+    expect(scheduleSpy).toHaveBeenCalledTimes(1);
+
+    // First sidechain subagent event adds subagent -> persists
+    now += 1_000;
+    const sub1 = svc.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%27',
+      conversationId: 'child-1',
+      parentConversationId: 'root-27',
+      toolName: 'read_file',
+    });
+    expect(sub1.ignored).toBe(true);
+    expect(scheduleSpy).toHaveBeenCalledTimes(2);
+
+    // Repeated sidechain tool calls for the same working subagent only bump updatedAt -> NO persist churn
+    now += 1_000;
+    svc.ingest({
+      agent: 'antigravity',
+      event: 'PostToolUse',
+      paneId: '%27',
+      conversationId: 'child-1',
+      parentConversationId: 'root-27',
+      toolName: 'read_file',
+    });
+    now += 1_000;
+    svc.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%27',
+      conversationId: 'child-1',
+      parentConversationId: 'root-27',
+      toolName: 'grep_search',
+    });
+    expect(scheduleSpy).toHaveBeenCalledTimes(2);
+
+    // Subagent finishes -> real state transition -> persists
+    now += 1_000;
+    svc.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%27',
+      conversationId: 'child-1',
+      parentConversationId: 'root-27',
+    });
+    expect(scheduleSpy).toHaveBeenCalledTimes(3);
+
+    // Main finishes -> clearDecayedExitedDone ignores unacked/fresh, clears once acked and past DONE_FRESH_MS
+    now += 1_000;
+    const doneAt = now;
+    svc.ingest({
+      agent: 'antigravity',
+      event: 'Stop',
+      paneId: '%27',
+      conversationId: 'root-27',
+    });
+    expect(svc.clearDecayedExitedDone('%27', { ackedAt: doneAt + 500, now: doneAt + 60_000 })).toBe(false);
+    expect(svc.clearDecayedExitedDone('%27', { ackedAt: doneAt - 1, now: doneAt + 40 * 60_000 })).toBe(false);
+    expect(svc.clearDecayedExitedDone('%27', { ackedAt: doneAt + 500, now: doneAt + 40 * 60_000 })).toBe(true);
+    expect(svc.getPaneState('%27')).toBeNull();
+
+    // createTmuxEventValidator reuses StatusMonitor cached serverInstance without spawning tmux
+    const getServerInstance = vi.fn(async () => '64933:1700000000');
+    const validator = createTmuxEventValidator({
+      getTmux: () => ({ getServerInstance }),
+      getCachedServerInstance: () => '64933:1700000000',
+    });
+    const ok = await validator.validate({ tmuxServerPid: '64933' });
+    expect(ok).toEqual({ ignore: false, patch: { serverInstance: '64933:1700000000' } });
+    expect(getServerInstance).not.toHaveBeenCalled();
+
+    // PID mismatch still verifies against live tmux
+    const mismatch = await validator.validate({ tmuxServerPid: '99999' });
+    expect(mismatch).toEqual({ ignore: true, reason: 'tmux_server_mismatch' });
+    expect(getServerInstance).toHaveBeenCalledTimes(1);
   });
 });

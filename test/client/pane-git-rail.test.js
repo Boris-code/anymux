@@ -457,4 +457,46 @@ describe('per-pane Git rail & worktree-aware Git preview', () => {
     expect(win.Blocks._paneGit.get('%1', 'local')).toEqual(payloadsByServer.local.panes['%1'].repos);
     expect(win.Blocks._paneGit.get('%2', 'local')).toBeNull();
   });
+
+  it('queries only visible/connected panes and skips polling when document is hidden', async () => {
+    const queried = [];
+    const { win, doc, rail1, slot1, rail2, slot2 } = setupEnv({
+      paneReposAnswer: (query) => {
+        queried.push(query.paneIds);
+        return {
+          panes: {
+            '%1': { cwd: '/Users/me/proj/app-main', repos: [{ root: '/Users/me/proj/app-main', repoName: 'app-main', branch: 'main', dirtyCount: 0, source: 'cwd' }] },
+          },
+        };
+      },
+    });
+    // Detach pane %2 (simulating hidden/offstage Cockpit card)
+    rail2.remove();
+    const detachedPaneEl = doc.createElement('div');
+    win.Workbench = {
+      focusedSession: () => ({
+        target: { serverId: 'local', windowId: '@0' },
+        activePaneId: '%1',
+        getPaneRailSlots: () => ({
+          serverId: 'local',
+          windowId: '@0',
+          panes: [
+            { paneId: '%1', cwd: '/Users/me/proj/app-main', slotEl: slot1, railEl: rail1, paneEl: rail1 },
+            { paneId: '%2', cwd: '/Users/me/proj', slotEl: slot2, railEl: rail2, paneEl: detachedPaneEl },
+          ],
+        }),
+      }),
+    };
+
+    queried.length = 0;
+    await win.Blocks._paneGit.refresh(true);
+    await flush();
+    expect(queried).toEqual(['%1']);
+
+    // When document is hidden, non-forced refresh skips entirely
+    Object.defineProperty(doc, 'visibilityState', { value: 'hidden', configurable: true });
+    await win.Blocks._paneGit.refresh(false);
+    await flush();
+    expect(queried).toEqual(['%1']);
+  });
 });

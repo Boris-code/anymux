@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
@@ -6,14 +6,16 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPathGuard } from '../../lib/api/files.js';
-import { createGitRouter, runGit } from '../../lib/api/git.js';
+import { createGitRouter, runGit, SUMMARY_CACHE_TTL_MS } from '../../lib/api/git.js';
 import {
+  DISCOVER_PANE_REPOS_TTL_MS,
   PaneRepoTracker,
   bootstrapAntigravityPaneRepos,
   discoverPaneRepos,
   extractPathsFromAgentPayload,
   formatDisplayPath,
   inspectRepoIdentity,
+  invalidatePaneRepoDiscoveryCache,
 } from '../../lib/git/repo-discovery.js';
 import { IS_WINDOWS, toPosixPath } from '../../lib/msys.js';
 
@@ -384,5 +386,82 @@ describe('git repo discovery & worktree identity', () => {
     expect(roots50).toContain(apiPath(wtRepo));
     // Re-running is skipped once bootstrapped
     expect(await bootstrapAntigravityPaneRepos({ paneId: '%50', sessionId, tracker, home: fakeHome })).toBe(0);
+  });
+
+  it('caches discoverPaneRepos for 60s, invalidates on tracker updates, reuses StatusMonitor panes, and validates git HEAD/index mtime', async () => {
+    expect(DISCOVER_PANE_REPOS_TTL_MS).toBe(60_000);
+    expect(SUMMARY_CACHE_TTL_MS).toBe(20_000);
+
+    let clock = 10_000;
+    const tracker = new PaneRepoTracker({ roots: [apiPath(rootDir)], now: () => clock });
+    const spyRunGit = vi.fn((...args) => runGit(...args));
+    invalidatePaneRepoDiscoveryCache('%77');
+
+    // First call computes discovery
+    const first = await discoverPaneRepos({
+      paneId: '%77',
+      cwd: apiPath(mainRepo),
+      roots: [apiPath(rootDir)],
+      tracker,
+      runGit: spyRunGit,
+      now: () => clock,
+    });
+    const callsAfterFirst = spyRunGit.mock.calls.length;
+    expect(first.cwdRepoRoot).toBe(apiPath(mainRepo));
+
+    // Second call within 60s hits cache with zero extra git spawns
+    clock += 30_000;
+    const second = await discoverPaneRepos({
+      paneId: '%77',
+      cwd: apiPath(mainRepo),
+      roots: [apiPath(rootDir)],
+      tracker,
+      runGit: spyRunGit,
+      now: () => clock,
+    });
+    expect(spyRunGit.mock.calls.length).toBe(callsAfterFirst);
+    expect(second.candidates.map((c) => c.root)).toEqual(first.candidates.map((c) => c.root));
+
+    // Recording a new repo invalidates cache immediately
+    tracker.recordRepo('%77', externalRepo, { kind: 'write', silent: true });
+    const third = await discoverPaneRepos({
+      paneId: '%77',
+      cwd: apiPath(mainRepo),
+      roots: [apiPath(rootDir)],
+      tracker,
+      runGit: spyRunGit,
+      now: () => clock,
+    });
+    expect(third.candidates.map((c) => c.root)).toContain(apiPath(externalRepo));
+
+    // /pane-repos reuses StatusMonitor live pane metadata without spawning tmux list-panes -a,
+    // and repoSummary invalidates immediately when .git/HEAD or .git/index changes
+    const freshRepo = join(rootDir, 'mtime-check-repo');
+    initRepo(freshRepo, 'main');
+    await writeFile(join(freshRepo, 'f.txt'), 'v1\n');
+    commitFile(freshRepo, 'f.txt', 'v1\n', 'initial');
+
+    const tmuxRun = vi.fn(async () => '');
+    const app = express();
+    const roots = [apiPath(rootDir)];
+    const pathGuard = createPathGuard(roots);
+    app.use('/api/git', createGitRouter({
+      pathGuard,
+      tmux: { run: tmuxRun },
+      paneRepoTracker: tracker,
+      roots,
+      getLivePanes: () => [{ paneId: '%88', path: apiPath(freshRepo), agentType: '', sessionAgentId: '' }],
+    }));
+
+    const r1 = await request(app).get('/api/git/pane-repos?paneIds=%2588').expect(200);
+    expect(tmuxRun).not.toHaveBeenCalled();
+    expect(r1.body.data.panes['%88'].repos[0]).toMatchObject({ branch: 'main', dirtyCount: 0 });
+
+    // Create a new commit (updates .git/HEAD ref & .git/index) -> must invalidate cached summary immediately
+    await writeFile(join(freshRepo, 'staged.txt'), 'hello\n');
+    execFileSync('git', ['-C', freshRepo, 'add', 'staged.txt']);
+    const r2 = await request(app).get('/api/git/pane-repos?paneIds=%2588').expect(200);
+    expect(tmuxRun).not.toHaveBeenCalled();
+    expect(r2.body.data.panes['%88'].repos[0].dirtyCount).toBe(1);
   });
 });

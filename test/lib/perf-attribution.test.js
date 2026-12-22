@@ -645,5 +645,38 @@ describe('perf-attribution', () => {
         byComm: [],
       });
     });
+
+    it('filters non-same-UID and macOS system daemon prefixes before enqueueing in OrphanEnvCache', async () => {
+      const probedPids = [];
+      const orphanCache = new OrphanEnvCache({
+        probeFn: async (pids) => {
+          probedPids.push(...pids);
+          return new Map(pids.map((pid) => [pid, null]));
+        },
+      });
+      const panes = [makePane({ paneId: '%1', windowId: '@1', pid: 100 })];
+      const snapshot = makeSnapshot([
+        makeProc({ pid: 100, ppid: 50, uid: 501, comm: 'zsh', cmdline: 'zsh' }),
+        // Root-owned daemon -> filtered by uid
+        makeProc({ pid: 800, ppid: 1, uid: 0, cpuPercent: 5.0, rssKb: 65536, comm: 'audiomxd', cmdline: '/usr/sbin/audiomxd' }),
+        // Same-UID macOS system daemons -> filtered by /System/, /usr/libexec/, /sbin/
+        makeProc({ pid: 801, ppid: 1, uid: 501, cpuPercent: 2.0, rssKb: 65536, comm: 'WebKit', cmdline: '/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent' }),
+        makeProc({ pid: 802, ppid: 1, uid: 501, cpuPercent: 2.0, rssKb: 65536, comm: 'trustd', cmdline: '/usr/libexec/trustd --agent' }),
+        makeProc({ pid: 803, ppid: 1, uid: 501, cpuPercent: 2.0, rssKb: 65536, comm: 'launchd-sub', cmdline: '/sbin/launchd-helper' }),
+        // Real user-owned detached orphan -> MUST be enqueued
+        makeProc({ pid: 901, ppid: 1, uid: 501, cpuPercent: 2.0, rssKb: 65536, comm: 'node', cmdline: '/opt/homebrew/bin/node /Users/me/app/server.js' }),
+      ]);
+
+      const result = attributeProcesses({
+        panes,
+        snapshot,
+        orphanCache,
+        platform: 'darwin',
+        currentUid: 501,
+      });
+      expect(result.orphanCandidatesQueued).toBe(1);
+      await orphanCache.flush();
+      expect(probedPids).toEqual([901]);
+    });
   });
 });

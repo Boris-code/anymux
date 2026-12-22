@@ -625,6 +625,10 @@
   var _refetchByInstance = Object.create(null);
   var _tickTimer = null;
 
+  function _stripUpdatedAt(key, value) {
+    return key === 'updatedAt' ? undefined : value;
+  }
+
   function _snapshotSignature(snap) {
     return JSON.stringify({
       hasAgents: Boolean(snap && snap.hasAgents),
@@ -632,7 +636,7 @@
       panes: (snap && snap.panes) || {},
       windows: (snap && snap.windows) || {},
       sessions: (snap && snap.sessions) || {},
-    });
+    }, _stripUpdatedAt);
   }
 
   function _liveSnapshot(serverId) {
@@ -685,7 +689,7 @@
         : { hasAgents: false, serverInstance: '', updatedAt: Date.now(), panes: {}, windows: {}, sessions: {} };
       var nextSig = _snapshotSignature(next);
       if (_byServer[sid] && _sigByServer[sid] === nextSig) {
-        _byServer[sid].updatedAt = next.updatedAt;
+        _byServer[sid] = next;
         return;
       }
       _byServer[sid] = next;
@@ -945,6 +949,7 @@
       if (_tickTimer) return;
       if (typeof global.setInterval !== 'function') return;
       _tickTimer = global.setInterval(function () {
+        if (global.document && global.document.hidden) return;
         AgentStatus.refreshRelativeTimes();
       }, 30000);
     },
@@ -959,6 +964,38 @@
       _tickTimer = null;
     },
   };
+
+  function _installWindowFocusPauseHook() {
+    var doc = global.document;
+    var root = doc && doc.documentElement;
+    if (!root || !root.classList || global.__anymuxWindowBlurHookInstalled) return;
+    global.__anymuxWindowBlurHookInstalled = true;
+    var setBlurred = function (blurred) {
+      root.classList.toggle('is-window-blurred', Boolean(blurred));
+    };
+    if (doc.visibilityState === 'hidden') setBlurred(true);
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('blur', function () { setBlurred(true); });
+      global.addEventListener('focus', function () {
+        if (!doc.hidden) setBlurred(false);
+      });
+    }
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', function () {
+        if (doc.hidden) {
+          setBlurred(true);
+        } else if (typeof doc.hasFocus !== 'function' || doc.hasFocus()) {
+          setBlurred(false);
+        }
+      });
+      doc.addEventListener('anymux-native-activity', function (event) {
+        var state = event && event.detail && event.detail.state;
+        if (state === 'active') setBlurred(false);
+        else if (state === 'passive' || state === 'hidden') setBlurred(true);
+      });
+    }
+  }
+  _installWindowFocusPauseHook();
 
   global.AgentIcons = {
     DONE_FRESH_MS: DONE_FRESH_MS,

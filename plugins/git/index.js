@@ -88,11 +88,18 @@ export function apply(ctx) {
   }, 'git.paneRepoTracker');
 
   let dockStore = null;
+  let statusMonitor = null;
   ctx.inject(['dock'], (innerCtx) => {
     dockStore = innerCtx.dock;
     innerCtx.effect(() => () => {
       if (dockStore === innerCtx.dock) dockStore = null;
     }, 'git.dock');
+  });
+  ctx.inject(['status'], (innerCtx) => {
+    statusMonitor = innerCtx.status;
+    innerCtx.effect(() => () => {
+      if (statusMonitor === innerCtx.status) statusMonitor = null;
+    }, 'git.status');
   });
 
   const recordGitArrival = async (arrival) => {
@@ -119,6 +126,7 @@ export function apply(ctx) {
     tmux: ctx.tmux,
     paneRepoTracker,
     roots: ctx.fileAccess.roots,
+    getLivePanes: () => statusMonitor?.getLivePaneDescriptors?.() || null,
     resolveSource: (source) => resolvePreviewSource(ctx, source),
     recordGitArrival,
     broadcast: (event) => ctx.emit('status/event', event),

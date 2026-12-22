@@ -1461,7 +1461,17 @@ html[data-backdrop-active] #lp-view-popover {
   will-change: transform;
   backface-visibility: hidden;
   contain: layout style;
-  animation: seam-stage-spin 0.85s linear infinite;
+  animation: seam-stage-spin 0.85s steps(10, end) infinite;
+}
+html.is-window-blurred .seam-stage-dot .seam-stage-spinner,
+html.is-window-blurred .seam-takeover-dot,
+html.is-window-blurred .seam-wing-card[data-status="needs_you"]:not(.is-group-inner)::before,
+html.is-window-blurred .seam-wp-edge.is-attention,
+.wb-stage.is-parked .seam-stage-dot .seam-stage-spinner,
+.wb-stage.is-parked .seam-takeover-dot,
+.wb-stage.is-parked .seam-wing-card[data-status="needs_you"]:not(.is-group-inner)::before,
+.wb-stage.is-parked .seam-wp-edge.is-attention {
+  animation-play-state: paused !important;
 }
 .seam-stage-dot.working { color: var(--agent-working, var(--accent-blue, #38bdf8)); }
 .seam-stage-dot.working:not(.has-glyph)::after { opacity: 1; box-shadow: 0 0 8px currentColor; }

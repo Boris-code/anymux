@@ -84,10 +84,15 @@ export function createWorkbench(global, options = {}) {
   let storage; try { storage = global.localStorage; } catch { /* memory-only */ }
   const store = createViewStore(storage, options.storageScope || 'local');
   const Session = options.Session || SeamWindowSession;
-  const maxWarmViews = Number.isInteger(options.maxWarmViews) && options.maxWarmViews >= 0 ? options.maxWarmViews : 12;
+  const maxWarmViews = Number.isInteger(options.maxWarmViews) && options.maxWarmViews >= 0 ? options.maxWarmViews : 4;
   const PARK_IDLE_MS = Number.isInteger(options.parkIdleMs) && options.parkIdleMs >= 0 ? options.parkIdleMs : 5 * 60 * 1000;
-  const WARM_HOT_COUNT = Number.isInteger(options.warmHotCount) && options.warmHotCount >= 0 ? options.warmHotCount : 3;
-  const WARM_IDLE_EVICT_MS = Number.isInteger(options.warmIdleEvictMs) && options.warmIdleEvictMs >= 0 ? options.warmIdleEvictMs : 12 * 60 * 1000;
+  const WARM_HOT_COUNT = Number.isInteger(options.warmHotCount) && options.warmHotCount >= 0 ? options.warmHotCount : 1;
+  const WARM_IDLE_EVICT_MS = Number.isInteger(options.warmIdleEvictMs) && options.warmIdleEvictMs >= 0 ? options.warmIdleEvictMs : 5 * 60 * 1000;
+  const WARM_HOT_IDLE_EVICT_MS = Number.isInteger(options.warmHotIdleEvictMs) && options.warmHotIdleEvictMs >= 0
+    ? options.warmHotIdleEvictMs
+    : (options.warmIdleEvictMs !== undefined
+      ? (WARM_IDLE_EVICT_MS > 0 ? WARM_IDLE_EVICT_MS * 2 : 0)
+      : 5 * 60 * 1000);
   const tab = tabIdentity(global), pending = new Map(), warmCache = new Map(), supportedCache = new Map();
   const serverStageViews = new Map(), stageViewFetchPromises = new Map(), stageViewsUnsupported = new Set(), pendingStageViewSaves = new Map();
   let mounted = null, generation = 0, pendingFocusPane = null, pendingOpenViewId = null, parkIdleTimer = null, warmEvictTimer = null, lastAnnouncedSig = null, lastHeaderTitleSig = null;
@@ -839,7 +844,19 @@ export function createWorkbench(global, options = {}) {
         if (mounted !== owner) return;
         const run = async () => {
           if (action === 'add-pane') {
-            const { kind, paneId, label } = detail;
+            const { kind, paneId, label, mode } = detail;
+            const useStandaloneParked = mode === 'standalone' && Boolean(owner.session?.parkedStageSupported);
+            if (useStandaloneParked) {
+              const stageGrid = owner.session?.measureStageTargetGrid?.() || null;
+              const parkedOpts = {
+                mode: 'standalone',
+                ...(Number.isInteger(stageGrid?.cols) && stageGrid.cols >= 2 ? { cols: stageGrid.cols } : {}),
+                ...(Number.isInteger(stageGrid?.rows) && stageGrid.rows >= 2 ? { rows: stageGrid.rows } : {}),
+              };
+              if (kind === 'browser' || kind === 'doc') return api.splitRich({ direction: 'horizontal', paneId, kind, label, ...parkedOpts });
+              if (kind === 'diff') return api.openGitPreview({ paneId, mode: 'split-right', label, paneMode: 'standalone', cols: parkedOpts.cols, rows: parkedOpts.rows });
+              return api.split('horizontal', paneId, { label, ...parkedOpts });
+            }
             const targetId = paneId || context().paneId;
             const size = targetId ? (owner.session?.getPaneLayoutSize?.(targetId) || owner.session?.getPaneMeta?.(targetId)) : null;
             const preferVertical = Boolean(
@@ -1076,30 +1093,37 @@ export function createWorkbench(global, options = {}) {
     scheduleWarmEvictTimer();
   }
   function evictStaleWarmViews(now = Date.now()) {
-    if (WARM_IDLE_EVICT_MS <= 0 || warmCache.size <= WARM_HOT_COUNT) return;
-    let excess = warmCache.size - WARM_HOT_COUNT;
-    for (const [cachedId, cached] of [...warmCache.entries()]) {
-      if (excess <= 0) break;
-      if (now - (cached.parkedAt || 0) >= WARM_IDLE_EVICT_MS) {
+    if (!warmCache.size) return;
+    const entries = [...warmCache.entries()];
+    const hotStartIdx = Math.max(0, entries.length - WARM_HOT_COUNT);
+    for (let i = 0; i < entries.length; i++) {
+      const [cachedId, cached] = entries[i];
+      const ttl = i < hotStartIdx ? WARM_IDLE_EVICT_MS : WARM_HOT_IDLE_EVICT_MS;
+      if (ttl > 0 && now - (cached.parkedAt || 0) >= ttl) {
         warmCache.delete(cachedId);
         disposeOwner(cached);
-        excess--;
-      } else {
-        break;
       }
     }
   }
   function scheduleWarmEvictTimer() {
     clearWarmEvictTimer();
-    if (WARM_IDLE_EVICT_MS <= 0 || warmCache.size <= WARM_HOT_COUNT) return;
-    const oldest = warmCache.values().next().value;
-    if (!oldest) return;
-    const remaining = Math.max(1000, WARM_IDLE_EVICT_MS - (Date.now() - (oldest.parkedAt || 0)));
+    if (!warmCache.size) return;
+    const entries = [...warmCache.values()];
+    const hotStartIdx = Math.max(0, entries.length - WARM_HOT_COUNT);
+    const now = Date.now();
+    let nextRemaining = Infinity;
+    for (let i = 0; i < entries.length; i++) {
+      const ttl = i < hotStartIdx ? WARM_IDLE_EVICT_MS : WARM_HOT_IDLE_EVICT_MS;
+      if (ttl <= 0) continue;
+      const rem = ttl - (now - (entries[i].parkedAt || 0));
+      if (rem < nextRemaining) nextRemaining = rem;
+    }
+    if (!Number.isFinite(nextRemaining)) return;
     warmEvictTimer = global.setTimeout(() => {
       warmEvictTimer = null;
       evictStaleWarmViews();
       scheduleWarmEvictTimer();
-    }, remaining);
+    }, Math.max(50, nextRemaining));
   }
   function clearWarmCache() {
     clearWarmEvictTimer();
@@ -1499,10 +1523,13 @@ export function createWorkbench(global, options = {}) {
       return global.Api.post(workspaceApiUrl(selected.serverId, path), {
         paneId: targetPaneId || selected.paneId,
         direction,
+        ...(options?.mode ? { mode: options.mode } : {}),
+        ...(Number.isInteger(options?.cols) && options.cols >= 2 ? { cols: options.cols } : {}),
+        ...(Number.isInteger(options?.rows) && options.rows >= 2 ? { rows: options.rows } : {}),
         ...(label ? { label } : {}),
       });
     },
-    async splitRich({ direction = 'horizontal', paneId = null, kind = 'browser', payload = '', label, onBeforeRequest } = {}) {
+    async splitRich({ direction = 'horizontal', paneId = null, kind = 'browser', payload = '', label, mode, cols, rows, onBeforeRequest } = {}) {
       if (!['horizontal', 'vertical'].includes(direction)) throw new Error('无效分割方向');
       const resolvedLabel = await promptPaneLabel(label, { title: richPanePromptTitle(kind) });
       if (resolvedLabel === null) return null;
@@ -1514,6 +1541,9 @@ export function createWorkbench(global, options = {}) {
         paneId: paneId || selected.paneId,
         direction,
         kind,
+        ...(mode ? { mode } : {}),
+        ...(Number.isInteger(cols) && cols >= 2 ? { cols } : {}),
+        ...(Number.isInteger(rows) && rows >= 2 ? { rows } : {}),
         ...(payload ? { payload } : {}),
         ...(resolvedLabel ? { label: resolvedLabel } : {}),
       });
@@ -1587,7 +1617,7 @@ export function createWorkbench(global, options = {}) {
       mounted?.session?.requestResync?.(targetPane, true);
       return result;
     },
-    async openGitPreview({ paneId = null, mode = 'sidebar', label, onBeforeRequest } = {}) {
+    async openGitPreview({ paneId = null, mode = 'sidebar', label, paneMode, cols, rows, onBeforeRequest } = {}) {
       const owner = mounted;
       const current = context();
       const targetPane = paneId || current.paneId;
@@ -1614,10 +1644,10 @@ export function createWorkbench(global, options = {}) {
         return api.setPaneKind({ paneId: targetPane, kind: 'diff', payload: tilePayload });
       }
       if (mode === 'split-down') {
-        return api.splitRich({ direction: 'vertical', paneId: targetPane, kind: 'diff', payload: tilePayload, label: resolvedLabel, onBeforeRequest });
+        return api.splitRich({ direction: 'vertical', paneId: targetPane, kind: 'diff', payload: tilePayload, label: resolvedLabel, mode: paneMode, cols, rows, onBeforeRequest });
       }
       if (mode === 'split-right') {
-        return api.splitRich({ direction: 'horizontal', paneId: targetPane, kind: 'diff', payload: tilePayload, label: resolvedLabel, onBeforeRequest });
+        return api.splitRich({ direction: 'horizontal', paneId: targetPane, kind: 'diff', payload: tilePayload, label: resolvedLabel, mode: paneMode, cols, rows, onBeforeRequest });
       }
       throw new Error('无效的 Git 预览位置: ' + mode);
     },

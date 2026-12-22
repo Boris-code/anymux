@@ -1953,17 +1953,20 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     f.close();
   });
 
-  it('evicts oldest hidden WebGL contexts beyond LRU cap, releases canvas backing after delay, and skips redundant resize on same-size reveal', async () => {
+  it('evicts oldest hidden WebGL contexts beyond LRU cap, disposes WebGL + calls WEBGL_lose_context after grace delay, and skips redundant resize on same-size reveal', async () => {
     const f = fixture();
     const {
       MAX_RETAINED_HIDDEN_WEBGL_CONTEXTS,
+      HIDDEN_WEBGL_DISPOSE_DELAY_MS,
       createHiddenWebglRetentionRegistry,
-      isWebglCanvasBackingReleased,
     } = await import('../../plugins/workbench/client/terminal/webgl-retention.js');
-    expect(MAX_RETAINED_HIDDEN_WEBGL_CONTEXTS).toBe(6);
-    const registry = createHiddenWebglRetentionRegistry({ maxRetained: 2, releaseDelayMs: 40 });
+    expect(MAX_RETAINED_HIDDEN_WEBGL_CONTEXTS).toBe(2);
+    expect(HIDDEN_WEBGL_DISPOSE_DELAY_MS).toBeGreaterThanOrEqual(5_000);
+    expect(HIDDEN_WEBGL_DISPOSE_DELAY_MS).toBeLessThanOrEqual(8_000);
+    const registry = createHiddenWebglRetentionRegistry({ maxRetained: 2, disposeDelayMs: 45 });
     const webglAddons = [];
     const canvases = [];
+    const loseContextFns = [];
     f.win.WebglAddon = {
       WebglAddon: class {
         constructor() { this.disposed = false; this._lossHandlers = []; webglAddons.push(this); }
@@ -1977,12 +1980,19 @@ describe('SeamWindowSession multi-pane workbench session', () => {
       constructor(opts) {
         super(opts);
         const canvas = { width: 800, height: 600, isConnected: true };
+        const loseContext = vi.fn();
+        loseContextFns.push(loseContext);
+        const gl = {
+          canvas,
+          isContextLost: () => false,
+          getExtension: (name) => (name === 'WEBGL_lose_context' ? { loseContext } : null),
+        };
         canvases.push(canvas);
         this._core = {
           ...this._core,
           _renderService: {
             dimensions: { css: { cell: { width: 8.4, height: 18 } }, device: { canvas: { width: 800, height: 600 } } },
-            _renderer: { value: { _canvas: canvas, handleDevicePixelRatioChange: vi.fn(), handleResize: vi.fn() } },
+            _renderer: { value: { _canvas: canvas, _gl: gl, handleDevicePixelRatioChange: vi.fn(), handleResize: vi.fn() } },
           },
         };
       }
@@ -1997,32 +2007,48 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     hydrateWindow(f.sockets[2]);
     await new Promise((r) => setTimeout(r, 10));
 
-    // Park 1 (panes %1, %2) -> fills capacity 2
+    // Park s1 (panes %1, %2) -> retained inside grace delay (no premature dispose)
     const s1Addon1 = s1.panes.get('%1').webglAddon;
     const s1Addon2 = s1.panes.get('%2').webglAddon;
     s1.setParked(true);
     expect(registry.size).toBe(2);
     expect(s1Addon1.disposed).toBe(false);
     expect(s1Addon2.disposed).toBe(false);
+    expect(loseContextFns[0]).not.toHaveBeenCalled();
 
-    // After 50ms hidden delay, canvas backing dimensions are released to 0x0
-    await new Promise((r) => setTimeout(r, 55));
-    expect(isWebglCanvasBackingReleased(canvases[0])).toBe(true);
-    expect(canvases[0].width).toBe(0);
-
-    // Unparking restores canvas backing synchronously and skips resize-window when pixel box is unchanged
-    f.sockets[0].sent.length = 0;
+    // Unparking BEFORE grace delay restores retained WebGL contexts synchronously with zero churn
     s1.setParked(false);
-    expect(isWebglCanvasBackingReleased(canvases[0])).toBe(false);
-    expect(canvases[0].width).toBe(800);
-    await new Promise((r) => setTimeout(r, 60));
-    expect(f.sockets[0].sent.some((m) => m.type === 'resize-window')).toBe(false);
+    expect(registry.size).toBe(0);
+    expect(s1.panes.get('%1').webglAddon).toBe(s1Addon1);
+    expect(s1Addon1.disposed).toBe(false);
 
-    // Parking s1 then s2 evicts s1's oldest hidden WebGL contexts beyond maxRetained=2
+    // Park again and wait past the grace delay -> full addon.dispose() + WEBGL_lose_context.loseContext()
     s1.setParked(true);
-    s2.setParked(true);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(registry.size).toBe(0);
     expect(s1Addon1.disposed).toBe(true);
     expect(s1Addon2.disposed).toBe(true);
+    expect(s1.panes.get('%1').webglAddon).toBeNull();
+    expect(s1.panes.get('%2').webglAddon).toBeNull();
+    expect(loseContextFns[0]).toHaveBeenCalledTimes(1);
+    expect(loseContextFns[1]).toHaveBeenCalledTimes(1);
+
+    // Unparking after grace disposal skips redundant resize-window when pixel box is unchanged and lazily re-attaches WebGL
+    f.sockets[0].sent.length = 0;
+    s1.setParked(false);
+    expect(s1.panes.get('%1').webglAddon).toBeNull();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(f.sockets[0].sent.some((m) => m.type === 'resize-window')).toBe(false);
+    expect(s1.panes.get('%1').webglAddon).not.toBeNull();
+    expect(s1.panes.get('%2').webglAddon).not.toBeNull();
+
+    // Parking s1 then s2 evicts s1's oldest hidden WebGL contexts immediately beyond maxRetained=2
+    const s1Reattached1 = s1.panes.get('%1').webglAddon;
+    const s1Reattached2 = s1.panes.get('%2').webglAddon;
+    s1.setParked(true);
+    s2.setParked(true);
+    expect(s1Reattached1.disposed).toBe(true);
+    expect(s1Reattached2.disposed).toBe(true);
     expect(s1.panes.get('%1').webglAddon).toBeNull();
     expect(s1.panes.get('%2').webglAddon).toBeNull();
     expect(s2.panes.get('%1').webglAddon).not.toBeNull();
@@ -2370,7 +2396,7 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     hydrateWindow(socket);
 
     const term1 = f.terminals[0];
-    expect(term1.options.scrollback).toBe(10000);
+    expect(term1.options.scrollback).toBe(2000);
     expect(socket.sent.some((m) => m.type === 'pane-focus' && m.paneId === '%1')).toBe(true);
 
     // Batched output ACK sends cumulative rendered bytes after 4ms timer
@@ -2409,11 +2435,12 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     expect(term1.writes.length).toBe(writesBeforeChunk + 1);
     expect(new TextDecoder().decode(term1.writes.at(-1))).toBe('PART1-PART2');
 
-    // Scrolling near top triggers resync({ paneId: '%1', forceSnapshot: true, historyLines: 5000 })
+    // Scrolling near top triggers resync({ paneId: '%1', forceSnapshot: true, historyLines: 5000 }) and bumps scrollback
     socket.sent.length = 0;
     term1.buffer.active.baseY = 2000;
     term1.scrollToLine(10);
     expect(socket.sent).toContainEqual({ type: 'resync', paneId: '%1', forceSnapshot: true, historyLines: 5000 });
+    expect(term1.options.scrollback).toBe(5000);
     const pill = f.host.querySelector('.seam-pane[data-pane-id="%1"] .wb-history-pill');
     expect(pill.hidden).toBe(false);
     expect(pill.textContent).toContain('正在加载更早历史');

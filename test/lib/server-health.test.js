@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   HealthService,
   ServerState,
+  IDLE_BASIC_POLL_MS,
   IDLE_POLL_MS,
   VIEWED_POLL_MS,
   statusFromBasic,
@@ -296,6 +297,24 @@ describe('HealthService', () => {
       health.setViewedServer(LOCAL_SERVER_ID);
       await health.probe('api-linux', { force: true });
       expect(health._entry('api-linux').nextPollAt - now).toBe(IDLE_POLL_MS);
+    });
+
+    it('backs off unviewed basic-mode servers to IDLE_BASIC_POLL_MS (120s) and accelerates when viewed', async () => {
+      expect(IDLE_BASIC_POLL_MS).toBe(120_000);
+      mode.mockResolvedValue('basic');
+      const health = makeService();
+
+      // Unviewed basic server schedules next poll at 120s
+      await health.probe('api-linux');
+      expect(health._entry('api-linux').nextPollAt - now).toBe(IDLE_BASIC_POLL_MS);
+
+      // Switching to view it pulls nextPollAt in to VIEWED_POLL_MS
+      health.setViewedServer('api-linux');
+      expect(health._entry('api-linux').nextPollAt - now).toBe(VIEWED_POLL_MS);
+
+      // While viewed, basic server polls at VIEWED_POLL_MS
+      await health.probe('api-linux', { force: true });
+      expect(health._entry('api-linux').nextPollAt - now).toBe(VIEWED_POLL_MS);
     });
 
     it('collapses concurrent probes onto one in-flight request', async () => {

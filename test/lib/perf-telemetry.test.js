@@ -26,7 +26,7 @@ vi.mock('../../lib/api/perf-history.js', async () => {
   };
 });
 
-import { PerfTelemetryService } from '../../lib/perf-telemetry.js';
+import { PerfTelemetryService, SHARED_ATTRIBUTION_TTL_MS } from '../../lib/perf-telemetry.js';
 import { OrphanEnvCache } from '../../lib/perf-attribution.js';
 import windowStatsRouter, {
   sampleWindowStats,
@@ -183,13 +183,11 @@ describe('PerfTelemetryService', () => {
           memMB: 630,
           procs: 2,
           orphanCount: 0,
-          top: [
-            { pid: 101, comm: 'node', cmd: 'node server.js', cpu: 18.3, memMB: 620, tier: 'ppid' },
-            { pid: 100, comm: 'zsh', cmd: 'zsh', cpu: 1.2, memMB: 10, tier: 'ppid' },
-          ],
         },
       },
     });
+    expect(res.frame.panes['%12']).not.toHaveProperty('top');
+    expect(SHARED_ATTRIBUTION_TTL_MS).toBe(4_500);
     expect(JSON.parse(res.serialized)).toEqual({ type: 'perf-telemetry', data: res.frame });
     expect(svc.getLatestFrame()).toEqual(res.frame);
     expect(svc.getLatestSerialized()).toBe(res.serialized);
@@ -353,7 +351,7 @@ describe('PerfTelemetryService', () => {
     expect(svc.getLatestAttribution()).not.toBeNull();
   });
 
-  it('hydrates Linux cmdlines lazily for attributed topProcs and getPaneProcesses(paneId) falls back cleanly when stale', async () => {
+  it('keeps broadcast frames lean (omitting inline topProcs) and hydrates Linux cmdlines lazily in getPaneProcesses with 4500ms TTL fallback', async () => {
     let nowMs = 1_700_000_000_000;
     const procs = [
       makeProc({ pid: 100, ppid: 50, comm: 'bash', cmdline: '', cpuPercent: 1.0, rssKb: 8 * 1024 }),
@@ -381,17 +379,20 @@ describe('PerfTelemetryService', () => {
     });
 
     const res = await svc.updateFromMonitor({ sessions: makeSessions(), serverInstance: '50:1', serverPid: '50', now: nowMs });
-    expect(populateCmdlines).toHaveBeenCalledTimes(1);
-    expect(res.frame.panes['%12'].top[0].cmd).toBe('node /srv/worker.js --port=3000');
+    expect(res.frame.panes['%12']).toEqual({ cpu: 21, memMB: 136, procs: 2, orphanCount: 0 });
+    expect(populateCmdlines).toHaveBeenCalledTimes(0);
 
-    // Fresh getPaneProcesses reuses cached attribution without calling loadSnapshot again
+    // Fresh getPaneProcesses reuses cached attribution without calling loadSnapshot again and lazily hydrates cmdlines
+    nowMs += 3_500; // still within 4500ms SHARED_ATTRIBUTION_TTL_MS
     const fresh = await svc.getPaneProcesses('%12');
     expect(loadSnapshot).toHaveBeenCalledTimes(1);
+    expect(populateCmdlines).toHaveBeenCalledTimes(1);
     expect(fresh.pane.paneId).toBe('%12');
     expect(fresh.procs).toHaveLength(2);
+    expect(fresh.procs[0].cmdline).toBe('node /srv/worker.js --port=3000');
 
-    // After > 2500 ms, getPaneProcesses falls back to fresh direct sampling
-    nowMs += 3_000;
+    // After > 4500 ms, getPaneProcesses falls back to fresh direct sampling
+    nowMs += 1_500;
     const staleFallback = await svc.getPaneProcesses('%12');
     expect(loadSnapshot).toHaveBeenCalledTimes(2);
     expect(staleFallback.procs[0].cmdline).toBe('node /srv/worker.js --port=3000');

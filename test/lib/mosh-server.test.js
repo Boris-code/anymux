@@ -705,5 +705,6 @@ describe('who may open a mosh session', () => {
     expect(forwardRequestHeaders({ [HUB_CALL_HEADER]: '1', 'X-Anymux-Hub-Call': '1', accept: '*/*' }, 't'.repeat(64))).toEqual({ accept: '*/*', authorization: `Bearer ${'t'.repeat(64)}` });
     // Nor the mark a Node installed before the rename checks.
     expect(forwardRequestHeaders({ 'x-twp-hub-call': '1', 'X-TWP-Hub-Call': '1', accept: '*/*' }, 't'.repeat(64))).toEqual({ accept: '*/*', authorization: `Bearer ${'t'.repeat(64)}` });
+    expect(CAPABILITY_CACHE_MS).toBe(600_000);
   });
 });

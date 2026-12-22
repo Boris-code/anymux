@@ -13,6 +13,7 @@ import { classifyDoc } from '../../lib/agent-docs/profiles.js';
 import { docSlug, splitDocName, draftLocation, findProjectRoot, pathSpace } from '../../lib/agent-docs/project.js';
 import { parseProposal } from '../../lib/agent-docs/doc-info.js';
 import { DocWatcher } from '../../lib/agent-docs/watcher.js';
+import { SCAN_MS as AGENT_DOCS_SCAN_MS } from '../../plugins/agent-docs/index.js';
 import { createAgentDocsRouter } from '../../lib/api/agent-docs.js';
 import { createOpenRouter } from '../../lib/api/open.js';
 import { createPathGuard } from '../../lib/api/files.js';
@@ -642,5 +643,39 @@ describe('agent documents API', () => {
       expect((await request(app).post('/api/open').send({ path: project.api + '/docs/design.md', ...extra })).status).toBe(400);
     }
     expect(events).toHaveLength(2);
+  });
+
+  it('uses 5000ms default scan interval and skips redundant readdir on unchanged idle directories via mtime cache', async () => {
+    expect(AGENT_DOCS_SCAN_MS).toBe(5000);
+    const root = await temp();
+    const project = await repo(root);
+    const docsDir = join(project.native, '.anymux', 'docs');
+    await mkdir(docsDir, { recursive: true });
+    await writeFile(join(docsDir, 'existing.md'), '# old\n');
+    // Backdate mtime past the 1.5s safety window so idle mtime skip activates
+    const pastSec = (Date.now() - 10_000) / 1000;
+    await utimes(docsDir, pastSec, pastSec);
+
+    const announced = [];
+    const watcher = new DocWatcher({
+      listPanes: async () => [{ paneId: '%1', windowId: '@1', path: project.api }],
+      roots: [root.api],
+      emit: (ev) => announced.push(ev),
+    });
+    const listSpy = vi.spyOn(watcher, '_list');
+
+    await watcher.tick();
+    expect(announced).toHaveLength(0);
+    const initialCalls = listSpy.mock.calls.length;
+
+    // Second tick on unchanged idle directory must skip _list(docsDir)
+    await watcher.tick();
+    expect(listSpy.mock.calls.length).toBe(initialCalls);
+
+    // Writing a new document updates dir mtime and triggers immediate detection
+    await writeFile(join(docsDir, 'new-plan.md'), '# new\n');
+    await watcher.tick();
+    expect(announced).toHaveLength(1);
+    expect(announced[0].path).toBe(project.api + '/.anymux/docs/new-plan.md');
   });
 });
