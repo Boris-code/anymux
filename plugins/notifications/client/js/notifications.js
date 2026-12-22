@@ -14,6 +14,7 @@ var NotificationPanel = (function () {
   var _pendingRemoteSync = Object.create(null);
   var _seenAgentPanes = Object.create(null);
   var FALLBACK_SYNC_DELAY_MS = 150;
+  var _interactiveDrafts = Object.create(null);
   function isPreview(n) { return n.type === 'document' || n.type === 'git'; }
   function _activeServerId() {
     return (window.Api && typeof Api.activeServerId === 'function' && Api.activeServerId()) || 'local';
@@ -27,7 +28,7 @@ var NotificationPanel = (function () {
     if (n.event === 'PermissionRequest' || n.event === 'permission_wait'
       || n.event === 'Notification' || n.event === 'notification'
       || n.event === 'Elicitation' || n.event === 'elicitation') return true;
-    if (n.interactiveKind === 'approval' || n.interactiveKind === 'question' || n.interactiveKind === 'plan') return true;
+    if (n.interactiveKind === 'approval' || n.interactiveKind === 'question' || n.interactiveKind === 'plan' || n.interactiveKind === 'trust' || n.interactiveKind === 'menu') return true;
     return false;
   }
   function _isFailureNotice(n) {
@@ -508,20 +509,35 @@ var NotificationPanel = (function () {
 
   function needsYou() {
     var activeServer = _activeServerId();
-    var items = _notifications.filter(function (n) {
-      if (n.read || _isStaleAgentNotice(n)) return false;
+    var items = [];
+    _notifications.forEach(function (n) {
+      if (n.read || _isStaleAgentNotice(n)) return;
       var blocking = _isBlockingNotice(n);
       var failure = _isFailureNotice(n);
-      if (!blocking && !failure) return false;
-      if (n.paneId && window.AgentStatus && typeof AgentStatus.getPane === 'function') {
-        var live = AgentStatus.getPane(_noticeServerId(n), n.paneId);
-        if (live) {
-          if (live.dismissed) return false;
-          if (blocking && live.status !== 'permission') return false;
-          if (failure && live.status !== 'failed') return false;
-        }
+      if (!blocking && !failure) return;
+      var sid = _noticeServerId(n);
+      var live = (n.paneId && window.AgentStatus && typeof AgentStatus.getPane === 'function')
+        ? AgentStatus.getPane(sid, n.paneId)
+        : null;
+      if (live) {
+        if (live.dismissed) return;
+        if (blocking && live.status !== 'permission') return;
+        if (failure && live.status !== 'failed') return;
       }
-      return true;
+      var snap = (window.AgentStatus && typeof AgentStatus.getSnapshot === 'function')
+        ? AgentStatus.getSnapshot(sid)
+        : null;
+      var ws = window.AppShell && AppShell.workspace ? AppShell.workspace(sid) : null;
+      items.push(Object.assign({}, n, {
+        interactivePrompt: n.interactivePrompt || (live && live.interactivePrompt) || '',
+        interactiveKind: n.interactiveKind || (live && live.interactiveKind) || '',
+        agentType: n.agentType || (live && live.agentType) || n.source || '',
+        toolName: n.toolName || (live && live.toolName) || '',
+        asyncAttention: Boolean(n.asyncAttention || (live && live.asyncAttention)),
+        updatedAt: Number((live && live.updatedAt) || n.updatedAt || n.timestamp || 0),
+        stateStartedAt: Number((live && live.stateStartedAt) || n.stateStartedAt || 0),
+        serverInstance: n.serverInstance || (snap && snap.serverInstance) || (ws && ws.instanceId) || '',
+      }));
     });
     if (window.AgentStatus && typeof AgentStatus.getAttentionPanes === 'function') {
       var seenPanes = Object.create(null);
@@ -529,6 +545,8 @@ var NotificationPanel = (function () {
         if (n.paneId) seenPanes[_noticeServerId(n) + '\u0000' + n.paneId] = true;
       });
       var livePanes = AgentStatus.getAttentionPanes(activeServer) || [];
+      var activeSnap = typeof AgentStatus.getSnapshot === 'function' ? AgentStatus.getSnapshot(activeServer) : null;
+      var activeWs = window.AppShell && AppShell.workspace ? AppShell.workspace(activeServer) : null;
       livePanes.forEach(function (entry) {
         if (!entry || !entry.paneId) return;
         var entryServer = entry.serverId || activeServer;
@@ -542,7 +560,11 @@ var NotificationPanel = (function () {
           id: 'agent-status:' + entryServer + ':' + entry.paneId,
           type: 'agent-event',
           state: entry.status === 'failed' ? 'failed' : 'waiting_attention',
+          interactivePrompt: entry.interactivePrompt || '',
           interactiveKind: entry.interactiveKind || '',
+          agentType: entry.agentType || entry.appKind || '',
+          toolName: entry.toolName || '',
+          asyncAttention: Boolean(entry.asyncAttention),
           source: entry.agentType || entry.appKind || 'agent',
           session: entry.session || '',
           sessionId: entry.sessionId || '',
@@ -551,7 +573,10 @@ var NotificationPanel = (function () {
           windowName: entry.windowName || '',
           paneId: entry.paneId,
           serverId: entryServer,
+          serverInstance: entry.serverInstance || (activeSnap && activeSnap.serverInstance) || (activeWs && activeWs.instanceId) || '',
           reason: promptReason || entry.lastMessage || entry.prompt || entry.label || '',
+          updatedAt: Number(entry.updatedAt || 0),
+          stateStartedAt: Number(entry.stateStartedAt || 0),
           timestamp: entry.updatedAt || Date.now(),
           read: false,
           _ephemeral: true,
@@ -662,6 +687,7 @@ var NotificationPanel = (function () {
     _anchor = null;
     _isOpen = false;
     _deferredRerender = false;
+    _interactiveDrafts = Object.create(null);
     clearTimeout(_closeTimer);
     if (_closeHandler) document.removeEventListener('click', _closeHandler);
     _closeHandler = null;
@@ -698,7 +724,15 @@ var NotificationPanel = (function () {
     var label = labels[n.state] || 'Agent 事件';
     var parts = [label];
     if (n.source) parts.push(n.source);
-    if (n.reason) parts.push(n.reason);
+    var detailReason = n.reason || '';
+    if (window.AgentIcons && typeof window.AgentIcons.formatInteractivePrompt === 'function') {
+      if (n.interactivePrompt && (!detailReason || String(detailReason).trim().charAt(0) === '{')) {
+        detailReason = window.AgentIcons.formatInteractivePrompt(n.interactivePrompt, detailReason, n.toolName) || detailReason;
+      } else if (typeof detailReason === 'string' && detailReason.trim().charAt(0) === '{') {
+        detailReason = window.AgentIcons.formatInteractivePrompt(detailReason, '', n.toolName) || detailReason;
+      }
+    }
+    if (detailReason) parts.push(detailReason);
     else if (n.command) parts.push(n.command);
     return parts.join(' · ');
   }
@@ -735,12 +769,20 @@ var NotificationPanel = (function () {
 
   function _hasFocusedReplyInput(panel) {
     var active = document.activeElement;
-    if (!panel || !active || !panel.contains(active)
-      || !active.classList || !active.classList.contains('notification-reply-input')) {
+    if (!panel || !active || !panel.contains(active) || !active.classList) {
       return false;
     }
-    var form = active.closest ? active.closest('.notification-reply-form') : active.parentElement;
-    var replyId = form && form.getAttribute ? form.getAttribute('data-reply-id') : '';
+    var isLegacyInput = active.classList.contains('notification-reply-input');
+    var isInteractiveInput = active.classList.contains('iq-input');
+    if (!isLegacyInput && !isInteractiveInput) {
+      return false;
+    }
+    var host = isLegacyInput
+      ? (active.closest ? active.closest('.notification-reply-form') : active.parentElement)
+      : (active.closest ? active.closest('.notification-interactive-host') : active.parentElement);
+    var replyId = host && host.getAttribute
+      ? (host.getAttribute(isLegacyInput ? 'data-reply-id' : 'data-interactive-id') || '')
+      : '';
     if (!replyId) return true;
     return needsYou().some(function (n) { return n.id === replyId; });
   }
@@ -877,6 +919,12 @@ var NotificationPanel = (function () {
 
     var esc = typeof escapeHtml === 'function' ? escapeHtml : function (v) { return String(v == null ? '' : v); };
     var waitingList = needsYou();
+    var parsedById = Object.create(null);
+    var canMountInteractive = Boolean(
+      window.AgentIcons
+      && typeof window.AgentIcons.parseInteractivePrompt === 'function'
+      && typeof window.AgentIcons.mountInteractivePrompt === 'function'
+    );
     var isEmpty = _notifications.length === 0 && waitingList.length === 0;
     var disabledAttr = isEmpty ? ' disabled' : '';
 
@@ -904,19 +952,33 @@ var NotificationPanel = (function () {
           var baseName = n.windowName || n.session || n.source || 'Agent';
           var paneLabel = _formatPaneLabel(n);
           var label = (paneLabel && paneLabel !== baseName) ? (baseName + ' · ' + paneLabel) : baseName;
-          html += '<div class="notification-needs-you-item" data-notif-id="' + esc(n.id) + '">';
+          var parsedPrompt = (n.paneId && canMountInteractive && n.state !== 'failed')
+            ? window.AgentIcons.parseInteractivePrompt(n.interactivePrompt, {
+                agentType: n.agentType || n.source,
+                toolName: n.toolName,
+                interactiveKind: n.interactiveKind,
+                reason: n.reason,
+                asyncAttention: n.asyncAttention,
+              })
+            : null;
+          if (parsedPrompt) parsedById[n.id] = parsedPrompt;
+          html += '<div class="notification-needs-you-item' + (parsedPrompt ? (' has-interactive is-kind-' + esc(parsedPrompt.kind)) : '') + '" data-notif-id="' + esc(n.id) + '">';
           html += '<div class="notification-needs-you-row">';
           html += '<span class="notification-needs-you-target">' + esc(label) + '</span>';
           html += '<span class="notification-item-time">' + _relativeTime(n.timestamp) + '</span>';
           html += '<button type="button" class="notification-jump-btn" data-jump-id="' + esc(n.id) + '">跳转</button>';
           html += '<button type="button" class="notification-dismiss-btn" data-dismiss-id="' + esc(n.id) + '" aria-label="忽略此提醒">忽略</button>';
           html += '</div>';
-          html += '<div class="notification-needs-you-msg">' + esc(_notificationText(n)) + '</div>';
-          if (n.paneId) {
-            html += '<form class="notification-reply-form" data-reply-id="' + esc(n.id) + '">';
-            html += '<input type="text" class="notification-reply-input" placeholder="输入回复…" aria-label="回复到 ' + esc(label) + '">';
-            html += '<button type="submit" class="notification-reply-btn">填入</button>';
-            html += '</form>';
+          if (parsedPrompt) {
+            html += '<div class="notification-interactive-host" data-interactive-id="' + esc(n.id) + '"></div>';
+          } else {
+            html += '<div class="notification-needs-you-msg">' + esc(_notificationText(n)) + '</div>';
+            if (n.paneId) {
+              html += '<form class="notification-reply-form" data-reply-id="' + esc(n.id) + '">';
+              html += '<input type="text" class="notification-reply-input" placeholder="输入回复…" aria-label="回复到 ' + esc(label) + '">';
+              html += '<button type="submit" class="notification-reply-btn">填入</button>';
+              html += '</form>';
+            }
           }
           html += '</div>';
         });
@@ -1012,11 +1074,58 @@ var NotificationPanel = (function () {
           _removeLocalById(notice.id);
           _sendServerDismiss(sid, [notice.id]);
         }
+        delete _interactiveDrafts[notice.id];
         _updateBadge();
         _syncAttention();
         if (_isOpen) _rerenderPanel(true);
       });
     });
+
+    if (canMountInteractive) {
+      container.querySelectorAll('.notification-interactive-host').forEach(function (host) {
+        var id = host.getAttribute('data-interactive-id');
+        var notice = findNoticeById(id);
+        var parsed = parsedById[id];
+        if (!notice || !parsed) return;
+        var sid = notice.serverId || (window.Api && Api.activeServerId && Api.activeServerId()) || 'local';
+        var draft = _interactiveDrafts[id] || (_interactiveDrafts[id] = { step: 0, selections: [] });
+        window.AgentIcons.mountInteractivePrompt(host, {
+          parsed: parsed,
+          serverId: sid,
+          paneId: notice.paneId,
+          serverInstance: notice.serverInstance || '',
+          baselineUpdatedAt: notice.updatedAt || 0,
+          baselineStateStartedAt: notice.stateStartedAt || 0,
+          compact: false,
+          showFreeform: true,
+          draftState: draft,
+          onJump: function () {
+            _jumpToNotice(notice);
+            _closePanel();
+          },
+          onSuccess: function () {
+            delete _interactiveDrafts[id];
+            if (!notice._ephemeral) {
+              _removeLocalById(notice.id);
+              _sendServerDismiss(sid, [notice.id]);
+            }
+            _updateBadge();
+            _syncAttention();
+            if (needsYou().length === 0) _closePanel();
+            else if (_isOpen) _rerenderPanel(true);
+          },
+          onError: function (res) {
+            if (res && res.status === 409) {
+              delete _interactiveDrafts[id];
+              if (_isOpen) _rerenderPanel(true);
+            }
+          },
+          onFocusChange: function (focused) {
+            if (!focused && _deferredRerender && _isOpen) _rerenderPanel(true);
+          },
+        });
+      });
+    }
 
     container.querySelectorAll('.notification-reply-form').forEach(function (form) {
       var rid = form.getAttribute('data-reply-id');

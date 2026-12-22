@@ -22,6 +22,7 @@
     activePendingIndexByPane: new Map(),
     composeTargetByPane: new Map(),
     composeDraftByPane: new Map(),
+    questionDraftByWorker: new Map(),
   };
 
   var INITIAL_REFRESH_DELAY_MS = 400;
@@ -108,6 +109,10 @@
   }
 
   function workerSignature(w) {
+    var qDraft = state.questionDraftByWorker.get(w.id);
+    var qDraftSig = qDraft
+      ? (qDraft.promptSig + ':' + qDraft.step + ':' + JSON.stringify(qDraft.selections || []))
+      : '';
     return [
       w.id,
       w.name || '',
@@ -118,18 +123,73 @@
       w.checkpoint_text || '',
       w.checkpoint_status || '',
       w.unread_attention ? 1 : 0,
-      w.agentStatus ? (w.agentStatus.status || '') + '|' + (w.agentStatus.prompt || '') + '|' + (w.agentStatus.lastMessage || '') : '',
+      w.agentStatus
+        ? [
+            w.agentStatus.status || '',
+            w.agentStatus.prompt || '',
+            w.agentStatus.lastMessage || '',
+            w.agentStatus.reason || '',
+            w.agentStatus.interactiveKind || '',
+            typeof w.agentStatus.interactivePrompt === 'string'
+              ? w.agentStatus.interactivePrompt
+              : (w.agentStatus.interactivePrompt ? JSON.stringify(w.agentStatus.interactivePrompt) : ''),
+            w.agentStatus.updatedAt || '',
+          ].join('|')
+        : '',
+      qDraftSig,
     ].join('\u0001');
   }
 
   function pendingSignature(items) {
     return (items || []).map(function (it) {
-      return [it.kind, it.id || (it.worker && it.worker.id) || (it.gate && it.gate.id) || '', it.title || '', it.text || '', (it.options || []).join(',')].join('\u0001');
+      var interactiveSig = '';
+      if (it.interactive) {
+        if (it.interactive.kind === 'question') {
+          interactiveSig = 'q:' + (it.interactive.totalQuestions || 1) + ':' + (it.interactive.multiSelect ? 'm' : 's')
+            + ':' + (it.interactive.options || []).map(function (o) { return o.displayLabel + (o.recommended ? '*' : ''); }).join(',');
+        } else if (it.interactive.kind === 'trust') {
+          interactiveSig = 't:' + (it.interactive.trustSend || '') + ':' + (it.interactive.escBack ? 1 : 0);
+        } else if (it.interactive.kind === 'menu') {
+          interactiveSig = 'm:' + (it.interactive.choices || []).map(function (c) { return c.label + '=' + c.send; }).join(',');
+        }
+      }
+      return [
+        it.kind,
+        it.id || (it.worker && it.worker.id) || (it.gate && it.gate.id) || '',
+        it.promptKind || '',
+        it.title || '',
+        it.text || '',
+        (it.options || []).join(','),
+        interactiveSig,
+      ].join('\u0001');
     }).join('\u0002');
   }
 
   function activeServerId() {
     return (typeof global.Api !== 'undefined' && global.Api.activeServerId) ? global.Api.activeServerId() : 'local';
+  }
+
+  function resolveServerInstance(agentStatus) {
+    if (agentStatus && typeof agentStatus.serverInstance === 'string' && agentStatus.serverInstance.trim()) {
+      return agentStatus.serverInstance.trim();
+    }
+    var sid = activeServerId();
+    var snap = global.AgentStatus && typeof global.AgentStatus.getSnapshot === 'function'
+      ? global.AgentStatus.getSnapshot(sid)
+      : null;
+    if (snap && typeof snap.serverInstance === 'string' && snap.serverInstance.trim()) {
+      return snap.serverInstance.trim();
+    }
+    var ws = global.AppShell && typeof global.AppShell.workspace === 'function'
+      ? global.AppShell.workspace(sid)
+      : null;
+    if (ws && typeof ws.instanceId === 'string' && ws.instanceId.trim()) {
+      return ws.instanceId.trim();
+    }
+    if (global.AgentStatus && typeof global.AgentStatus.serverInstance === 'string' && global.AgentStatus.serverInstance.trim()) {
+      return global.AgentStatus.serverInstance.trim();
+    }
+    return '';
   }
 
   function buildUrl(path) {
@@ -152,7 +212,10 @@
     return global.fetch(buildUrl(path), opts).then(function (res) {
       return res.json().then(function (payload) {
         if (!res.ok) {
-          throw new Error((payload && payload.error && payload.error.message) || payload?.error || ('HTTP ' + res.status));
+          var err = new Error((payload && payload.error && payload.error.message) || payload?.error || ('HTTP ' + res.status));
+          err.status = res.status;
+          err.code = payload && (payload.code || (payload.error && payload.error.code)) || '';
+          throw err;
         }
         return payload && payload.data !== undefined ? payload.data : payload;
       });
@@ -246,7 +309,37 @@
       return requestJson('POST', '/api/orchestration/workers/' + encodeURIComponent(wApp.id) + '/approve', {
         allow: payload.allow !== false,
         ...(payload.key ? { key: payload.key } : {}),
-      }).then(function () { return refresh(); });
+      }).then(function () {
+        state.questionDraftByWorker.delete(wApp.id);
+        return refresh();
+      });
+    }
+    if (action === 'interactive-reply') {
+      var wReply = payload.worker;
+      if (!wReply || !wReply.pane_id) return p;
+      var st = wReply.agentStatus || {};
+      var replyBody = {
+        paneId: wReply.pane_id,
+        kind: payload.kind || 'approval',
+      };
+      var srvInst = resolveServerInstance(st);
+      if (srvInst) replyBody.serverInstance = srvInst;
+      if (st.updatedAt) replyBody.baselineUpdatedAt = st.updatedAt;
+      if (st.stateStartedAt) replyBody.baselineStateStartedAt = st.stateStartedAt;
+      if (payload.decision) replyBody.decision = payload.decision;
+      if (payload.selections) replyBody.selections = payload.selections;
+      if (payload.choiceSend !== undefined) replyBody.choiceSend = payload.choiceSend;
+      if (payload.text !== undefined) replyBody.text = payload.text;
+      return requestJson('POST', '/api/agent-events/interactive-reply', replyBody).then(function () {
+        state.questionDraftByWorker.delete(wReply.id);
+        return refresh();
+      }).catch(function (err) {
+        if (err && err.status === 409) {
+          state.questionDraftByWorker.delete(wReply.id);
+          refresh();
+        }
+        throw err;
+      });
     }
     if (action === 'stop') {
       var wStop = payload.worker;
@@ -296,6 +389,230 @@
       });
     }
     return p;
+  }
+
+  function runGroupAction(btns, task) {
+    if (btns.some(function (b) { return b.disabled; })) return;
+    btns.forEach(function (b) { b.disabled = true; });
+    Promise.resolve().then(task).catch(notifyActionError).finally(function () {
+      btns.forEach(function (b) { if (b.isConnected) b.disabled = false; });
+    });
+  }
+
+  function appendWorkerActionButtons(container, worker, interactive, opts) {
+    var compact = Boolean(opts && opts.compact);
+    var paneId = opts && opts.paneId;
+
+    if (interactive && interactive.kind === 'question' && Array.isArray(interactive.questions) && interactive.questions.length > 0) {
+      var multiStep = interactive.totalQuestions > 1;
+      var q0 = interactive.questions[0];
+      if (compact && (multiStep || q0.multiSelect)) {
+        var openBtn = doc.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'am-btn is-primary';
+        openBtn.textContent = '选择';
+        openBtn.dataset.slotAction = 'open-question';
+        openBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          state.openPopoverPaneId = paneId;
+          state.frozenOrder = null;
+          syncDom();
+        });
+        container.append(openBtn);
+        return;
+      }
+
+      var draft = opts && opts.qDraft;
+      var activeQ = (opts && opts.activeQuestion) || q0;
+      var stepIdx = draft ? draft.step : 0;
+      var options = Array.isArray(activeQ.options) ? (compact ? activeQ.options.slice(0, 3) : activeQ.options) : [];
+
+      if (options.length > 0) {
+        var optBtns = [];
+        var selectedSet = new Set((draft && draft.selections && draft.selections[stepIdx] && draft.selections[stepIdx].indices) || []);
+
+        options.forEach(function (opt) {
+          var btn = doc.createElement('button');
+          btn.type = 'button';
+          var isSelected = activeQ.multiSelect && selectedSet.has(opt.index);
+          btn.className = 'am-btn is-option'
+            + (isSelected ? ' is-selected' : (opt.recommended && !activeQ.multiSelect ? ' is-primary' : ''));
+          btn.dataset.slotAction = 'question-option';
+          btn.dataset.optionIndex = String(opt.index);
+          btn.title = opt.description ? (opt.displayLabel + ' — ' + opt.description) : opt.displayLabel;
+          if (activeQ.multiSelect) {
+            btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+          }
+          if (opt.recommended) {
+            var star = doc.createElement('span');
+            star.className = 'am-opt-star';
+            star.setAttribute('aria-hidden', 'true');
+            star.textContent = '★';
+            btn.append(star);
+          }
+          btn.append(doc.createTextNode(opt.displayLabel));
+          optBtns.push(btn);
+
+          btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (activeQ.multiSelect && draft) {
+              var cur = draft.selections[stepIdx] || { indices: [] };
+              var next = cur.indices.slice();
+              var pos = next.indexOf(opt.index);
+              if (pos >= 0) next.splice(pos, 1);
+              else next.push(opt.index);
+              next.sort(function (a, b) { return a - b; });
+              draft.selections[stepIdx] = { indices: next };
+              syncDom();
+              return;
+            }
+            if (multiStep && draft) {
+              draft.selections[stepIdx] = { indices: [opt.index] };
+              if (stepIdx < interactive.questions.length - 1) {
+                draft.step = stepIdx + 1;
+                syncDom();
+                return;
+              }
+              runGroupAction(optBtns, function () {
+                return performAction('interactive-reply', {
+                  worker: worker,
+                  kind: 'question',
+                  selections: draft.selections.slice(),
+                });
+              });
+              return;
+            }
+            runGroupAction(optBtns, function () {
+              return performAction('interactive-reply', {
+                worker: worker,
+                kind: 'question',
+                selections: [{ indices: [opt.index] }],
+              });
+            });
+          });
+          container.append(btn);
+        });
+
+        if (activeQ.multiSelect && draft) {
+          var submitBtn = doc.createElement('button');
+          submitBtn.type = 'button';
+          submitBtn.className = 'am-btn is-primary';
+          submitBtn.textContent = stepIdx < interactive.questions.length - 1 ? '下一步' : '提交';
+          submitBtn.dataset.slotAction = 'question-submit';
+          submitBtn.disabled = selectedSet.size === 0;
+          optBtns.push(submitBtn);
+          submitBtn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (stepIdx < interactive.questions.length - 1) {
+              draft.step = stepIdx + 1;
+              syncDom();
+              return;
+            }
+            runGroupAction(optBtns, function () {
+              return performAction('interactive-reply', {
+                worker: worker,
+                kind: 'question',
+                selections: draft.selections.slice(),
+              });
+            });
+          });
+          container.append(submitBtn);
+        }
+        return;
+      }
+    }
+
+    if (interactive && interactive.kind === 'trust') {
+      var trustBtns = [];
+      if (interactive.trustSend) {
+        var trustBtn = doc.createElement('button');
+        trustBtn.type = 'button';
+        trustBtn.className = 'am-btn is-primary';
+        trustBtn.textContent = '信任目录';
+        trustBtn.dataset.slotAction = 'trust-allow';
+        trustBtns.push(trustBtn);
+        trustBtn.addEventListener('click', function () {
+          runGroupAction(trustBtns, function () {
+            return performAction('interactive-reply', {
+              worker: worker,
+              kind: 'trust',
+              choiceSend: interactive.trustSend,
+            });
+          });
+        });
+        container.append(trustBtn);
+      }
+      var exitBtn = doc.createElement('button');
+      exitBtn.type = 'button';
+      exitBtn.className = 'am-btn';
+      exitBtn.textContent = interactive.escBack ? '返回' : '退出';
+      exitBtn.dataset.slotAction = 'trust-deny';
+      trustBtns.push(exitBtn);
+      exitBtn.addEventListener('click', function () {
+        runGroupAction(trustBtns, function () {
+          return performAction('interactive-reply', {
+            worker: worker,
+            kind: 'trust',
+            choiceSend: '\x1b',
+          });
+        });
+      });
+      container.append(exitBtn);
+      return;
+    }
+
+    if (interactive && interactive.kind === 'menu' && Array.isArray(interactive.choices) && interactive.choices.length > 0) {
+      var menuChoices = compact ? interactive.choices.slice(0, 3) : interactive.choices.slice(0, 5);
+      var menuBtns = [];
+      menuChoices.forEach(function (choice, cIdx) {
+        var btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'am-btn is-option' + (cIdx === 0 ? ' is-primary' : '');
+        btn.textContent = choice.label;
+        btn.title = choice.label;
+        btn.dataset.slotAction = 'menu-choice';
+        menuBtns.push(btn);
+        btn.addEventListener('click', function () {
+          runGroupAction(menuBtns, function () {
+            return performAction('interactive-reply', {
+              worker: worker,
+              kind: 'menu',
+              choiceSend: choice.send,
+            });
+          });
+        });
+        container.append(btn);
+      });
+      return;
+    }
+
+    var allowBtn = doc.createElement('button');
+    allowBtn.type = 'button';
+    allowBtn.className = 'am-btn is-primary';
+    allowBtn.textContent = '允许';
+    allowBtn.dataset.slotAction = 'approve';
+
+    var denyBtn = doc.createElement('button');
+    denyBtn.type = 'button';
+    denyBtn.className = 'am-btn';
+    denyBtn.textContent = '拒绝';
+    denyBtn.dataset.slotAction = 'deny';
+
+    var decisionBtns = [allowBtn, denyBtn];
+    allowBtn.addEventListener('click', function () {
+      runGroupAction(decisionBtns, function () {
+        return performAction('approve', { worker: worker, allow: true });
+      });
+    });
+    denyBtn.addEventListener('click', function () {
+      runGroupAction(decisionBtns, function () {
+        return performAction('approve', { worker: worker, allow: false });
+      });
+    });
+    container.append(allowBtn, denyBtn);
   }
 
   function renderHeaderPill(paneEl, railEl, paneWorkers, summary) {
@@ -571,7 +888,34 @@
       top.append(dot, nameEl, badge, rowBtns);
       row.append(top);
 
-      var summaryText = w.checkpoint_text || w.agentStatus?.prompt || w.agentStatus?.lastMessage || '';
+      var interactive = Model.parseWorkerInteractivePrompt ? Model.parseWorkerInteractivePrompt(w) : null;
+      var qDraft = null;
+      var activeQuestion = null;
+      if (st === 'needs_you' && interactive && interactive.kind === 'question' && interactive.questions.length > 0) {
+        var promptSig = typeof w.agentStatus?.interactivePrompt === 'string'
+          ? w.agentStatus.interactivePrompt
+          : JSON.stringify(w.agentStatus?.interactivePrompt || '');
+        qDraft = state.questionDraftByWorker.get(w.id);
+        if (!qDraft || qDraft.promptSig !== promptSig) {
+          qDraft = {
+            promptSig: promptSig,
+            step: 0,
+            selections: interactive.questions.map(function () { return { indices: [] }; }),
+          };
+          state.questionDraftByWorker.set(w.id, qDraft);
+        }
+        if (qDraft.step >= interactive.questions.length) qDraft.step = 0;
+        activeQuestion = interactive.questions[qDraft.step];
+      }
+
+      var summaryText = activeQuestion
+        ? ((interactive.totalQuestions > 1 ? ((qDraft.step + 1) + '/' + interactive.totalQuestions + ' ') : '') + (activeQuestion.question || ''))
+        : ((interactive && interactive.text)
+            || w.checkpoint_text
+            || w.agentStatus?.reason
+            || w.agentStatus?.prompt
+            || w.agentStatus?.lastMessage
+            || '');
       if (summaryText) {
         var sub = doc.createElement('div');
         sub.className = 'am-roster-sub';
@@ -582,21 +926,12 @@
       if (st === 'needs_you') {
         var bar = doc.createElement('div');
         bar.className = 'am-roster-inline-actions';
-        var allowBtn = doc.createElement('button');
-        allowBtn.type = 'button';
-        allowBtn.className = 'am-btn is-primary';
-        allowBtn.textContent = '允许';
-        allowBtn.addEventListener('click', function () {
-          runAction('approve', { worker: w, allow: true }, allowBtn);
+        appendWorkerActionButtons(bar, w, interactive, {
+          compact: false,
+          paneId: paneId,
+          qDraft: qDraft,
+          activeQuestion: activeQuestion,
         });
-        var denyBtn = doc.createElement('button');
-        denyBtn.type = 'button';
-        denyBtn.className = 'am-btn';
-        denyBtn.textContent = '拒绝';
-        denyBtn.addEventListener('click', function () {
-          runAction('approve', { worker: w, allow: false }, denyBtn);
-        });
-        bar.append(allowBtn, denyBtn);
         row.append(bar);
       }
 
@@ -733,31 +1068,10 @@
     actions.className = 'am-slot-actions';
 
     if (item.kind === 'permission') {
-      var allowBtn = doc.createElement('button');
-      allowBtn.type = 'button';
-      allowBtn.className = 'am-btn is-primary';
-      allowBtn.textContent = '允许';
-      allowBtn.dataset.slotAction = 'approve';
-
-      var denyBtn = doc.createElement('button');
-      denyBtn.type = 'button';
-      denyBtn.className = 'am-btn';
-      denyBtn.textContent = '拒绝';
-      denyBtn.dataset.slotAction = 'deny';
-
-      var runDecision = function (allow) {
-        if (allowBtn.disabled || denyBtn.disabled) return;
-        allowBtn.disabled = true;
-        denyBtn.disabled = true;
-        Promise.resolve().then(function () {
-          return performAction('approve', { worker: item.worker, allow: allow });
-        }).catch(notifyActionError).finally(function () {
-          if (allowBtn.isConnected) allowBtn.disabled = false;
-          if (denyBtn.isConnected) denyBtn.disabled = false;
-        });
-      };
-      allowBtn.addEventListener('click', function () { runDecision(true); });
-      denyBtn.addEventListener('click', function () { runDecision(false); });
+      appendWorkerActionButtons(actions, item.worker, item.interactive || null, {
+        compact: true,
+        paneId: paneId,
+      });
 
       var splitPair = doc.createElement('span');
       splitPair.className = 'am-slot-split-pair';
@@ -769,7 +1083,7 @@
       });
       splitPair.append(splitRightBtn, splitBottomBtn);
 
-      actions.append(allowBtn, denyBtn, splitPair);
+      actions.append(splitPair);
     } else if (item.kind === 'gate') {
       var options = Array.isArray(item.options) && item.options.length ? item.options.slice(0, 3) : ['确认'];
       var gateBtns = [];
@@ -897,7 +1211,13 @@
   }
 
   function setSnapshot(data) {
-    if (data && Array.isArray(data.workers)) state.workers = data.workers.slice();
+    if (data && Array.isArray(data.workers)) {
+      state.workers = data.workers.slice();
+      var liveWorkerIds = new Set(state.workers.map(function (w) { return w && w.id; }).filter(Boolean));
+      state.questionDraftByWorker.forEach(function (_v, wid) {
+        if (!liveWorkerIds.has(wid)) state.questionDraftByWorker.delete(wid);
+      });
+    }
     if (data && Array.isArray(data.gates)) state.gates = data.gates.slice();
     syncDom();
     emitSnapshot();
@@ -1161,6 +1481,7 @@
     state.activePendingIndexByPane.clear();
     state.composeTargetByPane.clear();
     state.composeDraftByPane.clear();
+    state.questionDraftByWorker.clear();
     _pillSigByPane.clear();
     _popSigByPane.clear();
     _slotSigByPane.clear();

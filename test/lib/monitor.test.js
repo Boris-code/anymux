@@ -1516,6 +1516,206 @@ describe('StatusMonitor', () => {
       detach();
       m.stop();
     });
+
+    it('suppresses [AUTO] ask_permission flash broadcasts within 350ms and broadcasts deferred approval + notification after 350ms', async () => {
+      let nowMs = 1_700_001_000_000;
+      vi.setSystemTime(nowMs);
+      const notifications = [];
+      const notificationStore = {
+        add: vi.fn((entry) => {
+          const item = { id: `n_${notifications.length + 1}`, ...entry };
+          notifications.push(item);
+          return item;
+        }),
+        markReadByPane: vi.fn(),
+        invalidateForServer: vi.fn(),
+      };
+      const eventsSvc = new AgentEventService({ notificationStore, now: () => nowMs });
+      const m = new StatusMonitor({
+        agentEvents: eventsSvc,
+        notificationStore,
+        scanProcesses: async () => new Map(),
+      });
+      const ws = createMockWs();
+      m.subscribe(ws);
+
+      const preInv = eventsSvc.ingest({
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%66',
+        windowId: '@6',
+        conversationId: 'conv-66',
+        lastUserInput: 'Check repo',
+      });
+      m.handleAgentEvent(preInv.event);
+      ws.send.mockClear();
+
+      // 1. Auto-approved ask_permission (<350ms) never broadcasts permission or notification
+      const fastPerm = eventsSvc.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%66',
+        windowId: '@6',
+        conversationId: 'conv-66',
+        stepIdx: 1,
+        toolCall: { id: 'auto-1', name: 'ask_permission', args: { command: 'ls' } },
+      });
+      m.handleAgentEvent(fastPerm.event);
+      expect(m.getAgentStatus().panes['%66'].status).toBe('working');
+      expect(ws.send.mock.calls.map((c) => JSON.parse(c[0])).filter((msg) => msg.type === 'agent-status')).toHaveLength(0);
+
+      nowMs += 80;
+      vi.setSystemTime(nowMs);
+      await vi.advanceTimersByTimeAsync(80);
+      const fastPost = eventsSvc.ingest({
+        agent: 'antigravity',
+        event: 'PostToolUse',
+        paneId: '%66',
+        windowId: '@6',
+        conversationId: 'conv-66',
+        stepIdx: 1,
+        toolCall: { id: 'auto-1', name: 'ask_permission' },
+      });
+      m.handleAgentEvent(fastPost.event);
+      nowMs += 500;
+      vi.setSystemTime(nowMs);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(notifications).toHaveLength(0);
+      expect(m.getAgentStatus().panes['%66'].status).toBe('working');
+
+      // 2. Unanswered ask_permission (>350ms) broadcasts permission + notification once 350ms elapses
+      ws.send.mockClear();
+      const slowPerm = eventsSvc.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%66',
+        windowId: '@6',
+        conversationId: 'conv-66',
+        stepIdx: 2,
+        toolCall: { id: 'manual-1', name: 'ask_permission', args: { command: 'git push' } },
+      });
+      m.handleAgentEvent(slowPerm.event);
+      expect(m.getAgentStatus().panes['%66'].status).toBe('working');
+      expect(notifications).toHaveLength(0);
+
+      nowMs += 350;
+      vi.setSystemTime(nowMs);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(m.getAgentStatus().panes['%66']).toMatchObject({
+        status: 'permission',
+        interactiveKind: 'approval',
+        reason: 'git push',
+      });
+      expect(notifications).toHaveLength(1);
+      const sentFrames = ws.send.mock.calls.map((c) => JSON.parse(c[0]));
+      expect(sentFrames.some((f) => f.type === 'agent-status' && f.data.panes['%66']?.status === 'permission')).toBe(true);
+      expect(sentFrames.some((f) => f.type === 'notifications' && f.data[0]?.reason === 'git push')).toBe(true);
+
+      eventsSvc.dispose();
+      m.stop();
+    });
+
+    it('detects startup folder-trust screen on Claude pane, syncs cursor moves, and auto-clears on dismissal or hook takeover', async () => {
+      let nowMs = 1_700_002_000_000;
+      vi.setSystemTime(nowMs);
+      const notifications = [];
+      const notificationStore = {
+        add: vi.fn((entry) => {
+          const item = { id: `n_${notifications.length + 1}`, ...entry };
+          notifications.push(item);
+          return item;
+        }),
+        markReadByPane: vi.fn(),
+        invalidateForServer: vi.fn(),
+      };
+      const eventsSvc = new AgentEventService({ notificationStore, now: () => nowMs });
+      let currentScreen = [
+        'Do you trust the files in this folder?',
+        '/repo/app',
+        '❯ 1. Yes, proceed',
+        '  2. No, exit',
+        'Enter to confirm · Esc to cancel',
+      ].join('\n');
+
+      const m = new StatusMonitor({
+        agentEvents: eventsSvc,
+        notificationStore,
+        scanProcesses: async () => new Map([
+          [801, { pid: 801, ppid: 800, stat: 'S+', foreground: true, command: 'claude', basename: 'claude' }],
+        ]),
+        capturePaneTails: async () => new Map([['%80', currentScreen]]),
+        snapshotServerState: async () => ({
+          serverInstance: '100:1700000000',
+          sessions: [{ id: '$0', name: 'main', windows: 1, attached: true, lastActivity: '1' }],
+          windowsBySession: new Map([['$0', [{ id: '@8', index: 0, name: 'claude', active: true, width: 120, height: 40, bell: false, activity: 1 }]]]),
+          paneCommandsBySession: new Map([['$0', [{ windowIndex: 0, paneId: '%80', command: 'claude', title: 'claude', path: '/repo/app', pid: 800 }]]]),
+        }),
+      });
+
+      // Poll 1: detects startup folderTrust before any hook
+      await m.poll();
+      expect(m.getAgentStatus().panes['%80']).toMatchObject({
+        status: 'permission',
+        source: 'screen',
+        interactiveKind: 'trust',
+        interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }),
+      });
+      expect(eventsSvc.getPaneState('%80')).toMatchObject({
+        origin: 'screen',
+        status: 'permission',
+        interactiveKind: 'trust',
+        interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }),
+      });
+      expect(notifications).toHaveLength(1);
+
+      // Poll 2: cursor moves down to option 2 -> updates trustSend without duplicate notification
+      nowMs += 1_000;
+      vi.setSystemTime(nowMs);
+      currentScreen = [
+        'Do you trust the files in this folder?',
+        '/repo/app',
+        '  1. Yes, proceed',
+        '❯ 2. No, exit',
+        'Enter to confirm · Esc to cancel',
+      ].join('\n');
+      await m.poll();
+      expect(m.getAgentStatus().panes['%80'].interactivePrompt).toBe(
+        JSON.stringify({ folderTrust: { trustSend: '\x1b[A\r', escBack: false } }),
+      );
+      expect(eventsSvc.getPaneState('%80').interactivePrompt).toBe(
+        JSON.stringify({ folderTrust: { trustSend: '\x1b[A\r', escBack: false } }),
+      );
+      expect(notifications).toHaveLength(1);
+
+      // Poll 3: dialog disappears -> auto-clears to idle (not done) and marks notification read
+      nowMs += 1_000;
+      vi.setSystemTime(nowMs);
+      currentScreen = 'Claude Code v2.1\n❯ ';
+      await m.poll();
+      expect(m.getAgentStatus().panes['%80']).toMatchObject({
+        status: 'idle',
+        interactiveKind: '',
+        interactivePrompt: '',
+      });
+      expect(eventsSvc.getPaneState('%80').status).toBe('idle');
+      expect(notificationStore.markReadByPane).toHaveBeenCalledWith('%80');
+      expect(notifications).toHaveLength(1);
+
+      // Poll 4: subagent metadata updates broadcast in agent-status semantic diff
+      const ws = createMockWs();
+      m.subscribe(ws);
+      ws.send.mockClear();
+      eventsSvc.ingest({ agent: 'claude', event: 'UserPromptSubmit', paneId: '%80', windowId: '@8', prompt: 'Review PR' });
+      eventsSvc.ingest({ agent: 'claude', event: 'SubagentStart', paneId: '%80', windowId: '@8', agent_id: 'sub-1', agent_name: 'ui-review', description: 'Check layout' });
+      await m.poll();
+      const subMsgs = ws.send.mock.calls.map((c) => JSON.parse(c[0])).filter((msg) => msg.type === 'agent-status');
+      expect(subMsgs).toHaveLength(1);
+      expect(subMsgs[0].data.panes['%80'].subagents).toEqual([
+        expect.objectContaining({ id: 'sub-1', name: 'ui-review', label: 'Check layout', status: 'working' }),
+      ]);
+
+      m.stop();
+    });
   });
 
   describe('disk state persistence across service restarts', () => {

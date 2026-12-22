@@ -697,4 +697,76 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       compact: true,
     });
   });
+
+  it('exposes subagents, backgroundCommands, interactivePrompt, updatedAt, stateStartedAt and decodes trust/menu envelopes', () => {
+    const now = 9_000_000;
+    const subagents = [{ id: 'sub1', name: 'ui-review', status: 'working', prompt: '核对窄屏' }];
+    const backgroundCommands = [{ label: '25m timer', startedAt: now - 600_000 }];
+    const activeWithChildren = buildPaneCardModel(entry({ command: 'agy' }), {
+      serverId: 'local',
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'working',
+        subagents,
+        backgroundCommands,
+        updatedAt: now - 5_000,
+        stateStartedAt: now - 600_000,
+      },
+      now,
+    });
+    expect(activeWithChildren).toMatchObject({
+      compact: false,
+      subagents,
+      backgroundCommands,
+      updatedAt: now - 5_000,
+      stateStartedAt: now - 600_000,
+    });
+
+    const monitoringObjBg = buildPaneCardModel(entry({ command: 'agy' }), {
+      agentInfo: {
+        agentType: 'antigravity',
+        status: 'monitoring',
+        backgroundCommands: [{ label: '25m timer' }],
+      },
+      now,
+    });
+    expect(monitoringObjBg.primaryText).toBe('后台监控: 25m timer');
+
+    const trustCard = buildPaneCardModel(entry({ command: 'claude' }), {
+      agentInfo: {
+        agentType: 'claude',
+        status: 'permission',
+        interactiveKind: 'trust',
+        interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }),
+        updatedAt: now,
+        stateStartedAt: now - 2_000,
+      },
+      now,
+    });
+    expect(trustCard).toMatchObject({
+      status: 'needs_you',
+      interactiveKind: 'trust',
+      actionVerb: '信任目录',
+      primaryText: '是否信任当前目录中的文件？',
+      stateStartedAt: now - 2_000,
+    });
+    expect(trustCard.interactivePrompt).toContain('folderTrust');
+
+    const menuCard = buildPaneCardModel(entry({ command: 'codex' }), {
+      agentInfo: {
+        agentType: 'codex',
+        status: 'permission',
+        interactivePrompt: JSON.stringify({
+          startupMenu: { description: '选择恢复方式', choices: [{ label: '恢复会话', send: '\r' }] },
+        }),
+      },
+      now,
+    });
+    expect(menuCard).toMatchObject({
+      status: 'needs_you',
+      interactiveKind: 'menu',
+      actionVerb: '待选择',
+      primaryText: '选择恢复方式',
+    });
+  });
 });

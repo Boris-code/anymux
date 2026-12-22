@@ -70,7 +70,464 @@ const STATUS_RANK = {
   idle: 7,
 };
 const TIMED_STAGE_STATUSES = new Set(['working', 'needs_you', 'failed', 'monitoring', 'unconfirmed', 'interrupted', 'done']);
+const ACTIVE_CHILD_STAGE_STATUSES = new Set(['working', 'monitoring', 'needs_you']);
 const STAGE_SPINNER_PERIOD_MS = 850;
+const STAGE_SAFE_MENU_KEY_RE = /^(?:\x1b\[[AB])*\r$/;
+const STAGE_RECOMMENDED_RE = /\s*(?:\(\s*recommended\s*\)|（\s*推荐\s*）|\[\s*recommended\s*\]|\[\s*推荐\s*\])\s*$/i;
+const STAGE_TIMER_SVG = '<svg class="seam-wing-child-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8.5" r="5"/><path d="M8 5.8v2.9l2 1.2M6.2 2h3.6"/></svg>';
+const STAGE_CMD_SVG = '<svg class="seam-wing-child-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 5.5 3 2.5-3 2.5M9 10.5h3"/></svg>';
+const STAGE_STAR_SVG = '<svg class="seam-wing-star" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.6l1.95 4.02 4.43.62-3.22 3.1.78 4.41L8 11.64 4.06 13.75l.78-4.41-3.22-3.1 4.43-.62L8 1.6z"/></svg>';
+
+function formatStageDurationCompact(ms, roundMode = 'round') {
+  const val = Math.max(0, Number(ms) || 0);
+  if (val < 60_000) return `${Math.max(1, Math.floor(val / 1000))}s`;
+  if (val < 3_600_000) {
+    const m = roundMode === 'floor' ? Math.max(1, Math.floor(val / 60_000)) : Math.max(1, Math.round(val / 60_000));
+    return `${m}m`;
+  }
+  const totalMins = Math.floor(val / 60_000);
+  const h = Math.floor(totalMins / 60);
+  const rem = totalMins % 60;
+  return rem > 0 && h < 10 ? `${h}h${rem}m` : `${h}h`;
+}
+
+function parseStageTimerMs(text) {
+  if (typeof text !== 'string') return 0;
+  const m = text.match(/(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|小时|m|min|mins|minute|minutes|分钟|分|s|sec|secs|second|seconds|秒)\b.*?(?:timer|countdown|remind|倒计时|定时)/i)
+    || text.match(/(?:timer|countdown|remind|sleep|倒计时|定时)\s*[:：\-]?\s*(\d+(?:\.\d+)?)\s*(h|m|s|min|sec|小时|分钟|分|秒)?/i);
+  if (!m) return 0;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const unit = String(m[2] || 's').toLowerCase();
+  if (unit === 'h' || unit === 'hr' || unit === 'hrs' || unit === 'hour' || unit === 'hours' || unit === '小时') return Math.round(num * 3_600_000);
+  if (unit === 'm' || unit === 'min' || unit === 'mins' || unit === 'minute' || unit === 'minutes' || unit === '分钟' || unit === '分') return Math.round(num * 60_000);
+  return Math.round(num * 1000);
+}
+
+function resolveStageChildRows(win, model, maxRows = 2) {
+  if (!model || typeof model !== 'object') return { rows: [], overflow: 0, total: 0 };
+  if (typeof win?.AgentIcons?.formatChildRows === 'function') {
+    return win.AgentIcons.formatChildRows(model, { maxRows });
+  }
+  const now = Date.now();
+  const rows = [];
+  for (const sub of (Array.isArray(model.subagents) ? model.subagents : [])) {
+    if (!sub) continue;
+    if (typeof sub === 'string') {
+      if (sub.trim()) rows.push({ kind: 'subagent', status: 'working', name: sub.trim(), detail: '', timeText: '', expiresAt: 0 });
+      continue;
+    }
+    const rawSt = String(sub.status || sub.state || 'working').toLowerCase();
+    if (rawSt === 'done' || rawSt === 'idle' || rawSt === 'ended') continue;
+    const name = String(sub.name || sub.label || sub.role || sub.agentType || sub.id || '子任务').trim();
+    const detail = String(sub.prompt || sub.lastMessage || sub.toolName || '').trim().split(/\r?\n/)[0] || '';
+    const started = Number(sub.startedAt || 0) || 0;
+    const timeText = started > 0 && now > started + 1000 ? formatStageDurationCompact(now - started, 'floor') : '';
+    rows.push({ kind: 'subagent', status: normalizeStageStatus(rawSt), name, detail: detail === name ? '' : detail, timeText, expiresAt: 0 });
+  }
+  const anchorFallback = Number(model.stateStartedAt || model.startedAt || model.updatedAt || 0) || 0;
+  for (const bg of (Array.isArray(model.backgroundCommands) ? model.backgroundCommands : [])) {
+    if (!bg) continue;
+    const label = typeof bg === 'string' ? bg.trim() : String(bg.label || bg.name || bg.command || bg.cmd || '').trim();
+    if (!label) continue;
+    const dur = (typeof bg === 'object' ? Number(bg.durationMs || 0) : 0) || parseStageTimerMs(label);
+    const exp = typeof bg === 'object' ? Number(bg.expiresAt || 0) : 0;
+    const anchor = (typeof bg === 'object' ? Number(bg.startedAt || bg.updatedAt || 0) : 0) || anchorFallback;
+    const isTimer = exp > 0 || dur > 0 || /\b(?:timer|cron|countdown)\b|倒计时/i.test(label);
+    let timeText = '';
+    let detail = '';
+    let expiresAt = exp;
+    if (exp > 0) {
+      timeText = exp > now ? `剩余 ${formatStageDurationCompact(exp - now)}` : '即将触发';
+    } else if (dur > 0 && anchor > 0) {
+      expiresAt = anchor + dur;
+      timeText = expiresAt > now ? `剩余 ${formatStageDurationCompact(expiresAt - now)}` : '已到期';
+    } else if (anchor > 0 && now > anchor + 1000) {
+      timeText = `运行 ${formatStageDurationCompact(now - anchor, 'floor')}`;
+    } else {
+      detail = '后台运行';
+    }
+    rows.push({ kind: isTimer ? 'timer' : 'command', status: 'monitoring', name: label, detail, timeText, expiresAt });
+  }
+  return {
+    rows: rows.slice(0, maxRows),
+    overflow: Math.max(0, rows.length - maxRows),
+    total: rows.length,
+  };
+}
+
+function parseStageInteractivePrompt(win, rawPrompt, meta = {}) {
+  if (typeof win?.AgentIcons?.parseInteractivePrompt === 'function') {
+    return win.AgentIcons.parseInteractivePrompt(rawPrompt, meta);
+  }
+  if (!rawPrompt || typeof rawPrompt !== 'string') return null;
+  const trimmed = rawPrompt.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return null;
+  let parsed;
+  try { parsed = JSON.parse(trimmed); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const requiresTerminal = Boolean(parsed.requiresTerminal || String(meta.agentType || '').toLowerCase() === 'omp');
+  if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
+    const questions = parsed.questions.map((q) => {
+      const qText = String(q?.question || q?.title || q?.prompt || q?.label || '').trim();
+      const rawOpts = Array.isArray(q?.options) ? q.options : [];
+      const options = rawOpts.map((opt, idx) => {
+        const rawLabel = typeof opt === 'string' ? opt.trim() : String(opt?.label || opt?.title || opt?.text || '').trim();
+        if (!rawLabel) return null;
+        const recommended = Boolean((typeof opt === 'object' && (opt?.recommended || opt?.isRecommended)) || STAGE_RECOMMENDED_RE.test(rawLabel) || /^★/.test(rawLabel));
+        const label = rawLabel.replace(/^★\s*/, '').replace(STAGE_RECOMMENDED_RE, '').trim() || rawLabel;
+        return { index: idx, label, description: typeof opt === 'object' ? String(opt?.description || '').trim() : '', recommended };
+      }).filter(Boolean);
+      return qText ? { question: qText, multiSelect: Boolean(q?.multiSelect || q?.multi || q?.isMultiSelect), options } : null;
+    }).filter(Boolean);
+    if (questions.length) {
+      return { kind: 'question', replyKind: 'question', structured: true, questions, summary: questions[0].question, requiresTerminal };
+    }
+  }
+  if (parsed.approval && typeof parsed.approval === 'object') {
+    return {
+      kind: 'approval', replyKind: 'approval', structured: true,
+      tool: String(parsed.approval.tool || meta.toolName || '').trim(),
+      summary: String(parsed.approval.summary || '').trim(),
+      requiresTerminal,
+    };
+  }
+  if (parsed.folderTrust && typeof parsed.folderTrust === 'object') {
+    const ft = parsed.folderTrust;
+    const escBack = ft.escBack === true;
+    let trustSend = null;
+    if (Object.hasOwn(ft, 'trustSend') && ft.trustSend != null) {
+      if (typeof ft.trustSend !== 'string' || !STAGE_SAFE_MENU_KEY_RE.test(ft.trustSend)) return null;
+      trustSend = ft.trustSend;
+    }
+    const choices = [
+      ...(trustSend ? [{ label: '信任目录', send: trustSend, primary: true, danger: false }] : []),
+      { label: escBack ? '返回' : '退出', send: '\x1b', primary: false, danger: !escBack },
+    ];
+    return { kind: 'trust', replyKind: 'trust', structured: true, trustSend, escBack, choices, requiresTerminal: false };
+  }
+  if (parsed.startupMenu && typeof parsed.startupMenu === 'object' && Array.isArray(parsed.startupMenu.choices)) {
+    const choices = [];
+    for (const ch of parsed.startupMenu.choices.slice(0, 9)) {
+      const label = typeof ch?.label === 'string' ? ch.label.trim() : '';
+      const send = ch?.send;
+      if (!label || typeof send !== 'string' || (send !== '\x1b' && !STAGE_SAFE_MENU_KEY_RE.test(send))) return null;
+      choices.push({ label, send, primary: choices.length === 0 && send !== '\x1b', danger: send === '\x1b' });
+    }
+    return { kind: 'menu', replyKind: 'menu', structured: true, choices, requiresTerminal: choices.length === 0 };
+  }
+  if (parsed.interactive && typeof parsed.interactive === 'object') {
+    const isPlan = /plan/i.test(String(parsed.interactive.tool || meta.toolName || ''));
+    return { kind: isPlan ? 'plan' : 'approval', replyKind: 'approval', structured: true, isPlan, requiresTerminal };
+  }
+  return null;
+}
+
+function dispatchStageInteractiveReply(win, serverId, payload) {
+  const sid = serverId || win?.Api?.activeServerId?.() || 'local';
+  if (typeof win?.AgentStatus?.sendInteractiveReply === 'function') {
+    return win.AgentStatus.sendInteractiveReply(sid, payload);
+  }
+  const workspace = win?.AppShell?.workspace?.(sid);
+  const snap = win?.AgentStatus?.getSnapshot?.(sid);
+  const body = { ...payload };
+  if (!body.serverInstance) {
+    const inst = snap?.serverInstance || workspace?.instanceId || '';
+    if (inst) body.serverInstance = inst;
+  }
+  const cleanBody = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (v !== undefined && v !== null && v !== '') cleanBody[k] = v;
+  }
+  const url = typeof win?.Api?.nodeUrl === 'function'
+    ? win.Api.nodeUrl(sid, '/api/agent-events/interactive-reply')
+    : '/api/agent-events/interactive-reply';
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(typeof win?.Auth?.headers === 'function' ? win.Auth.headers() : {}),
+  };
+  if (typeof win?.fetch !== 'function') {
+    return Promise.resolve({ ok: false, status: 0, code: 'no_fetch', error: '无法发送请求' });
+  }
+  return win.fetch(url, { method: 'POST', headers, body: JSON.stringify(cleanBody) })
+    .then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok !== false && data?.success !== false) {
+        return { ok: true, status: res.status || 200, data };
+      }
+      const errMsg = data?.error || '';
+      if (res.status === 409) {
+        win?.AppShell?.toast?.(errMsg || '该提示已过期或已处理，已刷新状态');
+        win?.AgentStatus?.fetch?.(sid);
+        return { ok: false, status: 409, code: data?.code || 'stale_prompt', error: errMsg };
+      }
+      if (res.status === 422) {
+        const msg = errMsg
+          ? (errMsg.includes('跳转') ? errMsg : `${errMsg}，请点击「跳转终端」`)
+          : '该 Agent 需在终端中直接回答，请点击「跳转终端」';
+        win?.AppShell?.toast?.(msg);
+        win?.AgentStatus?.fetch?.(sid);
+        return { ok: false, status: 422, code: data?.code || 'terminal_required', error: errMsg, requiresTerminal: true };
+      }
+      win?.AppShell?.toast?.(errMsg || '发送回复失败，请重试');
+      return { ok: false, status: res.status || 500, code: data?.code || 'error', error: errMsg };
+    })
+    .catch((err) => {
+      const msg = err?.message ? `发送失败：${err.message}` : '发送失败';
+      win?.AppShell?.toast?.(msg);
+      return { ok: false, status: 0, code: 'network_error', error: msg };
+    });
+}
+
+function createStageChildStrip(doc, win, model, maxRows = 2) {
+  const formatted = resolveStageChildRows(win, model, maxRows);
+  if (!formatted?.rows?.length) return null;
+  const box = doc.createElement('div');
+  box.className = 'seam-wing-children';
+  box.setAttribute('role', 'list');
+  box.setAttribute('aria-label', '子任务与后台任务');
+  for (const row of formatted.rows) {
+    const item = doc.createElement('div');
+    item.className = `seam-wing-child is-kind-${row.kind} is-${row.status || 'working'}`;
+    item.setAttribute('role', 'listitem');
+    item.title = [row.name, row.detail, row.timeText].filter(Boolean).join(' · ');
+    const ico = doc.createElement('span');
+    ico.className = row.kind === 'timer'
+      ? 'seam-wing-child-ico is-timer'
+      : (row.kind === 'command' ? 'seam-wing-child-ico is-cmd' : `seam-wing-child-ico is-dot is-${row.status || 'working'}`);
+    ico.setAttribute('aria-hidden', 'true');
+    if (row.kind === 'timer') ico.innerHTML = STAGE_TIMER_SVG;
+    else if (row.kind === 'command') ico.innerHTML = STAGE_CMD_SVG;
+    const name = doc.createElement('span');
+    name.className = 'seam-wing-child-name';
+    name.textContent = row.name;
+    item.append(ico, name);
+    if (row.detail) {
+      const detail = doc.createElement('span');
+      detail.className = 'seam-wing-child-detail';
+      detail.textContent = '· ' + row.detail;
+      item.append(detail);
+    }
+    if (row.timeText) {
+      const time = doc.createElement('span');
+      time.className = 'seam-wing-child-time agent-child-time';
+      if (row.expiresAt > 0) time.dataset.expiresAt = String(row.expiresAt);
+      time.textContent = row.timeText;
+      item.append(time);
+    }
+    box.append(item);
+  }
+  if (formatted.overflow > 0) {
+    const more = doc.createElement('span');
+    more.className = 'seam-wing-child-more';
+    more.textContent = `+${formatted.overflow}`;
+    box.append(more);
+  }
+  return box;
+}
+
+function appendPaneInteractiveActions(doc, parent, {
+  paneId,
+  serverId = '',
+  interactivePrompt = '',
+  interactiveKind = '',
+  agentType = '',
+  toolName = '',
+  reason = '',
+  asyncAttention = false,
+  updatedAt = 0,
+  stateStartedAt = 0,
+  onJump = null,
+} = {}) {
+  if (!paneId) return null;
+  const win = doc.defaultView;
+  const parsed = parseStageInteractivePrompt(win, interactivePrompt, {
+    agentType,
+    toolName,
+    interactiveKind,
+    reason,
+    asyncAttention,
+  });
+  const actions = doc.createElement('div');
+  actions.className = 'seam-wing-actions is-interactive';
+  actions.addEventListener('click', (event) => event.stopPropagation());
+
+  let busy = false;
+  const setDisabled = (flag) => {
+    busy = flag;
+    actions.querySelectorAll('button').forEach((b) => { b.disabled = flag; });
+  };
+  const showJumpFallback = () => {
+    if (actions.querySelector('.seam-wing-jump-btn') || typeof onJump !== 'function') return;
+    const jump = doc.createElement('button');
+    jump.type = 'button';
+    jump.className = 'am-btn is-primary seam-wing-jump-btn';
+    jump.textContent = '跳转终端';
+    jump.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onJump();
+    });
+    actions.append(jump);
+  };
+  const send = (extra) => {
+    if (busy) return;
+    setDisabled(true);
+    dispatchStageInteractiveReply(win, serverId, {
+      paneId,
+      baselineUpdatedAt: updatedAt || undefined,
+      baselineStateStartedAt: stateStartedAt || undefined,
+      ...extra,
+    }).then((res) => {
+      if (!actions.isConnected) return;
+      if (res?.ok) return;
+      setDisabled(false);
+      if (res?.requiresTerminal) showJumpFallback();
+    });
+  };
+
+  if (parsed?.requiresTerminal) {
+    showJumpFallback();
+    if (actions.childNodes.length) parent.append(actions);
+    return actions;
+  }
+
+  if (parsed?.kind === 'question' && Array.isArray(parsed.questions) && parsed.questions.length > 0) {
+    actions.classList.add('is-question-choices');
+    const draft = { step: 0, selections: [] };
+    const renderStep = () => {
+      actions.replaceChildren();
+      const total = parsed.questions.length;
+      const step = Math.max(0, Math.min(draft.step, total - 1));
+      const q = parsed.questions[step];
+      const sel = draft.selections[step] || (draft.selections[step] = { indices: [] });
+      if (total > 1) {
+        const metaRow = doc.createElement('div');
+        metaRow.className = 'seam-wing-q-step';
+        metaRow.textContent = `${step + 1}/${total} ${q.question}`;
+        actions.append(metaRow);
+      }
+      const visibleOpts = (q.options || []).slice(0, 3);
+      const overflowOpts = Math.max(0, (q.options || []).length - visibleOpts.length);
+      visibleOpts.forEach((opt) => {
+        const picked = sel.indices.includes(opt.index);
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'am-btn seam-wing-opt'
+          + (opt.recommended ? ' is-recommended' : '')
+          + (picked ? ' is-primary' : '');
+        btn.dataset.optIndex = String(opt.index);
+        if (opt.recommended) {
+          const star = doc.createElement('span');
+          star.className = 'seam-wing-star-wrap';
+          star.innerHTML = STAGE_STAR_SVG;
+          btn.append(star);
+        }
+        const lbl = doc.createElement('span');
+        lbl.className = 'seam-wing-opt-label';
+        lbl.textContent = opt.label;
+        btn.append(lbl);
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (busy) return;
+          if (q.multiSelect) {
+            const idx = sel.indices.indexOf(opt.index);
+            if (idx >= 0) sel.indices.splice(idx, 1);
+            else sel.indices.push(opt.index);
+            sel.indices.sort((a, b) => a - b);
+            renderStep();
+            return;
+          }
+          draft.selections[step] = { indices: [opt.index] };
+          if (step < total - 1) {
+            draft.step = step + 1;
+            renderStep();
+            return;
+          }
+          const selections = parsed.questions.map((_q, qi) => ({
+            indices: Array.isArray(draft.selections[qi]?.indices) ? draft.selections[qi].indices : [],
+          }));
+          send({ kind: 'question', selections });
+        });
+        actions.append(btn);
+      });
+      if (q.multiSelect) {
+        const confirmBtn = doc.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'am-btn is-primary seam-wing-multi-submit';
+        confirmBtn.textContent = step < total - 1 ? '下一步' : '确认';
+        confirmBtn.disabled = sel.indices.length === 0;
+        confirmBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (busy || sel.indices.length === 0) return;
+          if (step < total - 1) {
+            draft.step = step + 1;
+            renderStep();
+            return;
+          }
+          const selections = parsed.questions.map((_q, qi) => ({
+            indices: Array.isArray(draft.selections[qi]?.indices) ? draft.selections[qi].indices : [],
+          }));
+          send({ kind: 'question', selections });
+        });
+        actions.append(confirmBtn);
+      }
+      if (overflowOpts > 0 && typeof onJump === 'function') {
+        const moreBtn = doc.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'am-btn seam-wing-opt-more';
+        moreBtn.textContent = `+${overflowOpts}`;
+        moreBtn.title = '跳转到终端查看全部选项';
+        moreBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          onJump();
+        });
+        actions.append(moreBtn);
+      }
+    };
+    renderStep();
+    parent.append(actions);
+    return actions;
+  }
+
+  if ((parsed?.kind === 'trust' || parsed?.kind === 'menu') && Array.isArray(parsed.choices) && parsed.choices.length > 0) {
+    parsed.choices.slice(0, 3).forEach((ch) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'am-btn' + (ch.primary ? ' is-primary' : '') + (ch.danger ? ' is-deny' : '');
+      btn.dataset.choiceSend = ch.send;
+      btn.textContent = ch.label;
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        send({ kind: parsed.replyKind || parsed.kind, choiceSend: ch.send });
+      });
+      actions.append(btn);
+    });
+    parent.append(actions);
+    return actions;
+  }
+
+  const allowBtn = doc.createElement('button');
+  allowBtn.type = 'button';
+  allowBtn.className = 'am-btn is-primary';
+  allowBtn.dataset.decision = 'allow';
+  allowBtn.textContent = '允许';
+  allowBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    send({ kind: 'approval', decision: 'allow' });
+  });
+  const denyBtn = doc.createElement('button');
+  denyBtn.type = 'button';
+  denyBtn.className = 'am-btn is-deny';
+  denyBtn.dataset.decision = 'deny';
+  denyBtn.textContent = '拒绝';
+  denyBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    send({ kind: 'approval', decision: 'deny' });
+  });
+  actions.append(allowBtn, denyBtn);
+  parent.append(actions);
+  return actions;
+}
 
 export function normalizeStageStatus(raw) {
   const s = String(raw || '').trim().toLowerCase();
@@ -1471,6 +1928,25 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     }
     summary.append(meta);
     card.append(summary);
+    if (ACTIVE_CHILD_STAGE_STATUSES.has(status)) {
+      const childStrip = createStageChildStrip(doc, doc.defaultView, model, 2);
+      if (childStrip) card.append(childStrip);
+    }
+  }
+  if (status === 'needs_you' && entry.paneId) {
+    appendPaneInteractiveActions(doc, card, {
+      paneId: entry.paneId,
+      serverId: model.serverId || '',
+      interactivePrompt: model.interactivePrompt || '',
+      interactiveKind,
+      agentType: model.agentType || '',
+      toolName: model.toolName || '',
+      reason: model.primaryText || '',
+      asyncAttention: Boolean(model.asyncAttention),
+      updatedAt: model.updatedAt || 0,
+      stateStartedAt: model.stateStartedAt || 0,
+      onJump: onSelect ? () => onSelect(entry.paneId) : null,
+    });
   }
   bindPaneCardSelection(card, entry.paneId, onSelect, effectiveSplitIn);
   if (enableDrag) {
@@ -1534,21 +2010,46 @@ function createTeamSplitActions(doc, worker, targetPaneId, onTeamAction) {
 
 function appendWorkerActions(doc, parent, worker, matchedGate, status, onTeamAction) {
   if (!matchedGate && status !== 'needs_you') return;
+  if (!matchedGate && worker?.pane_id && worker?.agentStatus?.interactivePrompt) {
+    const parsed = parseStageInteractivePrompt(doc.defaultView, worker.agentStatus.interactivePrompt, {
+      agentType: worker.agentStatus.agentType || worker.agent_type || '',
+      toolName: worker.agentStatus.toolName || '',
+      interactiveKind: worker.agentStatus.interactiveKind || '',
+      reason: worker.agentStatus.reason || '',
+      asyncAttention: Boolean(worker.agentStatus.asyncAttention),
+    });
+    if (parsed) {
+      appendPaneInteractiveActions(doc, parent, {
+        paneId: worker.pane_id,
+        serverId: worker.server_id || '',
+        interactivePrompt: worker.agentStatus.interactivePrompt,
+        interactiveKind: worker.agentStatus.interactiveKind || '',
+        agentType: worker.agentStatus.agentType || worker.agent_type || '',
+        toolName: worker.agentStatus.toolName || '',
+        reason: worker.agentStatus.reason || '',
+        asyncAttention: Boolean(worker.agentStatus.asyncAttention),
+        updatedAt: worker.agentStatus.updatedAt || 0,
+        stateStartedAt: worker.agentStatus.stateStartedAt || 0,
+        onJump: () => onTeamAction?.('join', { worker, direction: 'right' }),
+      });
+      return;
+    }
+  }
   const actions = doc.createElement('div');
   actions.className = 'seam-wing-actions';
   const choices = matchedGate?.options;
   const options = matchedGate
     ? (Array.isArray(choices) && choices.length ? choices.slice(0, 2) : ['确认'])
-    : ['允许'];
+    : ['允许', '拒绝'];
   options.forEach((option, index) => {
     const button = doc.createElement('button');
     button.type = 'button';
-    button.className = 'am-btn' + (index === 0 ? ' is-primary' : '');
+    button.className = 'am-btn' + (index === 0 ? ' is-primary' : (!matchedGate && index === 1 ? ' is-deny' : ''));
     button.textContent = String(option);
     button.addEventListener('click', (event) => {
       event.stopPropagation();
       if (matchedGate) onTeamAction?.('resolve-gate', { gate: matchedGate, choice: String(option) });
-      else onTeamAction?.('approve', { worker, allow: true });
+      else onTeamAction?.('approve', { worker, allow: index === 0 });
     });
     actions.append(button);
   });
@@ -1880,6 +2381,31 @@ export function createGroupWingCard(doc, groupModel, {
   }
   card.append(membersBox);
 
+  if (groupModel.hasNeedsYou) {
+    const attnTarget = (groupModel.members || []).find((m) => (
+      m && m.status === 'needs_you' && m.paneId && !m.matchedGate && m.interactivePrompt
+    ));
+    if (attnTarget) {
+      appendPaneInteractiveActions(doc, card, {
+        paneId: attnTarget.paneId,
+        serverId: attnTarget.serverId || '',
+        interactivePrompt: attnTarget.interactivePrompt,
+        interactiveKind: attnTarget.interactiveKind || '',
+        agentType: attnTarget.agentType || '',
+        toolName: attnTarget.toolName || '',
+        reason: attnTarget.excerpt || '',
+        asyncAttention: Boolean(attnTarget.asyncAttention),
+        updatedAt: attnTarget.updatedAt || 0,
+        stateStartedAt: attnTarget.stateStartedAt || 0,
+        onJump: () => {
+          if (typeof onSelectGroupMember === 'function') onSelectGroupMember(groupModel.groupId, attnTarget);
+          else if (typeof onSelectGroup === 'function') onSelectGroup(groupModel.groupId);
+          else if (attnTarget.paneId) onSelect?.(attnTarget.paneId);
+        },
+      });
+    }
+  }
+
   bindGroupCardSelection(card, groupModel, { onSelectGroup, onSelect, onSplitIn: isActive ? null : onSplitIn });
   const realPaneIds = collectRealGroupPaneIds(groupModel, stageGroup, paneIds);
   const dragPrimaryPaneId = (groupModel.primaryPaneId && realPaneIds.includes(groupModel.primaryPaneId))
@@ -1949,10 +2475,17 @@ function syncChildrenInPlace(container, desired) {
 function buildWingCardSignature(entry, { model, status, isActive, enableDrag, hasOpenUrl, hasSplitIn, hasClosePane }) {
   const telemetryAt = model.updatedAt || model.startedAt;
   const showTime = Boolean(telemetryAt && TIMED_STAGE_STATUSES.has(status));
+  const subSig = Array.isArray(model.subagents)
+    ? model.subagents.map((s) => (typeof s === 'string' ? s : [s?.id || '', s?.name || s?.label || '', s?.status || s?.state || '', s?.prompt || s?.toolName || '', s?.startedAt || 0]))
+    : [];
+  const bgSig = Array.isArray(model.backgroundCommands)
+    ? model.backgroundCommands.map((b) => (typeof b === 'string' ? b : [b?.id || '', b?.label || b?.name || b?.command || '', b?.status || '', b?.startedAt || 0, b?.expiresAt || 0]))
+    : [];
   return JSON.stringify([
     entry.paneId || '',
     status || '',
     model.interactiveKind || '',
+    model.interactivePrompt || '',
     isActive ? 1 : 0,
     enableDrag ? 1 : 0,
     hasOpenUrl ? 1 : 0,
@@ -1966,6 +2499,8 @@ function buildWingCardSignature(entry, { model, status, isActive, enableDrag, ha
     model.iconSvg || '',
     model.openUrl || '',
     model.metaItems || [],
+    subSig,
+    bgSig,
     Number.isFinite(model.progress) ? model.progress : null,
     model.contextLevel || '',
     model.contextLevel ? Math.round(model.contextPct) : null,

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// anymux-managed-hook-router v6
+// anymux-managed-hook-router v7
 
 import http from 'node:http';
 import https from 'node:https';
@@ -25,19 +25,24 @@ function parseArgs(argv) {
   return args;
 }
 
-async function readStdin(timeoutMs = 250) {
+async function readStdin(totalTimeoutMs = 1500, idleTimeoutMs = 250) {
   if (process.stdin.isTTY) return {};
   return new Promise((resolve) => {
     let data = '';
     let settled = false;
-    const finish = () => {
+    let totalTimer = null;
+    let idleTimer = null;
+    const finish = (parsedValue) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(totalTimer);
+      clearTimeout(idleTimer);
       process.stdin.removeListener('data', onData);
-      process.stdin.removeListener('end', finish);
-      process.stdin.removeListener('error', finish);
+      process.stdin.removeListener('end', onEnd);
+      process.stdin.removeListener('error', onEnd);
       process.stdin.pause();
+      process.stdin.unref?.();
+      if (parsedValue !== undefined) return resolve(parsedValue);
       if (!data.trim()) return resolve({});
       try {
         resolve(JSON.parse(data));
@@ -45,12 +50,32 @@ async function readStdin(timeoutMs = 250) {
         resolve({ message: data.trim() });
       }
     };
-    const onData = (chunk) => { data += chunk; };
-    const timer = setTimeout(finish, timeoutMs);
+    const onEnd = () => finish();
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(onEnd, idleTimeoutMs);
+    };
+    const onData = (chunk) => {
+      data += chunk;
+      armIdle();
+      const trimmed = data.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            finish(parsed);
+          }
+        } catch {
+          // Incomplete JSON chunk; keep reading until complete or bounded timeout.
+        }
+      }
+    };
+    totalTimer = setTimeout(onEnd, totalTimeoutMs);
+    armIdle();
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', onData);
-    process.stdin.on('end', finish);
-    process.stdin.on('error', finish);
+    process.stdin.on('end', onEnd);
+    process.stdin.on('error', onEnd);
     process.stdin.resume();
   });
 }

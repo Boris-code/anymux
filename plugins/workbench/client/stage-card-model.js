@@ -213,6 +213,17 @@ function parseInteractivePromptMeta(info, rawStatusHint = '') {
             return { kind: 'question', verb: '待回答', summary: parsed[key].trim() };
           }
         }
+        if (parsed.folderTrust && typeof parsed.folderTrust === 'object') {
+          const ftDesc = typeof parsed.folderTrust.description === 'string' ? parsed.folderTrust.description.trim() : '';
+          return { kind: 'trust', verb: '信任目录', summary: ftDesc || '是否信任当前目录中的文件？' };
+        }
+        if (parsed.startupMenu && typeof parsed.startupMenu === 'object') {
+          const smDesc = typeof parsed.startupMenu.description === 'string' ? parsed.startupMenu.description.trim() : '';
+          const firstChoice = Array.isArray(parsed.startupMenu.choices) && parsed.startupMenu.choices[0]?.label
+            ? String(parsed.startupMenu.choices[0].label).trim()
+            : '';
+          return { kind: 'menu', verb: '待选择', summary: (smDesc ? smDesc.split(/\r?\n/)[0].trim() : '') || firstChoice || cleanReason };
+        }
         if (parsed.approval && typeof parsed.approval === 'object') {
           const apTool = String(parsed.approval.tool || tool).trim();
           const apSummary = typeof parsed.approval.summary === 'string' ? parsed.approval.summary.trim() : '';
@@ -361,7 +372,14 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const rawDirtyCount = gitInfo?.dirtyCount ?? repo?.dirtyCount ?? 0;
   const dirtyCount = Number.isFinite(Number(rawDirtyCount)) && Number(rawDirtyCount) > 0 ? Number(rawDirtyCount) : 0;
   const shortModel = info?.shortModel || icons?.formatShortModel?.(info?.model) || basename(info?.model);
+  const subagentsList = Array.isArray(info?.subagents) ? info.subagents : [];
+  const backgroundCommands = Array.isArray(info?.backgroundCommands) ? info.backgroundCommands : [];
   const subagents = info?.subagentCount > 0 ? `+${info.subagentCount}` : '';
+  const interactivePrompt = typeof info?.interactivePrompt === 'string' ? info.interactivePrompt : '';
+  const agentType = String(info?.agentType || meta.agentType || '').trim();
+  const toolName = String(info?.toolName || '').trim();
+  const asyncAttention = Boolean(info?.asyncAttention);
+  const serverId = String(ctx.serverId || '');
   const summary = ctx.serverSummary;
   const summaryLines = cleanLines(summary?.text ?? summary?.lines ?? summary, SCAN_LINES);
   const summaryText = excerptText(summaryLines.slice(-2)).join('\n');
@@ -387,6 +405,8 @@ export function buildPaneCardModel(entry, ctx = {}) {
   const contextLevel = contextPct >= 85 ? 'danger' : (contextPct >= 70 ? 'warn' : null);
   const updatedAt = Number(info?.updatedAt ?? summary?.updatedAt ?? 0) || null;
   const startedAt = Number(info?.startedAt ?? 0) || null;
+  const stateStartedAt = Number(info?.stateStartedAt ?? 0) || null;
+  const hasChildRows = subagentsList.length > 0 || backgroundCommands.length > 0;
   const lastFocusedAt = Number(ctx.lastFocusedAt || 0) || 0;
 
   let scenario = 'shell_or_tool';
@@ -420,15 +440,16 @@ export function buildPaneCardModel(entry, ctx = {}) {
     const checkpoint = cleanTerminalLines(sanitizeCardText(ctx.teamWorker?.checkpoint_text, { status }), SCAN_LINES).join('\n');
     const activity = checkpoint || prompt || lastMessage || summaryText || terminalText;
     if (Number.isFinite(info?.progress) && info.progress >= 0 && info.progress <= 100) progress = info.progress;
-    compact = !activity && !actionVerb && progress === null;
+    compact = !activity && !actionVerb && progress === null && !hasChildRows;
     primaryText = activity;
     metaItems = agentMeta;
   } else if (status === 'monitoring') {
     scenario = 'agent_monitoring';
     primaryTone = 'monitoring';
     const checkpoint = cleanTerminalLines(sanitizeCardText(ctx.teamWorker?.checkpoint_text, { status }), SCAN_LINES).join('\n');
-    const bgCmd = Array.isArray(info?.backgroundCommands) && info.backgroundCommands[0]
-      ? String(info.backgroundCommands[0]).trim()
+    const firstBg = backgroundCommands[0];
+    const bgCmd = firstBg
+      ? (typeof firstBg === 'string' ? firstBg.trim() : String(firstBg.label || firstBg.name || firstBg.command || firstBg.cmd || '').trim())
       : '';
     const activity = checkpoint || (bgCmd ? `后台监控: ${bgCmd}` : '') || lastMessage || '后台监控中';
     compact = false;
@@ -503,8 +524,11 @@ export function buildPaneCardModel(entry, ctx = {}) {
   ];
   return {
     paneId, index, title, status, scenario, compact, staleDone, unread: Boolean(info?.unread), iconSvg,
-    actionVerb, interactiveKind: interactiveMeta.kind || info?.interactiveKind || '', primaryText, primaryTone, progress, metaItems, metaLeft: [...metaItems], metaRight,
-    contextPct, contextLevel, updatedAt, startedAt, lastFocusedAt, spineSnippet, openUrl,
+    actionVerb, interactiveKind: interactiveMeta.kind || info?.interactiveKind || '', interactivePrompt,
+    agentType, toolName, asyncAttention, serverId,
+    subagents: subagentsList, backgroundCommands,
+    primaryText, primaryTone, progress, metaItems, metaLeft: [...metaItems], metaRight,
+    contextPct, contextLevel, updatedAt, startedAt, stateStartedAt, lastFocusedAt, spineSnippet, openUrl,
   };
 }
 
@@ -604,9 +628,14 @@ export function buildPaneGroupCardModel({
       worktree: shortWorkerWorktree(worker.worktree_path),
       status,
       interactiveKind: workerInteractiveKind,
+      interactivePrompt: String(worker.agentStatus?.interactivePrompt || ''),
+      agentType: String(worker.agentStatus?.agentType || worker.agent_type || ''),
+      toolName: String(worker.agentStatus?.toolName || ''),
+      asyncAttention: Boolean(worker.agentStatus?.asyncAttention),
       isQuestion,
       unread: Boolean(worker.agentStatus?.unread ?? worker.unread),
       updatedAt: Number(worker.agentStatus?.updatedAt ?? worker.updated_at ?? 0) || 0,
+      stateStartedAt: Number(worker.agentStatus?.stateStartedAt ?? 0) || 0,
       needsAttention,
       matchedGate,
       excerpt: workerMemberExcerpt(worker, matchedGate),
@@ -641,10 +670,18 @@ export function buildPaneGroupCardModel({
       iconSvg: model?.iconSvg || '',
       status: memberStatus,
       interactiveKind: memberInteractiveKind,
+      interactivePrompt: model?.interactivePrompt || '',
+      agentType: model?.agentType || '',
+      toolName: model?.toolName || '',
+      asyncAttention: Boolean(model?.asyncAttention),
+      serverId: model?.serverId || '',
+      subagents: Array.isArray(model?.subagents) ? model.subagents : [],
+      backgroundCommands: Array.isArray(model?.backgroundCommands) ? model.backgroundCommands : [],
       isQuestion: memberIsQuestion,
       unread: Boolean(model?.unread),
       staleDone: Boolean(model?.staleDone),
       updatedAt: Number(model?.updatedAt || 0) || 0,
+      stateStartedAt: Number(model?.stateStartedAt || 0) || 0,
       excerpt: model?.spineSnippet || '',
       primaryTone: model?.primaryTone || 'default',
       openUrl: model?.openUrl || null,

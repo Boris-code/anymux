@@ -764,4 +764,28 @@ describe('AgentIcons & AgentStatus UI integration', () => {
     expect(ids()).toEqual(['%1', '%2', '%3']);
     expect(activeIds()).toEqual(['%2']);
   });
+
+  it('formats child rows, exposes parseInteractivePrompt, and updates live countdown timers in refreshRelativeTimes', () => {
+    const w = bootSidebarDom();
+    const now = Date.now();
+    const parsed = w.AgentIcons.parseInteractivePrompt(JSON.stringify({
+      folderTrust: { trustSend: '\r', escBack: false },
+    }));
+    expect(parsed).toMatchObject({ kind: 'trust', trustSend: '\r' });
+    expect(w.AgentIcons.inferInteractiveKind({ interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r' } }) })).toBe('trust');
+
+    const childRows = w.AgentIcons.formatChildRows({
+      subagents: [{ id: 's1', name: 'audit', status: 'working', prompt: '检查权限', startedAt: now - 90_000 }],
+      backgroundCommands: [{ label: '25m timer', expiresAt: now + 10 * 60_000 }],
+    }, { now });
+    expect(childRows.rows).toHaveLength(2);
+    expect(childRows.rows[1].timeText).toBe('剩余 10m');
+
+    const timerNode = w.document.createElement('span');
+    timerNode.className = 'agent-child-time';
+    timerNode.setAttribute('data-expires-at', String(Date.now() + 5 * 60_000));
+    w.document.body.appendChild(timerNode);
+    w.AgentStatus.refreshRelativeTimes();
+    expect(timerNode.textContent).toBe('剩余 5m');
+  });
 });

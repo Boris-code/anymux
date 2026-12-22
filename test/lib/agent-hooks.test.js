@@ -4,7 +4,16 @@ import http from 'node:http';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentHookManager, detectAgentCli, EVENT_SPECS } from '../../lib/agent-hooks.js';
+import {
+  AgentHookManager,
+  POSIX_HOOK_STDIN_BACKGROUND_DRAIN_COMMAND,
+  applyManagedAntigravityTuiState,
+  buildHookCommand,
+  detectAgentCli,
+  EVENT_SPECS,
+  removeManagedAntigravityTuiState,
+  resolveAntigravityTuiSettingsPath,
+} from '../../lib/agent-hooks.js';
 
 function runNodeScript(scriptPath, args, { env, stdinText = '' } = {}) {
   return new Promise((resolve, reject) => {
@@ -53,7 +62,7 @@ describe('AgentHookManager', () => {
     const paths = await manager.refreshManagedScript();
     expect(paths.scriptPath).toBe(join(dataDir, 'agent-hooks', 'agent-event-router.mjs'));
     const script = await readFile(paths.scriptPath, 'utf8');
-    expect(script).toContain('anymux-managed-hook-router v6');
+    expect(script).toContain('anymux-managed-hook-router v7');
     if (process.platform !== 'win32') {
       const mode = (await stat(paths.scriptPath)).mode & 0o777;
       expect(mode & 0o100).toBe(0o100);
@@ -304,5 +313,324 @@ describe('AgentHookManager', () => {
     expect(dshAfter).toContain('orca-agent-hooks');
     expect(dshAfter).toContain('superpowers-bootstrap');
     expect(await readdir(join(dataDir, 'agent-hooks'))).not.toContain('dsh-hooks.json');
+  });
+
+  it('includes PostCompact, Elicitation, and ElicitationResult in EVENT_SPECS with async: true', async () => {
+    const names = EVENT_SPECS.map(([hookEvent]) => hookEvent);
+    expect(names).toEqual(expect.arrayContaining(['PostCompact', 'Elicitation', 'ElicitationResult']));
+
+    const root = await makeTemp();
+    const manager = new AgentHookManager({
+      userHome: root,
+      dataDir: join(root, 'data'),
+      configDir: join(root, 'config'),
+      detectCli: async (agent) => (agent === 'claude' || agent === 'qoder' ? { found: true, path: `/usr/bin/${agent}` } : { found: false, path: null }),
+    });
+    await manager.reconcileOnStartup();
+
+    for (const cfgPath of [join(root, '.claude', 'settings.json'), join(root, '.qoder', 'settings.json')]) {
+      const cfg = JSON.parse(await readFile(cfgPath, 'utf8'));
+      for (const ev of ['PostCompact', 'Elicitation', 'ElicitationResult']) {
+        const hooks = cfg.hooks[ev]?.flatMap((entry) => entry.hooks || []) || [];
+        expect(hooks.length).toBeGreaterThan(0);
+        expect(hooks[0].async).toBe(true);
+      }
+    }
+  });
+
+  it('uses POSIX background stdin drain for agy outside tmux (zero stdout on PreToolUse) and gates win32 commands', async () => {
+    // POSIX agy PreToolUse & Stop commands
+    const agyPreCmd = buildHookCommand({
+      agent: 'antigravity',
+      eventName: 'pre_tool_use',
+      scriptPath: '/nonexistent/agent-event-router.mjs',
+      nodeBin: '/usr/bin/node',
+      platform: 'darwin',
+      stdoutJson: '',
+    });
+    const agyStopCmd = buildHookCommand({
+      agent: 'antigravity',
+      eventName: 'agent_stop',
+      scriptPath: '/nonexistent/agent-event-router.mjs',
+      nodeBin: '/usr/bin/node',
+      platform: 'darwin',
+      stdoutJson: '{"decision":""}',
+    });
+    expect(agyPreCmd).toContain(POSIX_HOOK_STDIN_BACKGROUND_DRAIN_COMMAND);
+    expect(agyPreCmd).not.toContain('printf');
+    expect(agyPreCmd).not.toContain('--stdout-json');
+    expect(agyStopCmd).toContain(POSIX_HOOK_STDIN_BACKGROUND_DRAIN_COMMAND);
+    expect(agyStopCmd).toContain('{"decision":""}');
+
+    // Real POSIX shell execution with stdin held open must return immediately without hanging
+    if (process.platform !== 'win32') {
+      const runWithOpenStdin = (cmd) => new Promise((resolve, reject) => {
+        const started = Date.now();
+        const child = spawn('/bin/sh', ['-c', cmd], { env: { PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += d; });
+        child.stderr.on('data', (d) => { stderr += d; });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          child.stdin.end();
+          resolve({ code, stdout, stderr, elapsedMs: Date.now() - started });
+        });
+        // Intentionally write partial bytes and do NOT close stdin before exit
+        child.stdin.write('{"toolCall":{"name":"read_file"}}');
+      });
+
+      const preRun = await runWithOpenStdin(agyPreCmd);
+      expect(preRun.code).toBe(0);
+      expect(preRun.stdout).toBe('');
+      expect(preRun.elapsedMs).toBeLessThan(1500);
+
+      const stopRun = await runWithOpenStdin(agyStopCmd);
+      expect(stopRun.code).toBe(0);
+      expect(stopRun.stdout.trim()).toBe('{"decision":""}');
+      expect(stopRun.elapsedMs).toBeLessThan(1500);
+    }
+
+    // Windows (win32) gating and missing-script fallback
+    const winAgyPre = buildHookCommand({
+      agent: 'antigravity',
+      eventName: 'pre_tool_use',
+      scriptPath: 'C:\\Users\\me\\anymux\\agent-event-router.mjs',
+      nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      stdoutJson: '',
+    });
+    expect(winAgyPre).toContain('if defined TMUX_PANE');
+    expect(winAgyPre).toContain('if exist "C:\\Users\\me\\anymux\\agent-event-router.mjs"');
+    expect(winAgyPre).not.toContain('--stdout-json');
+    expect(winAgyPre).not.toContain('echo ');
+
+    const winAgyStop = buildHookCommand({
+      agent: 'antigravity',
+      eventName: 'agent_stop',
+      scriptPath: 'C:\\Users\\me\\anymux\\agent-event-router.mjs',
+      nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+      platform: 'win32',
+      stdoutJson: '{"decision":""}',
+    });
+    expect(winAgyStop).toContain('if defined TMUX_PANE');
+    expect(winAgyStop).toContain('if exist "C:\\Users\\me\\anymux\\agent-event-router.mjs"');
+    expect(winAgyStop).toContain('--stdout-json "{\\"decision\\":\\"\\"}"');
+    expect(winAgyStop).toContain('echo {"decision":""}');
+  });
+
+  it('router v7 readStdin preserves multi-chunk large JSON (>250ms) and resolves immediately on complete JSON with open stdin', async () => {
+    const root = await makeTemp();
+    const dataDir = join(root, 'data');
+    const configDir = join(root, 'config');
+    await mkdir(configDir, { recursive: true });
+    await writeFile(join(configDir, 'tokens.json'), JSON.stringify([['tok-v7', { expiresAt: null }]]));
+
+    const received = [];
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        received.push(JSON.parse(raw || '{}'));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    try {
+      const manager = new AgentHookManager({
+        userHome: root,
+        dataDir,
+        configDir,
+        panelUrl: `http://127.0.0.1:${port}/api/agent-events`,
+        detectCli: async () => ({ found: false, path: null }),
+      });
+      const { scriptPath } = await manager.refreshManagedScript();
+
+      // 1. Multi-chunk large payload spanning >320ms (would have been truncated by old fixed 250ms timer)
+      const largeBody = JSON.stringify({
+        tool_name: 'Write',
+        tool_input: { file_path: '/tmp/big.txt', content: 'x'.repeat(20_000) },
+      });
+      const chunk1 = largeBody.slice(0, 7000);
+      const chunk2 = largeBody.slice(7000, 14000);
+      const chunk3 = largeBody.slice(14000);
+
+      await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [scriptPath, '--agent', 'claude', '--event', 'pre_tool_use'], {
+          env: { PATH: process.env.PATH, TMUX: '/tmp/tmux-v7,42,0', TMUX_PANE: '%7', ANYMUX_CONFIG_DIR: configDir },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        child.on('error', reject);
+        child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
+        child.stdin.write(chunk1);
+        setTimeout(() => child.stdin.write(chunk2), 140);
+        setTimeout(() => {
+          child.stdin.write(chunk3);
+          // Leave stdin OPEN to prove complete-JSON detection finishes immediately without waiting for EOF!
+        }, 280);
+      });
+
+      expect(received).toHaveLength(1);
+      expect(received[0].tool_name).toBe('Write');
+      expect(received[0].tool_input.content).toHaveLength(20_000);
+
+      // 2. Complete JSON on held-open stdin resolves fast (<800ms, never waiting full 1500ms)
+      const started = Date.now();
+      await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [scriptPath, '--agent', 'antigravity', '--event', 'pre_tool_use'], {
+          env: { PATH: process.env.PATH, TMUX: '/tmp/tmux-v7,42,0', TMUX_PANE: '%8', ANYMUX_CONFIG_DIR: configDir },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        child.stdout.on('data', (d) => { stdout += d; });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          child.stdin.end();
+          if (code === 0) resolve(stdout);
+          else reject(new Error(`exit ${code}`));
+        });
+        child.stdin.write(JSON.stringify({ toolCall: { name: 'read_file' } }));
+      });
+      expect(Date.now() - started).toBeLessThan(900);
+      expect(received).toHaveLength(2);
+      expect(received[1].toolCall?.name).toBe('read_file');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('syncs Antigravity silent TUI state slot strictly without overwriting user title/statusLine, deduplicates idle UUIDs, and cleans up on uninstall', async () => {
+    const cmd = '/bin/sh /tmp/anymux-antigravity-tui-state.sh';
+
+    // Pure slot allocation matrix
+    const rEmpty = applyManagedAntigravityTuiState({}, cmd);
+    expect(rEmpty).toMatchObject({ installed: true, changed: true, slot: 'title' });
+    expect(rEmpty.config).toEqual({ title: { type: 'command', command: cmd } });
+
+    const rUserTitle = applyManagedAntigravityTuiState({ title: { type: 'command', command: '/opt/orca/antigravity-tui-state.sh' } }, cmd);
+    expect(rUserTitle).toMatchObject({ installed: true, changed: true, slot: 'statusLine' });
+    expect(rUserTitle.config.title.command).toBe('/opt/orca/antigravity-tui-state.sh');
+    expect(rUserTitle.config.statusLine).toEqual({ type: 'command', command: cmd, stack_with_default: true });
+
+    const rUserStatusLine = applyManagedAntigravityTuiState({ statusLine: { type: 'command', command: '/user/my-status.sh' } }, cmd);
+    expect(rUserStatusLine).toMatchObject({ installed: true, changed: true, slot: 'title' });
+    expect(rUserStatusLine.config.statusLine.command).toBe('/user/my-status.sh');
+
+    const rBothTaken = applyManagedAntigravityTuiState({
+      title: { type: 'command', command: '/user/title.sh' },
+      statusLine: { type: 'command', command: '/user/status.sh' },
+    }, cmd);
+    expect(rBothTaken).toMatchObject({ installed: false, changed: false, slot: null });
+    expect(rBothTaken.config.title.command).toBe('/user/title.sh');
+    expect(rBothTaken.config.statusLine.command).toBe('/user/status.sh');
+
+    const rRemoved = removeManagedAntigravityTuiState(rUserTitle.config);
+    expect(rRemoved.changed).toBe(true);
+    expect(rRemoved.config.title.command).toBe('/opt/orca/antigravity-tui-state.sh');
+    expect(rRemoved.config.statusLine).toBeUndefined();
+
+    // End-to-end manager install + real POSIX TUI script execution + dedupe + uninstall
+    if (process.platform !== 'win32') {
+      const root = await makeTemp();
+      const dataDir = join(root, 'data');
+      const configDir = join(root, 'config');
+      await mkdir(configDir, { recursive: true });
+      await writeFile(join(configDir, 'tokens.json'), JSON.stringify([['tok-tui', { expiresAt: null }]]));
+
+      const settingsPath = resolveAntigravityTuiSettingsPath({ home: root });
+      await mkdir(join(root, '.gemini', 'antigravity-cli'), { recursive: true });
+      // Seed a user-owned title so Anymux MUST fall back to statusLine and never touch title
+      await writeFile(settingsPath, JSON.stringify({
+        theme: 'dark',
+        title: { type: 'command', command: '/user/custom-title.sh' },
+      }, null, 2));
+
+      const received = [];
+      const server = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          received.push(JSON.parse(raw || '{}'));
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"ok":true}');
+        });
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = server.address().port;
+
+      try {
+        const manager = new AgentHookManager({
+          userHome: root,
+          dataDir,
+          configDir,
+          panelUrl: `http://127.0.0.1:${port}/api/agent-events`,
+          detectCli: async (agent) => (agent === 'antigravity' ? { found: true, path: '/usr/bin/agy' } : { found: false, path: null }),
+        });
+
+        await manager.install('antigravity');
+        const settingsAfterInstall = JSON.parse(await readFile(settingsPath, 'utf8'));
+        expect(settingsAfterInstall.theme).toBe('dark');
+        expect(settingsAfterInstall.title).toEqual({ type: 'command', command: '/user/custom-title.sh' });
+        expect(settingsAfterInstall.statusLine.stack_with_default).toBe(true);
+        expect(settingsAfterInstall.statusLine.command).toContain('anymux-antigravity-tui-state.sh');
+
+        const runTui = (stdinObj) => new Promise((resolve, reject) => {
+          const child = spawn('/bin/sh', ['-c', settingsAfterInstall.statusLine.command], {
+            env: { PATH: process.env.PATH, TMUX: '/tmp/tmux-tui,55,0', TMUX_PANE: '%19', ANYMUX_CONFIG_DIR: configDir },
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          let stdout = '';
+          child.stdout.on('data', (d) => { stdout += d; });
+          child.on('error', reject);
+          child.on('close', (code) => resolve({ code, stdout }));
+          child.stdin.write(JSON.stringify(stdinObj));
+          child.stdin.end();
+        });
+
+        const uuid1 = '11111111-2222-3333-4444-555555555555';
+        const uuid2 = '22222222-3333-4444-5555-666666666666';
+
+        // Non-idle and invalid UUID are ignored with zero stdout
+        expect(await runTui({ agent_state: 'working', conversation_id: uuid1 })).toEqual({ code: 0, stdout: '' });
+        expect(await runTui({ agent_state: 'idle', conversation_id: 'not-a-uuid' })).toEqual({ code: 0, stdout: '' });
+        expect(received).toHaveLength(0);
+
+        // Idle + valid UUID posts once; duplicate UUID is deduplicated by stamp file
+        expect(await runTui({ agent_state: 'idle', conversation_id: uuid1 })).toEqual({ code: 0, stdout: '' });
+        expect(await runTui({ agent_state: 'idle', conversation_id: uuid1 })).toEqual({ code: 0, stdout: '' });
+        expect(received).toHaveLength(1);
+        expect(received[0]).toMatchObject({
+          agent: 'antigravity',
+          event: 'tui_conversation',
+          paneId: '%19',
+          conversation_id: uuid1,
+          agent_state: 'idle',
+        });
+
+        // New UUID (/resume or /clear) posts immediately with zero stdout
+        expect(await runTui({ agent_state: 'idle', conversation_id: uuid2 })).toEqual({ code: 0, stdout: '' });
+        expect(received).toHaveLength(2);
+        expect(received[1].conversation_id).toBe(uuid2);
+
+        // Uninstall removes only Anymux's statusLine slot, leaving user title & theme intact
+        await manager.uninstall('antigravity');
+        const settingsAfterUninstall = JSON.parse(await readFile(settingsPath, 'utf8'));
+        expect(settingsAfterUninstall).toEqual({
+          theme: 'dark',
+          title: { type: 'command', command: '/user/custom-title.sh' },
+        });
+
+        // Non-object JSON settings.json (e.g. `[]`) must be skipped and never overwritten
+        await writeFile(settingsPath, '[]\n');
+        const nonObjRes = await manager.install('antigravity');
+        expect(nonObjRes[0].tuiState).toMatchObject({ installed: false, changed: false, skipped: 'invalid_json' });
+        expect(await readFile(settingsPath, 'utf8')).toBe('[]\n');
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
   });
 });

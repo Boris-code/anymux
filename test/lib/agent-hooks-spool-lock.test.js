@@ -8,7 +8,14 @@ import { join } from 'node:path';
 import { AgentHookManager } from '../../lib/agent-hooks.js';
 import { atomicWriteFile, backupAndPruneFile, withInstallLock } from '../../lib/agent-hooks/install-lock.js';
 import { appendSpoolRecord, drainSpoolFile, readSpoolRecords } from '../../lib/agent-hooks/spool.js';
-import { deriveInteractivePrompt, extractQuestionTitle, isInteractiveToolName } from '../../lib/agent-hooks/interactive-tool.js';
+import {
+  classifyInteractiveKind,
+  deriveInteractivePrompt,
+  extractQuestionTitle,
+  formatInteractivePromptLabel,
+  isInteractiveToolName,
+  isPlanInteractiveTool,
+} from '../../lib/agent-hooks/interactive-tool.js';
 import { normalizeProviderHookInput, shouldIgnoreHookPayload } from '../../lib/agent-hooks/provider-rules.js';
 import { AgentEventService } from '../../lib/agent-events.js';
 
@@ -167,5 +174,39 @@ describe('wave 3 interactive tool & provider normalization rules', () => {
       workspace_roots: ['/repo/cursor-app'],
     });
     expect(cursorNorm).toMatchObject({ agent: 'cursor', event: 'agent_stop', cwd: '/repo/cursor-app' });
+
+    // Entering plan mode must NOT trigger a blocking plan-approval prompt; exiting plan mode still does.
+    expect(isInteractiveToolName('EnterPlanMode')).toBe(false);
+    expect(isInteractiveToolName('enter_plan_mode')).toBe(false);
+    expect(isInteractiveToolName('plan_mode')).toBe(false);
+    expect(isPlanInteractiveTool('EnterPlanMode')).toBe(false);
+    expect(isPlanInteractiveTool('ExitPlanMode')).toBe(true);
+    expect(isInteractiveToolName('exit_plan_mode')).toBe(true);
+
+    const enterPlanRes = svc.ingest({
+      agent: 'claude',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'EnterPlanMode',
+      paneId: '%32',
+    });
+    expect(enterPlanRes.event.state).toBe('agent_running');
+    expect(svc.getPaneState('%32')).toMatchObject({ status: 'working', interactiveKind: '' });
+
+    const exitPlanRes = svc.ingest({
+      agent: 'claude',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'ExitPlanMode',
+      tool_input: { plan: 'Migrate DB' },
+      paneId: '%32',
+    });
+    expect(exitPlanRes.event.state).toBe('waiting_attention');
+    expect(svc.getPaneState('%32')).toMatchObject({ status: 'permission', interactiveKind: 'plan' });
+
+    // Interactive kinds & labels for Elicitation, folderTrust, and startupMenu
+    expect(classifyInteractiveKind('', 'Elicitation')).toBe('question');
+    expect(classifyInteractiveKind('', '', JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }))).toBe('trust');
+    expect(classifyInteractiveKind('', '', JSON.stringify({ startupMenu: { description: 'New MCP server found', choices: [] } }))).toBe('menu');
+    expect(formatInteractivePromptLabel(JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }))).toBe('信任此目录');
+    expect(formatInteractivePromptLabel(JSON.stringify({ startupMenu: { description: 'New MCP server found\nDetails', choices: [] } }))).toBe('New MCP server found');
   });
 });

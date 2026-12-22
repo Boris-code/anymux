@@ -18,6 +18,7 @@ import {
   parseOsc9999Payload,
   detectAgentFromTitle,
   detectAgentFromScreen,
+  detectStartupDialogFromScreen,
   formatShortModel,
   fusePaneAgentStatus,
   buildAgentStatusSnapshot,
@@ -1001,5 +1002,202 @@ describe('agent-status core detection and fusion', () => {
       now,
     });
     expect(timerCleared).toMatchObject({ status: 'done', source: 'screen', workingMode: '', backgroundCommands: [] });
+  });
+
+  it('detects Claude/Codex startup folder-trust dialogs and startup menus, produces Orca envelopes, and clears on hook takeover or dismissal', () => {
+    // 1. Claude folder trust (cursor on option 1)
+    const claudeTrust = detectAgentFromScreen([
+      'Do you trust the files in this folder?',
+      '',
+      '/Users/me/projects/demo',
+      '',
+      '❯ 1. Yes, proceed',
+      '  2. No, exit',
+      '',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n'), 'claude');
+    expect(claudeTrust).toMatchObject({
+      status: 'permission',
+      source: 'screen',
+      interactiveKind: 'trust',
+      reason: 'Do you trust the files in this folder?',
+      interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }),
+    });
+
+    // 1b. Claude real trust dialogs where option line itself says "Yes, I trust this folder"
+    const claudeQuickSafetyTrust = detectAgentFromScreen([
+      'Quick safety check: Is this a project you created or one you trust?',
+      '',
+      '❯ 1. Yes, I trust this folder',
+      '  2. No, exit',
+      '',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n'), 'claude');
+    expect(claudeQuickSafetyTrust).toMatchObject({
+      status: 'permission',
+      source: 'screen',
+      interactiveKind: 'trust',
+      reason: 'Quick safety check: Is this a project you created or one you trust?',
+      interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }),
+    });
+
+    const claudeFolderYesITrust = detectAgentFromScreen([
+      'Do you trust the files in this folder?',
+      '',
+      '❯ 1. Yes, I trust this folder',
+      '  2. No, exit',
+    ].join('\n'), 'claude');
+    expect(claudeFolderYesITrust).toMatchObject({
+      status: 'permission',
+      source: 'screen',
+      interactiveKind: 'trust',
+      reason: 'Do you trust the files in this folder?',
+      interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }),
+    });
+
+    // 2. Codex folder trust (cursor moved to option 2 + esc back footer)
+    const codexTrust = detectAgentFromScreen([
+      'Do you trust the contents of this directory?',
+      '/Users/me/projects/demo',
+      '  1. Yes, continue',
+      '› 2. No, quit',
+      'enter continue · esc back',
+    ].join('\n'), 'codex');
+    expect(codexTrust).toMatchObject({
+      status: 'permission',
+      source: 'screen',
+      interactiveKind: 'trust',
+      interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\x1b[A\r', escBack: true } }),
+    });
+
+    // 3. Claude startup menu (New MCP server found)
+    const claudeMenu = detectAgentFromScreen([
+      '────────────────────────────────────────',
+      'New MCP server found in .mcp.json: github',
+      '',
+      'MCP servers may execute code.',
+      '',
+      '  ❯ 1. Use this and all future MCP servers in this project',
+      '    2. Use this MCP server',
+      '    3. Continue without using this MCP server',
+      '',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n'), 'claude');
+    expect(claudeMenu).toMatchObject({ status: 'permission', interactiveKind: 'menu', source: 'screen' });
+    const parsedClaudeMenu = JSON.parse(claudeMenu.interactivePrompt);
+    expect(parsedClaudeMenu.startupMenu.description).toContain('New MCP server found');
+    expect(parsedClaudeMenu.startupMenu.choices).toEqual([
+      { label: '1. Use this and all future MCP servers in this project', send: '\r' },
+      { label: '2. Use this MCP server', send: '\x1b[B\r' },
+      { label: '3. Continue without using this MCP server', send: '\x1b[B\x1b[B\r' },
+    ]);
+
+    // 4. Claude multi-select MCP menu with checkboxes + Reject all (\x1b)
+    const claudeMulti = detectAgentFromScreen([
+      '────────────────────────────────────────',
+      '2 new MCP servers found in .mcp.json',
+      '',
+      '  ❯ [✔] github',
+      '    [ ] postgres',
+      '      Enable selected',
+      '',
+      'Space to select · Esc to reject all',
+    ].join('\n'), 'claude');
+    expect(claudeMulti?.interactiveKind).toBe('menu');
+    expect(JSON.parse(claudeMulti.interactivePrompt).startupMenu.choices).toEqual([
+      { label: 'Enable selected', send: '\x1b[B\x1b[B\r' },
+      { label: 'Reject all', send: '\x1b' },
+    ]);
+
+    // 5. Codex startup update menu
+    const codexMenu = detectAgentFromScreen([
+      'Update available · 0.160.0',
+      '› 1. Update now',
+      '  2. Skip',
+      'enter continue · esc skip',
+    ].join('\n'), 'codex');
+    expect(codexMenu?.interactiveKind).toBe('menu');
+    expect(JSON.parse(codexMenu.interactivePrompt).startupMenu.choices).toEqual([
+      { label: '1. Update now', send: '\r' },
+      { label: '2. Skip', send: '\x1b[B\r' },
+    ]);
+
+    // 6. Answered trust dialog remaining in scrollback or quoted text must NOT false-match
+    const scrollbackTrustText = [
+      'Do you trust the files in this folder?',
+      '❯ 1. Yes, proceed',
+      '  2. No, exit',
+      'Claude Code v2.1',
+      '> Write unit tests',
+    ].join('\n');
+    expect(detectStartupDialogFromScreen(scrollbackTrustText, 'claude')).toBeNull();
+    expect(detectAgentFromScreen([
+      'User asked: "Do you trust the files in this folder?"',
+      'Claude Code v2.1',
+      '> Write unit tests',
+    ].join('\n'), 'claude')).toBeNull();
+
+    // 7. Fusion: surfaces startup dialog before hook, settles to idle (not done) on dismiss, yields immediately on hook takeover
+    const now = 9_000_000;
+    const pane = { id: '%61', command: 'claude', title: 'claude', path: '/repo', windowId: '@6' };
+    const proc = { agentType: 'claude', pid: 601, command: 'claude' };
+
+    const shown = fusePaneAgentStatus({ pane, processMatch: proc, screenMatch: claudeTrust, now });
+    expect(shown).toMatchObject({
+      status: 'permission',
+      source: 'screen',
+      interactiveKind: 'trust',
+      interactivePrompt: claudeTrust.interactivePrompt,
+      reason: 'Do you trust the files in this folder?',
+      stateStartedAt: now,
+    });
+
+    const dismissed = fusePaneAgentStatus({
+      pane,
+      processMatch: proc,
+      hookState: { origin: 'screen', status: 'permission', interactiveKind: 'trust', interactivePrompt: claudeTrust.interactivePrompt, updatedAt: now },
+      screenMatch: null,
+      prevStatus: shown,
+      now: now + 1_000,
+    });
+    expect(dismissed).toMatchObject({ status: 'idle', unread: false, interactiveKind: '', interactivePrompt: '' });
+
+    const takenOver = fusePaneAgentStatus({
+      pane,
+      processMatch: proc,
+      hookState: { origin: 'hook', status: 'idle', state: 'session_started', agentType: 'claude', updatedAt: now + 1_500, stateStartedAt: now + 1_500 },
+      screenMatch: claudeTrust,
+      prevStatus: shown,
+      now: now + 1_500,
+    });
+    expect(takenOver).toMatchObject({ status: 'idle', source: 'hook', interactiveKind: '', interactivePrompt: '' });
+
+    // 8. Pending approval debounce projects as working and subagents + stateStartedAt are forwarded
+    const debounced = fusePaneAgentStatus({
+      pane: { id: '%62', command: 'agy', title: 'agy', path: '/repo', windowId: '@6' },
+      processMatch: { agentType: 'antigravity', pid: 602, command: 'agy' },
+      prevStatus: { status: 'working', agentType: 'antigravity', stateStartedAt: now - 200, updatedAt: now - 200 },
+      hookState: {
+        origin: 'hook',
+        status: 'permission',
+        pendingApprovalDebounce: true,
+        toolName: 'ask_permission',
+        reason: 'ls',
+        agentType: 'antigravity',
+        subagentCount: 1,
+        subagents: [{ id: 'w1', state: 'working', status: 'working', name: 'reviewer', startedAt: now - 500 }],
+        stateStartedAt: now,
+        updatedAt: now,
+      },
+      now,
+    });
+    expect(debounced).toMatchObject({
+      status: 'working',
+      toolName: '',
+      reason: '',
+      subagentCount: 1,
+      subagents: [{ id: 'w1', state: 'working', status: 'working', name: 'reviewer', startedAt: now - 500 }],
+      stateStartedAt: now - 200,
+    });
   });
 });

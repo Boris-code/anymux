@@ -232,6 +232,20 @@
     font-size: 16px;
   }
 
+  .notification-mobile-sheet .iq-opt,
+  .notification-mobile-sheet .iq-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  .notification-mobile-sheet .iq-input {
+    min-height: 44px;
+    height: auto;
+    padding: 8px 12px;
+    font-size: 16px;
+  }
+
   .preview-window-dismiss {
     width: 44px;
     height: 44px;
@@ -362,4 +376,10 @@ html[data-backdrop-active] .notification-needs-you-item {
 }
 .notification-reply-btn:hover {
   background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, var(--workspace-text, var(--text-primary)));
+}
+.notification-needs-you-item.has-interactive.is-kind-question {
+  border-color: color-mix(in srgb, var(--agent-question, #a78bfa) 36%, transparent);
+}
+.notification-interactive-host {
+  margin-top: 6px;
 }

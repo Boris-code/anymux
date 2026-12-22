@@ -252,6 +252,29 @@
   background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, var(--workspace-text, var(--text-primary)));
   border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, var(--workspace-text, var(--text-primary)));
 }
+.am-btn.is-option {
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.am-slot-actions .am-btn.is-option {
+  max-width: 128px;
+}
+.am-btn.is-selected {
+  border-color: var(--workspace-accent, var(--accent-blue));
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 20%, var(--workspace-panel, var(--bg-card)));
+  color: var(--workspace-text, var(--text-primary));
+  font-weight: 600;
+}
+.am-opt-star {
+  color: var(--accent-yellow, #e0af68);
+  font-size: 10px;
+  line-height: 1;
+  flex: none;
+}
+.am-btn.is-primary .am-opt-star {
+  color: currentColor;
+}
 .am-slot-icon-btn {
   width: 24px;
   height: 24px;
@@ -384,7 +407,7 @@ html:is([data-backdrop-active], [data-native-transparency], [data-wallpaper-acti
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.am-roster-inline-actions { display: flex; gap: 5px; padding-top: 2px; }
+.am-roster-inline-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }
 .am-compose {
   padding: 7px 10px;
   border-top: 1px solid var(--workspace-line, var(--border-subtle));

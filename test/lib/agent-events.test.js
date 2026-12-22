@@ -1466,4 +1466,271 @@ describe('agent events API', () => {
     expect(mismatch).toEqual({ ignore: true, reason: 'tmux_server_mismatch' });
     expect(getServerInstance).toHaveBeenCalledTimes(1);
   });
+
+  it('debounces Antigravity PreToolUse(ask_permission) for 350ms to prevent [AUTO] flashes while delivering ask_question immediately', () => {
+    vi.useFakeTimers();
+    try {
+      let now = 6_000_000;
+      const store = makeStore();
+      const service = new AgentEventService({ notificationStore: store, now: () => now });
+      const deferred = [];
+      service.onDeferredEvent((payload) => deferred.push(payload));
+
+      // 1. Auto-approved within 350ms via PostToolUse -> zero notifications, restores working
+      service.ingest({ agent: 'antigravity', event: 'PreInvocation', paneId: '%91', conversationId: 'conv-auto', lastUserInput: 'Run tests' });
+      const permFast = service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%91',
+        conversationId: 'conv-auto',
+        stepIdx: 1,
+        toolCall: { id: 'p-1', name: 'ask_permission', args: { command: 'npm test' } },
+      });
+      expect(permFast.debounced).toBe(true);
+      expect(permFast.notification).toBeNull();
+      expect(store.notifications).toHaveLength(0);
+      expect(service.getPaneState('%91').pendingApprovalDebounce).toBe(true);
+
+      now += 100;
+      vi.advanceTimersByTime(100);
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PostToolUse',
+        paneId: '%91',
+        conversationId: 'conv-auto',
+        stepIdx: 1,
+        toolCall: { id: 'p-1', name: 'ask_permission' },
+      });
+      now += 500;
+      vi.advanceTimersByTime(500);
+      expect(store.notifications).toHaveLength(0);
+      expect(deferred).toHaveLength(0);
+      expect(service.getPaneState('%91')).toMatchObject({ status: 'working', pendingApprovalDebounce: false });
+
+      // 2. Cancelled within 350ms by explicit agent_running -> cancels notification & restores working
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%91',
+        conversationId: 'conv-auto',
+        stepIdx: 2,
+        toolCall: { id: 'p-2', name: 'ask_permission', args: { command: 'git status' } },
+      });
+      now += 120;
+      vi.advanceTimersByTime(120);
+      service.ingest({ agent: 'antigravity', event: 'agent_running', paneId: '%91', conversationId: 'conv-auto' });
+      now += 500;
+      vi.advanceTimersByTime(500);
+      expect(store.notifications).toHaveLength(0);
+      expect(service.getPaneState('%91')).toMatchObject({ status: 'working', pendingApprovalDebounce: false });
+
+      // 3. Real manual permission wait (>350ms) -> commits notification and emits deferred event
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%91',
+        conversationId: 'conv-auto',
+        stepIdx: 3,
+        toolCall: { id: 'p-3', name: 'ask_permission', args: { command: 'rm -rf build' } },
+      });
+      expect(store.notifications).toHaveLength(0);
+      now += 350;
+      vi.advanceTimersByTime(350);
+      expect(store.notifications).toHaveLength(1);
+      expect(store.notifications[0]).toMatchObject({ state: 'waiting_attention', paneId: '%91', reason: 'rm -rf build' });
+      expect(deferred).toHaveLength(1);
+      expect(service.getPaneState('%91')).toMatchObject({
+        status: 'permission',
+        interactiveKind: 'approval',
+        pendingApprovalDebounce: false,
+      });
+
+      // 4. ask_question is NEVER debounced and fires immediately
+      const askNow = service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%92',
+        conversationId: 'conv-ask',
+        stepIdx: 1,
+        toolCall: { id: 'q-1', name: 'ask_question', args: { questions: [{ question: 'Pick strategy?' }] } },
+      });
+      expect(askNow.debounced).toBeUndefined();
+      expect(askNow.notification).not.toBeNull();
+      expect(store.notifications).toHaveLength(2);
+      expect(service.getPaneState('%92')).toMatchObject({
+        status: 'permission',
+        interactiveKind: 'question',
+        pendingApprovalDebounce: false,
+      });
+      service.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles Antigravity silent tui_conversation switches (/resume, /clear) cleanly', () => {
+    let now = 7_000_000;
+    const store = makeStore();
+    const service = new AgentEventService({ notificationStore: store, now: () => now });
+    const oldUuid = '11111111-2222-3333-4444-555555555555';
+    const newUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreInvocation',
+      paneId: '%95',
+      conversationId: oldUuid,
+      lastUserInput: 'Previous task prompt',
+    });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%95',
+      conversationId: 'sub-worker-1',
+      parentConversationId: oldUuid,
+      toolCall: { name: 'read_file' },
+    });
+    service.ingest({
+      agent: 'antigravity',
+      event: 'PreToolUse',
+      paneId: '%95',
+      conversationId: oldUuid,
+      toolCall: { id: 'q-old', name: 'ask_question', args: { questions: [{ question: 'Old question?' }] } },
+    });
+    expect(service.getPaneState('%95')).toMatchObject({
+      sessionId: oldUuid,
+      status: 'permission',
+      subagentCount: 1,
+      prompt: 'Previous task prompt',
+    });
+
+    // Same UUID or non-idle or invalid UUID are ignored
+    expect(service.ingest({ agent: 'antigravity', event: 'tui_conversation', paneId: '%95', conversation_id: oldUuid, agent_state: 'idle' }).ignored).toBe(true);
+    expect(service.ingest({ agent: 'antigravity', event: 'tui_conversation', paneId: '%95', conversation_id: newUuid, agent_state: 'working' }).ignored).toBe(true);
+    expect(service.ingest({ agent: 'antigravity', event: 'tui_conversation', paneId: '%95', conversation_id: 'invalid-id', agent_state: 'idle' }).ignored).toBe(true);
+    expect(service.getPaneState('%95').sessionId).toBe(oldUuid);
+
+    // New valid UUID on idle switches sessionId, clears subagents/openFeedbackTools/prompt, and settles to clean idle boundary
+    now += 1000;
+    const switched = service.ingest({
+      agent: 'antigravity',
+      event: 'tui_conversation',
+      paneId: '%95',
+      conversation_id: newUuid,
+      agent_state: 'idle',
+    });
+    expect(switched.ignored).toBeFalsy();
+    expect(switched.notification).toBeNull();
+    expect(service.getPaneState('%95')).toMatchObject({
+      sessionId: newUuid,
+      mainConversationId: newUuid,
+      status: 'idle',
+      state: 'session_started',
+      sessionBoundary: true,
+      subagentCount: 0,
+      subagents: [],
+      prompt: '',
+      interactivePrompt: '',
+      interactiveKind: '',
+      lastMessage: '',
+    });
+  });
+
+  it('closes Claude PostCompact (manual vs auto) and MCP Elicitation/ElicitationResult stateBeforeWait loops', () => {
+    let now = 8_000_000;
+    const markReadByPane = vi.fn();
+    const store = { ...makeStore(), markReadByPane };
+    const service = new AgentEventService({ notificationStore: store, now: () => now });
+
+    // 1. Auto PostCompact is ignored mid-turn; manual PostCompact settles to done (and folds surviving subagents)
+    service.ingest({ agent: 'claude', event: 'UserPromptSubmit', paneId: '%96', prompt: 'Refactor core' });
+    const autoCompact = service.ingest({ agent: 'claude', event: 'PostCompact', trigger: 'auto', paneId: '%96' });
+    expect(autoCompact.ignored).toBe(true);
+    expect(service.getPaneState('%96').status).toBe('working');
+
+    service.ingest({ agent: 'claude', event: 'SubagentStart', paneId: '%96', agent_id: 'sub-c1', agent_name: 'reviewer', description: 'Check diff' });
+    const manualWithChild = service.ingest({ agent: 'claude', event: 'PostCompact', trigger: 'manual', paneId: '%96' });
+    expect(manualWithChild.ignored).toBeFalsy();
+    expect(manualWithChild.notification).toBeNull();
+    expect(service.getPaneState('%96')).toMatchObject({
+      status: 'working',
+      mainStatus: 'done',
+      heldByChildWork: true,
+      subagentCount: 1,
+    });
+    expect(service.getPaneState('%96').subagents[0]).toMatchObject({
+      id: 'sub-c1',
+      name: 'reviewer',
+      label: 'Check diff',
+      status: 'working',
+      startedAt: now,
+    });
+
+    // Manual PostCompact with no children settles cleanly to agent_stopped / done without completion toast
+    service.ingest({ agent: 'claude', event: 'SubagentStop', paneId: '%96', agent_id: 'sub-c1' });
+    service.ingest({ agent: 'claude', event: 'UserPromptSubmit', paneId: '%96', prompt: '/compact' });
+    const manualDone = service.ingest({ agent: 'claude', event: 'PostCompact', trigger: 'manual', paneId: '%96' });
+    expect(manualDone.event.state).toBe('agent_stopped');
+    expect(manualDone.notification).toBeNull();
+    expect(service.getPaneState('%96')).toMatchObject({
+      status: 'done',
+      state: 'agent_stopped',
+      mainStatus: 'done',
+      heldByChildWork: false,
+      sessionBoundary: true,
+    });
+
+    // 2. MCP Elicitation during an idle/done turn restores exact stateBeforeWait on ElicitationResult
+    service.ingest({
+      agent: 'claude',
+      event: 'Stop',
+      paneId: '%97',
+      last_assistant_message: 'Ready for review',
+    });
+    expect(service.getPaneState('%97')).toMatchObject({ status: 'done', lastMessage: 'Ready for review' });
+
+    now += 1000;
+    const elicit = service.ingest({
+      agent: 'claude',
+      event: 'Elicitation',
+      paneId: '%97',
+      message: 'Provide staging token',
+    });
+    expect(elicit.event.state).toBe('waiting_attention');
+    expect(elicit.event.interactiveKind).toBe('question');
+    expect(elicit.notification).not.toBeNull();
+    expect(service.getPaneState('%97')).toMatchObject({
+      status: 'permission',
+      interactiveKind: 'question',
+      reason: 'Provide staging token',
+      stateStartedAt: now,
+    });
+
+    const noticeCountBeforeResult = store.notifications.length;
+    now += 1000;
+    const elicitDone = service.ingest({
+      agent: 'claude',
+      event: 'ElicitationResult',
+      paneId: '%97',
+    });
+    expect(elicitDone.event.state).toBe('agent_stopped');
+    expect(elicitDone.notification).toBeNull();
+    expect(store.notifications).toHaveLength(noticeCountBeforeResult);
+    expect(markReadByPane).toHaveBeenCalledWith('%97');
+    expect(service.getPaneState('%97')).toMatchObject({
+      status: 'done',
+      state: 'agent_stopped',
+      lastMessage: 'Ready for review',
+      interactiveKind: '',
+      interactivePrompt: '',
+      stateStartedAt: now,
+    });
+
+    // 3. Elicitation on a fresh pane (no prior state) defaults ElicitationResult restore to agent_running / working
+    service.ingest({ agent: 'claude', event: 'Elicitation', paneId: '%98', message: 'Select workspace' });
+    expect(service.getPaneState('%98')).toMatchObject({ status: 'permission', interactiveKind: 'question' });
+    const freshRestore = service.ingest({ agent: 'claude', event: 'ElicitationResult', paneId: '%98' });
+    expect(freshRestore.event.state).toBe('agent_running');
+    expect(service.getPaneState('%98')).toMatchObject({ status: 'working', state: 'agent_running', interactiveKind: '' });
+  });
 });

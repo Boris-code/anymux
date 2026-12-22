@@ -582,4 +582,83 @@ describe('WorkerOrchestrator & HTTP Worker API', () => {
     expect(teardowns).toHaveLength(6);
     for (const cleanup of teardowns) expect(() => cleanup()).not.toThrow();
   });
+
+  it('approveWorker uses agent-specific interactive keys by default while preserving explicit key compatibility', async () => {
+    const svc = new OrchestrationService({ dbPath: ':memory:' });
+    svcs.push(svc);
+    const tmux = makeMockTmux();
+    const paneStates = {
+      '%301': {
+        agentType: 'claude',
+        status: 'permission',
+        interactivePrompt: JSON.stringify({
+          questions: [{
+            question: 'Choose strategy',
+            multiSelect: false,
+            options: [{ label: 'Safe' }, { label: 'Fast' }],
+          }],
+        }),
+      },
+      '%302': { agentType: 'antigravity', status: 'permission' },
+      '%303': { agentType: 'omp', status: 'permission', interactivePrompt: JSON.stringify({ questions: [{ question: 'Q', options: [{ label: 'A' }] }] }) },
+      '%304': { agentType: 'gemini', status: 'permission' },
+    };
+
+    const launcher = new WorkerOrchestrator({
+      service: svc,
+      tmux,
+      getPaneState: (paneId) => paneStates[paneId] || null,
+    });
+
+    const dClaude = svc.createDispatch({ name: 'cl', parentPaneId: '%10', paneId: '%301', agentType: 'claude', state: 'running', unreadAttention: true });
+    const dAgy = svc.createDispatch({ name: 'ag', parentPaneId: '%10', paneId: '%302', agentType: 'antigravity', state: 'running', unreadAttention: true });
+    const dOmp = svc.createDispatch({ name: 'om', parentPaneId: '%10', paneId: '%303', agentType: 'omp', state: 'running', unreadAttention: true });
+    const dGem = svc.createDispatch({ name: 'gm', parentPaneId: '%10', paneId: '%304', agentType: 'gemini', state: 'running', unreadAttention: true });
+
+    // Claude allow -> '1', deny -> Escape
+    tmux.calls.length = 0;
+    const clAllow = await launcher.approveWorker(dClaude.id, { allow: true });
+    expect(clAllow.key).toBe('1');
+    expect(tmux.calls).toEqual([['send-keys', '-t', '%301', '-l', '--', '1']]);
+
+    tmux.calls.length = 0;
+    const clDeny = await launcher.approveWorker(dClaude.id, { allow: false });
+    expect(clDeny.key).toBe('Escape');
+    expect(tmux.calls).toEqual([['send-keys', '-t', '%301', 'Escape']]);
+
+    // Claude question selection -> sends option digit
+    tmux.calls.length = 0;
+    const clQ = await launcher.approveWorker(dClaude.id, { kind: 'question', selections: [{ indices: [1] }] });
+    expect(clQ.kind).toBe('question');
+    expect(tmux.calls).toEqual([['send-keys', '-t', '%301', '-l', '--', '2']]);
+
+    // Antigravity allow -> Enter, deny -> Escape
+    tmux.calls.length = 0;
+    const agyAllow = await launcher.approveWorker(dAgy.id, { allow: true });
+    expect(agyAllow.key).toBe('Enter');
+    expect(tmux.calls).toEqual([['send-keys', '-t', '%302', 'Enter']]);
+
+    tmux.calls.length = 0;
+    await launcher.approveWorker(dAgy.id, { allow: false });
+    expect(tmux.calls).toEqual([['send-keys', '-t', '%302', 'Escape']]);
+
+    // Generic / fallback agent allow -> 'y' + Enter, deny -> 'n' + Enter
+    tmux.calls.length = 0;
+    await launcher.approveWorker(dGem.id, { allow: true });
+    expect(tmux.calls).toEqual([
+      ['send-keys', '-t', '%304', '-l', '--', 'y'],
+      ['send-keys', '-t', '%304', 'Enter'],
+    ]);
+
+    // omp question rejects with 422
+    await expect(launcher.approveWorker(dOmp.id, { kind: 'question', selections: [{ indices: [0] }] }))
+      .rejects.toMatchObject({ status: 422 });
+
+    // Explicit key keeps exact backward compatibility
+    tmux.calls.length = 0;
+    tmux.sendKeys.mockClear();
+    const explicit = await launcher.approveWorker(dClaude.id, { allow: true, key: '2' });
+    expect(explicit.key).toBe('2');
+    expect(tmux.sendKeys).toHaveBeenCalledWith('%301', '2');
+  });
 });

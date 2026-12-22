@@ -521,6 +521,224 @@ describe('AnymuxTeamModel & AnymuxTeamDock zero-occlusion Team UI', () => {
     win.AnymuxTeamDock.dispose();
     expect(doc.querySelector('.am-roster-popover')).toBeNull();
   });
+
+  it('renders clickable question options, trust/menu choices, and multi-select in Team Dock calling /api/agent-events/interactive-reply', async () => {
+    const { win, doc, fetchCalls, setServerState } = bootTeamDockDom();
+    const toasts = [];
+    win.showToast = (msg, tone) => toasts.push({ msg, tone });
+    win.AgentStatus = { serverInstance: '888:1700000000' };
+
+    const qWorker = {
+      id: 'disp_q1',
+      name: 'planner',
+      parent_pane_id: '%94',
+      pane_id: '%120',
+      agent_type: 'claude',
+      state: 'running',
+      unread_attention: 1,
+      agentStatus: {
+        status: 'permission',
+        updatedAt: 91_000,
+        stateStartedAt: 90_500,
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({
+          questions: [{
+            question: '选择缓存方案？',
+            multiSelect: false,
+            options: [
+              { label: 'Redis (Recommended)', description: '低延迟' },
+              { label: 'SQLite', description: '零依赖' },
+            ],
+          }],
+        }),
+      },
+      created_at: 40,
+    };
+
+    const trustWorker = {
+      id: 'disp_t1',
+      name: 'bootstrap',
+      parent_pane_id: '%94',
+      pane_id: '%121',
+      agent_type: 'codex',
+      state: 'running',
+      unread_attention: 1,
+      agentStatus: {
+        status: 'permission',
+        updatedAt: 92_000,
+        interactiveKind: 'trust',
+        interactivePrompt: JSON.stringify({
+          folderTrust: { trustSend: '\r', escBack: false },
+        }),
+      },
+      created_at: 30,
+    };
+
+    const multiWorker = {
+      id: 'disp_m1',
+      name: 'checks',
+      parent_pane_id: '%94',
+      pane_id: '%122',
+      agent_type: 'claude',
+      state: 'running',
+      unread_attention: 1,
+      agentStatus: {
+        status: 'permission',
+        updatedAt: 93_000,
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({
+          questions: [{
+            question: '启用哪些检查？',
+            multiSelect: true,
+            options: [{ label: 'Lint' }, { label: 'Unit' }, { label: 'E2E' }],
+          }],
+        }),
+      },
+      created_at: 20,
+    };
+
+    // Security: tampered menu prompt must be ignored by model parser
+    expect(win.AnymuxTeamModel.parseWorkerInteractivePrompt({
+      agentStatus: {
+        interactivePrompt: JSON.stringify({
+          startupMenu: { choices: [{ label: 'Pwn', send: 'rm -rf /\r' }] },
+        }),
+      },
+    })).toBeNull();
+
+    setServerState([qWorker, trustWorker, multiWorker], []);
+    win.AnymuxTeamDock.setSnapshot({ workers: [qWorker, trustWorker, multiWorker], gates: [] });
+
+    // Footer slot renders question text & clickable option buttons (recommended marked with star & is-primary)
+    const slot = doc.querySelector('.seam-pane[data-pane-id="%94"] > .am-footer-slot');
+    expect(slot.querySelector('.am-slot-text').textContent).toBe('选择缓存方案？');
+    const optBtns = [...slot.querySelectorAll('[data-slot-action="question-option"]')];
+    expect(optBtns).toHaveLength(2);
+    expect(optBtns[0].classList.contains('is-primary')).toBe(true);
+    expect(optBtns[0].textContent).toContain('★');
+    expect(optBtns[0].textContent).toContain('Redis');
+    expect(optBtns[0].textContent).not.toContain('(Recommended)');
+
+    fetchCalls.length = 0;
+    optBtns[1].click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchCalls.some((c) => (
+      c.url === '/api/agent-events/interactive-reply'
+      && c.body.paneId === '%120'
+      && c.body.serverInstance === '888:1700000000'
+      && c.body.baselineUpdatedAt === 91_000
+      && c.body.baselineStateStartedAt === 90_500
+      && c.body.kind === 'question'
+      && JSON.stringify(c.body.selections) === JSON.stringify([{ indices: [1] }])
+    ))).toBe(true);
+
+    // Open Roster Popover to test trust & multi-select cards
+    doc.querySelector('.am-header-pill').click();
+    const pop = doc.querySelector('.am-roster-popover');
+    expect(pop).not.toBeNull();
+
+    // Trust card sends safe choiceSend
+    fetchCalls.length = 0;
+    const trustBtn = pop.querySelector('[data-worker-id="disp_t1"] [data-slot-action="trust-allow"]');
+    expect(trustBtn.textContent).toBe('信任目录');
+    trustBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchCalls.some((c) => (
+      c.url === '/api/agent-events/interactive-reply'
+      && c.body.paneId === '%121'
+      && c.body.kind === 'trust'
+      && c.body.choiceSend === '\r'
+    ))).toBe(true);
+
+    // Multi-select card toggles options and submits selected indices
+    const multiRow = () => doc.querySelector('.am-roster-popover [data-worker-id="disp_m1"]');
+    expect(multiRow().querySelector('[data-slot-action="question-submit"]').disabled).toBe(true);
+    multiRow().querySelectorAll('[data-slot-action="question-option"]')[0].click();
+    multiRow().querySelectorAll('[data-slot-action="question-option"]')[2].click();
+    expect(multiRow().querySelector('[data-slot-action="question-submit"]').disabled).toBe(false);
+
+    fetchCalls.length = 0;
+    multiRow().querySelector('[data-slot-action="question-submit"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchCalls.some((c) => (
+      c.url === '/api/agent-events/interactive-reply'
+      && c.body.paneId === '%122'
+      && c.body.kind === 'question'
+      && JSON.stringify(c.body.selections) === JSON.stringify([{ indices: [0, 2] }])
+    ))).toBe(true);
+
+    // 409 stale_prompt shows error toast and triggers refresh
+    win.fetch = vi.fn(async (url, opts) => {
+      fetchCalls.push({ url, method: opts?.method || 'GET', body: opts?.body ? JSON.parse(opts.body) : null });
+      if (url === '/api/agent-events/interactive-reply') {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ success: false, ok: false, code: 'stale_prompt', error: '该提示已过期或已处理，已阻止写入' }),
+        };
+      }
+      return { ok: true, json: async () => ({ success: true, data: { workers: [], gates: [] } }) };
+    });
+    fetchCalls.length = 0;
+    doc.querySelector('.am-roster-popover [data-worker-id="disp_q1"] [data-slot-action="question-option"]').click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(toasts.some((t) => t.msg.includes('该提示已过期或已处理'))).toBe(true);
+    expect(fetchCalls.some((c) => c.url === '/api/orchestration/workers')).toBe(true);
+  });
+
+  it('resolves serverInstance from AgentStatus.getSnapshot(sid) and AppShell.workspace(sid) when worker.agentStatus omits it', async () => {
+    const { win, doc, fetchCalls, setServerState } = bootTeamDockDom();
+    win.Api = { activeServerId: () => 'srv-prod', nodeUrl: (_sid, path) => path };
+
+    const worker = {
+      id: 'disp_srv1',
+      name: 'remote-planner',
+      parent_pane_id: '%94',
+      pane_id: '%130',
+      agent_type: 'claude',
+      state: 'running',
+      unread_attention: 1,
+      agentStatus: {
+        status: 'permission',
+        updatedAt: 95_000,
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({
+          questions: [{ question: 'Deploy?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+        }),
+      },
+      created_at: 50,
+    };
+
+    // 1. AgentStatus.getSnapshot(sid).serverInstance
+    win.AgentStatus = {
+      getSnapshot: vi.fn((sid) => (sid === 'srv-prod' ? { serverInstance: '222:1700000100' } : null)),
+    };
+    win.AppShell = {
+      workspace: vi.fn(() => ({ instanceId: '333:1700000200' })),
+    };
+
+    setServerState([worker], []);
+    win.AnymuxTeamDock.setSnapshot({ workers: [worker], gates: [] });
+    fetchCalls.length = 0;
+    doc.querySelector('.seam-pane[data-pane-id="%94"] > .am-footer-slot [data-slot-action="question-option"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(win.AgentStatus.getSnapshot).toHaveBeenCalledWith('srv-prod');
+    expect(fetchCalls.some((c) => (
+      c.url === '/api/agent-events/interactive-reply'
+      && c.body.serverInstance === '222:1700000100'
+    ))).toBe(true);
+
+    // 2. Fallback to AppShell.workspace(sid).instanceId when AgentStatus snapshot has no serverInstance
+    win.AgentStatus = { getSnapshot: vi.fn(() => ({})) };
+    fetchCalls.length = 0;
+    doc.querySelector('.seam-pane[data-pane-id="%94"] > .am-footer-slot [data-slot-action="question-option"]').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(win.AppShell.workspace).toHaveBeenCalledWith('srv-prod');
+    expect(fetchCalls.some((c) => (
+      c.url === '/api/agent-events/interactive-reply'
+      && c.body.serverInstance === '333:1700000200'
+    ))).toBe(true);
+  });
 });
 
 describe('orchestration-ui listener cleanup, Tab focus trap, Escape yield & localized statuses', () => {

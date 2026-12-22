@@ -181,7 +181,7 @@ function boundAntigravitySession(boundMap, paneId) {
 }
 
 export function apply(ctx, options = {}) {
-  const service = new AgentEventService({
+  const service = options.service || new AgentEventService({
     filePath: typeof options.statePath === 'string' ? options.statePath : null,
   });
   const inspectWorktree = options.inspectDirtyWorktree || inspectDirtyWorktree;
@@ -445,12 +445,36 @@ export function apply(ctx, options = {}) {
     validator.invalidate();
     resetHydrationState();
   });
+  if (typeof service.onDeferredEvent === 'function') {
+    const unsubscribeDeferred = service.onDeferredEvent((committed) => {
+      const ev = committed?.event;
+      if (!ev || committed?.ignored || committed?.yielded || committed?.duplicate) return;
+      ctx.emit('status/agent-state', ev);
+    });
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => unsubscribeDeferred, 'agent-events.deferred');
+    }
+  }
   ctx.http.mount('/api/agent-events', createAgentEventsRouter(service, {
     onNotifications: (notifications) => ctx.emit('status/notifications', notifications),
     validateEvent: (body) => validateWithPaneAttribution(body),
+    getTmux: () => activeTmux,
+    getServerInstance: async () => {
+      if (activeTmux && typeof activeTmux.getServerInstance === 'function') {
+        const live = await activeTmux.getServerInstance().catch(() => null);
+        if (live) return live;
+      }
+      return statusMonitor?.getServerInstance?.() ?? statusMonitor?._serverInstance ?? null;
+    },
+    getPaneStatus: (paneId) => statusMonitor?.getAgentStatus?.()?.panes?.[paneId] || null,
+    onInteractiveReply: (ev) => {
+      if (ev?.paneId) {
+        ctx.emit('status/agent-state', ev);
+      }
+    },
     onEvent: async (result, rawPayload) => {
       const ev = result?.event;
-      if (!ev || result?.ignored || result?.yielded) return;
+      if (!ev || result?.ignored || result?.yielded || result?.debounced) return;
       ctx.emit('agent-events/raw', { event: ev, raw: rawPayload || {} });
       syncAndRefreshBinding(ev).catch(() => {});
       if (!result?.duplicate) {
