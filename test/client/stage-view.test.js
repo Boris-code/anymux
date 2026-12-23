@@ -5559,6 +5559,52 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
     }
   });
 
+  it.each([
+    ['cockpit', '.seam-wing-card', 435, 'right', ['%1', '%2']],
+    ['cockpit', '.seam-wing-card', 165, 'left', ['%2', '%1']],
+    ['deck', '.seam-deck-back', 550, 'right', ['%1', '%2']],
+  ])('keeps the %s drop preview out of layout and splits %s at x=%i', async (mode, selector, x, zone, order) => {
+    const f = createSessionFixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: mode });
+    try {
+      const style = f.win.document.createElement('style');
+      style.textContent = readFileSync(new URL('../../plugins/workbench/client/css/workbench.css', import.meta.url), 'utf8');
+      f.win.document.head.append(style);
+      await session.ready;
+      hydrateThreePanes(f.sockets[0], { zoomed: true });
+      const card = f.host.querySelector(selector + '[data-pane-id="%2"]');
+      const pane = session.panes.get('%1').el;
+      const stage = pane.parentElement;
+      pane.getBoundingClientRect = stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400 });
+      const dataTransfer = { setData() {}, getData: () => '' };
+      const drag = (el, type) => {
+        const event = new f.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 150 });
+        Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+        el.dispatchEvent(event);
+        return event;
+      };
+      drag(card, 'dragstart');
+      expect(drag(pane, 'dragover').defaultPrevented).toBe(true);
+      const preview = stage.querySelector('.seam-stage-drop-overlay');
+      const css = f.win.getComputedStyle(preview);
+      expect(css.position).toBe('absolute');
+      expect(css.pointerEvents).toBe('none');
+      expect(preview.dataset.zone).toBe(zone);
+      stage.replaceChildren(pane);
+      drag(pane, 'dragover');
+      expect(stage.querySelector('.seam-stage-drop-overlay')).toBe(preview);
+      expect(drag(pane, 'drop').defaultPrevented).toBe(true);
+      expect(preview.isConnected).toBe(false);
+      expect(session.getStageViewState().stageGroup).toEqual({
+        type: 'split', dir: 'row', ratios: [0.5, 0.5],
+        children: order.map((paneId) => ({ type: 'pane', paneId })),
+      });
+    } finally {
+      session.dispose();
+      f.close();
+    }
+  });
+
   it('enables cross-window drag on active/background single cards, edge cards, deck cards, and multi-pane groups while excluding logical subagents and blocking self-drop', async () => {
     const f = createSessionFixture();
     const session = new SeamWindowSession(f.win, { container: f.host, target, stageMode: 'cockpit' });

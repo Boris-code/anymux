@@ -3185,13 +3185,14 @@ function bindStageDrop(stage, view) {
     overlay = null;
   };
   const targetAt = (event) => {
-    const { activeEntry } = view.options;
+    const { activeEntry, stageNode } = view.options;
     const pane = event.target.closest?.('.seam-pane[data-pane-id]');
     const target = pane && stage.contains(pane) ? pane : stage;
     const rect = target.getBoundingClientRect();
     const railHeight = target.querySelector('.seam-rail')?.getBoundingClientRect().height || 0;
-    const zone = computeDropZone(rect, event.clientX, event.clientY, { railHeight });
-    return { rect, railHeight, zone, targetPaneId: target.dataset.paneId || activeEntry.paneId };
+    const sideRatio = stage.classList.contains('seam-cockpit-stage') && stageNode?.type !== 'split' ? 1 / 3 : 0.2;
+    const zone = computeDropZone(rect, event.clientX, event.clientY, { railHeight, sideRatio });
+    return { rect, railHeight, sideRatio, zone, targetPaneId: target.dataset.paneId || activeEntry.paneId };
   };
   stage.addEventListener('dragover', (event) => {
     const transfer = event.dataTransfer;
@@ -3212,7 +3213,7 @@ function bindStageDrop(stage, view) {
       clear();
       return;
     }
-    const { rect, railHeight, zone, targetPaneId } = targetAt(event);
+    const { rect, railHeight, sideRatio, zone, targetPaneId } = targetAt(event);
     if (!zone || (dragInfo?.paneId && dragInfo.paneId === targetPaneId)) {
       clear();
       return;
@@ -3223,10 +3224,11 @@ function bindStageDrop(stage, view) {
       overlay = stage.ownerDocument.createElement('div');
       overlay.className = 'seam-stage-drop-overlay';
       overlay.setAttribute('aria-hidden', 'true');
-      stage.append(overlay);
     }
+    if (overlay.parentNode !== stage) stage.append(overlay);
     const stageRect = stage.getBoundingClientRect();
     overlay.dataset.zone = zone;
+    overlay.style.setProperty('--seam-drop-side', (sideRatio * 100) + '%');
     Object.assign(overlay.style, {
       left: (rect.left - stageRect.left) + 'px',
       top: (rect.top - stageRect.top + railHeight) + 'px',
