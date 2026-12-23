@@ -1809,4 +1809,64 @@ describe('native workbench UI', () => {
     expect(renderSpy).toHaveBeenCalledTimes(1);
     f.close();
   });
+
+  it('clears pendingFocusPane before re-entrant session.selectPane callbacks to prevent stack overflow on window switch', async () => {
+    const f = fixture();
+    const view1 = await f.api.create({ serverId: 'dev', ...remote });
+    const view2 = await f.api.create({
+      serverId: 'dev',
+      instanceId: '42:123',
+      sessionId: '$1',
+      windowId: '@2',
+    });
+    await f.api.render('dev', view1.id, { container: f.host });
+
+    // Switch to @2 with a pending target pane (mirrors clicking a sidebar window row with paneId)
+    f.api.open(view2.id);
+    expect(f.api.selectPane('%54')).toBe(false);
+    await f.api.render('dev', view2.id, { container: f.host });
+    const session2 = f.sessions[1];
+
+    // Real SeamWindowSession.selectPane synchronously invokes _syncActivePaneState -> _syncChromelessState -> onPaneCount.
+    const availablePanes = new Set();
+    let selectCalls = 0;
+    session2.selectPane = vi.fn((paneId) => {
+      selectCalls += 1;
+      if (!availablePanes.has(paneId)) return false;
+      session2.options.onPaneCount(availablePanes.size);
+      session2.options.onContext({ sessionId: '$1', windowId: '@2', paneId });
+      return true;
+    });
+
+    // First layout arrives before %54 exists -> pendingFocusPane must stay queued.
+    availablePanes.add('%50');
+    expect(() => session2.options.onPaneCount(1)).not.toThrow();
+    expect(selectCalls).toBe(1);
+
+    // Next layout contains %54 -> selectPane runs once without recursing through onPaneCount / onContext.
+    availablePanes.add('%54');
+    expect(() => session2.options.onPaneCount(2)).not.toThrow();
+    expect(selectCalls).toBe(2);
+    expect(session2.selectPane).toHaveBeenLastCalledWith('%54');
+
+    // Direct Workbench.selectPane() on a mounted session whose selectPane synchronously calls onPaneCount must also not recurse.
+    expect(f.api.selectPane('%50')).toBe(true);
+    expect(selectCalls).toBe(3);
+
+    // Warm-cache restore with pendingFocusPane must also not recurse.
+    f.api.open(view1.id);
+    expect(f.api.selectPane('%1')).toBe(false);
+    const session1 = f.sessions[0];
+    let warmSelectCalls = 0;
+    session1.selectPane = vi.fn((paneId) => {
+      warmSelectCalls += 1;
+      session1.options.onPaneCount(1);
+      return paneId === '%1';
+    });
+    await expect(f.api.render('dev', view1.id, { container: f.host })).resolves.toBeUndefined();
+    expect(warmSelectCalls).toBe(1);
+
+    f.api.unmount();
+    f.close();
+  });
 });

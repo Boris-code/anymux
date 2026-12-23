@@ -108,6 +108,24 @@ export function createWorkbench(global, options = {}) {
   const serverStageViews = new Map(), stageViewFetchPromises = new Map(), stageViewsUnsupported = new Set(), pendingStageViewSaves = new Map();
   const movingSourceWindows = new Set(), pendingTargetStageViews = new Map();
   let mounted = null, generation = 0, pendingFocusPane = null, pendingOpenViewId = null, parkIdleTimer = null, warmEvictTimer = null, lastAnnouncedSig = null, lastHeaderTitleSig = null, lastRenderedStageModeSig = null;
+  function consumePendingFocusPane(session, confirmedPaneId = null) {
+    const target = pendingFocusPane;
+    if (!target) return false;
+    if (confirmedPaneId && confirmedPaneId === target) {
+      pendingFocusPane = null;
+      return true;
+    }
+    if (!session || typeof session.selectPane !== 'function') return false;
+    // Clear before calling selectPane because SeamWindowSession.selectPane synchronously
+    // invokes _syncActivePaneState -> _syncChromelessState -> onPaneCount, which would
+    // otherwise re-enter selectPane(pendingFocusPane) infinitely.
+    pendingFocusPane = null;
+    const selected = Boolean(session.selectPane(target));
+    if (!selected && pendingFocusPane === null) {
+      pendingFocusPane = target;
+    }
+    return selected;
+  }
   const VALID_STAGE_MODES = new Set(['tile', 'cockpit', 'deck', 'ribbon', 'workplane']);
   const normalizeStageMode = (raw) => (VALID_STAGE_MODES.has(raw) ? raw : null);
   function syncSidebarStageMode(owner, st) {
@@ -914,9 +932,7 @@ export function createWorkbench(global, options = {}) {
       onStickyStateChange: (state) => { owner.syncStickyModifiers?.(state); },
       onPaneCount: (count) => {
         if (mounted === owner) {
-          if (pendingFocusPane && owner.session?.selectPane?.(pendingFocusPane)) {
-            pendingFocusPane = null;
-          }
+          consumePendingFocusPane(owner.session);
           if (owner.layoutBtn) {
             const st = owner.session?.getStageViewState?.();
             owner.layoutBtn.hidden = count < 2 && (!st || st.mode === 'tile');
@@ -946,11 +962,7 @@ export function createWorkbench(global, options = {}) {
         if (mounted !== owner || !store.get(view.id)) return;
         const saved = store.get(view.id);
         if (saved.sessionId !== confirmed.sessionId || saved.windowId !== confirmed.windowId) { store.follow(view.id, confirmed); changed(); }
-        if (pendingFocusPane) {
-          if (confirmed.paneId === pendingFocusPane || owner.session?.selectPane?.(pendingFocusPane)) {
-            pendingFocusPane = null;
-          }
-        }
+        consumePendingFocusPane(owner.session, confirmed.paneId);
         announceFocus();
         const ctx = context();
         const titleSig = ctx.key + '\u0000' + (ctx.paneTitle || '');
@@ -1409,9 +1421,7 @@ export function createWorkbench(global, options = {}) {
             cached.session.setVisible?.(true);
             cached.session.setActivity?.('active');
           }
-          if (pendingFocusPane && cached.session.selectPane?.(pendingFocusPane)) {
-            pendingFocusPane = null;
-          }
+          consumePendingFocusPane(cached.session);
           const cachedStageState = cached.session.getStageViewState?.() || (view.stageView ? { mode: view.stageView.mode } : { mode: cached.session.stageMode || 'tile' });
           syncLayoutBtn(cached, cachedStageState);
           syncSidebarStageMode(cached, cachedStageState);
@@ -1746,12 +1756,15 @@ export function createWorkbench(global, options = {}) {
     },
     selectPane(paneId) {
       if (!paneId) return false;
-      pendingFocusPane = paneId;
-      if (pendingOpenViewId && mounted?.viewId !== pendingOpenViewId) return false;
+      if (pendingOpenViewId && mounted?.viewId !== pendingOpenViewId) {
+        pendingFocusPane = paneId;
+        return false;
+      }
+      pendingFocusPane = null;
       if (mounted?.session?.selectPane?.(paneId)) {
-        pendingFocusPane = null;
         return true;
       }
+      if (pendingFocusPane === null) pendingFocusPane = paneId;
       return false;
     },
     async closePane(paneId) {
