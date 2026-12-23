@@ -467,6 +467,30 @@ export function installClipboardHandler(term, copy) {
   });
 }
 
+// tmux consumes ESC k ... ST as a window name, but xterm prints the payload.
+// Close the opening ESC with '\' and pad the name with NULs to preserve ACK
+// byte counts. Like tmux's rename_string state, resume at ESC, CAN or SUB.
+function maskWindowTitles(entry, bytes) {
+  let result = bytes;
+  for (let i = 0; i < bytes.length; i++) {
+    if (!entry.inWindowTitle) {
+      i = bytes.indexOf(0x6b, i); // k
+      if (i === -1) break;
+      if (i === 0 ? !entry.liveTrailingEsc : bytes[i - 1] !== 0x1b) continue;
+      if (result === bytes) result = new Uint8Array(bytes);
+      result[i] = 0x5c;
+      entry.inWindowTitle = true;
+    } else if (bytes[i] === 0x1b || bytes[i] === 0x18 || bytes[i] === 0x1a) {
+      entry.inWindowTitle = false;
+    } else {
+      if (result === bytes) result = new Uint8Array(bytes);
+      result[i] = 0;
+    }
+  }
+  entry.liveTrailingEsc = bytes[bytes.length - 1] === 0x1b;
+  return result;
+}
+
 export function decodeWindowBinaryFrame(raw) {
   let bytes;
   if (raw instanceof Uint8Array) bytes = raw;
@@ -2623,6 +2647,8 @@ export class SeamWindowSession {
     entry.echoUntil = 0;
     entry.liveChunks = [];
     entry.liveBytes = 0;
+    entry.liveTrailingEsc = false;
+    entry.inWindowTitle = false;
     const snapEpoch = (entry.snapshotEpoch = (entry.snapshotEpoch || 0) + 1);
     this._syncInputGates();
 
@@ -2744,7 +2770,7 @@ export class SeamWindowSession {
       this._drop(true, '终端输出积压，正在恢复完整画面');
       return;
     }
-    entry.liveChunks.push(bytes);
+    entry.liveChunks.push(maskWindowTitles(entry, bytes));
     if (entry.flushScheduled) return;
     entry.flushScheduled = true;
     const schedule = typeof this.global.queueMicrotask === 'function'

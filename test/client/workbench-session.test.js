@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
+import xterm from '@xterm/headless';
 import { SeamWindowSession, decodeWindowBinaryFrame, installTuiWheelHandler } from '../../plugins/workbench/client/seam-window-session.js';
 import { applyDomBlockFills } from '../../plugins/workbench/client/terminal/rendering.js';
 import { createWorkbench } from '../../plugins/workbench/client/index.js';
@@ -622,6 +623,48 @@ describe('SeamWindowSession multi-pane workbench session', () => {
     expect(f.sockets).toHaveLength(2);
     session.dispose();
     f.close();
+  });
+
+  it('keeps tmux window titles out of shell prompts across output frames and panes', async () => {
+    const f = fixture();
+    const session = new SeamWindowSession(f.win, { container: f.host, target });
+    const term = new xterm.Terminal({ allowProposedApi: true });
+    try {
+      await session.ready;
+      const socket = f.sockets[0];
+      hydrateWindow(socket);
+      const titles = [];
+      term.onTitleChange((title) => titles.push(title));
+      const output = (paneId, seq, text) => socket.onmessage({ data: encodeOutputBinary({ paneId, seq, text }) });
+      const command = 'dataant connect-device';
+      output('%1', 1, command + '\r\n\x1b]2;' + command + '\x1b\\\x1b');
+      await Promise.resolve();
+      output('%2', 1, 'keep');
+      output('%1', 2, 'kdata');
+      await Promise.resolve();
+      output('%1', 3, 'ant\x1b');
+      output('%1', 4, '\\是否连接屏幕 [True]: \r\n\x1bk目录\x1b\\dataant');
+      await Promise.resolve();
+      for (const bytes of f.terminals[0].writes.slice(1)) {
+        await new Promise((resolve) => term.write(bytes, resolve));
+      }
+      expect(term.buffer.active.getLine(0).translateToString(true)).toBe(command);
+      expect(term.buffer.active.getLine(1).translateToString(true)).toBe('是否连接屏幕 [True]: ');
+      expect(term.buffer.active.getLine(2).translateToString(true)).toBe('dataant');
+      expect(titles).toEqual([command]);
+      expect(new TextDecoder().decode(f.terminals[1].writes.at(-1))).toBe('keep');
+
+      output('%1', 5, '\x1bkpartial');
+      await Promise.resolve();
+      socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 6, cols: 60, rows: 36, text: 'resync' }) });
+      output('%1', 7, 'kept after snapshot');
+      await Promise.resolve();
+      expect(new TextDecoder().decode(f.terminals[0].writes.at(-1))).toBe('kept after snapshot');
+    } finally {
+      term.dispose();
+      session.dispose();
+      f.close();
+    }
   });
 
   it('never freezes output or input after resize resync snapshots with monotonic or reset seq', async () => {
