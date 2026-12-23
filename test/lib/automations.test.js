@@ -90,6 +90,7 @@ describe('Croner Automations service', () => {
     svc.dispose();
     const disposeRun = await pending;
     expect(disposeRun.status).toBe('failed');
+    expect(disposeRun.output).toContain('[service disposed]');
     expect(svc._activeChildren.size).toBe(0);
   });
 });

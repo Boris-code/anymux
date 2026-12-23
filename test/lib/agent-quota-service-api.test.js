@@ -63,6 +63,7 @@ describe('agent-quota service & router', () => {
     const service = createAgentQuotaService({
       configDir: dir,
       home: dir,
+      env: {},
       providers: ['claude'],
       now: () => nowMs,
       collectors: {
@@ -109,6 +110,7 @@ describe('agent-quota service & router', () => {
     const service = createAgentQuotaService({
       configDir: dir,
       home: dir,
+      env: {},
       providers: ['claude'],
       now: () => nowMs,
       collectors: {

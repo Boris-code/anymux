@@ -1749,7 +1749,7 @@ describe('file preview dock tabs', () => {
     preview.closeDocked(); dom.window.close();
   });
 
-  it('resizes with the keyboard and exposes a 70 percent limit without a fixed desktop cap', async () => {
+  it('resizes with the keyboard within the project 820px limit', async () => {
     const { dom, preview } = createPreview();
     Object.defineProperty(dom.window, 'innerWidth', { value: 2560, configurable: true });
     await preview.openFile('/tmp/one.md', '%1'); dockCurrent(dom);
@@ -1762,12 +1762,12 @@ describe('file preview dock tabs', () => {
     }));
     expect(grip.tabIndex).toBe(0);
     press('End');
-    expect(dock.style.width).toBe('1792px');
-    expect(grip.getAttribute('aria-valuemax')).toBe('1792');
-    expect(dock.style.getPropertyValue('--fp-side-max-width')).toBe('1792px');
+    expect(dock.style.width).toBe('820px');
+    expect(grip.getAttribute('aria-valuemax')).toBe('820');
+    expect(dock.style.getPropertyValue('--fp-side-max-width')).toBe('820px');
     press('ArrowRight', true);
-    expect(grip.getAttribute('aria-valuenow')).toBe('1742');
-    expect(JSON.parse(dom.window.localStorage.getItem(key)).width).toBe(1742);
+    expect(grip.getAttribute('aria-valuenow')).toBe('770');
+    expect(JSON.parse(dom.window.localStorage.getItem(key)).width).toBe(770);
     press('Home'); press('ArrowRight');
     expect(dock.style.width).toBe('320px');
     press('ArrowLeft');

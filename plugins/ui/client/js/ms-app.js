@@ -345,6 +345,7 @@
         this._mountedTerminalView = null;
       }
       if (route.name !== 'terminal') {
+        if (!terminalView && typeof global.FilePreview?.closeDocked === 'function') global.FilePreview.closeDocked();
         if (!terminalView) this._setDockContext(null, null);
         // Otherwise its attach client stays connected with nothing on screen.
         this._terminalMountKey = null;

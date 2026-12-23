@@ -123,9 +123,9 @@ describe('the dock taking its final space before the terminal measures', () => {
     expect(tabNames(doc)).toEqual(['one.md', 'two.md']);
   });
 
-  it('holds to the 70% limit like the dock itself does', () => {
+  it('clamps restored dock width to the project 820px limit', () => {
     const { dock } = restoring(saved({ width: 5000 }), { release: false });
-    expect(dock().style.width).toBe(`${Math.floor(1440 * 0.7)}px`);
+    expect(dock().style.width).toBe('820px');
   });
 
   it('holds the default width when none was saved', () => {

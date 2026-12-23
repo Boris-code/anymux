@@ -29,6 +29,8 @@ plugins:
     use: node
   - id: auth
     use: auth
+    config:
+      trustLocal: false
   - id: roaming
     use: roaming
   # Sessions, windows, panes and the terminals attached to them

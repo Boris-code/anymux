@@ -62,7 +62,7 @@
 /* The border is the only visible seam; its 12px hit target overlaps both panes. */
 .fp-overlay.fp-side {
   min-width: 320px;
-  max-width: var(--fp-side-max-width, 70vw);
+  max-width: min(820px, var(--fp-side-max-width, 70vw));
   margin: 0;
   border-left: 1px solid var(--fp-line);
   box-shadow: none;
@@ -130,7 +130,7 @@ body.fp-side-resizing .fp-side-resizer::after { width: 2px; left: 5px; backgroun
 .fp-overlay.fp-side .fp-title { font-size: 12px; font-weight: 400; color: var(--fp-muted); direction: rtl; unicode-bidi: plaintext; text-align: left; }
 .fp-overlay.fp-side .fp-actions .fp-btn-more { width: 28px; min-width: 28px; flex-basis: 28px; padding: 0; }
 .fp-overlay.fp-side .fp-btn-more > span { display: none; }
-.fp-overlay.fp-side.fp-side-maximized { max-width: none; }
+.fp-overlay.fp-side.fp-side-maximized { max-width: 820px; }
 .fp-dock-restore {
   margin: 0;
   border-color: var(--workspace-line-strong, var(--fp-line));

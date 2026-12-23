@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import http from 'node:http';
 
@@ -107,6 +107,9 @@ describe('GET /api/claude-usage', () => {
   let mockFetch;
 
   beforeEach(() => {
+    for (const name of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR']) {
+      vi.stubEnv(name, undefined);
+    }
     vi.resetModules();
     vi.restoreAllMocks();
 
@@ -131,6 +134,8 @@ describe('GET /api/claude-usage', () => {
     mockFetch = vi.fn();
     global.fetch = mockFetch;
   });
+
+  afterEach(() => vi.unstubAllEnvs());
 
   it('should return full data when all sources are available', async () => {
     // Arrange

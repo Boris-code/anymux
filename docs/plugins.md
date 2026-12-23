@@ -113,9 +113,11 @@ npm test
 
 ## 本机访问与鉴权
 
-Hub 默认允许本机直连免登录，Swift 与浏览器均适用：TCP peer 必须是回环地址，Host 必须是 `127.0.0.1`、`localhost` 或 `[::1]`，端口必须与真实监听端口一致。Origin/Referer 必须同源；跨站 Fetch Metadata、代理转发头及 Node 配对令牌不能获得本机权限。HTTP API、WebSocket 和 `/n/` 使用同一规则，本机打开 `/login.html` 会直接回到工作台，不生成或持久化免登录 token。
+本仓库的 `profiles/panel.yml` 默认设置 `auth.trustLocal: false`。开启面板鉴权后，Swift 客户端和浏览器从本机直连也需要登录。Node-only 安装始终需要 Node token。
 
-局域网/公网地址访问仍需登录；Node-only 安装始终需要 Node token。免登录信任本机进程；共享主机或不附带转发头的本机反向代理，应通过配置目录的 `patch.yml` 关闭：
+仅在显式开启本机免登录时，Hub 才会信任符合条件的直连请求。TCP peer 必须是回环地址，Host 必须是 `127.0.0.1`、`localhost` 或 `[::1]`，端口必须与真实监听端口一致。Origin/Referer 必须同源。跨站 Fetch Metadata、代理转发头及 Node 配对令牌不能获得本机权限。HTTP API、WebSocket 和 `/n/` 使用同一规则。本机免登录时，打开 `/login.html` 会直接回到工作台，不生成或持久化免登录 token。
+
+共享主机或不附带转发头的本机反向代理应保持本机登录要求。可在配置目录的 `patch.yml` 中显式设置该策略。
 
 ```yaml
 - id: auth

@@ -533,7 +533,7 @@ var FilePreview = (function () {
     var min = 320;
     // Dragging left may use 70% of the shared workstage, including restored
     // widths. Keep the file in a modal when the 320px minimum cannot fit.
-    var max = Math.floor(available * 0.7);
+    var max = Math.min(820, Math.floor(available * 0.7));
     var preferred = Math.min(max, 360);
     return { available: available, min: min, max: max, preferred: Math.min(preferred, max) };
   }

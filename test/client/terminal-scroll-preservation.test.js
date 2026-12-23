@@ -251,6 +251,7 @@ describe('real xterm.js scroll preservation regressions', () => {
       socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%1', seq: 1, cols: 120, rows: 30, historyLines: 500, historyTotal: 900, text: snapWide }) });
       socket.onmessage({ data: encodeSnapshotBinary({ paneId: '%2', seq: 1, cols: 40, rows: 15, text: 'other pane' }) });
       await waitFor(() => Boolean(session.panes.get('%1')?.hydrated && session.panes.get('%2')?._pendingSnapshot));
+      expect(session.panes.get('%2')?.term).toBeNull();
 
       const entry1 = session.panes.get('%1');
       const term1 = entry1.term;

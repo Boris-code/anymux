@@ -37,6 +37,7 @@ describe('readProfile', () => {
   it('reads the shipped panel profile', async () => {
     const profile = await readProfile('panel');
     expect(profile.name).toBe('panel');
+    expect(profile.entries.find((entry) => entry.id === 'auth').config.trustLocal).toBe(false);
     expect(profile.entries.map((entry) => entry.id).slice(0, 4)).toEqual(['logger', 'timer', 'launch', 'http']);
     expect(profile.entries.at(-1).id).toBe('ui');
   });
