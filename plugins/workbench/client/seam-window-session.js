@@ -59,6 +59,7 @@ import {
 } from './terminal/keyboard.js';
 import { createPaneSearchController } from './terminal/search.js';
 import { createWindowSocket } from './terminal/local-stream.js';
+import { installLineEditor } from './terminal/line-editor.js';
 import {
   createNativeTerminalSocket,
   isNativeTerminalTransient,
@@ -1286,6 +1287,7 @@ export class SeamWindowSession {
       if (!pane.term) continue;
       const allowed = windowLive && this._isPaneInputAllowed(pane.paneId);
       const ready = allowed && pane.hydrated && !pane.restoring;
+      if (!ready) pane.lineEditor?.reset();
       // Keep disableStdin false across in-place live resize/resync snapshots so mobile WebKit/Chrome
       // does not dismiss an open soft keyboard when xterm's helper textarea momentarily toggles readOnly.
       const keepStdin = allowed && (pane.hydrated || (pane.restoring && pane.everHydrated));
@@ -3539,6 +3541,15 @@ export class SeamWindowSession {
     entry.linkMouseSuppressor = createLinkPtyMouseSuppressor(term, { isMac, globalObj: global });
     cleanups.push(() => { entry.linkMouseSuppressor?.dispose?.(); entry.linkMouseSuppressor = null; });
 
+    entry.lineEditor = installLineEditor({
+      term, body,
+      enabled: () => !this._isMobile() && this.visible && !this.parked && !entry.composing
+        && this.activePaneId === paneId && this.canSendInput(paneId),
+      send: (seq) => this.send(seq, true, paneId),
+      paste: (text) => this.paste(text, paneId),
+    });
+    cleanups.push(() => { entry.lineEditor?.dispose(); entry.lineEditor = null; });
+
     if (typeof term.attachCustomKeyEventHandler === 'function') {
       const keyHandler = createTerminalKeyHandler({
         isMac,
@@ -3568,11 +3579,11 @@ export class SeamWindowSession {
       if (user) {
         if (entry._programmaticPaste > 0) {
           this.inputVersion++;
-          if (this._sendInput(paneId, data, false)) entry._programmaticPasteSent = true;
+          if (this._sendInput(paneId, entry.lineEditor?.input(data) ?? data, false)) entry._programmaticPasteSent = true;
           return;
         }
         if (!entry.composing && !this._duplicateComposition(entry, data)) {
-          this.send(data, !entry.pointerDispatch, paneId);
+          this.send(entry.lineEditor?.input(data) ?? data, !entry.pointerDispatch, paneId);
         }
       } else if (
         isTerminalFocusReport(data)
@@ -8325,7 +8336,7 @@ export class SeamWindowSession {
         ...options,
         sendFallback: (payload) => {
           this.inputVersion++;
-          return this._sendInput(paneId, payload, false);
+          return this._sendInput(paneId, entry.lineEditor?.input(payload) ?? payload, false);
         },
       });
       if (!ok) return false;
