@@ -1602,6 +1602,7 @@
     var draft = options.draftState || { step: 0, selections: [], freeformText: '' };
     if (!Array.isArray(draft.selections)) draft.selections = [];
     var inFlight = false;
+    var inputFocused = false;
 
     function setBusy(busy, activeBtn) {
       inFlight = busy;
@@ -1672,6 +1673,10 @@
     }
 
     function render() {
+      if (inputFocused) {
+        inputFocused = false;
+        if (typeof options.onFocusChange === 'function') options.onFocusChange(false);
+      }
       container.textContent = '';
       var root = doc.createElement('div');
       root.className = 'iq-surface is-kind-' + parsed.kind + (compact ? ' is-compact' : '');
@@ -1859,9 +1864,12 @@
             }
           });
           input.addEventListener('focus', function () {
+            inputFocused = true;
             if (typeof options.onFocusChange === 'function') options.onFocusChange(true);
           });
           input.addEventListener('blur', function () {
+            if (!inputFocused) return;
+            inputFocused = false;
             if (typeof options.onFocusChange === 'function') options.onFocusChange(false);
           });
           var sendBtn = doc.createElement('button');

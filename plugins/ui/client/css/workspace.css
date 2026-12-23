@@ -516,6 +516,7 @@ html[data-color-scheme="light"] .needs-you-pill:hover {
 .sb-live-item.is-attention .sb-live-cue { color:var(--agent-permission); background:color-mix(in srgb,var(--agent-permission) 16%,transparent); }
 .sb-live-item.is-failed .sb-live-cue { color:var(--agent-failed); background:color-mix(in srgb,var(--agent-failed) 16%,transparent); }
 .sb-live-item.is-working .sb-live-cue { color:var(--agent-working); background:color-mix(in srgb,var(--agent-working) 15%,transparent); }
+.sb-live-item.is-monitoring .sb-live-cue { color:var(--agent-monitoring); background:color-mix(in srgb,var(--agent-monitoring) 15%,transparent); }
 .sb-live-item.is-done-unread .sb-live-cue { color:var(--agent-done); background:color-mix(in srgb,var(--agent-done) 15%,transparent); }
 .sb-live-time { flex:0 0 auto; font-size:10px; color:var(--workspace-muted); font-variant-numeric:tabular-nums; }
 .sb-live-more {
@@ -1330,8 +1331,6 @@ html.is-window-blurred .cmd-palette-spinner {
 .agent-row-time { font-variant-numeric: tabular-nums; }
 
 /* Subagent & background task child rows (2A) */
-.tree-window-row.has-agent-children { flex-wrap: wrap; }
-.ms-app .tree-window-row.has-panes.has-agent-children > .tree-item { flex: 1 1 50%; width: auto; }
 .sb-live-entry { display: flex; flex-direction: column; min-width: 0; }
 .tree-agent-children {
   display: flex;
@@ -1345,12 +1344,6 @@ html.is-window-blurred .cmd-palette-spinner {
 .tree-agent-children.is-live-children {
   margin: 0 4px 2px 14px;
   padding: 1px 0 2px 7px;
-}
-.tree-agent-children.is-window-children {
-  flex: 0 0 calc(100% - 28px);
-  width: calc(100% - 28px);
-  box-sizing: border-box;
-  margin: 1px 6px 4px 22px;
 }
 .tree-agent-children.is-hover-children {
   margin: 0;
@@ -1800,135 +1793,14 @@ html[data-backdrop-active] .agent-hover-card {
 
 .ms-app.sidebar-collapsed .tree-agent-children,
 .ms-app.sidebar-collapsed .tree-agent-list,
-.ms-app.sidebar-collapsed .tree-pane-list,
-.ms-app.sidebar-collapsed .tree-window-toggle,
 .ms-app.sidebar-collapsed .tree-window-row .agent-state-ico {
   display: none;
 }
 
-/* Multi-pane window expand toggle & all-panes list */
-.ms-app .tree-window-toggle {
-  flex: 0 0 18px;
-  width: 18px;
-  height: 24px;
-  margin-left: 2px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: color-mix(in srgb, var(--workspace-muted) 82%, transparent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: color 120ms ease, background 120ms ease;
-}
-.ms-app .tree-window-toggle:hover {
-  color: var(--workspace-text);
-  background: var(--workspace-hover);
-}
-.ms-app .tree-win-chev {
-  width: 8px;
-  height: 8px;
-  fill: currentColor;
-  display: block;
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.ms-app .tree-window-toggle[aria-expanded="true"] .tree-win-chev {
-  transform: rotate(90deg);
-}
-.ms-app .tree-window-row.has-panes > .tree-item {
-  padding-left: 3px;
-}
-
-.ms-app .tree-pane-list {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 1px;
-  margin: 1px 0 3px 10px;
-  padding: 1px 0 1px 8px;
-  border-left: 1px solid var(--workspace-line);
-  border-radius: 0 6px 6px 0;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-.ms-app .tree-pane-row {
-  width: 100%;
-  min-width: 0;
-  min-height: 25px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 7px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--workspace-muted);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
-}
-.ms-app .tree-pane-row:hover {
-  background: var(--workspace-hover);
-  color: var(--workspace-text);
-}
-.ms-app .tree-pane-row.active {
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 14%, transparent);
-  color: var(--workspace-text);
-  font-weight: 550;
-}
-.ms-app .tree-pane-row.is-done-unread .agent-row-title {
-  color: var(--workspace-text);
-  font-weight: 550;
-}
-.ms-app .tree-pane-row.is-question {
-  background: color-mix(in srgb, var(--agent-question) 10%, transparent);
-  color: var(--workspace-text);
-}
-.ms-app .tree-pane-row.is-attention {
-  background: color-mix(in srgb, var(--agent-permission) 10%, transparent);
-  color: var(--workspace-text);
-}
-.ms-app .tree-pane-row.is-failed {
-  background: color-mix(in srgb, var(--agent-failed) 10%, transparent);
-  color: var(--workspace-text);
-}
-.ms-app .tree-pane-cue {
-  flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 550;
-  color: var(--workspace-muted);
-}
-.ms-app .tree-pane-row.is-question .tree-pane-cue { color: var(--agent-question); }
-.ms-app .tree-pane-row.is-attention .tree-pane-cue { color: var(--agent-permission); }
-.ms-app .tree-pane-row.is-failed .tree-pane-cue { color: var(--agent-failed); }
-.ms-app .tree-pane-row.is-done-unread .tree-pane-cue { color: var(--agent-done); }
-.ms-app .tree-pane-row.is-dragging-source,
+/* Cross-window pane drop targets in sidebar tree */
 .sb-live-item.is-dragging-source {
   opacity: 0.45;
 }
-html[data-color-scheme="light"] .ms-app .tree-pane-row.active {
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 12%, transparent);
-}
-html[data-backdrop-active] .ms-app .tree-window-toggle:hover,
-html[data-backdrop-active] .ms-app .tree-pane-row:hover {
-  background: var(--glass-pill-bg);
-}
-html[data-backdrop-active] .ms-app .tree-pane-list {
-  border-left-color: var(--glass-hairline-soft);
-}
-html[data-backdrop-active] .ms-app .tree-pane-row.active {
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 18%, var(--glass-pill-bg));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
-}
-html[data-backdrop-active][data-color-scheme="light"] .ms-app .tree-pane-row.active {
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 14%, var(--glass-pill-bg));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .68);
-}
-
-/* Cross-window pane drop targets in sidebar tree */
 body.is-dragging-pane .ms-app .tree-row-actions {
   pointer-events: none;
   opacity: 0;
@@ -1938,10 +1810,6 @@ body.is-dragging-pane .ms-app .tree-row-actions {
   box-shadow:
     inset 0 0 0 1.5px var(--workspace-accent, var(--accent-blue)),
     0 0 0 1px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 22%, transparent);
-}
-.ms-app .tree-window-row.is-pane-drop-target + .tree-pane-list {
-  border-left-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 76%, transparent);
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 7%, transparent);
 }
 .ms-app .tree-window-row.is-pane-drop-target > .tree-item,
 .ms-app .tree-window-row.is-pane-drop-target > .tree-item:hover,
@@ -1975,9 +1843,6 @@ html[data-color-scheme="light"] .ms-app .tree-window-row.is-pane-drop-target {
     inset 0 0 0 1.5px var(--workspace-accent, var(--accent-blue)),
     0 1px 4px -1px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 24%, transparent);
 }
-html[data-color-scheme="light"] .ms-app .tree-window-row.is-pane-drop-target + .tree-pane-list {
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 6%, transparent);
-}
 html[data-color-scheme="light"] .ms-app .tree-session-row.is-pane-drop-target,
 html[data-color-scheme="light"] .ms-app .tree-session-row.active.is-pane-drop-target {
   background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 10%, transparent);
@@ -1990,10 +1855,6 @@ html[data-backdrop-active] .ms-app .tree-window-row.is-pane-drop-target {
   box-shadow:
     inset 0 0 0 1.5px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, rgba(255, 255, 255, .32)),
     0 2px 10px -2px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 34%, transparent);
-}
-html[data-backdrop-active] .ms-app .tree-window-row.is-pane-drop-target + .tree-pane-list {
-  border-left-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 82%, rgba(255, 255, 255, .28));
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 10%, var(--glass-pill-bg));
 }
 html[data-backdrop-active] .ms-app .tree-window-row.is-pane-drop-target > .tree-item,
 html[data-backdrop-active] .ms-app .tree-window-row.is-pane-drop-target > .tree-item:hover,
@@ -2014,9 +1875,6 @@ html[data-backdrop-active][data-color-scheme="light"] .ms-app .tree-window-row.i
     inset 0 0 0 1.5px var(--workspace-accent, var(--accent-blue)),
     0 2px 10px -2px color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 28%, transparent);
 }
-html[data-backdrop-active][data-color-scheme="light"] .ms-app .tree-window-row.is-pane-drop-target + .tree-pane-list {
-  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 8%, var(--glass-pill-bg));
-}
 html[data-backdrop-active][data-color-scheme="light"] .ms-app .tree-session-row.is-pane-drop-target,
 html[data-backdrop-active][data-color-scheme="light"] .ms-app .tree-session-row.active.is-pane-drop-target {
   background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 13%, var(--glass-pill-bg));
@@ -2026,9 +1884,7 @@ html[data-backdrop-active][data-color-scheme="light"] .ms-app .tree-session-row.
 }
 
 @media (max-width: 767px) {
-  .tree-agent-row > .tree-agent-btn,
-  .ms-app .tree-pane-row { min-height: 44px; padding: 6px 10px; font-size: 13px; }
-  .ms-app .tree-window-toggle { flex: 0 0 32px; width: 32px; min-height: 44px; }
+  .tree-agent-row > .tree-agent-btn { min-height: 44px; padding: 6px 10px; font-size: 13px; }
 }
 
 @media (prefers-reduced-transparency: reduce) {

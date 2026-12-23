@@ -93,7 +93,7 @@ function isFreshWelcomeSplash(recentRaw) {
   return tail.every(isChromeOrBare);
 }
 
-function sanitizeCardText(raw, { status = 'idle' } = {}) {
+export function sanitizeCardText(raw, { status = 'idle' } = {}) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed || MAIL_WAKEUP_TEXT.test(trimmed)) return '';
@@ -190,7 +190,7 @@ function contextPercentage(rawLines) {
   return null;
 }
 
-function parseInteractivePromptMeta(info, rawStatusHint = '') {
+export function parseInteractivePromptMeta(info, rawStatusHint = '') {
   const hint = String(rawStatusHint || '').trim().toLowerCase();
   const kind = String(info?.interactiveKind || '').trim().toLowerCase()
     || (hint === 'question' || hint === 'plan' ? hint : '');
@@ -226,7 +226,9 @@ function parseInteractivePromptMeta(info, rawStatusHint = '') {
         }
         if (parsed.approval && typeof parsed.approval === 'object') {
           const apTool = String(parsed.approval.tool || tool).trim();
-          const apSummary = typeof parsed.approval.summary === 'string' ? parsed.approval.summary.trim() : '';
+          const apSummary = (typeof parsed.approval.summary === 'string' && parsed.approval.summary.trim())
+            || (typeof parsed.approval.command === 'string' && parsed.approval.command.trim())
+            || '';
           const summary = apSummary && apSummary[0] !== '{'
             ? (apTool ? `${apTool}: ${apSummary}` : apSummary)
             : (apTool ? `允许 ${apTool}` : cleanReason);
@@ -264,7 +266,7 @@ function parseInteractivePromptMeta(info, rawStatusHint = '') {
   };
 }
 
-function actionVerbFor(info, status) {
+export function actionVerbFor(info, status) {
   if (status === 'needs_you') {
     return parseInteractivePromptMeta(info).verb;
   }
@@ -558,12 +560,53 @@ function shortWorkerWorktree(wtPath) {
   return parts.length ? parts[parts.length - 1] : 'worktree';
 }
 
-function workerMemberExcerpt(worker, gate) {
-  const status = defaultWorkerStatus(worker);
-  const candidate = sanitizeCardText(worker.checkpoint_text, { status })
-    || sanitizeCardText(worker.agentStatus?.prompt, { status })
-    || sanitizeCardText(worker.agentStatus?.lastMessage, { status });
-  const raw = gate?.question || cleanTerminalLines(candidate, 1).join(' ');
+export function resolveWorkerSummary(worker, gate = null, { status = null, maxLines = 2, joiner = '\n' } = {}) {
+  const resolvedStatus = status ? normalizeStatus(status) : defaultWorkerStatus(worker);
+  const effectiveStatus = (resolvedStatus === 'needs_you' || Boolean(gate)) ? 'needs_you' : resolvedStatus;
+  if (gate?.question) {
+    const cleanGate = sanitizeCardText(String(gate.question), { status: 'needs_you' });
+    return cleanGate || String(gate.question).trim();
+  }
+  if (effectiveStatus === 'needs_you' && worker?.agentStatus?.interactivePrompt) {
+    const meta = parseInteractivePromptMeta(worker.agentStatus, worker.agentStatus?.status || worker.state);
+    const decoded = sanitizeCardText(meta.summary, { status: effectiveStatus });
+    if (decoded) return decoded;
+  }
+  const candidates = [
+    worker?.checkpoint_text,
+    worker?.agentStatus?.lastMessage,
+    worker?.agentStatus?.prompt,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed[0] === '{' || trimmed[0] === '[') {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          const decodedFromRaw = parseInteractivePromptMeta(
+            effectiveStatus === 'needs_you'
+              ? { ...worker?.agentStatus, interactivePrompt: trimmed }
+              : { ...worker?.agentStatus, interactivePrompt: trimmed, reason: '' },
+            effectiveStatus === 'needs_you' ? 'needs_you' : '',
+          );
+          const decodedText = sanitizeCardText(decodedFromRaw.summary, { status: effectiveStatus });
+          if (decodedText) return decodedText;
+          continue;
+        }
+      } catch { /* non-JSON text starting with brace, fall through */ }
+    }
+    const cleaned = sanitizeCardText(trimmed, { status: effectiveStatus });
+    if (!cleaned) continue;
+    const lines = cleanTerminalLines(cleaned, maxLines);
+    if (lines.length) return lines.join(joiner);
+  }
+  return '';
+}
+
+function workerMemberExcerpt(worker, gate, resolvedStatus = null) {
+  const raw = resolveWorkerSummary(worker, gate, { status: resolvedStatus, maxLines: 1, joiner: ' ' });
   const wt = shortWorkerWorktree(worker.worktree_path);
   return [wt && (!raw || !raw.includes(wt)) ? wt : '', raw].filter(Boolean).join(' · ');
 }
@@ -594,11 +637,14 @@ export function buildPaneGroupCardModel({
   gates = [],
   resolveWorkerStatus = null,
   paneLastFocusedAt = null,
+  globalAgentIcons = null,
+  global = null,
 } = {}) {
   const leafPaneIds = [...collectStagePaneIds(root)];
   const rootSet = new Set(leafPaneIds);
   const emittedWorkerIds = new Set();
   const members = [];
+  const icons = globalAgentIcons ?? global?.AgentIcons ?? globalThis.AgentIcons;
 
   const readLastFocusedAt = (pid) => {
     if (!pid || !paneLastFocusedAt) return 0;
@@ -612,10 +658,17 @@ export function buildPaneGroupCardModel({
     const matchedGate = findWorkerPendingGate(worker, gates);
     const needsAttention = baseStatus === 'needs_you' || Boolean(matchedGate);
     const status = needsAttention ? 'needs_you' : baseStatus;
+    const workerInteractiveMeta = status === 'needs_you' && !matchedGate
+      ? parseInteractivePromptMeta(worker.agentStatus, worker.agentStatus?.status || worker.state)
+      : { kind: matchedGate ? 'approval' : '', verb: '', summary: '' };
     const workerInteractiveKind = status === 'needs_you'
-      ? (parseInteractivePromptMeta(worker.agentStatus).kind || String(worker.agentStatus?.interactiveKind || ''))
+      ? (matchedGate ? 'approval' : (workerInteractiveMeta.kind || String(worker.agentStatus?.interactiveKind || '')))
       : '';
     const isQuestion = status === 'needs_you' && (workerInteractiveKind === 'question' || workerInteractiveKind === 'plan');
+    const workerKind = worker.agentStatus?.appKind || worker.agentStatus?.agentType || worker.agent_type || '';
+    const iconSvg = workerKind
+      ? (icons?.appIcon?.(workerKind, `stage-${worker.pane_id || worker.id}`) || icons?.get?.(workerKind) || '')
+      : '';
     return {
       key: 'worker:' + worker.id,
       kind: 'subagent',
@@ -626,6 +679,10 @@ export function buildPaneGroupCardModel({
       unparented,
       title: worker.name || worker.id,
       worktree: shortWorkerWorktree(worker.worktree_path),
+      iconSvg,
+      serverId: String(worker.server_id || ''),
+      subagents: Array.isArray(worker.agentStatus?.subagents) ? worker.agentStatus.subagents : [],
+      backgroundCommands: Array.isArray(worker.agentStatus?.backgroundCommands) ? worker.agentStatus.backgroundCommands : [],
       status,
       interactiveKind: workerInteractiveKind,
       interactivePrompt: String(worker.agentStatus?.interactivePrompt || ''),
@@ -634,11 +691,12 @@ export function buildPaneGroupCardModel({
       asyncAttention: Boolean(worker.agentStatus?.asyncAttention),
       isQuestion,
       unread: Boolean(worker.agentStatus?.unread ?? worker.unread),
+      startedAt: Number(worker.agentStatus?.startedAt ?? worker.started_at ?? 0) || 0,
       updatedAt: Number(worker.agentStatus?.updatedAt ?? worker.updated_at ?? 0) || 0,
       stateStartedAt: Number(worker.agentStatus?.stateStartedAt ?? 0) || 0,
       needsAttention,
       matchedGate,
-      excerpt: workerMemberExcerpt(worker, matchedGate),
+      excerpt: workerMemberExcerpt(worker, matchedGate, status),
       isSubagent: true,
     };
   };
@@ -680,6 +738,7 @@ export function buildPaneGroupCardModel({
       isQuestion: memberIsQuestion,
       unread: Boolean(model?.unread),
       staleDone: Boolean(model?.staleDone),
+      startedAt: Number(model?.startedAt || 0) || 0,
       updatedAt: Number(model?.updatedAt || 0) || 0,
       stateStartedAt: Number(model?.stateStartedAt || 0) || 0,
       excerpt: model?.spineSnippet || '',
@@ -736,7 +795,10 @@ export function buildPaneGroupCardModel({
   }));
   const { visibleMembers, overflowCount } = selectVisibleMembers(members, 4);
   const highestMember = members.slice().sort((a, b) => (STATUS_RANK[a.status] ?? STATUS_RANK.idle) - (STATUS_RANK[b.status] ?? STATUS_RANK.idle))[0];
-  const primaryAttentionMember = members.find((m) => m.needsAttention && m.worker) || null;
+  const primaryAttentionMember = members.find((m) => m && m.matchedGate && m.worker)
+    || members.find((m) => m && (m.status === 'needs_you' || m.needsAttention) && m.interactivePrompt && (m.paneId || m.worker))
+    || members.find((m) => m && (m.status === 'needs_you' || m.needsAttention) && (m.paneId || m.worker))
+    || null;
   const hasQuestion = status === 'needs_you' && members.some((m) => m.status === 'needs_you' && m.isQuestion);
   const interactiveKind = hasQuestion
     ? (members.find((m) => m.status === 'needs_you' && m.isQuestion)?.interactiveKind || 'question')

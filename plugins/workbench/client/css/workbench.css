@@ -1299,22 +1299,22 @@ html.mobile-layout .seam-pane:not(.is-rich) .pane-body > .xterm {
 .wb-history-status { margin: 0; line-height: 1.45; font-variant-numeric: tabular-nums; color: var(--workspace-text, var(--text-primary)); }
 .wb-history-content { flex: 1 1 0; min-height: 0; margin: 0; padding: 14px 16px; overflow: auto; user-select: text; color: inherit; background: var(--workspace-bg, var(--bg-primary)); font: 13px/1.6 var(--font-mono); white-space: pre; tab-size: 8; scrollbar-color: var(--ui-scrollbar-thumb, var(--workspace-line-strong, var(--border))) transparent; scrollbar-width: thin; }
 .wb-history-content:focus-visible { outline: 2px solid var(--workspace-accent, var(--accent-blue)); outline-offset: -2px; }
-:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer) {
+:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer, .seam-deck-body, .seam-wp-tail) {
   scrollbar-width: thin;
   scrollbar-color: var(--ui-scrollbar-thumb, var(--workspace-line-strong, var(--border))) transparent;
 }
-:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer)::-webkit-scrollbar {
+:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer, .seam-deck-body, .seam-wp-tail)::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer)::-webkit-scrollbar-track {
+:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer, .seam-deck-body, .seam-wp-tail)::-webkit-scrollbar-track {
   background: transparent;
 }
-:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer)::-webkit-scrollbar-thumb {
+:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer, .seam-deck-body, .seam-wp-tail)::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: var(--ui-scrollbar-thumb, color-mix(in srgb, var(--workspace-line-strong, var(--border)) 72%, transparent));
 }
-:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer)::-webkit-scrollbar-thumb:hover {
+:is(.wb-history-content, .seam-tile-body, .seam-edge-drawer, .wb-command-menu, .seam-mobile-pane-drawer, .seam-deck-body, .seam-wp-tail)::-webkit-scrollbar-thumb:hover {
   background: var(--ui-scrollbar-thumb-hover, var(--workspace-muted, var(--text-secondary)));
 }
 .wb-history-footer { display: flex; align-items: center; justify-content: flex-start; flex: 0 0 auto; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--workspace-line, var(--border-subtle)); }
@@ -1645,6 +1645,7 @@ html[data-backdrop-active] .seam-stage-ghost.is-native-chrome .seam-stage-ghost-
 .seam-wing-card.is-needs-you.is-question { border-color: var(--agent-question, #a78bfa); }
 .seam-wing-card.is-split { border-color: var(--workspace-accent, var(--accent-blue)); }
 .seam-wing-card.is-compact { padding: 7px 10px 7px 13px; gap: 0; }
+.seam-wing-card.is-compact:has(.seam-wing-actions, .seam-wing-children) { gap: 5px; }
 .seam-wing-card.is-stale-done .seam-stage-dot.done { opacity: 0.45; }
 
 /* Inset Pill Status Rail & Unified Status Surface Tints */
@@ -1984,9 +1985,20 @@ html[data-color-scheme="light"] .seam-wing-card.is-pane-group.is-active .seam-gr
 .seam-wing-card[data-status="done"].is-unread .seam-wing-summary { color: color-mix(in srgb, var(--agent-done, var(--accent-green, #9ece6a)) 30%, color-mix(in srgb, var(--workspace-text, var(--text-primary)) 80%, transparent)); }
 :is(.seam-wing-card[data-status="done"].is-read, .seam-wing-card[data-status="interrupted"].is-read, .seam-wing-card[data-status="idle"]) .seam-wing-summary { color: var(--workspace-muted, var(--text-secondary)); }
 .seam-wing-summary.is-mono { font-family: var(--ms-mono, ui-monospace, monospace); color: var(--workspace-muted, var(--text-secondary)); }
-.seam-wing-tail { font-size: 11px; line-height: 1.4; color: var(--workspace-muted, var(--text-secondary)); border-radius: 6px; overflow: hidden; }
+.seam-wing-tail { font-size: 11px; line-height: 1.45; color: var(--workspace-muted, var(--text-secondary)); border-radius: 6px; overflow: hidden; }
 .seam-wing-tail .seam-wing-tail-text,
-.seam-wing-summary .seam-wing-tail-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; }
+.seam-wing-summary .seam-wing-tail-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.45;
+  max-height: 2.9em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  flex: none;
+}
 .seam-wing-progress {
   appearance: none; display: block; width: 100%; height: 2px; border: 0; border-radius: 999px; overflow: hidden;
   background: var(--workspace-line-strong, var(--border)); color: var(--workspace-accent, var(--accent-blue));
@@ -2009,6 +2021,25 @@ html[data-color-scheme="light"] .seam-wing-card.is-pane-group.is-active .seam-gr
 .seam-ctx-chip.is-danger { color: var(--accent-red, #f7768e); background: color-mix(in srgb, var(--accent-red, #f7768e) 16%, transparent); }
 .seam-wing-compact-meta { font-size: 10.5px; color: var(--workspace-muted, var(--text-secondary)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 36%; flex: 0 1 auto; }
 .seam-cockpit-wing.is-compact .seam-wing-meta { display: none; }
+.seam-wing-attn-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+.seam-wing-attn-block > .seam-wing-actions {
+  margin-top: 0;
+}
+.seam-wing-attn-owner {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--workspace-muted, var(--text-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
+}
 .seam-wing-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
 .seam-wing-actions.is-question-choices { flex-direction: column; gap: 4px; }
 .seam-wing-q-step {
@@ -2021,9 +2052,19 @@ html[data-color-scheme="light"] .seam-wing-card.is-pane-group.is-active .seam-gr
 }
 .seam-wing-actions.is-question-choices .seam-wing-opt {
   width: 100%;
+  min-height: 26px;
   justify-content: flex-start;
   text-align: left;
-  padding: 3px 8px;
+  padding: 4px 8px;
+}
+.seam-wing-opt-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.seam-wing-opt-footer .seam-wing-multi-submit {
+  flex: 1 1 auto;
 }
 .seam-wing-opt.is-recommended {
   background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 11%, var(--workspace-panel, var(--bg-card)));
@@ -2050,6 +2091,15 @@ html[data-color-scheme="light"] .seam-wing-card.is-pane-group.is-active .seam-gr
   border-radius: 6px;
   background: color-mix(in srgb, var(--workspace-bg, var(--bg-primary)) 44%, transparent);
   border: 1px solid color-mix(in srgb, var(--workspace-line, var(--border-subtle)) 80%, transparent);
+}
+.seam-wing-children.is-group-member-children {
+  margin: 1px 2px 3px 16px;
+  padding: 3px 5px;
+  gap: 1.5px;
+  border-radius: 5px;
+}
+.seam-wing-children.is-group-member-children.is-subagent-children {
+  margin-left: 24px;
 }
 .seam-wing-child {
   display: flex;
@@ -2113,47 +2163,108 @@ html[data-color-scheme="light"] .seam-wing-card.is-pane-group.is-active .seam-gr
   color: var(--workspace-muted, var(--text-secondary));
   font-variant-numeric: tabular-nums;
 }
+button.seam-wing-child-more {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  line-height: 1.3;
+  padding: 1px 5px 1px 15px;
+  border-radius: 4px;
+  align-self: flex-start;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+button.seam-wing-child-more:hover {
+  color: var(--workspace-text, var(--text-primary));
+  background: color-mix(in srgb, var(--workspace-text, var(--text-primary)) 8%, transparent);
+}
+button.seam-wing-child-more:focus-visible {
+  outline: 2px solid var(--workspace-accent, var(--accent-blue));
+  outline-offset: 1px;
+}
 :where(.seam-wing-actions, .seam-group-member-row) .am-btn.is-deny:hover:not(:disabled) {
   border-color: var(--agent-failed, var(--accent-red));
   color: var(--agent-failed, var(--accent-red));
   background: color-mix(in srgb, var(--agent-failed, var(--accent-red)) 10%, transparent);
 }
-:where(.seam-wing-actions, .seam-group-member-row) .am-btn,
-.seam-wp-worker-btn {
+:where(.seam-wing-actions, .seam-group-member-row) .am-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  min-height: 24px; padding: 2px 9px;
+  min-height: 25px; padding: 3px 9px;
   border: 1px solid var(--workspace-line-strong, var(--border)); border-radius: 6px;
   background: var(--workspace-panel, var(--bg-card)); color: var(--workspace-text, var(--text-primary));
   font: inherit; font-size: 11px; font-weight: 500; line-height: 1.25; cursor: pointer; white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
-:where(.seam-wing-actions, .seam-group-member-row) .am-btn:hover:not(:disabled),
-.seam-wp-worker-btn:hover:not(:disabled) {
+:where(.seam-wing-actions, .seam-group-member-row) .am-btn:hover:not(:disabled) {
   background: var(--workspace-hover, var(--bg-hover));
   border-color: var(--workspace-accent, var(--accent-blue));
 }
-:where(.seam-wing-actions, .seam-group-member-row) .am-btn.is-primary,
-.seam-wp-worker-btn.is-primary {
+:where(.seam-wing-actions, .seam-group-member-row) .am-btn:active:not(:disabled) {
+  filter: brightness(0.94);
+}
+:where(.seam-wing-actions, .seam-group-member-row) .am-btn.is-primary {
   background: var(--workspace-accent, var(--accent-blue));
   border-color: transparent;
   color: var(--ui-on-accent, var(--workspace-bg, var(--bg-primary)));
   font-weight: 600;
 }
-:where(.seam-wing-actions, .seam-group-member-row) .am-btn.is-primary:hover:not(:disabled),
-.seam-wp-worker-btn.is-primary:hover:not(:disabled) {
+:where(.seam-wing-actions, .seam-group-member-row) .am-btn.is-primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, var(--workspace-text, var(--text-primary)));
 }
-:where(.seam-wing-actions, .seam-group-member-row) .am-btn:focus-visible,
-.seam-wp-worker-btn:focus-visible {
+:where(.seam-wing-actions, .seam-group-member-row) .am-btn:focus-visible {
   outline: 2px solid var(--workspace-accent, var(--accent-blue));
   outline-offset: 2px;
 }
-:where(.seam-wing-actions, .seam-group-member-row) .am-btn:disabled,
-.seam-wp-worker-btn:disabled {
+:where(.seam-wing-actions, .seam-group-member-row) .am-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 :where(.seam-group-member-row) .am-btn { flex: none; min-height: 20px; padding: 1px 7px; font-size: 10.5px; }
+.seam-wing-actions .seam-wing-opt-more,
+.seam-wing-actions .seam-wing-opt-custom {
+  min-height: 22px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  color: var(--workspace-muted, var(--text-secondary));
+}
+.seam-wing-actions .seam-wing-opt-more:hover:not(:disabled),
+.seam-wing-actions .seam-wing-opt-custom:hover:not(:disabled) {
+  color: var(--workspace-text, var(--text-primary));
+}
+html[data-color-scheme="light"] .seam-wing-children {
+  background: color-mix(in srgb, var(--workspace-sidebar, var(--bg-deep)) 56%, var(--workspace-bg, var(--bg-primary)));
+  border-color: color-mix(in srgb, var(--workspace-line-strong, var(--border)) 72%, transparent);
+}
+html[data-color-scheme="light"] .seam-wing-actions .am-btn {
+  background: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 96%, #ffffff);
+  border-color: color-mix(in srgb, var(--workspace-line-strong, var(--border)) 88%, rgba(15, 23, 42, 0.1));
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+html[data-color-scheme="light"] .seam-wing-opt.is-recommended {
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 10%, #ffffff);
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 44%, transparent);
+}
+html[data-color-scheme="light"] .seam-wing-actions .am-btn:not(.is-primary):not(.is-deny):hover:not(:disabled) {
+  background: var(--workspace-hover, var(--bg-hover));
+  border-color: var(--workspace-accent, var(--accent-blue));
+}
+html[data-color-scheme="light"] .seam-wing-actions .am-btn.is-primary {
+  background: var(--workspace-accent, var(--accent-blue));
+  border-color: transparent;
+  color: var(--ui-on-accent, #ffffff);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+html[data-color-scheme="light"] .seam-wing-actions .am-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, var(--workspace-text, var(--text-primary)));
+  border-color: transparent;
+  color: var(--ui-on-accent, #ffffff);
+}
+html[data-color-scheme="light"] .seam-wing-actions .am-btn.is-deny:hover:not(:disabled) {
+  border-color: var(--agent-failed, var(--accent-red));
+  color: var(--agent-failed, var(--accent-red));
+  background: color-mix(in srgb, var(--agent-failed, var(--accent-red)) 10%, #ffffff);
+}
 .seam-wing-card:hover .seam-wing-tail { color: var(--workspace-text, var(--text-primary)); }
 
 .seam-edge-stage { position: relative; width: 100%; height: 100%; padding: 6px 26px 6px 6px; display: flex; }
@@ -2206,16 +2317,17 @@ html[data-color-scheme="light"] .seam-deck-back {
   transform: translateY(-2px);
   box-shadow: 0 -8px 22px var(--wb-shadow-mid);
 }
-.seam-deck-back:has(.seam-wing-actions):hover,
+.seam-deck-back:has(.seam-wing-actions, .seam-wing-children):hover,
 .seam-deck-back:has(.seam-deck-body:not(:empty)):focus-within {
-  z-index: 21 !important; max-height: calc(var(--seam-deck-step, 38px) + 82px);
+  z-index: 21 !important;
+  max-height: min(300px, 58vh);
 }
 .seam-deck-spine { height: var(--seam-deck-step, 38px); flex: none; padding: 0 12px 0 14px; display: flex; align-items: center; gap: 8px; min-width: 0; border-bottom: 1px solid color-mix(in srgb, var(--workspace-line, var(--border-subtle)) 70%, transparent); }
 .seam-deck-spine strong { max-width: 65%; min-width: 0; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .seam-deck-tail { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--workspace-muted, var(--text-secondary)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.seam-deck-body { padding: 8px 14px; font-size: 11.5px; line-height: 1.45; color: var(--workspace-text, var(--text-primary)); }
-.seam-deck-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; }
-.seam-deck-body .seam-wing-actions { margin-top: 5px; }
+.seam-deck-body { display: flex; flex-direction: column; gap: 5px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 14px; font-size: 11.5px; line-height: 1.45; color: var(--workspace-text, var(--text-primary)); }
+.seam-deck-summary { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.45; max-height: 2.9em; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; flex: none; }
+.seam-deck-body .seam-wing-actions { margin-top: 2px; }
 .seam-deck-front { position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; border-radius: 12px; box-shadow: 0 -14px 34px var(--wb-shadow-strong); }
 .seam-deck-front > .seam-pane { width: 100%; height: 100%; transform: none; }
 
@@ -2238,8 +2350,9 @@ html[data-color-scheme="light"] .seam-deck-back {
 .seam-wp-edge.is-lineage { stroke: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 48%, transparent); stroke-width: 1.75; fill: none; }
 .seam-wp-edge.is-attention { stroke: var(--accent-yellow, #e0af68); stroke-width: 2; stroke-dasharray: 6 4; fill: none; animation: seam-edge-pulse 1.6s ease-in-out infinite; }
 .seam-wp-sheet { position: absolute; width: 340px; height: 232px; border-radius: 12px; border: 1px solid var(--workspace-line-strong, var(--border)); box-shadow: 0 14px 36px var(--wb-shadow-mid); display: flex; flex-direction: column; overflow: hidden; cursor: grab; }
+.seam-wp-sheet:has(.seam-wing-actions, .seam-wing-children) { min-height: 232px; height: auto; max-height: 320px; }
 .seam-wp-sheet.is-team-worker { height: 164px; }
-.seam-wp-worker-btn { align-self: flex-start; margin: 0 12px 10px; }
+.seam-wp-sheet.is-team-worker:has(.seam-wing-actions, .seam-wing-children) { min-height: 164px; height: auto; max-height: 288px; }
 .seam-wp-sheet.is-active { border-color: var(--workspace-accent, var(--accent-blue)); }
 .seam-wp-sheet.is-needs-you { border-color: var(--agent-permission, var(--accent-yellow, #e0af68)); }
 .seam-wp-sheet.is-needs-you.is-question { border-color: var(--agent-question, #a78bfa); }
@@ -2249,9 +2362,10 @@ html[data-color-scheme="light"] .seam-deck-back {
 .seam-wp-focus,
 .seam-wp-close { opacity: 0; transition: opacity 140ms ease; }
 .seam-wp-sheet:is(:hover, :focus-within) :is(.seam-wp-focus, .seam-wp-close) { opacity: 1; }
-.seam-wp-tail { flex: 1 1 auto; padding: 10px 12px 10px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; line-height: 1.48; color: color-mix(in srgb, var(--workspace-text, var(--text-primary)) 78%, transparent); overflow: hidden; }
-.seam-wp-tail .seam-wing-tail-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; }
-.seam-wp-tail .seam-wing-meta { margin-top: auto; }
+.seam-wp-tail { flex: 1 1 auto; min-height: 0; padding: 10px 12px 10px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; line-height: 1.45; color: color-mix(in srgb, var(--workspace-text, var(--text-primary)) 78%, transparent); overflow-y: auto; overscroll-behavior: contain; }
+.seam-wp-tail .seam-wing-tail-text { display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; line-height: 1.45; max-height: 5.8em; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; flex: none; }
+.seam-wp-tail:has(.seam-wing-actions, .seam-wing-children) .seam-wing-tail-text { -webkit-line-clamp: 2; line-clamp: 2; max-height: 2.9em; }
+.seam-wp-tail .seam-wing-meta { margin-top: auto; flex: none; }
 .seam-wp-zoom-controls { position: absolute; right: 12px; bottom: 12px; z-index: 20; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; border: 1px solid var(--workspace-line-strong, var(--border)); background: color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 94%, transparent); }
 .seam-wp-pill { display: inline-flex; align-items: center; justify-content: center; height: 24px; padding: 0 9px; border-radius: 999px; border: 0; background: transparent; color: var(--workspace-muted, var(--text-secondary)); font-size: 11px; font-variant-numeric: tabular-nums; cursor: pointer; }
 .seam-wp-pill.icon-only { width: 24px; padding: 0; }
@@ -2558,6 +2672,78 @@ html:is([data-native-transparency], [data-wallpaper-active]) .seam-wing-group-wr
 html[data-backdrop-active] .seam-group-members {
   background: var(--glass-well-bg);
   box-shadow: inset 0 1px 0 var(--wb-shadow-soft), 0 1px 0 var(--glass-hairline-soft);
+}
+html[data-backdrop-active] .seam-wing-children {
+  background: var(--glass-well-bg);
+  border-color: var(--glass-hairline-soft);
+  box-shadow: inset 0 1px 0 var(--wb-shadow-soft), 0 1px 0 var(--glass-hairline-soft);
+}
+html[data-backdrop-active] .seam-wing-actions .am-btn,
+html[data-backdrop-active] .seam-wing-opt {
+  background: var(--glass-pill-bg, color-mix(in srgb, var(--workspace-panel, var(--bg-card)) 62%, transparent));
+  border-color: var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-specular-soft, rgba(255, 255, 255, 0.08));
+}
+html[data-backdrop-active] .seam-wing-opt.is-recommended {
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 18%, var(--glass-pill-bg, rgba(255, 255, 255, 0.06)));
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 52%, var(--glass-hairline));
+}
+html[data-backdrop-active] .seam-wing-actions .am-btn:not(.is-primary):not(.is-deny):hover:not(:disabled),
+html[data-backdrop-active] .seam-wing-opt:not(.is-primary):hover:not(:disabled) {
+  background: var(--glass-pill-hover-bg, color-mix(in srgb, var(--workspace-hover, var(--bg-hover)) 74%, transparent));
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 58%, var(--glass-hairline));
+}
+html[data-backdrop-active] .seam-wing-actions .am-btn.is-primary {
+  background: var(--workspace-accent, var(--accent-blue));
+  border-color: transparent;
+  color: var(--ui-on-accent, var(--workspace-bg, var(--bg-primary)));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+html[data-backdrop-active] .seam-wing-actions .am-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, var(--workspace-text, var(--text-primary)));
+  border-color: transparent;
+  color: var(--ui-on-accent, var(--workspace-bg, var(--bg-primary)));
+}
+html[data-backdrop-active] .seam-wing-actions .am-btn.is-deny:hover:not(:disabled) {
+  border-color: var(--agent-failed, var(--accent-red));
+  color: var(--agent-failed, var(--accent-red));
+  background: color-mix(in srgb, var(--agent-failed, var(--accent-red)) 14%, var(--glass-pill-bg, transparent));
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-children {
+  background: rgba(15, 23, 42, 0.055);
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: inset 0 1px 0 rgba(15, 23, 42, 0.04), 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-actions .am-btn,
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-opt {
+  background: rgba(255, 255, 255, 0.76);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-opt.is-recommended {
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 13%, rgba(255, 255, 255, 0.88));
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 50%, rgba(15, 23, 42, 0.12));
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-actions .am-btn:not(.is-primary):not(.is-deny):hover:not(:disabled),
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-opt:not(.is-primary):hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 60%, rgba(15, 23, 42, 0.14));
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-actions .am-btn.is-primary {
+  background: var(--workspace-accent, var(--accent-blue));
+  border-color: transparent;
+  color: var(--ui-on-accent, #ffffff);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 1px 3px rgba(15, 23, 42, 0.14);
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-actions .am-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--workspace-accent, var(--accent-blue)) 88%, var(--workspace-text, var(--text-primary)));
+  border-color: transparent;
+  color: var(--ui-on-accent, #ffffff);
+}
+html[data-backdrop-active][data-color-scheme="light"] .seam-wing-actions .am-btn.is-deny:hover:not(:disabled) {
+  border-color: var(--agent-failed, var(--accent-red));
+  color: var(--agent-failed, var(--accent-red));
+  background: color-mix(in srgb, var(--agent-failed, var(--accent-red)) 12%, rgba(255, 255, 255, 0.9));
 }
 html[data-backdrop-active] .seam-group-count {
   border-color: var(--glass-hairline-soft);

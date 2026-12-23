@@ -433,7 +433,10 @@ describe('Sidebar child rows (Option 2A) & hover rich preview card (Option 2B)',
       id: '@1',
       index: 0,
       name: 'dev',
-      panes: [{ id: '%1', index: 0, command: 'agy', active: true }],
+      panes: [
+        { id: '%1', index: 0, command: 'agy', active: true },
+        { id: '%2', index: 1, command: 'claude', active: false },
+      ],
     };
     w.Store.setWorkspace('local', {
       provider: 'tmux',
@@ -457,24 +460,50 @@ describe('Sidebar child rows (Option 2A) & hover rich preview card (Option 2B)',
           startedAt: now - 11 * 60_000,
           updatedAt: now,
         },
+        '%2': {
+          paneId: '%2',
+          agentType: 'claude',
+          appKind: 'claude',
+          status: 'monitoring',
+          lastMessage: '等待 CI 完成',
+          updatedAt: now - 1000,
+        },
       },
-      windows: { '@1': { windowId: '@1', status: 'monitoring', appKind: 'antigravity', agentCount: 1 } },
-      sessions: { '$1': { sessionId: '$1', status: 'monitoring', agentCount: 1 } },
+      windows: { '@1': { windowId: '@1', status: 'monitoring', appKind: 'antigravity', agentCount: 2 } },
+      sessions: { '$1': { sessionId: '$1', status: 'monitoring', agentCount: 2 } },
     });
 
     const holder = w.document.getElementById('tree');
-    // richSingle expands when only backgroundCommands / subagents exist even with label === win.name and no shortModel/prompt
-    holder.innerHTML = w.AppShell._renderAgentRows('local', { id: '$1' }, winObj, { windowId: '@1', paneId: '%1' });
+    // Isolated _renderAgentRows compatibility: richSingle expands when only backgroundCommands / subagents exist
+    const singleWin = { id: '@1', index: 0, name: 'dev', panes: [{ id: '%1', index: 0, command: 'agy', active: true }] };
+    holder.innerHTML = w.AppShell._renderAgentRows('local', { id: '$1' }, singleWin, { windowId: '@1', paneId: '%1' });
     const children = holder.querySelectorAll('.tree-agent-row .tree-agent-children .tree-agent-child:not(.is-overflow)');
     expect(children).toHaveLength(3);
     expect(holder.querySelector('.tree-agent-child.is-overflow')?.textContent).toBe('+1');
     expect(holder.textContent).toContain('ui-review');
     expect(holder.textContent).toContain('25m timer');
 
-    // Also renders in live Scheme A tree (.sb-live-strip & .tree-window-row)
+    // In live sidebar tree, agent child details & monitoring panes appear ONLY in .sb-live-strip, never under .tree-window-row
     holder.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@1' } });
-    expect(holder.querySelector('.sb-live-strip .tree-agent-children')).not.toBeNull();
-    expect(holder.querySelector('.tree-window-row .tree-agent-children')).not.toBeNull();
+    const entry1 = holder.querySelector('.sb-live-strip .sb-live-entry[data-server-id="local"][data-session="$1"][data-window="@1"][data-pane="%1"]');
+    expect(entry1).not.toBeNull();
+    expect(entry1.querySelector('.tree-agent-children.is-live-children')).not.toBeNull();
+    // Monitoring pane without child rows still enters Live Strip
+    const entry2 = holder.querySelector('.sb-live-strip .sb-live-entry[data-server-id="local"][data-session="$1"][data-window="@1"][data-pane="%2"]');
+    expect(entry2).not.toBeNull();
+    expect(entry2.querySelector('.sb-live-item.is-monitoring .sb-live-cue')?.textContent).toBe('后台监控');
+    expect(holder.querySelector('.sb-live-summary')?.textContent).toContain('监控 2');
+    // Window tree stays clean window-granularity
+    const winRow = holder.querySelector('.tree-window-row[data-window="@1"]');
+    expect(winRow).not.toBeNull();
+    expect(winRow.classList.contains('has-panes')).toBe(false);
+    expect(winRow.classList.contains('is-expanded')).toBe(false);
+    expect(winRow.classList.contains('has-agent-children')).toBe(false);
+    expect(holder.querySelector('.tree-window-toggle')).toBeNull();
+    expect(holder.querySelector('.tree-pane-list')).toBeNull();
+    expect(holder.querySelector('.tree-pane-row')).toBeNull();
+    expect(holder.querySelector('.tree-window-row .tree-agent-children')).toBeNull();
+    expect(holder.querySelector('.is-window-children')).toBeNull();
 
     // Main task done & clears subagents/backgroundCommands -> auto-collapses
     w.AgentStatus.setSnapshot('local', {
@@ -490,7 +519,7 @@ describe('Sidebar child rows (Option 2A) & hover rich preview card (Option 2B)',
       windows: { '@1': { windowId: '@1', status: 'done', appKind: 'antigravity', agentCount: 1 } },
       sessions: { '$1': { sessionId: '$1', status: 'done', agentCount: 1 } },
     });
-    holder.innerHTML = w.AppShell._renderAgentRows('local', { id: '$1' }, winObj, { windowId: '@1', paneId: '%1' });
+    holder.innerHTML = w.AppShell._renderAgentRows('local', { id: '$1' }, singleWin, { windowId: '@1', paneId: '%1' });
     expect(holder.querySelector('.tree-agent-children')).toBeNull();
   });
 
@@ -619,6 +648,221 @@ describe('Sidebar child rows (Option 2A) & hover rich preview card (Option 2B)',
     tree.querySelector('.tree-agent-row').dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true }));
     vi.advanceTimersByTime(500);
     expect(w.document.getElementById('ms-agent-hover-card')).toBeNull();
+  });
+
+  it('triggers hover preview card only from Live Strip (.sb-live-item / .sb-live-entry) and never from sidebar .tree-window-row', () => {
+    vi.useFakeTimers();
+    const w = bootUiDom({ withNotifications: false });
+    const now = Date.now();
+    w.Store.setWorkspace('local', {
+      provider: 'tmux',
+      instanceId: '8:88',
+      actions: {},
+      sessions: [{
+        id: '$1',
+        name: 'work',
+        windows: [{
+          id: '@1',
+          index: 0,
+          name: 'checkout',
+          panes: [
+            { id: '%9', index: 0, command: 'claude', label: '权限检查', active: true },
+            { id: '%10', index: 1, command: 'zsh', active: false },
+          ],
+        }],
+      }],
+    });
+    w.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '8:88',
+      updatedAt: now,
+      panes: {
+        '%9': {
+          paneId: '%9',
+          agentType: 'claude',
+          appKind: 'claude',
+          status: 'permission',
+          interactiveKind: 'question',
+          interactivePrompt: JSON.stringify({
+            questions: [{ question: '继续发布？', options: [{ label: '继续', recommended: true }, { label: '取消' }] }],
+          }),
+          subagents: [{ id: 's1', name: 'scanner', status: 'working', prompt: '检查依赖' }],
+          updatedAt: now - 30_000,
+          stateStartedAt: now - 30_000,
+        },
+      },
+      windows: { '@1': { windowId: '@1', status: 'permission', appKind: 'claude', agentCount: 1 } },
+      sessions: { '$1': { sessionId: '$1', status: 'permission', agentCount: 1 } },
+    });
+
+    const tree = w.document.getElementById('tree');
+    tree.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@1' } });
+
+    // Hovering sidebar .tree-window-row or its button must NEVER open #ms-agent-hover-card
+    const winRow = tree.querySelector('.tree-window-row[data-window="@1"]');
+    const winBtn = winRow.querySelector('.tree-item');
+    winBtn.dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true }));
+    vi.advanceTimersByTime(500);
+    expect(w.document.getElementById('ms-agent-hover-card')).toBeNull();
+
+    // Hovering .sb-live-item inside .sb-live-entry opens #ms-agent-hover-card after 220ms
+    const liveEntry = tree.querySelector('.sb-live-entry[data-pane="%9"]');
+    const liveItem = liveEntry.querySelector('.sb-live-item[data-pane="%9"]');
+    const liveChild = liveEntry.querySelector('.tree-agent-children.is-live-children .tree-agent-child');
+    expect(liveEntry).not.toBeNull();
+    expect(liveItem).not.toBeNull();
+    expect(liveChild).not.toBeNull();
+    liveEntry.getBoundingClientRect = () => ({ left: 8, right: 248, top: 60, bottom: 112, width: 240, height: 52 });
+
+    liveItem.dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true }));
+    vi.advanceTimersByTime(230);
+    const card = w.document.getElementById('ms-agent-hover-card');
+    expect(card).not.toBeNull();
+    expect(card.hidden).toBe(false);
+    expect(card.querySelector('.ahc-title')?.textContent).toBe('权限检查');
+    expect(card.querySelector('.ahc-children')?.textContent).toContain('scanner');
+
+    // Moving mouse from .sb-live-item down into its .is-live-children child row keeps hover card open
+    liveItem.dispatchEvent(new w.MouseEvent('mouseout', { bubbles: true, relatedTarget: liveChild }));
+    liveChild.dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true, relatedTarget: liveItem }));
+    vi.advanceTimersByTime(300);
+    expect(card.hidden).toBe(false);
+
+    // Moving mouse from .sb-live-entry to .tree-window-row closes hover card and does not reopen on .tree-window-row
+    liveChild.dispatchEvent(new w.MouseEvent('mouseout', { bubbles: true, relatedTarget: winBtn }));
+    winBtn.dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true, relatedTarget: liveChild }));
+    vi.advanceTimersByTime(400);
+    expect(card.hidden).toBe(true);
+
+    // Entering directly onto .is-live-children child row opens hover card
+    liveChild.dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true, relatedTarget: winBtn }));
+    vi.advanceTimersByTime(230);
+    expect(card.hidden).toBe(false);
+  });
+
+  it('opens hover card from stage/cockpit cards with paneId-only params, cancels pending timers, flips left near right edge, and supports background team workers', () => {
+    vi.useFakeTimers();
+    const w = bootUiDom({ withNotifications: false, extraHtml: '<div id="stage-host"><div class="seam-wing-card" id="right-wing"><button type="button" id="more-btn">+2</button></div><button type="button" id="team-btn">详情</button></div>' });
+    Object.defineProperty(w, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(w, 'innerHeight', { value: 800, configurable: true });
+    const now = Date.now();
+    w.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@1', paneId: '%1' } });
+    w.Store.setWorkspace('local', {
+      provider: 'tmux',
+      instanceId: '9:99',
+      actions: {},
+      sessions: [{
+        id: '$1',
+        name: 'work',
+        windows: [{
+          id: '@1',
+          index: 0,
+          name: 'api-server',
+          panes: [
+            { id: '%1', index: 0, command: 'zsh', active: true },
+            { id: '%42', index: 1, command: 'claude', label: '重构任务', active: false },
+          ],
+        }],
+      }],
+    });
+    w.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '9:99',
+      updatedAt: now,
+      panes: {
+        '%42': {
+          paneId: '%42',
+          agentType: 'claude',
+          appKind: 'claude',
+          status: 'permission',
+          interactiveKind: 'question',
+          interactivePrompt: JSON.stringify({
+            questions: [{
+              question: '选择部署策略？',
+              options: [
+                { label: '灰度 10%', recommended: true },
+                { label: '灰度 50%' },
+                { label: '全量发布' },
+                { label: '仅预演' },
+              ],
+            }],
+          }),
+          subagents: [
+            { id: 's1', name: 'sub-a', status: 'working', prompt: '检查 schema' },
+            { id: 's2', name: 'sub-b', status: 'working', prompt: '检查路由' },
+            { id: 's3', name: 'sub-c', status: 'working', prompt: '检查权限' },
+          ],
+          backgroundCommands: ['25m timer', 'npm run watch'],
+          startedAt: now - 5 * 60_000,
+          updatedAt: now - 10_000,
+          stateStartedAt: now - 10_000,
+        },
+        // Background team worker pane not present in workspace.sessions
+        '%77': {
+          paneId: '%77',
+          agentType: 'codex',
+          appKind: 'codex',
+          label: 'schema-worker',
+          status: 'permission',
+          interactiveKind: 'approval',
+          toolName: 'Bash',
+          interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', summary: 'pnpm db:migrate' } }),
+          subagents: [{ id: 'tw-1', name: 'sql-lint', status: 'working', prompt: '校验迁移 SQL' }],
+          updatedAt: now - 5_000,
+          stateStartedAt: now - 5_000,
+        },
+      },
+      windows: {},
+      sessions: {},
+    });
+
+    // Seed a pending close timer before cockpit button click opens the hover card
+    w.AppShell._scheduleHoverCardClose();
+
+    const rightWing = w.document.getElementById('right-wing');
+    rightWing.getBoundingClientRect = () => ({ left: 1000, right: 1250, top: 160, bottom: 260, width: 250, height: 100 });
+
+    // Invoke with empty serverId (falls back to activeServerId) and paneId only (no sessionId/windowId)
+    const opened = w.AppShell.showAgentHoverCard(rightWing, { serverId: '', paneId: '%42' });
+    expect(opened).toBe(true);
+    const card = w.document.getElementById('ms-agent-hover-card');
+    expect(card.hidden).toBe(false);
+    expect(w.AppShell._hoverCardTarget).toMatchObject({
+      serverId: 'local',
+      sessionId: '$1',
+      windowId: '@1',
+      paneId: '%42',
+    });
+    expect(card.querySelector('.ahc-title')?.textContent).toBe('重构任务');
+    // Renders all 4 options + all 5 child tasks (not capped at 3)
+    expect(card.querySelectorAll('.iq-opt')).toHaveLength(4);
+    expect(card.querySelectorAll('.ahc-children .tree-agent-child:not(.is-overflow)')).toHaveLength(5);
+
+    // Flipped to the left of right-wing cockpit card without overflowing viewport
+    const cardLeft = Number.parseInt(card.style.left, 10);
+    expect(cardLeft).toBe(1000 - 312 - 8);
+    expect(cardLeft).toBeGreaterThanOrEqual(8);
+
+    // Pending hover-close timer was cancelled -> card stays open
+    vi.advanceTimersByTime(500);
+    expect(card.hidden).toBe(false);
+
+    // Clicking inside card keeps it open; clicking outside or pressing Esc closes it
+    card.querySelector('.ahc-title').click();
+    expect(card.hidden).toBe(false);
+    w.document.body.click();
+    expect(card.hidden).toBe(true);
+
+    // Background team worker paneId not in workspace.sessions still resolves via AgentStatus.getPane
+    const teamBtn = w.document.getElementById('team-btn');
+    teamBtn.getBoundingClientRect = () => ({ left: 960, right: 1020, top: 200, bottom: 224, width: 60, height: 24 });
+    expect(w.AppShell.showAgentHoverCard(teamBtn, { serverId: 'local', paneId: '%77' })).toBe(true);
+    expect(card.hidden).toBe(false);
+    expect(card.querySelector('.ahc-title')?.textContent).toBe('schema-worker');
+    expect(card.querySelector('.iq-approval-cmd')?.textContent).toBe('pnpm db:migrate');
+    expect(card.querySelector('.ahc-children')?.textContent).toContain('sql-lint');
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(card.hidden).toBe(true);
   });
 });
 
@@ -780,5 +1024,295 @@ describe('Stage cards child rows & interactive quick-reply (Option 1B)', () => {
       cardModelsByPaneId: new Map([['%2', bgModel]]),
     });
     expect(gModel.members[0].interactivePrompt).toContain('rm build/');
+  });
+
+  it('links real createWingCard +N / 自定义 / child +N clicks with AppShell #ms-agent-hover-card across pointerdown/click, multi-step switch, freeform submit, and close gestures', async () => {
+    vi.useFakeTimers();
+    const w = bootUiDom({ withNotifications: false, extraHtml: '<div id="stage-host"></div>' });
+    Object.defineProperty(w, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(w, 'innerHeight', { value: 800, configurable: true });
+    const doc = w.document;
+    const now = Date.now();
+    const multiStepPrompt = JSON.stringify({
+      questions: [
+        {
+          question: '选择目标集群？',
+          options: [
+            { label: '杭州灰度', recommended: true },
+            { label: '上海预发' },
+            { label: '北京主网' },
+            { label: '海外镜像' },
+            { label: '本地沙箱' },
+          ],
+        },
+        {
+          question: '补充发布说明？',
+          options: [
+            { label: '按默认变更单', recommended: true },
+            { label: '跳过说明' },
+          ],
+        },
+      ],
+    });
+    const paneInfo = {
+      paneId: '%24',
+      agentType: 'claude',
+      appKind: 'claude',
+      status: 'permission',
+      interactiveKind: 'question',
+      interactivePrompt: multiStepPrompt,
+      subagents: [
+        { id: 's1', name: 'diff-check', status: 'working', prompt: '核对改动' },
+        { id: 's2', name: 'lint-check', status: 'working', prompt: '检查格式' },
+        { id: 's3', name: 'e2e-check', status: 'working', prompt: '跑端到端' },
+      ],
+      backgroundCommands: ['20m timer'],
+      startedAt: now - 3 * 60_000,
+      updatedAt: now - 2000,
+      stateStartedAt: now - 8000,
+    };
+
+    w.Store.setRoute({ name: 'terminal', params: { serverId: 'gpu-1', sessionId: '$2', windowId: '@3', paneId: '%1' } });
+    w.Store.setWorkspace('gpu-1', {
+      provider: 'tmux',
+      instanceId: 'gpu:101',
+      actions: {},
+      sessions: [{
+        id: '$2',
+        name: 'deploy',
+        windows: [{
+          id: '@3',
+          index: 0,
+          name: 'release',
+          panes: [
+            { id: '%1', index: 0, command: 'zsh', active: true },
+            { id: '%24', index: 1, command: 'claude', label: '灰度发布', active: false },
+          ],
+        }],
+      }],
+    });
+    w.AgentStatus.setSnapshot('gpu-1', {
+      hasAgents: true,
+      serverInstance: 'gpu:101',
+      updatedAt: now,
+      panes: { '%24': paneInfo },
+      windows: {},
+      sessions: {},
+    });
+
+    const entry = { paneId: '%24', meta: { index: 1, command: 'claude', label: '灰度发布', cwd: '/repo' } };
+    const cardModel = buildPaneCardModel(entry, { global: w, serverId: 'gpu-1', agentInfo: paneInfo, now });
+    const onSelect = vi.fn();
+    const wingCard = createWingCard(doc, entry, { cardModel, onSelect, enableDrag: true });
+    wingCard.getBoundingClientRect = () => ({ left: 1000, right: 1240, top: 150, bottom: 290, width: 240, height: 140 });
+    doc.getElementById('stage-host').append(wingCard);
+    expect(wingCard.dataset.serverId).toBe('gpu-1');
+
+    const simulatePointerClick = (target) => {
+      target.dispatchEvent(new w.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+      target.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    };
+
+    // 1. Clicking +2 options overflow with real pointerdown -> click opens #ms-agent-hover-card and flips left
+    const optMoreBtn = wingCard.querySelector('.seam-wing-opt-more');
+    expect(optMoreBtn?.textContent).toBe('+2');
+    simulatePointerClick(optMoreBtn);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    const hoverCard = doc.getElementById('ms-agent-hover-card');
+    expect(hoverCard).not.toBeNull();
+    expect(hoverCard.hidden).toBe(false);
+    expect(hoverCard.dataset.pane).toBe('%24');
+    expect(hoverCard.dataset.serverId).toBe('gpu-1');
+    expect(Number.parseInt(hoverCard.style.left, 10)).toBe(1000 - 312 - 8);
+    expect(hoverCard.querySelectorAll('.iq-opt')).toHaveLength(5);
+    expect(hoverCard.querySelectorAll('.ahc-children .tree-agent-child:not(.is-overflow)')).toHaveLength(4);
+
+    // 2. Clicking 自定义 while hover card is already open still keeps hover card open cleanly
+    const customBtn = wingCard.querySelector('.seam-wing-opt-custom');
+    expect(customBtn?.textContent).toBe('自定义');
+    simulatePointerClick(customBtn);
+    expect(hoverCard.hidden).toBe(false);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 3. Inside hover card: focus freeform input on step 1 -> mouseleave must NOT close -> submit advances to step 2 and unpins cleanly
+    hoverCard.dispatchEvent(new w.MouseEvent('mouseenter', { bubbles: true }));
+    const step1Input = hoverCard.querySelector('.iq-input');
+    step1Input.dispatchEvent(new w.FocusEvent('focus'));
+    expect(w.AppShell._hoverCardPinnedInput).toBe(true);
+    hoverCard.dispatchEvent(new w.MouseEvent('mouseleave', { bubbles: true }));
+    vi.advanceTimersByTime(400);
+    expect(hoverCard.hidden).toBe(false);
+
+    step1Input.value = '自定义集群A';
+    hoverCard.querySelector('.iq-freeform').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    expect(hoverCard.hidden).toBe(false);
+    expect(hoverCard.querySelector('.iq-q-step')?.textContent).toBe('2/2');
+    // Advancing steps replaces the focused input cleanly so pinnedInput does not stay leaked
+    expect(w.AppShell._hoverCardPinnedInput).toBe(false);
+
+    // Clicking back inside hover card switches back to step 1 without closing, then selecting option advances to step 2
+    simulatePointerClick(hoverCard.querySelector('.iq-step-back'));
+    expect(hoverCard.hidden).toBe(false);
+    expect(hoverCard.querySelector('.iq-q-step')?.textContent).toBe('1/2');
+    simulatePointerClick(hoverCard.querySelector('.iq-opt[data-opt-index="3"]'));
+    expect(hoverCard.hidden).toBe(false);
+    expect(hoverCard.querySelector('.iq-q-step')?.textContent).toBe('2/2');
+
+    // 4. Moving mouse out of hover card (when not focused) closes it after close delay
+    hoverCard.dispatchEvent(new w.MouseEvent('mouseenter', { bubbles: true }));
+    hoverCard.dispatchEvent(new w.MouseEvent('mouseleave', { bubbles: true }));
+    vi.advanceTimersByTime(350);
+    expect(hoverCard.hidden).toBe(true);
+
+    // 5. Clicking child task overflow +2 (.seam-wing-child-more) re-opens hover card with all 4 child items & preserved draft step 2/2
+    const childMoreBtn = wingCard.querySelector('.seam-wing-child-more');
+    expect(childMoreBtn?.tagName).toBe('BUTTON');
+    expect(childMoreBtn?.textContent).toBe('+2');
+    simulatePointerClick(childMoreBtn);
+    expect(hoverCard.hidden).toBe(false);
+    expect(hoverCard.querySelector('.iq-q-step')?.textContent).toBe('2/2');
+
+    // Focus step 2 freeform input and submit final structured answer -> hits remote server URL and closes hover card
+    const sent = [];
+    w.fetch = vi.fn(async (url, init) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ success: true, ok: true, optimisticStatus: 'working' }) };
+    });
+    const step2Input = hoverCard.querySelector('.iq-input');
+    step2Input.dispatchEvent(new w.FocusEvent('focus'));
+    step2Input.value = '已确认变更单 #402';
+    hoverCard.querySelector('.iq-freeform').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe('/n/gpu-1/api/agent-events/interactive-reply');
+    expect(sent[0].body).toMatchObject({
+      paneId: '%24',
+      serverInstance: 'gpu:101',
+      kind: 'question',
+      selections: [{ indices: [3] }, { indices: [], other: '已确认变更单 #402' }],
+      text: '已确认变更单 #402',
+    });
+    expect(hoverCard.hidden).toBe(true);
+  });
+
+  it('links real cockpit team wing card (createTeamWingCard) +N / 自定义 / child +N to AppShell #ms-agent-hover-card for background workers and closes on outside pointerdown or Escape', () => {
+    vi.useFakeTimers();
+    const w = bootUiDom({ withNotifications: false, extraHtml: '<div id="stage-host"></div>' });
+    Object.defineProperty(w, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(w, 'innerHeight', { value: 800, configurable: true });
+    const doc = w.document;
+    const now = Date.now();
+    const workerPrompt = JSON.stringify({
+      questions: [{
+        question: '选择索引迁移方式？',
+        options: [
+          { label: 'CONCURRENTLY 在线重建', recommended: true },
+          { label: '维护窗口锁表' },
+          { label: '先导影子表' },
+          { label: '仅输出 DDL' },
+        ],
+      }],
+    });
+    const workerAgentStatus = {
+      paneId: '%88',
+      agentType: 'codex',
+      appKind: 'codex',
+      label: 'schema-worker',
+      status: 'permission',
+      interactiveKind: 'question',
+      interactivePrompt: workerPrompt,
+      subagents: [
+        { id: 'w-s1', name: 'ddl-lint', status: 'working', prompt: '校验 DDL' },
+        { id: 'w-s2', name: 'lock-check', status: 'working', prompt: '评估锁影响' },
+        { id: 'w-s3', name: 'rollback-gen', status: 'working', prompt: '生成回滚脚本' },
+      ],
+      startedAt: now - 120_000,
+      updatedAt: now - 3000,
+      stateStartedAt: now - 3000,
+    };
+
+    // Route active server is local; %88 is a background team worker absent from workspace.sessions
+    w.Store.setRoute({ name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@1', paneId: '%1' } });
+    w.Store.setWorkspace('local', {
+      provider: 'tmux',
+      instanceId: 'local:88',
+      actions: {},
+      sessions: [{
+        id: '$1',
+        name: 'work',
+        windows: [{ id: '@1', index: 0, name: 'main', panes: [{ id: '%1', index: 0, command: 'claude', active: true }] }],
+      }],
+    });
+    w.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: 'local:88',
+      updatedAt: now,
+      panes: { '%88': workerAgentStatus },
+      windows: {},
+      sessions: {},
+    });
+
+    const host = doc.getElementById('stage-host');
+    const onTeamAction = vi.fn();
+    renderCockpitView({
+      doc,
+      host,
+      activeEntry: { paneId: '%1', meta: { index: 0, command: 'claude' }, el: doc.createElement('div') },
+      bgEntries: [],
+      cockpitLayout: 'right',
+      edgeOpen: false,
+      onSelect: vi.fn(),
+      getStatus: () => 'working',
+      getCardModel: (e) => buildPaneCardModel(e, { global: w, serverId: 'local' }),
+      teamWorkers: [{
+        id: 'tw-88',
+        name: 'schema-worker',
+        parent_pane_id: '%1',
+        pane_id: '%88',
+        worktree_path: '/wt/schema',
+        state: 'running',
+        unread_attention: 1,
+        agentStatus: workerAgentStatus,
+      }],
+      pendingGates: [],
+      onTeamAction,
+    });
+
+    const teamCard = host.querySelector('.seam-wing-card.is-team[data-worker-id="tw-88"]');
+    expect(teamCard).not.toBeNull();
+    teamCard.getBoundingClientRect = () => ({ left: 1010, right: 1250, top: 180, bottom: 320, width: 240, height: 140 });
+
+    const simulatePointerClick = (target) => {
+      target.dispatchEvent(new w.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+      target.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    };
+
+    // Click +1 option overflow -> opens hover card via activeServerId fallback (empty server_id on worker), never invokes join fallback
+    simulatePointerClick(teamCard.querySelector('.seam-wing-opt-more'));
+    const hoverCard = doc.getElementById('ms-agent-hover-card');
+    expect(hoverCard).not.toBeNull();
+    expect(hoverCard.hidden).toBe(false);
+    expect(hoverCard.dataset.pane).toBe('%88');
+    expect(hoverCard.querySelector('.ahc-title')?.textContent).toBe('schema-worker');
+    expect(hoverCard.querySelectorAll('.iq-opt')).toHaveLength(4);
+    expect(hoverCard.querySelectorAll('.ahc-children .tree-agent-child:not(.is-overflow)')).toHaveLength(3);
+    expect(Number.parseInt(hoverCard.style.left, 10)).toBe(1010 - 312 - 8);
+    expect(onTeamAction).not.toHaveBeenCalled();
+
+    // Outside pointerdown closes hover card
+    doc.body.dispatchEvent(new w.MouseEvent('pointerdown', { bubbles: true }));
+    expect(hoverCard.hidden).toBe(true);
+
+    // Click child +1 overflow (.seam-wing-child-more) -> re-opens hover card; Escape closes it
+    simulatePointerClick(teamCard.querySelector('.seam-wing-child-more'));
+    expect(hoverCard.hidden).toBe(false);
+    doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(hoverCard.hidden).toBe(true);
+
+    // Click 自定义 -> re-opens hover card cleanly
+    simulatePointerClick(teamCard.querySelector('.seam-wing-opt-custom'));
+    expect(hoverCard.hidden).toBe(false);
+    expect(onTeamAction).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildPaneCardModel, buildPaneGroupCardModel, cleanTerminalLines, createStableOrderController, DONE_FRESH_MS,
+  buildPaneCardModel, buildPaneGroupCardModel, cleanTerminalLines, createStableOrderController,
+  DONE_FRESH_MS, parseInteractivePromptMeta, resolveWorkerSummary,
 } from '../../plugins/workbench/client/stage-card-model.js';
 
 const entry = (meta = {}) => ({ paneId: '%3', meta: { index: 2, command: 'zsh', cwd: '/work/anymux', ...meta } });
@@ -768,5 +769,110 @@ describe('semantic card enhancements, chrome stripping, context & dedup', () => 
       actionVerb: '待选择',
       primaryText: '选择恢复方式',
     });
+  });
+
+  it('exports parseInteractivePromptMeta and decodes worker summaries/excerpts without leaking raw JSON while propagating subagent metadata', () => {
+    expect(parseInteractivePromptMeta({
+      interactivePrompt: JSON.stringify({ questions: [{ question: '是否覆盖生产索引？' }] }),
+    })).toEqual({ kind: 'question', verb: '待回答', summary: '是否覆盖生产索引？' });
+
+    expect(parseInteractivePromptMeta({
+      interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r' } }),
+    })).toEqual({ kind: 'trust', verb: '信任目录', summary: '是否信任当前目录中的文件？' });
+
+    expect(parseInteractivePromptMeta({
+      interactivePrompt: JSON.stringify({ startupMenu: { description: '恢复历史会话', choices: [{ label: '继续', send: '\r' }] } }),
+    })).toEqual({ kind: 'menu', verb: '待选择', summary: '恢复历史会话' });
+
+    expect(parseInteractivePromptMeta({
+      interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', command: 'pnpm db:migrate' } }),
+    })).toEqual({ kind: 'approval', verb: '待确认', summary: 'Bash: pnpm db:migrate' });
+
+    // Malformed / unknown JSON never leaks raw braces into worker summary
+    const unknownJsonWorker = {
+      id: 'w-raw',
+      name: 'raw-worker',
+      state: 'running',
+      unread_attention: 1,
+      checkpoint_text: '{"opaque":true}',
+      agentStatus: {
+        status: 'permission',
+        interactivePrompt: '{"unexpected":123}',
+        lastMessage: 'NO_TOOL_CALL',
+        prompt: '/tmp/anymux-uploads/123_paste.png 修复样式间距',
+      },
+    };
+    expect(resolveWorkerSummary(unknownJsonWorker, null)).toBe('修复样式间距');
+    expect(resolveWorkerSummary(unknownJsonWorker, null)).not.toContain('{');
+
+    // Non-needs_you worker encountering unknown JSON must not fall back to a stale agentStatus.reason
+    const nonNeedsYouStaleReason = {
+      id: 'w-stale-reason',
+      name: 'working-worker',
+      state: 'running',
+      checkpoint_text: '{"opaque":true}',
+      agentStatus: {
+        status: 'working',
+        reason: '旧审批原因',
+        prompt: '正在运行增量构建',
+      },
+    };
+    expect(resolveWorkerSummary(nonNeedsYouStaleReason, null)).toBe('正在运行增量构建');
+
+    // Interactive prompt takes priority over checkpoint_text, and falls back to checkpoint_text -> lastMessage -> prompt
+    const questionWorker = {
+      id: 'w-q',
+      name: 'schema-worker',
+      parent_pane_id: '%1',
+      pane_id: '%9',
+      server_id: 'srv-a',
+      worktree_path: '/repo/.wt/schema',
+      state: 'running',
+      unread_attention: 1,
+      checkpoint_text: '旧检查点文本',
+      agentStatus: {
+        appKind: 'codex',
+        agentType: 'codex',
+        status: 'permission',
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({ questions: [{ question: '要重建索引吗？' }] }),
+        subagents: [{ id: 's1', name: 'check-sql', status: 'working', lastMessage: '扫描表结构' }],
+        backgroundCommands: [{ label: '10m timer', durationMs: 600_000 }],
+      },
+    };
+    expect(resolveWorkerSummary(questionWorker, null)).toBe('要重建索引吗？');
+
+    const group = buildPaneGroupCardModel({
+      groupId: 'g-team',
+      root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }] },
+      cardModelsByPaneId: new Map([
+        ['%1', { index: 0, title: 'Lead', status: 'working', serverId: 'srv-a', spineSnippet: 'Coordinating' }],
+        ['%2', { index: 1, title: 'Review', status: 'needs_you', serverId: 'srv-a', interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', summary: 'npm test' } }), spineSnippet: 'npm test' }],
+      ]),
+      workersByParent: new Map([['%1', [questionWorker]]]),
+      globalAgentIcons: { appIcon: (kind, id) => `<svg data-kind="${kind}" data-id="${id}"></svg>` },
+    });
+
+    const subMember = group.members.find((m) => m.key === 'worker:w-q');
+    expect(subMember).toMatchObject({
+      serverId: 'srv-a',
+      iconSvg: '<svg data-kind="codex" data-id="stage-%9"></svg>',
+      subagents: [{ id: 's1', name: 'check-sql', status: 'working', lastMessage: '扫描表结构' }],
+      backgroundCommands: [{ label: '10m timer', durationMs: 600_000 }],
+      excerpt: 'schema · 要重建索引吗？',
+    });
+    expect(subMember.excerpt).not.toContain('{');
+    expect(group.primaryAttentionMember?.key).toBe('worker:w-q');
+
+    // Ordinary pane needs_you becomes primaryAttentionMember when no worker needs attention
+    const paneOnlyAttnGroup = buildPaneGroupCardModel({
+      groupId: 'g-pane-attn',
+      root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }] },
+      cardModelsByPaneId: new Map([
+        ['%1', { index: 0, title: 'Shell', status: 'idle', spineSnippet: '' }],
+        ['%2', { index: 1, title: 'Claude', status: 'needs_you', serverId: 'srv-a', spineSnippet: '允许写入文件' }],
+      ]),
+    });
+    expect(paneOnlyAttnGroup.primaryAttentionMember?.key).toBe('pane:%2');
   });
 });

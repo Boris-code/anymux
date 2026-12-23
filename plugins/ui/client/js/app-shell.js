@@ -15,7 +15,6 @@
   var TREE_PLUS_SVG = '<svg class="tree-act-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   var TREE_DOTS_SVG = '<svg class="tree-dots-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>';
   var COLLAPSE_TRI_SVG = '<svg class="sb-collapse-tri" viewBox="0 0 8 8" aria-hidden="true"><path d="M2 1.2 6 4 2 6.8Z"/></svg>';
-  var WINDOW_CHEV_SVG = '<svg class="tree-win-chev" viewBox="0 0 8 8" aria-hidden="true"><path d="M2 1.2 6 4 2 6.8Z"/></svg>';
   var CHILD_TIMER_SVG = '<svg class="agent-child-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8.5" r="5"/><path d="M8 5.8v2.9l2 1.2M6.2 2h3.6"/></svg>';
   var CHILD_CMD_SVG = '<svg class="agent-child-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 5.5 3 2.5-3 2.5M9 10.5h3"/></svg>';
   var FALLBACK_SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'dash', 'ksh', 'csh', 'tcsh', 'nu', 'nushell', 'pwsh', 'powershell', 'cmd', 'login']);
@@ -725,10 +724,7 @@
           global.AgentStatus.getWindowAgentPanes(serverId, win).forEach(function (entry) {
             var info = entry.info || {};
             var status = info.status === 'needs_you' ? 'permission' : info.status;
-            var hasChildItems = (Array.isArray(info.subagents) && info.subagents.length > 0)
-              || (Array.isArray(info.backgroundCommands) && info.backgroundCommands.length > 0);
-            if (!['permission', 'failed', 'working'].includes(status)
-              && !(status === 'monitoring' && hasChildItems)
+            if (!['permission', 'failed', 'working', 'monitoring'].includes(status)
               && !(status === 'done' && info.unread === true)) return;
             items.push({
               key: [win.id, entry.pane.id].join('\u0000'), session: session, win: win,
@@ -835,7 +831,7 @@
         var customLabel = pane.label && String(pane.label).trim();
         var paneTitle = customLabel
           || (item.status === 'permission' ? (promptCue || info.prompt || info.reason || info.lastMessage || info.label || liveTool || pane.command || '')
-            : item.status === 'monitoring' ? ((Array.isArray(info.backgroundCommands) && info.backgroundCommands[0] && (typeof info.backgroundCommands[0] === 'string' ? info.backgroundCommands[0] : (info.backgroundCommands[0].label || info.backgroundCommands[0].name || info.backgroundCommands[0].command))) || info.lastMessage || info.prompt || '后台监控中')
+            : item.status === 'monitoring' ? ((Array.isArray(info.backgroundCommands) && info.backgroundCommands[0] && (typeof info.backgroundCommands[0] === 'string' ? info.backgroundCommands[0] : (info.backgroundCommands[0].label || info.backgroundCommands[0].name || info.backgroundCommands[0].command))) || info.lastMessage || info.prompt || info.label || '后台监控中')
               : item.status === 'unconfirmed' ? (info.reason || info.prompt || '待确认状态')
                 : (info.prompt || info.reason || info.lastMessage || info.label || liveTool || pane.command || ''));
         paneTitle = String(paneTitle).replace(/\s+/g, ' ').trim();
@@ -883,7 +879,7 @@
           + (rightHtml ? '<span class="sb-live-right">' + rightHtml + '</span>' : '')
           + '</button>';
         var liveChildrenHtml = selfLive._renderAgentChildrenHtml(info, { maxRows: 3, compactClass: 'is-live-children' });
-        return liveChildrenHtml ? ('<div class="sb-live-entry">' + btnHtml + liveChildrenHtml + '</div>') : btnHtml;
+        return '<div class="sb-live-entry"' + idAttrs + '>' + btnHtml + liveChildrenHtml + '</div>';
       }).join('');
       var moreHtml = displayOrder.length > 3
         ? '<button type="button" class="sb-live-more" data-action="toggle-live-strip-all">'
@@ -899,7 +895,7 @@
       var summaryLabel = summaryParts.join(' · ');
       var liveDotCls = (liveCounts.attention + liveCounts.failed)
         ? ' is-urgent'
-        : (liveCounts.question ? ' is-question' : (!liveCounts.working && liveCounts.doneUnread ? ' is-done' : ''));
+        : (liveCounts.question ? ' is-question' : (!(liveCounts.working + liveCounts.monitoring) && liveCounts.doneUnread ? ' is-done' : ''));
       var headHtml = items.length
         ? '<div class="sb-live-head">'
           + '<span class="sb-live-summary"><span class="sb-live-dot' + liveDotCls + '" aria-hidden="true"></span><span>' + esc(summaryLabel) + '</span></span>'
@@ -1462,12 +1458,6 @@
       var focused = global.Blocks?.ui?.selectedContext();
       var active = params.windowId === win.id || !!(focused && focused.onTerminal && focused.serverId === serverId && focused.windowId === win.id);
       var panes = Array.isArray(win.panes) ? win.panes : [];
-      var isMultiPane = panes.length >= 2;
-      var stageMode = isMultiPane ? this._resolveWindowStageMode(serverId, win.id, active) : null;
-      var windowExpanded = isMultiPane && Boolean(
-        global.Store && typeof global.Store.isWindowExpanded === 'function'
-        && global.Store.isWindowExpanded(serverId, win.id, { active: active, stageMode: stageMode })
-      );
       var pane = panes[0];
       var displayPane = panes.find(function (item) { return item.active; }) || pane;
       var targetPane = this.resolveWindowPane(serverId, win);
@@ -1516,56 +1506,13 @@
           + ' aria-label="' + esc(win.name) + ' 的窗口操作" aria-haspopup="menu" aria-expanded="false"'
           + ' aria-controls="ms-sidebar-context-menu">' + TREE_DOTS_SVG + '</button></span>'
         : '';
-      var toggleHtml = isMultiPane
-        ? '<button type="button" class="tree-window-toggle"'
-          + ' data-window-toggle="' + esc(win.id) + '"'
-          + ' data-server-id="' + esc(serverId) + '"'
-          + ' data-window-active="' + (active ? '1' : '0') + '"'
-          + ' aria-expanded="' + (windowExpanded ? 'true' : 'false') + '"'
-          + ' aria-label="' + (windowExpanded ? '折叠 ' : '展开 ') + esc(win.name) + ' 的窗格"'
-          + ' title="' + (windowExpanded ? '折叠窗格' : '展开窗格') + '">'
-          + WINDOW_CHEV_SVG
-          + '</button>'
-        : '';
-      var paneListHtml = windowExpanded
-        ? this._renderPaneRows(serverId, session, win, params, windowAction)
-        : '';
 
-      var winChildrenHtml = '';
-      if (global.AgentStatus && typeof global.AgentStatus.getWindowAgentPanes === 'function' && global.AgentIcons && typeof global.AgentIcons.formatChildRows === 'function') {
-        var winAgentPanes = global.AgentStatus.getWindowAgentPanes(serverId, win);
-        if (winAgentPanes.length) {
-          var combinedSubs = [];
-          var combinedBg = [];
-          var anchorStart = 0;
-          var anchorUpdate = 0;
-          winAgentPanes.forEach(function (entry) {
-            var pi = entry && entry.info;
-            if (!pi) return;
-            if (Array.isArray(pi.subagents) && pi.subagents.length) combinedSubs = combinedSubs.concat(pi.subagents);
-            if (Array.isArray(pi.backgroundCommands) && pi.backgroundCommands.length) combinedBg = combinedBg.concat(pi.backgroundCommands);
-            if (!anchorStart && (pi.stateStartedAt || pi.startedAt)) anchorStart = pi.stateStartedAt || pi.startedAt;
-            if (!anchorUpdate && pi.updatedAt) anchorUpdate = pi.updatedAt;
-          });
-          if (combinedSubs.length || combinedBg.length) {
-            winChildrenHtml = this._renderAgentChildrenHtml(
-              { subagents: combinedSubs, backgroundCommands: combinedBg, startedAt: anchorStart, updatedAt: anchorUpdate },
-              { maxRows: 3, compactClass: 'is-window-children' }
-            );
-          }
-        }
-      }
-
-      return '<div class="tree-window-row'
-        + (isMultiPane ? ' has-panes' : '')
-        + (windowExpanded ? ' is-expanded' : '')
-        + (winChildrenHtml ? ' has-agent-children' : '')
-        + '" data-sidebar-entity="window"'
-        + ' data-server-id="' + esc(serverId) + '" data-provider="' + esc(workspace.provider) + '"'
+      return '<div class="tree-window-row"'
+        + ' data-sidebar-entity="window"'
+        + ' data-server-id="' + esc(serverId) + '" data-provider="' + esc((workspace && workspace.provider) || '') + '"'
         + ' data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"'
         + ' data-window-index="' + esc(String(win.index)) + '"'
         + ' data-entity-name="' + esc(win.name) + '">'
-        + toggleHtml
         + '<button type="button" class="tree-item ' + (active ? 'active' : '') + stateCls + '"'
         + (windowAction ? ' data-action="' + esc(windowAction) + '" data-server-id="' + esc(serverId) + '" data-session="' + esc(session.id) + '" data-window="' + esc(win.id) + '"' : ' data-route="' + esc(global.Router.serialize(target)) + '"')
         + ' title="' + esc(win.name) + '"'
@@ -1576,9 +1523,7 @@
         + (active ? '<span class="sb-active-bar sb-active-dot" aria-hidden="true"></span>' : '')
         + winRightHtml + '</button>'
         + menuHtml
-        + winChildrenHtml
-        + '</div>'
-        + paneListHtml;
+        + '</div>';
     },
 
     _renderWindows: function (serverId, session, params, mobile) {
@@ -3082,7 +3027,7 @@
       var matchedWin = null;
       var matchedPane = null;
       if (workspace && Array.isArray(workspace.sessions)) {
-        for (var si = 0; si < workspace.sessions.length && !matchedPane; si += 1) {
+        for (var si = 0; si < workspace.sessions.length && !matchedPane && !(matchedWin && !paneId); si += 1) {
           var s = workspace.sessions[si];
           if (sessionId && s.id !== sessionId) continue;
           var wins = s.windows || [];
@@ -3226,21 +3171,25 @@
       var sidebarRect = sidebar && typeof sidebar.getBoundingClientRect === 'function' ? sidebar.getBoundingClientRect() : null;
       var rightEdge = sidebarRect && sidebarRect.width > 0 ? Math.max(sidebarRect.right, anchorRect.right) : anchorRect.right;
       var size = card.getBoundingClientRect();
-      var cardW = size.width || 308;
+      var cardW = size.width || 312;
       var cardH = size.height || 140;
       var vw = Number(global.innerWidth) || 1280;
       var vh = Number(global.innerHeight) || 800;
+      var maxLeft = Math.max(8, vw - cardW - 8);
       var left = rightEdge + 8;
       if (left + cardW > vw - 8) {
         var flippedLeft = anchorRect.left - cardW - 8;
-        left = flippedLeft >= 8 ? flippedLeft : Math.max(8, vw - cardW - 8);
+        left = flippedLeft >= 8 ? Math.min(flippedLeft, maxLeft) : maxLeft;
       }
+      left = Math.max(8, Math.min(left, maxLeft));
+      var maxTop = Math.max(8, vh - cardH - 8);
       var top = anchorRect.top - 6;
       if (top + cardH > vh - 8) {
-        top = Math.max(8, vh - cardH - 8);
+        top = maxTop;
       }
-      card.style.left = Math.round(Math.max(8, left)) + 'px';
-      card.style.top = Math.round(Math.max(8, top)) + 'px';
+      top = Math.max(8, Math.min(top, maxTop));
+      card.style.left = Math.round(left) + 'px';
+      card.style.top = Math.round(top) + 'px';
     },
 
     showAgentHoverCard: function (anchor, targetInfo) {
@@ -3254,6 +3203,9 @@
       if (!ctx || !ctx.info) return false;
       var card = this._ensureAgentHoverCardEl();
       if (!card) return false;
+      this._cancelHoverCardOpen();
+      this._cancelHoverCardClose();
+      this._hoverCardPinnedInput = false;
 
       var doc = card.ownerDocument || global.document;
       var info = ctx.info;
@@ -3301,7 +3253,7 @@
         summaryText = cleanLastMsg || cleanPrompt;
       }
 
-      var childrenHtml = this._renderAgentChildrenHtml(info, { maxRows: 3, compactClass: 'is-hover-children' });
+      var childrenHtml = this._renderAgentChildrenHtml(info, { maxRows: 12, compactClass: 'is-hover-children' });
       var self = this;
 
       card.textContent = '';
@@ -3435,6 +3387,20 @@
           },
         };
       }
+      var liveEntry = elNode.closest('.sb-live-entry');
+      if (liveEntry) {
+        var liveBtn = liveEntry.querySelector('.sb-live-item');
+        var src = liveBtn && liveBtn.dataset && liveBtn.dataset.pane ? liveBtn : liveEntry;
+        return {
+          anchor: liveEntry,
+          target: {
+            serverId: (src.dataset && src.dataset.serverId) || this.activeServerId(),
+            sessionId: (src.dataset && src.dataset.session) || '',
+            windowId: (src.dataset && src.dataset.window) || '',
+            paneId: (src.dataset && src.dataset.pane) || '',
+          },
+        };
+      }
       var liveItem = elNode.closest('.sb-live-item');
       if (liveItem) {
         return {
@@ -3444,30 +3410,6 @@
             sessionId: liveItem.dataset.session || '',
             windowId: liveItem.dataset.window || '',
             paneId: liveItem.dataset.pane || '',
-          },
-        };
-      }
-      var paneRow = elNode.closest('.tree-pane-row');
-      if (paneRow) {
-        return {
-          anchor: paneRow,
-          target: {
-            serverId: paneRow.dataset.serverId || this.activeServerId(),
-            sessionId: paneRow.dataset.session || '',
-            windowId: paneRow.dataset.window || '',
-            paneId: paneRow.dataset.pane || '',
-          },
-        };
-      }
-      var winRow = elNode.closest('.tree-window-row');
-      if (winRow && !elNode.closest('.preview-window-notice, .tree-row-actions, .tree-window-toggle')) {
-        return {
-          anchor: winRow,
-          target: {
-            serverId: winRow.dataset.serverId || this.activeServerId(),
-            sessionId: winRow.dataset.session || '',
-            windowId: winRow.dataset.window || '',
-            paneId: '',
           },
         };
       }
@@ -3720,7 +3662,10 @@
       AppShell._cancelHoverCardClose();
       return;
     }
-    AppShell._scheduleHoverCardClose();
+    AppShell._cancelHoverCardOpen();
+    if (AppShell._hoverCardTarget && AppShell._hoverCardTarget.anchor === resolved.anchor) {
+      AppShell._scheduleHoverCardClose();
+    }
   });
 
   global.document.addEventListener('scroll', function (event) {

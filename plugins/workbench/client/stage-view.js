@@ -1,6 +1,12 @@
 // Spatial Stage View Engine: 5 stage modes, 3-tier Spatial Zoom, and 60fps WAAPI FLIP transitions.
 
-import { buildPaneCardModel, cleanTerminalLines } from './stage-card-model.js';
+import {
+  actionVerbFor,
+  buildPaneCardModel,
+  cleanTerminalLines,
+  parseInteractivePromptMeta,
+  resolveWorkerSummary,
+} from './stage-card-model.js';
 import { collectStagePaneIds, computeDropZone, serializeStageGroup } from './stage-group.js';
 
 export const STAGE_MODES = [
@@ -178,11 +184,30 @@ function parseStageInteractivePrompt(win, rawPrompt, meta = {}) {
         const label = rawLabel.replace(/^★\s*/, '').replace(STAGE_RECOMMENDED_RE, '').trim() || rawLabel;
         return { index: idx, label, description: typeof opt === 'object' ? String(opt?.description || '').trim() : '', recommended };
       }).filter(Boolean);
-      return qText ? { question: qText, multiSelect: Boolean(q?.multiSelect || q?.multi || q?.isMultiSelect), options } : null;
+      return qText ? { question: qText, multiSelect: Boolean(q?.multiSelect || q?.multi || q?.isMultiSelect), allowOther: q?.allowOther !== false, options } : null;
     }).filter(Boolean);
     if (questions.length) {
       return { kind: 'question', replyKind: 'question', structured: true, questions, summary: questions[0].question, requiresTerminal };
     }
+  }
+  if (typeof parsed.question === 'string' && parsed.question.trim()) {
+    const rawOpts = Array.isArray(parsed.options) ? parsed.options : [];
+    const options = rawOpts.map((opt, idx) => {
+      const rawLabel = typeof opt === 'string' ? opt.trim() : String(opt?.label || opt?.title || opt?.text || '').trim();
+      if (!rawLabel) return null;
+      const recommended = Boolean((typeof opt === 'object' && (opt?.recommended || opt?.isRecommended)) || STAGE_RECOMMENDED_RE.test(rawLabel) || /^★/.test(rawLabel));
+      const label = rawLabel.replace(/^★\s*/, '').replace(STAGE_RECOMMENDED_RE, '').trim() || rawLabel;
+      return { index: idx, label, description: typeof opt === 'object' ? String(opt?.description || '').trim() : '', recommended };
+    }).filter(Boolean);
+    const qText = parsed.question.trim();
+    return {
+      kind: 'question',
+      replyKind: 'question',
+      structured: true,
+      questions: [{ question: qText, multiSelect: Boolean(parsed.multiSelect || parsed.multi || parsed.isMultiSelect), allowOther: parsed.allowOther !== false, options }],
+      summary: qText,
+      requiresTerminal,
+    };
   }
   if (parsed.approval && typeof parsed.approval === 'object') {
     return {
@@ -279,7 +304,21 @@ function dispatchStageInteractiveReply(win, serverId, payload) {
     });
 }
 
-function createStageChildStrip(doc, win, model, maxRows = 2) {
+function openStageHoverDetailCard(win, anchorEl, { serverId = '', paneId = '' } = {}) {
+  if (!paneId || typeof win?.AppShell?.showAgentHoverCard !== 'function') return false;
+  const anchor = anchorEl?.closest?.('.seam-wing-card, .seam-deck-back, .seam-wp-sheet') || anchorEl;
+  if (!anchor) return false;
+  try {
+    return Boolean(win.AppShell.showAgentHoverCard(anchor, {
+      serverId: serverId || anchor.dataset?.serverId || '',
+      paneId,
+    }));
+  } catch {
+    return false;
+  }
+}
+
+function createStageChildStrip(doc, win, model, maxRows = 2, opts = {}) {
   const formatted = resolveStageChildRows(win, model, maxRows);
   if (!formatted?.rows?.length) return null;
   const box = doc.createElement('div');
@@ -318,9 +357,20 @@ function createStageChildStrip(doc, win, model, maxRows = 2) {
     box.append(item);
   }
   if (formatted.overflow > 0) {
-    const more = doc.createElement('span');
-    more.className = 'seam-wing-child-more';
+    const paneId = opts.paneId || model?.paneId || '';
+    const serverId = opts.serverId || model?.serverId || '';
+    const canOpenHover = Boolean(paneId);
+    const more = doc.createElement(canOpenHover ? 'button' : 'span');
+    more.className = 'seam-wing-child-more' + (canOpenHover ? ' is-interactive' : '');
     more.textContent = `+${formatted.overflow}`;
+    if (canOpenHover) {
+      more.type = 'button';
+      more.title = '查看全部子任务';
+      more.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openStageHoverDetailCard(win, opts.anchorCard || box, { serverId, paneId });
+      });
+    }
     box.append(more);
   }
   return box;
@@ -337,10 +387,12 @@ function appendPaneInteractiveActions(doc, parent, {
   asyncAttention = false,
   updatedAt = 0,
   stateStartedAt = 0,
+  anchorCard = null,
   onJump = null,
 } = {}) {
   if (!paneId) return null;
   const win = doc.defaultView;
+  const hoverAnchor = anchorCard || parent?.closest?.('.seam-wing-card, .seam-deck-back, .seam-wp-sheet') || parent;
   const parsed = parseStageInteractivePrompt(win, interactivePrompt, {
     agentType,
     toolName,
@@ -368,6 +420,11 @@ function appendPaneInteractiveActions(doc, parent, {
       onJump();
     });
     actions.append(jump);
+  };
+  const openHoverOrJump = () => {
+    if (!openStageHoverDetailCard(win, hoverAnchor, { serverId, paneId })) {
+      onJump?.();
+    }
   };
   const send = (extra) => {
     if (busy) return;
@@ -450,38 +507,58 @@ function appendPaneInteractiveActions(doc, parent, {
         });
         actions.append(btn);
       });
-      if (q.multiSelect) {
-        const confirmBtn = doc.createElement('button');
-        confirmBtn.type = 'button';
-        confirmBtn.className = 'am-btn is-primary seam-wing-multi-submit';
-        confirmBtn.textContent = step < total - 1 ? '下一步' : '确认';
-        confirmBtn.disabled = sel.indices.length === 0;
-        confirmBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          if (busy || sel.indices.length === 0) return;
-          if (step < total - 1) {
-            draft.step = step + 1;
-            renderStep();
-            return;
-          }
-          const selections = parsed.questions.map((_q, qi) => ({
-            indices: Array.isArray(draft.selections[qi]?.indices) ? draft.selections[qi].indices : [],
-          }));
-          send({ kind: 'question', selections });
-        });
-        actions.append(confirmBtn);
-      }
-      if (overflowOpts > 0 && typeof onJump === 'function') {
-        const moreBtn = doc.createElement('button');
-        moreBtn.type = 'button';
-        moreBtn.className = 'am-btn seam-wing-opt-more';
-        moreBtn.textContent = `+${overflowOpts}`;
-        moreBtn.title = '跳转到终端查看全部选项';
-        moreBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          onJump();
-        });
-        actions.append(moreBtn);
+      const showConfirm = Boolean(q.multiSelect);
+      const showMore = overflowOpts > 0;
+      const showCustom = q.allowOther !== false;
+      if (showConfirm || showMore || showCustom) {
+        const footer = doc.createElement('div');
+        footer.className = 'seam-wing-opt-footer';
+        if (showConfirm) {
+          const confirmBtn = doc.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className = 'am-btn is-primary seam-wing-multi-submit';
+          confirmBtn.textContent = step < total - 1 ? '下一步' : '确认';
+          confirmBtn.disabled = sel.indices.length === 0;
+          confirmBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (busy || sel.indices.length === 0) return;
+            if (step < total - 1) {
+              draft.step = step + 1;
+              renderStep();
+              return;
+            }
+            const selections = parsed.questions.map((_q, qi) => ({
+              indices: Array.isArray(draft.selections[qi]?.indices) ? draft.selections[qi].indices : [],
+            }));
+            send({ kind: 'question', selections });
+          });
+          footer.append(confirmBtn);
+        }
+        if (showMore) {
+          const moreBtn = doc.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'am-btn seam-wing-opt-more';
+          moreBtn.textContent = `+${overflowOpts}`;
+          moreBtn.title = '查看全部选项';
+          moreBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openHoverOrJump();
+          });
+          footer.append(moreBtn);
+        }
+        if (showCustom) {
+          const customBtn = doc.createElement('button');
+          customBtn.type = 'button';
+          customBtn.className = 'am-btn seam-wing-opt-custom';
+          customBtn.textContent = '自定义';
+          customBtn.title = '查看详情并输入自定义回复';
+          customBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openHoverOrJump();
+          });
+          footer.append(customBtn);
+        }
+        actions.append(footer);
       }
     };
     renderStep();
@@ -1834,6 +1911,7 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     + ((status === 'done' || status === 'interrupted') ? (model.unread ? ' is-unread' : ' is-read') : '')
     + (model.staleDone ? ' is-stale-done' : '');
   card.dataset.paneId = entry.paneId;
+  if (model.serverId) card.dataset.serverId = model.serverId;
   card.dataset.status = status;
   if (interactiveKind) card.dataset.interactiveKind = interactiveKind;
   card.dataset.flipId = 'seam-pane-' + entry.paneId;
@@ -1928,10 +2006,10 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
     }
     summary.append(meta);
     card.append(summary);
-    if (ACTIVE_CHILD_STAGE_STATUSES.has(status)) {
-      const childStrip = createStageChildStrip(doc, doc.defaultView, model, 2);
-      if (childStrip) card.append(childStrip);
-    }
+  }
+  if (ACTIVE_CHILD_STAGE_STATUSES.has(status)) {
+    const childStrip = createStageChildStrip(doc, doc.defaultView, model, 2, { anchorCard: card });
+    if (childStrip) card.append(childStrip);
   }
   if (status === 'needs_you' && entry.paneId) {
     appendPaneInteractiveActions(doc, card, {
@@ -1945,6 +2023,7 @@ export function createWingCard(doc, entry, { status, cardModel, onSelect, onSpli
       asyncAttention: Boolean(model.asyncAttention),
       updatedAt: model.updatedAt || 0,
       stateStartedAt: model.stateStartedAt || 0,
+      anchorCard: card,
       onJump: onSelect ? () => onSelect(entry.paneId) : null,
     });
   }
@@ -1995,8 +2074,83 @@ function findWorkerGate(worker, gates) {
   return gates.find((g) => g && g.status === 'pending' && (g.dispatch_id === worker.id || (worker.pane_id && g.pane_id === worker.pane_id)));
 }
 
-function workerSummary(worker, gate) {
-  return gate?.question || cleanTerminalLines(worker.checkpoint_text || worker.agentStatus?.prompt, 2).join('\n');
+function resolveWorkerIconSvg(win, worker) {
+  const icons = win?.AgentIcons ?? globalThis.AgentIcons;
+  const kind = worker?.agentStatus?.appKind
+    || worker?.agentStatus?.agentType
+    || worker?.agent_type
+    || '';
+  if (!kind || !icons) return '';
+  return icons.appIcon?.(kind, `stage-${worker?.pane_id || worker?.id || 'worker'}`) || icons.get?.(kind) || '';
+}
+
+function workerSummary(worker, gate, status = null) {
+  return resolveWorkerSummary(worker, gate, { status, maxLines: 2, joiner: '\n' });
+}
+
+function resolveWorkerVisualMeta(win, worker, matchedGate, status) {
+  const needsAttention = status === 'needs_you' || Boolean(matchedGate);
+  const effectiveStatus = needsAttention ? 'needs_you' : status;
+  const info = worker?.agentStatus || {};
+  const interactiveMeta = effectiveStatus === 'needs_you' && !matchedGate
+    ? parseInteractivePromptMeta(info, info.status || worker?.state)
+    : { kind: matchedGate ? 'approval' : '', verb: matchedGate ? '待确认' : '', summary: '' };
+  const interactiveKind = effectiveStatus === 'needs_you'
+    ? (matchedGate ? 'approval' : (interactiveMeta.kind || String(info.interactiveKind || '')))
+    : '';
+  const isQuestion = effectiveStatus === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
+  const actionVerb = effectiveStatus === 'needs_you'
+    ? (matchedGate ? '待确认' : interactiveMeta.verb)
+    : actionVerbFor(info, effectiveStatus);
+  let primaryTone = 'default';
+  if (effectiveStatus === 'needs_you') primaryTone = isQuestion ? 'question' : 'attention';
+  else if (effectiveStatus === 'failed') primaryTone = 'danger';
+  else if (effectiveStatus === 'monitoring') primaryTone = 'monitoring';
+  else if (effectiveStatus === 'unconfirmed') primaryTone = 'attention';
+  else if (effectiveStatus === 'interrupted') primaryTone = 'muted';
+  else if (effectiveStatus === 'done') primaryTone = 'success';
+
+  const icons = win?.AgentIcons ?? globalThis.AgentIcons;
+  const rawModel = info.shortModel
+    || icons?.formatShortModel?.(info.model)
+    || (typeof info.model === 'string' ? info.model.split(/[\\/]/).filter(Boolean).at(-1) || '' : '');
+  const subCount = info.subagentCount > 0 ? `+${info.subagentCount}` : '';
+  const metaItems = [rawModel, subCount].filter(Boolean);
+  const rawCtx = info.contextPct;
+  const normCtx = rawCtx == null ? null : Number(String(rawCtx).replace(/%$/, ''));
+  const contextPct = Number.isFinite(normCtx) && normCtx >= 0 && normCtx <= 100 ? normCtx : null;
+  const contextLevel = contextPct != null ? (contextPct >= 85 ? 'danger' : (contextPct >= 70 ? 'warn' : null)) : null;
+  const updatedAt = Number(info.updatedAt ?? worker?.updated_at ?? 0) || null;
+  const startedAt = Number(info.startedAt ?? worker?.started_at ?? 0) || null;
+  const stateStartedAt = Number(info.stateStartedAt ?? 0) || null;
+  const subagents = Array.isArray(info.subagents) ? info.subagents : [];
+  const backgroundCommands = Array.isArray(info.backgroundCommands) ? info.backgroundCommands : [];
+  const summary = workerSummary(worker, matchedGate, effectiveStatus);
+  const iconSvg = resolveWorkerIconSvg(win, worker);
+
+  return {
+    needsAttention,
+    effectiveStatus,
+    interactiveKind,
+    isQuestion,
+    actionVerb,
+    primaryTone,
+    summary,
+    iconSvg,
+    metaModel: {
+      paneId: worker?.pane_id || '',
+      serverId: String(worker?.server_id || ''),
+      metaItems,
+      contextPct,
+      contextLevel,
+      updatedAt,
+      startedAt,
+      stateStartedAt,
+      subagents,
+      backgroundCommands,
+      status: effectiveStatus,
+    },
+  };
 }
 
 function createTeamSplitActions(doc, worker, targetPaneId, onTeamAction) {
@@ -2008,8 +2162,8 @@ function createTeamSplitActions(doc, worker, targetPaneId, onTeamAction) {
   return splits;
 }
 
-function appendWorkerActions(doc, parent, worker, matchedGate, status, onTeamAction) {
-  if (!matchedGate && status !== 'needs_you') return;
+function appendWorkerActions(doc, parent, worker, matchedGate, status, onTeamAction, { anchorCard = null, onJump = null } = {}) {
+  if (!matchedGate && status !== 'needs_you') return null;
   if (!matchedGate && worker?.pane_id && worker?.agentStatus?.interactivePrompt) {
     const parsed = parseStageInteractivePrompt(doc.defaultView, worker.agentStatus.interactivePrompt, {
       agentType: worker.agentStatus.agentType || worker.agent_type || '',
@@ -2019,7 +2173,7 @@ function appendWorkerActions(doc, parent, worker, matchedGate, status, onTeamAct
       asyncAttention: Boolean(worker.agentStatus.asyncAttention),
     });
     if (parsed) {
-      appendPaneInteractiveActions(doc, parent, {
+      return appendPaneInteractiveActions(doc, parent, {
         paneId: worker.pane_id,
         serverId: worker.server_id || '',
         interactivePrompt: worker.agentStatus.interactivePrompt,
@@ -2030,9 +2184,9 @@ function appendWorkerActions(doc, parent, worker, matchedGate, status, onTeamAct
         asyncAttention: Boolean(worker.agentStatus.asyncAttention),
         updatedAt: worker.agentStatus.updatedAt || 0,
         stateStartedAt: worker.agentStatus.stateStartedAt || 0,
-        onJump: () => onTeamAction?.('join', { worker, direction: 'right' }),
+        anchorCard,
+        onJump: onJump || (() => onTeamAction?.('join', { worker, direction: 'right' })),
       });
-      return;
     }
   }
   const actions = doc.createElement('div');
@@ -2054,15 +2208,23 @@ function appendWorkerActions(doc, parent, worker, matchedGate, status, onTeamAct
     actions.append(button);
   });
   parent.append(actions);
+  return actions;
 }
 
 function createTeamWingCard(doc, worker, { gates = [], onTeamAction, targetPaneId } = {}) {
   const status = teamWorkerStatus(doc, worker);
   const matchedGate = findWorkerGate(worker, gates);
-  const needsAttention = status === 'needs_you' || Boolean(matchedGate);
-  const effectiveStatus = needsAttention ? 'needs_you' : status;
-  const interactiveKind = effectiveStatus === 'needs_you' ? String(worker?.agentStatus?.interactiveKind || '') : '';
-  const isQuestion = effectiveStatus === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
+  const {
+    needsAttention,
+    effectiveStatus,
+    interactiveKind,
+    isQuestion,
+    actionVerb,
+    primaryTone,
+    summary,
+    iconSvg,
+    metaModel,
+  } = resolveWorkerVisualMeta(doc.defaultView, worker, matchedGate, status);
   const isSplit = worker.place_mode === 'split-right' || worker.place_mode === 'split-bottom';
 
   const card = doc.createElement('div');
@@ -2072,6 +2234,7 @@ function createTeamWingCard(doc, worker, { gates = [], onTeamAction, targetPaneI
     + (isSplit ? ' is-split' : '');
   card.dataset.workerId = worker.id;
   if (worker.pane_id) card.dataset.paneId = worker.pane_id;
+  if (worker.server_id) card.dataset.serverId = worker.server_id;
   card.dataset.status = effectiveStatus;
   if (interactiveKind) card.dataset.interactiveKind = interactiveKind;
   card.tabIndex = 0;
@@ -2089,32 +2252,42 @@ function createTeamWingCard(doc, worker, { gates = [], onTeamAction, targetPaneI
 
   head.append(
     createStatusDot(doc, effectiveStatus, { interactiveKind, unread: Boolean(worker?.agentStatus?.unread) }),
+    createPaneIcon(doc, iconSvg),
     title,
     wt,
     createTeamSplitActions(doc, worker, targetPaneId, onTeamAction),
   );
 
   card.append(head);
-  const summary = workerSummary(worker, matchedGate);
-  if (summary) {
-    const tail = doc.createElement('div');
-    tail.className = 'seam-wing-tail';
-    const tailText = doc.createElement('span');
-    tailText.className = 'seam-wing-tail-text';
-    tailText.textContent = summary;
-    tail.append(tailText);
-    card.append(tail);
+  const { meta, hasMetaOther } = createCardMetaRow(doc, { model: metaModel, status: effectiveStatus, paneId: worker.pane_id || '' });
+  const hasSummaryBody = Boolean(actionVerb || summary);
+  const hasMetaRow = Boolean(worker.pane_id || hasMetaOther);
+  if (hasSummaryBody || hasMetaRow) {
+    const summaryEl = doc.createElement('div');
+    summaryEl.className = 'seam-wing-summary is-' + primaryTone
+      + (!hasSummaryBody && !hasMetaOther ? ' is-perf-only' : '');
+    if (actionVerb) {
+      const verb = doc.createElement('span');
+      verb.className = 'seam-wing-verb';
+      verb.textContent = actionVerb;
+      summaryEl.append(verb);
+    }
+    if (summary) {
+      const text = doc.createElement('span');
+      text.className = 'seam-wing-tail-text';
+      text.textContent = summary;
+      summaryEl.append(text);
+    }
+    if (hasMetaRow) {
+      summaryEl.append(meta);
+    }
+    card.append(summaryEl);
   }
-  appendWorkerActions(doc, card, worker, matchedGate, status, onTeamAction);
-  if (worker.pane_id) {
-    const meta = doc.createElement('div');
-    meta.className = 'seam-wing-meta is-perf-only';
-    const right = doc.createElement('span');
-    right.className = 'seam-wing-meta-right';
-    right.append(createPerfChip(doc, worker.pane_id));
-    meta.append(right);
-    card.append(meta);
+  if (ACTIVE_CHILD_STAGE_STATUSES.has(effectiveStatus)) {
+    const childStrip = createStageChildStrip(doc, doc.defaultView, metaModel, 2, { anchorCard: card });
+    if (childStrip) card.append(childStrip);
   }
+  appendWorkerActions(doc, card, worker, matchedGate, status, onTeamAction, { anchorCard: card });
 
   return card;
 }
@@ -2194,6 +2367,111 @@ export function createGroupMinimapSvg(doc, groupModel) {
   return svg;
 }
 
+function selectGroupAttentionMember(groupModel) {
+  if (!groupModel?.hasNeedsYou) return null;
+  const members = Array.isArray(groupModel.members) && groupModel.members.length
+    ? groupModel.members
+    : (Array.isArray(groupModel.visibleMembers) ? groupModel.visibleMembers : []);
+  const gateWorker = members.find((m) => m && m.matchedGate && m.worker);
+  if (gateWorker) return gateWorker;
+  const promptMember = members.find((m) => (
+    m && (m.status === 'needs_you' || m.needsAttention)
+    && (m.interactivePrompt || m.worker?.agentStatus?.interactivePrompt)
+    && (m.paneId || m.worker)
+  ));
+  if (promptMember) return promptMember;
+  const anyNeedsYou = members.find((m) => (
+    m && (m.status === 'needs_you' || m.needsAttention) && (m.paneId || m.worker)
+  ));
+  return anyNeedsYou || groupModel.primaryAttentionMember || null;
+}
+
+function appendGroupAttentionActions(doc, parent, groupModel, attnTarget, {
+  onTeamAction = null,
+  onSelectGroup = null,
+  onSelectGroupMember = null,
+  onSelect = null,
+  anchorCard = null,
+} = {}) {
+  if (!attnTarget) return null;
+  const jumpToMember = () => {
+    if (typeof onSelectGroupMember === 'function') onSelectGroupMember(groupModel.groupId, attnTarget);
+    else if (typeof onSelectGroup === 'function') onSelectGroup(groupModel.groupId);
+    else if (attnTarget.paneId) onSelect?.(attnTarget.paneId);
+    else if (attnTarget.worker) onTeamAction?.('join', { worker: attnTarget.worker, direction: 'right' });
+  };
+  const container = doc.createElement('div');
+  container.className = 'seam-wing-attn-block';
+  const memberCount = Number.isInteger(groupModel?.memberCount)
+    ? groupModel.memberCount
+    : (groupModel?.members?.length || groupModel?.visibleMembers?.length || 0);
+  if (memberCount >= 2 && attnTarget.title) {
+    const owner = doc.createElement('div');
+    owner.className = 'seam-wing-attn-owner';
+    owner.textContent = attnTarget.title;
+    owner.title = attnTarget.title;
+    container.append(owner);
+  }
+  let actionsEl = null;
+  if (attnTarget.matchedGate && attnTarget.worker) {
+    actionsEl = appendWorkerActions(doc, container, attnTarget.worker, attnTarget.matchedGate, attnTarget.status, onTeamAction, {
+      anchorCard,
+      onJump: jumpToMember,
+    });
+  } else if (attnTarget.worker) {
+    const workerPrompt = attnTarget.interactivePrompt || attnTarget.worker.agentStatus?.interactivePrompt || '';
+    if (attnTarget.paneId && workerPrompt) {
+      const parsed = parseStageInteractivePrompt(doc.defaultView, workerPrompt, {
+        agentType: attnTarget.agentType || attnTarget.worker.agentStatus?.agentType || attnTarget.worker.agent_type || '',
+        toolName: attnTarget.toolName || attnTarget.worker.agentStatus?.toolName || '',
+        interactiveKind: attnTarget.interactiveKind || attnTarget.worker.agentStatus?.interactiveKind || '',
+        reason: attnTarget.excerpt || attnTarget.worker.agentStatus?.reason || '',
+        asyncAttention: Boolean(attnTarget.asyncAttention ?? attnTarget.worker.agentStatus?.asyncAttention),
+      });
+      if (parsed) {
+        actionsEl = appendPaneInteractiveActions(doc, container, {
+          paneId: attnTarget.paneId,
+          serverId: attnTarget.serverId || attnTarget.worker.server_id || '',
+          interactivePrompt: workerPrompt,
+          interactiveKind: attnTarget.interactiveKind || attnTarget.worker.agentStatus?.interactiveKind || '',
+          agentType: attnTarget.agentType || attnTarget.worker.agentStatus?.agentType || attnTarget.worker.agent_type || '',
+          toolName: attnTarget.toolName || attnTarget.worker.agentStatus?.toolName || '',
+          reason: attnTarget.excerpt || attnTarget.worker.agentStatus?.reason || '',
+          asyncAttention: Boolean(attnTarget.asyncAttention ?? attnTarget.worker.agentStatus?.asyncAttention),
+          updatedAt: attnTarget.updatedAt || attnTarget.worker.agentStatus?.updatedAt || 0,
+          stateStartedAt: attnTarget.stateStartedAt || attnTarget.worker.agentStatus?.stateStartedAt || 0,
+          anchorCard,
+          onJump: jumpToMember,
+        });
+      }
+    }
+    if (!actionsEl) {
+      actionsEl = appendWorkerActions(doc, container, attnTarget.worker, null, attnTarget.status || 'needs_you', onTeamAction, {
+        anchorCard,
+        onJump: jumpToMember,
+      });
+    }
+  } else if (attnTarget.paneId) {
+    actionsEl = appendPaneInteractiveActions(doc, container, {
+      paneId: attnTarget.paneId,
+      serverId: attnTarget.serverId || '',
+      interactivePrompt: attnTarget.interactivePrompt || '',
+      interactiveKind: attnTarget.interactiveKind || '',
+      agentType: attnTarget.agentType || '',
+      toolName: attnTarget.toolName || '',
+      reason: attnTarget.excerpt || '',
+      asyncAttention: Boolean(attnTarget.asyncAttention),
+      updatedAt: attnTarget.updatedAt || 0,
+      stateStartedAt: attnTarget.stateStartedAt || 0,
+      anchorCard,
+      onJump: jumpToMember,
+    });
+  }
+  if (!actionsEl) return null;
+  parent.append(container);
+  return container;
+}
+
 export function createGroupWingCard(doc, groupModel, {
   onSelect,
   onSelectGroup,
@@ -2239,6 +2517,8 @@ export function createGroupWingCard(doc, groupModel, {
   if (groupModel.isImplicit && groupModel.primaryPaneId) {
     card.dataset.paneId = groupModel.primaryPaneId;
   }
+  const groupServerId = (groupModel.members || groupModel.visibleMembers || []).find((m) => m?.serverId)?.serverId || '';
+  if (groupServerId) card.dataset.serverId = groupServerId;
   card.setAttribute('aria-label', groupModel.title);
   if (isActive) card.setAttribute('aria-current', 'true');
 
@@ -2279,6 +2559,7 @@ export function createGroupWingCard(doc, groupModel, {
   }
   card.append(head);
 
+  const attnTarget = selectGroupAttentionMember(groupModel);
   const membersBox = doc.createElement('div');
   membersBox.className = 'seam-group-members';
   for (const member of (groupModel.visibleMembers || [])) {
@@ -2296,6 +2577,7 @@ export function createGroupWingCard(doc, groupModel, {
     row.tabIndex = 0;
     row.dataset.memberKey = member.key;
     if (member.paneId) row.dataset.paneId = member.paneId;
+    if (member.serverId) row.dataset.serverId = member.serverId;
     if (member.worker?.id) row.dataset.workerId = member.worker.id;
     if (isActiveMember) row.setAttribute('aria-current', 'true');
 
@@ -2346,7 +2628,10 @@ export function createGroupWingCard(doc, groupModel, {
       row.append(memberPerf);
     }
 
-    if (member.needsAttention && member.worker) {
+    const isPrimaryAttnTarget = Boolean(
+      attnTarget && (member === attnTarget || (member.key && attnTarget.key && member.key === attnTarget.key)),
+    );
+    if (member.needsAttention && member.worker && !isPrimaryAttnTarget && (member.matchedGate || !memberIsQuestion)) {
       const choiceLabel = member.matchedGate ? String(member.matchedGate.options?.[0] || '确认') : '允许';
       const actBtn = doc.createElement('button');
       actBtn.type = 'button';
@@ -2372,6 +2657,20 @@ export function createGroupWingCard(doc, groupModel, {
       row.append(closeBtn);
     }
     membersBox.append(row);
+    if (
+      ACTIVE_CHILD_STAGE_STATUSES.has(member.status)
+      && ((Array.isArray(member.subagents) && member.subagents.length > 0)
+        || (Array.isArray(member.backgroundCommands) && member.backgroundCommands.length > 0))
+    ) {
+      const memberChildStrip = createStageChildStrip(doc, doc.defaultView, member, 2, { anchorCard: card });
+      if (memberChildStrip) {
+        memberChildStrip.classList.add('is-group-member-children');
+        if (member.isSubagent && !member.unparented) {
+          memberChildStrip.classList.add('is-subagent-children');
+        }
+        membersBox.append(memberChildStrip);
+      }
+    }
   }
   if (groupModel.overflowCount > 0) {
     const more = doc.createElement('div');
@@ -2381,29 +2680,14 @@ export function createGroupWingCard(doc, groupModel, {
   }
   card.append(membersBox);
 
-  if (groupModel.hasNeedsYou) {
-    const attnTarget = (groupModel.members || []).find((m) => (
-      m && m.status === 'needs_you' && m.paneId && !m.matchedGate && m.interactivePrompt
-    ));
-    if (attnTarget) {
-      appendPaneInteractiveActions(doc, card, {
-        paneId: attnTarget.paneId,
-        serverId: attnTarget.serverId || '',
-        interactivePrompt: attnTarget.interactivePrompt,
-        interactiveKind: attnTarget.interactiveKind || '',
-        agentType: attnTarget.agentType || '',
-        toolName: attnTarget.toolName || '',
-        reason: attnTarget.excerpt || '',
-        asyncAttention: Boolean(attnTarget.asyncAttention),
-        updatedAt: attnTarget.updatedAt || 0,
-        stateStartedAt: attnTarget.stateStartedAt || 0,
-        onJump: () => {
-          if (typeof onSelectGroupMember === 'function') onSelectGroupMember(groupModel.groupId, attnTarget);
-          else if (typeof onSelectGroup === 'function') onSelectGroup(groupModel.groupId);
-          else if (attnTarget.paneId) onSelect?.(attnTarget.paneId);
-        },
-      });
-    }
+  if (groupModel.hasNeedsYou && attnTarget) {
+    appendGroupAttentionActions(doc, card, groupModel, attnTarget, {
+      onTeamAction,
+      onSelectGroup,
+      onSelectGroupMember,
+      onSelect,
+      anchorCard: card,
+    });
   }
 
   bindGroupCardSelection(card, groupModel, { onSelectGroup, onSelect, onSplitIn: isActive ? null : onSplitIn });
@@ -2473,19 +2757,29 @@ function syncChildrenInPlace(container, desired) {
 }
 
 function buildWingCardSignature(entry, { model, status, isActive, enableDrag, hasOpenUrl, hasSplitIn, hasClosePane }) {
+  const normStatus = normalizeStageStatus(status);
   const telemetryAt = model.updatedAt || model.startedAt;
-  const showTime = Boolean(telemetryAt && TIMED_STAGE_STATUSES.has(status));
+  const showTime = Boolean(telemetryAt && TIMED_STAGE_STATUSES.has(normStatus));
   const subSig = Array.isArray(model.subagents)
-    ? model.subagents.map((s) => (typeof s === 'string' ? s : [s?.id || '', s?.name || s?.label || '', s?.status || s?.state || '', s?.prompt || s?.toolName || '', s?.startedAt || 0]))
+    ? model.subagents.map((s) => (typeof s === 'string'
+      ? s
+      : [s?.id || '', s?.name || s?.label || '', s?.status || s?.state || '', s?.prompt || '', s?.lastMessage || '', s?.toolName || '', s?.startedAt || 0]))
     : [];
   const bgSig = Array.isArray(model.backgroundCommands)
-    ? model.backgroundCommands.map((b) => (typeof b === 'string' ? b : [b?.id || '', b?.label || b?.name || b?.command || '', b?.status || '', b?.startedAt || 0, b?.expiresAt || 0]))
+    ? model.backgroundCommands.map((b) => (typeof b === 'string'
+      ? b
+      : [b?.id || '', b?.label || b?.name || b?.command || '', b?.status || '', b?.startedAt || 0, b?.durationMs || 0, b?.expiresAt || 0]))
     : [];
+  const needsYouTimestamps = normStatus === 'needs_you'
+    ? [model.updatedAt || 0, model.stateStartedAt || 0, model.agentType || '', model.toolName || '', model.asyncAttention ? 1 : 0]
+    : null;
   return JSON.stringify([
     entry.paneId || '',
-    status || '',
+    model.serverId || '',
+    normStatus || '',
     model.interactiveKind || '',
     model.interactivePrompt || '',
+    needsYouTimestamps,
     isActive ? 1 : 0,
     enableDrag ? 1 : 0,
     hasOpenUrl ? 1 : 0,
@@ -3201,8 +3495,9 @@ export function refreshDeckBackCards(host, opts = {}) {
 
     if (backItem.kind === 'group' && backItem.groupModel) {
       const gm = backItem.groupModel;
-      const attnMember = gm.primaryAttentionMember;
+      const attnMember = selectGroupAttentionMember(gm);
       const groupIsQuestion = Boolean(gm.hasQuestion || (gm.status === 'needs_you' && isQuestionInteractiveKind(gm.interactiveKind)));
+      const groupServerId = (gm.members || gm.visibleMembers || []).find((m) => m?.serverId)?.serverId || '';
       card.className = 'seam-deck-back is-pane-group'
         + (gm.isImplicit ? ' is-implicit-group' : '')
         + (gm.hasTeam ? ' is-team' : '')
@@ -3214,6 +3509,7 @@ export function refreshDeckBackCards(host, opts = {}) {
       card.dataset.groupId = gm.groupId;
       card.dataset.status = gm.status;
       if (gm.interactiveKind) card.dataset.interactiveKind = gm.interactiveKind;
+      if (groupServerId) card.dataset.serverId = groupServerId;
       card.dataset.flipId = gm.isImplicit && gm.primaryPaneId
         ? ('seam-pane-' + gm.primaryPaneId)
         : ('seam-group-' + gm.groupId);
@@ -3286,8 +3582,13 @@ export function refreshDeckBackCards(host, opts = {}) {
         text.textContent = gm.spineSnippet;
         body.append(text);
       }
-      if (attnMember?.worker) {
-        appendWorkerActions(doc, body, attnMember.worker, attnMember.matchedGate, attnMember.status, team.onTeamAction);
+      if (gm.hasNeedsYou && attnMember) {
+        appendGroupAttentionActions(doc, body, gm, attnMember, {
+          onTeamAction: team.onTeamAction,
+          onSelectGroup,
+          onSelect,
+          anchorCard: card,
+        });
       }
       card.append(row, body);
       cards.append(card);
@@ -3300,15 +3601,18 @@ export function refreshDeckBackCards(host, opts = {}) {
     const entryStatus = entry && getStatus?.(entry);
     const model = entry && (getCardModel?.(entry) || buildPaneCardModel(entry, { status: entryStatus }));
     const status = normalizeStageStatus(worker ? teamWorkerStatus(doc, worker) : (entryStatus ?? model.status));
-    const needsAttention = status === 'needs_you' || Boolean(gate);
-    const effectiveStatus = needsAttention ? 'needs_you' : status;
+    const workerMeta = worker ? resolveWorkerVisualMeta(doc.defaultView, worker, gate, status) : null;
+    const needsAttention = worker ? workerMeta.needsAttention : status === 'needs_you';
+    const effectiveStatus = worker ? workerMeta.effectiveStatus : status;
     const interactiveKind = effectiveStatus === 'needs_you'
-      ? (worker ? String(worker?.agentStatus?.interactiveKind || '') : (model?.interactiveKind || ''))
+      ? (worker ? workerMeta.interactiveKind : (model?.interactiveKind || ''))
       : '';
     const isQuestion = effectiveStatus === 'needs_you' && isQuestionInteractiveKind(interactiveKind);
     const label = worker ? worker.name || worker.id : model.title;
-    const summary = (worker && workerSummary(worker, gate)) || model?.primaryText || '';
+    const actionVerb = worker ? workerMeta.actionVerb : (model?.actionVerb || '');
+    const summary = (worker ? workerMeta.summary : '') || model?.primaryText || '';
     const snippet = worker ? summary.replace(/\s+/g, ' ') || shortWorktreeBadge(worker.worktree_path) : model.spineSnippet;
+    const backServerId = worker ? String(worker.server_id || '') : (model?.serverId || '');
     card.className = 'seam-deck-back'
       + (needsAttention ? ' is-needs-you' : '')
       + (isQuestion ? ' is-question' : '')
@@ -3316,6 +3620,7 @@ export function refreshDeckBackCards(host, opts = {}) {
       + (!worker && model?.staleDone ? ' is-stale-done' : '');
     card.dataset.status = effectiveStatus;
     if (interactiveKind) card.dataset.interactiveKind = interactiveKind;
+    if (backServerId) card.dataset.serverId = backServerId;
     if (worker) card.dataset.workerId = worker.id;
     if (paneId) {
       card.dataset.paneId = paneId;
@@ -3348,7 +3653,7 @@ export function refreshDeckBackCards(host, opts = {}) {
         unread: worker ? Boolean(worker?.agentStatus?.unread) : Boolean(model?.unread),
         staleDone: Boolean(!worker && model?.staleDone),
       }),
-      createPaneIcon(doc, model?.iconSvg),
+      createPaneIcon(doc, worker ? (workerMeta.iconSvg || model?.iconSvg) : model?.iconSvg),
       title,
       tail,
     );
@@ -3372,10 +3677,10 @@ export function refreshDeckBackCards(host, opts = {}) {
 
     const body = doc.createElement('div');
     body.className = 'seam-deck-body';
-    if (model?.actionVerb) {
+    if (actionVerb) {
       const verb = doc.createElement('span');
       verb.className = 'seam-wing-verb';
-      verb.textContent = model.actionVerb;
+      verb.textContent = actionVerb;
       body.append(verb);
     }
     if (summary) {
@@ -3384,7 +3689,29 @@ export function refreshDeckBackCards(host, opts = {}) {
       text.textContent = summary;
       body.append(text);
     }
-    if (worker) appendWorkerActions(doc, body, worker, gate, status, team.onTeamAction);
+    if (ACTIVE_CHILD_STAGE_STATUSES.has(effectiveStatus)) {
+      const childSource = worker ? workerMeta.metaModel : model;
+      const childStrip = createStageChildStrip(doc, doc.defaultView, childSource, 2, { anchorCard: card });
+      if (childStrip) body.append(childStrip);
+    }
+    if (worker) {
+      appendWorkerActions(doc, body, worker, gate, status, team.onTeamAction, { anchorCard: card });
+    } else if (effectiveStatus === 'needs_you' && paneId) {
+      appendPaneInteractiveActions(doc, body, {
+        paneId,
+        serverId: model?.serverId || '',
+        interactivePrompt: model?.interactivePrompt || '',
+        interactiveKind,
+        agentType: model?.agentType || '',
+        toolName: model?.toolName || '',
+        reason: model?.primaryText || '',
+        asyncAttention: Boolean(model?.asyncAttention),
+        updatedAt: model?.updatedAt || 0,
+        stateStartedAt: model?.stateStartedAt || 0,
+        anchorCard: card,
+        onJump: onSelect ? () => onSelect(paneId) : null,
+      });
+    }
     card.append(row, body);
     cards.append(card);
   });
@@ -3753,6 +4080,7 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       + ((status === 'done' || status === 'interrupted') ? (model.unread ? ' is-unread' : ' is-read') : '')
       + (model.staleDone ? ' is-stale-done' : '');
     sheet.dataset.paneId = entry.paneId;
+    if (model.serverId) sheet.dataset.serverId = model.serverId;
     sheet.dataset.status = status;
     if (interactiveKind) sheet.dataset.interactiveKind = interactiveKind;
     sheet.dataset.flipId = 'seam-pane-' + entry.paneId;
@@ -3801,6 +4129,26 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
       text.className = 'seam-wing-tail-text';
       text.textContent = model.primaryText;
       tail.append(text);
+    }
+    if (ACTIVE_CHILD_STAGE_STATUSES.has(status)) {
+      const childStrip = createStageChildStrip(doc, win, model, 2, { anchorCard: sheet });
+      if (childStrip) tail.append(childStrip);
+    }
+    if (status === 'needs_you' && entry.paneId) {
+      appendPaneInteractiveActions(doc, tail, {
+        paneId: entry.paneId,
+        serverId: model.serverId || '',
+        interactivePrompt: model.interactivePrompt || '',
+        interactiveKind,
+        agentType: model.agentType || '',
+        toolName: model.toolName || '',
+        reason: model.primaryText || '',
+        asyncAttention: Boolean(model.asyncAttention),
+        updatedAt: model.updatedAt || 0,
+        stateStartedAt: model.stateStartedAt || 0,
+        anchorCard: sheet,
+        onJump: onZoomPane ? () => onZoomPane(entry.paneId) : null,
+      });
     }
     const { meta } = createCardMetaRow(doc, { model, status, paneId: entry.paneId });
     tail.append(meta);
@@ -3863,16 +4211,24 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
 
           const st = teamWorkerStatus(doc, w);
           const matchedGate = findWorkerGate(w, resolvedGates);
-          const needsAttention = st === 'needs_you' || Boolean(matchedGate);
-          const effectiveStatus = needsAttention ? 'needs_you' : st;
-          const workerInteractiveKind = effectiveStatus === 'needs_you' ? String(w?.agentStatus?.interactiveKind || '') : '';
-          const workerIsQuestion = effectiveStatus === 'needs_you' && isQuestionInteractiveKind(workerInteractiveKind);
+          const {
+            needsAttention,
+            effectiveStatus,
+            interactiveKind: workerInteractiveKind,
+            isQuestion: workerIsQuestion,
+            actionVerb: workerVerb,
+            summary: workerSummaryText,
+            iconSvg: workerIconSvg,
+            metaModel: workerMetaModel,
+          } = resolveWorkerVisualMeta(win, w, matchedGate, st);
 
           const wSheet = doc.createElement('div');
           wSheet.className = 'seam-wp-sheet is-team-worker'
             + (needsAttention ? ' is-needs-you' : '')
             + (workerIsQuestion ? ' is-question' : '');
           wSheet.dataset.workerId = w.id;
+          if (w.pane_id) wSheet.dataset.paneId = w.pane_id;
+          if (w.server_id) wSheet.dataset.serverId = w.server_id;
           wSheet.dataset.status = effectiveStatus;
           if (workerInteractiveKind) wSheet.dataset.interactiveKind = workerInteractiveKind;
           wSheet.tabIndex = 0;
@@ -3888,29 +4244,37 @@ export function renderWorkplaneView({ doc, host, entries, activePaneId, workplan
           });
           const wTitle = doc.createElement('strong');
           wTitle.textContent = (w.name || w.id) + ' · ' + shortWorktreeBadge(w.worktree_path);
-          wHead.append(wDot, wTitle);
+          wHead.append(wDot, createPaneIcon(doc, workerIconSvg), wTitle);
 
           const wTail = doc.createElement('div');
           wTail.className = 'seam-wp-tail';
-          wTail.textContent = workerSummary(w, matchedGate);
+          if (workerVerb) {
+            const verb = doc.createElement('span');
+            verb.className = 'seam-wing-verb';
+            verb.textContent = workerVerb;
+            wTail.append(verb);
+          }
+          if (workerSummaryText) {
+            const text = doc.createElement('span');
+            text.className = 'seam-wing-tail-text';
+            text.textContent = workerSummaryText;
+            wTail.append(text);
+          }
+          if (ACTIVE_CHILD_STAGE_STATUSES.has(effectiveStatus)) {
+            const childStrip = createStageChildStrip(doc, win, workerMetaModel, 2, { anchorCard: wSheet });
+            if (childStrip) wTail.append(childStrip);
+          }
+          appendWorkerActions(doc, wTail, w, matchedGate, st, teamActionHandler, { anchorCard: wSheet });
+          const { meta: wMeta, hasMetaOther: wHasMetaOther } = createCardMetaRow(doc, {
+            model: workerMetaModel,
+            status: effectiveStatus,
+            paneId: w.pane_id || '',
+          });
+          if (w.pane_id || wHasMetaOther) {
+            wTail.append(wMeta);
+          }
 
           wSheet.append(wHead, wTail);
-          if (needsAttention) {
-            const choiceLabel = matchedGate ? String(matchedGate.options?.[0] || '确认') : '允许';
-            const actBtn = doc.createElement('button');
-            actBtn.type = 'button';
-            actBtn.className = 'am-btn is-primary seam-wp-worker-btn';
-            actBtn.textContent = choiceLabel;
-            actBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              if (matchedGate) {
-                teamActionHandler?.('resolve-gate', { gate: matchedGate, choice: choiceLabel });
-              } else {
-                teamActionHandler?.('approve', { worker: w, allow: true });
-              }
-            });
-            wSheet.append(actBtn);
-          }
 
           wSheet.addEventListener('mousedown', (e) => {
             if ((e.button !== undefined && e.button !== 0) || e.target.closest('button')) return;

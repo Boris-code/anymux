@@ -1526,7 +1526,8 @@ describe('LayoutPicker #lp-view-popover', () => {
     const workerSheet = host.querySelector('.seam-wp-sheet.is-team-worker[data-worker-id="w1"]');
     expect(workerSheet.dataset.status).toBe('needs_you');
     expect(workerSheet.textContent).toContain('当前');
-    const gateBtn = workerSheet.querySelector('.seam-wp-worker-btn');
+    expect(workerSheet.querySelector('.seam-wp-worker-btn')).toBeNull();
+    const gateBtn = workerSheet.querySelector('.seam-wing-actions .am-btn.is-primary');
     expect(gateBtn.textContent).toBe('确认');
     gateBtn.click();
     expect(actions[0]).toEqual({
@@ -2401,8 +2402,10 @@ describe('Spatial Pane Groups (Option A + Scheme 1)', () => {
       expect(implicitCard).not.toBeNull();
       expect(implicitCard.querySelector('[data-wing-action="split-right"]')).not.toBeNull();
 
-      // Inline [允许] on worker-auth approves without changing the active solo stage (%3)
-      const g1ApproveBtn = g1Card.querySelector('.seam-group-member-row .am-btn.is-primary');
+      // Primary attention target worker-auth is promoted to bottom action block (no duplicate inline button in member row)
+      expect(g1Card.querySelector('.seam-group-member-row[data-worker-id="w-bg"] .am-btn')).toBeNull();
+      expect(g1Card.querySelector('.seam-wing-attn-owner')?.textContent).toBe('worker-auth');
+      const g1ApproveBtn = g1Card.querySelector('.seam-wing-actions .am-btn.is-primary');
       expect(g1ApproveBtn?.textContent).toBe('允许');
       g1ApproveBtn.click();
       expect(performAction).toHaveBeenCalledWith('approve', expect.objectContaining({ worker: expect.objectContaining({ id: 'w-bg' }), allow: true }));
@@ -5738,5 +5741,532 @@ describe('active cockpit wing card & group highlighting + FLIP role isolation', 
       session.dispose();
       f.close();
     }
+  });
+});
+
+describe('Stage cards full parity (team wing, group dedup & children, compact, hover detail card, cache sig, deck & workplane)', () => {
+  it('upgrades team wing cards with agent icon, decoded interactive prompt verb/summary, child strip, and full meta row', () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test' });
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('host');
+    win.AgentIcons = {
+      appIcon: (kind, id) => `<svg class="mock-agent-ico" data-kind="${kind}" data-id="${id}"></svg>`,
+      formatShortModel: (m) => (m === 'claude-opus-4-6' ? 'opus-4.6' : m),
+    };
+    const now = Date.now();
+    const active = makeMockEntry(doc, '%1', 0, 'Main');
+    const questionWorker = {
+      id: 'tw-q',
+      name: 'db-migrator',
+      parent_pane_id: '%1',
+      pane_id: '%21',
+      server_id: 'srv-prod',
+      worktree_path: '/repo/.wt/db',
+      state: 'running',
+      unread_attention: 1,
+      checkpoint_text: '{"raw":"should-not-leak"}',
+      agentStatus: {
+        appKind: 'claude',
+        agentType: 'claude',
+        status: 'permission',
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({
+          questions: [{ question: '要自动回滚失败迁移吗？', options: [{ label: '自动回滚', recommended: true }, { label: '保留现场' }] }],
+        }),
+        model: 'claude-opus-4-6',
+        contextPct: 88,
+        updatedAt: now - 120_000,
+        subagents: [{ id: 'sub-1', name: 'sql-lint', status: 'working', prompt: '校验 DDL' }],
+        backgroundCommands: [{ label: '5m timer', durationMs: 300_000, startedAt: now - 60_000 }],
+      },
+    };
+    const workingWorker = {
+      id: 'tw-w',
+      name: 'css-polisher',
+      parent_pane_id: '%1',
+      pane_id: '%22',
+      server_id: 'srv-prod',
+      worktree_path: '/repo/.wt/css',
+      state: 'running',
+      agentStatus: {
+        agentType: 'codex',
+        status: 'working',
+        toolName: 'edit_file',
+        shortModel: 'gpt-5',
+        lastMessage: '完善玻璃主题变量',
+        updatedAt: now - 30_000,
+      },
+    };
+
+    renderCockpitView({
+      doc,
+      host,
+      activeEntry: active,
+      bgEntries: [],
+      cockpitLayout: 'right',
+      getStatus: () => 'idle',
+      teamWorkers: [questionWorker, workingWorker],
+      pendingGates: [],
+      onTeamAction: vi.fn(),
+    });
+
+    const qCard = host.querySelector('.seam-wing-card.is-team[data-worker-id="tw-q"]');
+    expect(qCard).not.toBeNull();
+    expect(qCard.dataset.serverId).toBe('srv-prod');
+    expect(qCard.dataset.interactiveKind).toBe('question');
+    expect(qCard.classList.contains('is-question')).toBe(true);
+    expect(qCard.querySelector('.seam-wing-ico svg.mock-agent-ico')?.dataset.kind).toBe('claude');
+    expect(qCard.querySelector('.seam-wing-summary .seam-wing-verb')?.textContent).toBe('待回答');
+    expect(qCard.querySelector('.seam-wing-summary .seam-wing-tail-text')?.textContent).toBe('要自动回滚失败迁移吗？');
+    expect(qCard.textContent).not.toContain('should-not-leak');
+    expect(qCard.querySelector('.seam-wing-meta:not(.is-perf-only) .seam-wing-meta-left')?.textContent).toBe('opus-4.6');
+    expect(qCard.querySelector('.seam-ctx-chip.is-danger')?.textContent).toBe('88%');
+    expect(qCard.querySelector('.seam-wing-time')).not.toBeNull();
+    expect(qCard.querySelector('.seam-perf-chip[data-perf-pane="%21"]')).not.toBeNull();
+    expect(qCard.querySelectorAll('.seam-wing-children .seam-wing-child')).toHaveLength(2);
+    expect(qCard.querySelector('.seam-wing-opt.is-recommended')?.textContent).toContain('自动回滚');
+
+    const wCard = host.querySelector('.seam-wing-card.is-team[data-worker-id="tw-w"]');
+    expect(wCard.querySelector('.seam-wing-ico svg.mock-agent-ico')?.dataset.kind).toBe('codex');
+    expect(wCard.querySelector('.seam-wing-summary .seam-wing-verb')?.textContent).toBe('编辑');
+    expect(wCard.querySelector('.seam-wing-summary .seam-wing-tail-text')?.textContent).toBe('完善玻璃主题变量');
+    expect(wCard.querySelector('.seam-wing-meta-left')?.textContent).toBe('gpt-5');
+
+    dom.window.close();
+  });
+
+  it('eliminates duplicate approve buttons in group wing cards, shows owner badge, keeps secondary worker inline button, and renders member child strips', () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test' });
+    const win = dom.window;
+    const doc = win.document;
+    const onTeamAction = vi.fn();
+    const onSelect = vi.fn();
+    const now = Date.now();
+
+    const w1 = {
+      id: 'w1',
+      name: 'primary-worker',
+      parent_pane_id: '%1',
+      pane_id: '%11',
+      server_id: 'dev',
+      state: 'running',
+      unread_attention: 1,
+      agentStatus: {
+        agentType: 'claude',
+        status: 'permission',
+        interactiveKind: 'approval',
+        interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', summary: 'pnpm build' } }),
+        subagents: [{ id: 's1', name: 'bundle-check', status: 'working' }],
+        updatedAt: now,
+      },
+    };
+    const w2 = {
+      id: 'w2',
+      name: 'secondary-worker',
+      parent_pane_id: '%1',
+      pane_id: '',
+      server_id: 'dev',
+      state: 'running',
+      unread_attention: 1,
+      checkpoint_text: 'Waiting approve',
+    };
+    const w3Question = {
+      id: 'w3',
+      name: 'secondary-question-worker',
+      parent_pane_id: '%1',
+      pane_id: '%12',
+      server_id: 'dev',
+      state: 'running',
+      unread_attention: 1,
+      agentStatus: {
+        status: 'permission',
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({ questions: [{ question: '选哪种缓存策略？', options: [{ label: 'LRU' }, { label: 'LFU' }] }] }),
+        updatedAt: now,
+      },
+    };
+
+    const groupModel = buildPaneGroupCardModel({
+      groupId: 'grp-dedup',
+      root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%1' }, { type: 'pane', paneId: '%2' }] },
+      cardModelsByPaneId: new Map([
+        ['%1', {
+          index: 0, title: 'Lead', status: 'working', serverId: 'dev', spineSnippet: 'Orchestrating',
+          subagents: [{ id: 'p-sub1', name: 'test-runner', status: 'working', prompt: 'vitest' }],
+          backgroundCommands: [{ label: '15m timer', durationMs: 900_000, startedAt: now }],
+        }],
+        ['%2', { index: 1, title: 'Logs', status: 'idle', serverId: 'dev', spineSnippet: '' }],
+      ]),
+      workersByParent: new Map([['%1', [w1, w2, w3Question]]]),
+    });
+
+    const wrap = createGroupWingCard(doc, groupModel, { onTeamAction, onSelect });
+    doc.getElementById('host').append(wrap);
+
+    // Primary waiting worker w1 has NO duplicate inline button in its member row; bottom block owns it with owner label
+    expect(wrap.querySelector('.seam-group-member-row[data-worker-id="w1"] .am-btn')).toBeNull();
+    expect(wrap.querySelector('.seam-wing-attn-owner')?.textContent).toBe('primary-worker');
+    expect(wrap.querySelectorAll('.seam-wing-actions button[data-decision]')).toHaveLength(2);
+
+    // Secondary approval worker w2 keeps compact inline primary approve button
+    const w2InlineBtn = wrap.querySelector('.seam-group-member-row[data-worker-id="w2"] .am-btn.is-primary');
+    expect(w2InlineBtn?.textContent).toBe('允许');
+    w2InlineBtn.click();
+    expect(onTeamAction).toHaveBeenCalledWith('approve', { worker: w2, allow: true });
+
+    // Secondary non-gate question worker w3 must NOT render an inline "允许" button
+    expect(wrap.querySelector('.seam-group-member-row[data-worker-id="w3"] .am-btn')).toBeNull();
+
+    // Member child strips render directly inside .seam-group-members for both active pane %1 and active worker w1
+    const memberChildren = [...wrap.querySelectorAll('.seam-group-members .seam-wing-children.is-group-member-children')];
+    expect(memberChildren).toHaveLength(2);
+    expect(memberChildren[0].textContent).toContain('test-runner');
+    expect(memberChildren[0].textContent).toContain('15m timer');
+    expect(memberChildren[1].classList.contains('is-subagent-children')).toBe(true);
+    expect(memberChildren[1].textContent).toContain('bundle-check');
+
+    // Ordinary pane needs_you without interactivePrompt also gets bottom actions + owner badge
+    const paneOnlyGroup = buildPaneGroupCardModel({
+      groupId: 'grp-pane-only',
+      root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%5' }, { type: 'pane', paneId: '%6' }] },
+      cardModelsByPaneId: new Map([
+        ['%5', { index: 0, title: 'Shell', status: 'idle', serverId: 'dev', spineSnippet: '' }],
+        ['%6', { index: 1, title: 'Claude', status: 'needs_you', serverId: 'dev', spineSnippet: 'Run bash?' }],
+      ]),
+    });
+    const paneWrap = createGroupWingCard(doc, paneOnlyGroup, { onSelect });
+    expect(paneWrap.querySelector('.seam-wing-attn-owner')?.textContent).toBe('#2 Claude');
+    expect(paneWrap.querySelector('.seam-wing-actions button[data-decision="allow"]')).not.toBeNull();
+    expect(paneWrap.querySelector('.seam-wing-actions button[data-decision="deny"]')).not.toBeNull();
+
+    dom.window.close();
+  });
+
+  it('renders child strip on compact cards, opens shared hover detail card on +N / custom / child +N with fallback, and invalidates wing cache on child/timestamp updates', () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test' });
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('host');
+    const onSelect = vi.fn();
+
+    // 1. Compact card still renders child strip when status is active
+    const compactCard = createWingCard(doc, makeMockEntry(doc, '%8', 0, 'Worker'), {
+      status: 'working',
+      cardModel: {
+        paneId: '%8', index: 0, title: 'Worker', status: 'working', compact: true, serverId: 'srv-1',
+        subagents: [
+          { id: 's1', name: 'a', status: 'working' },
+          { id: 's2', name: 'b', status: 'working' },
+          { id: 's3', name: 'c', status: 'working' },
+        ],
+        backgroundCommands: [],
+        metaItems: [],
+      },
+      onSelect,
+    });
+    host.append(compactCard);
+    expect(compactCard.classList.contains('is-compact')).toBe(true);
+    expect(compactCard.dataset.serverId).toBe('srv-1');
+    expect(compactCard.querySelectorAll('.seam-wing-children .seam-wing-child')).toHaveLength(2);
+
+    const showHover = vi.fn(() => true);
+    win.AppShell = { showAgentHoverCard: showHover };
+
+    // Clicking child strip +1 invokes showAgentHoverCard without selecting pane
+    const childMore = compactCard.querySelector('button.seam-wing-child-more');
+    expect(childMore?.textContent).toBe('+1');
+    childMore.click();
+    expect(showHover).toHaveBeenCalledWith(compactCard, { serverId: 'srv-1', paneId: '%8' });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 2. Question card (>3 options): +N and 自定义 both open showAgentHoverCard, and fall back to onSelect when unavailable/false
+    showHover.mockClear();
+    const q5Card = createWingCard(doc, makeMockEntry(doc, '%9', 1, 'Ask5'), {
+      status: 'needs_you',
+      cardModel: {
+        paneId: '%9', index: 1, title: 'Ask5', status: 'needs_you', compact: false, serverId: 'srv-1',
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({
+          questions: [{
+            question: '选择目标环境',
+            options: [{ label: 'Dev' }, { label: 'Staging' }, { label: 'Prod' }, { label: 'Canary' }, { label: 'Local' }],
+          }],
+        }),
+        metaItems: [],
+      },
+      onSelect,
+    });
+    host.append(q5Card);
+    const optMore = q5Card.querySelector('.seam-wing-opt-more');
+    const optCustom = q5Card.querySelector('.seam-wing-opt-custom');
+    expect(optMore?.textContent).toBe('+2');
+    expect(optCustom?.textContent).toBe('自定义');
+    optMore.click();
+    expect(showHover).toHaveBeenLastCalledWith(q5Card, { serverId: 'srv-1', paneId: '%9' });
+    optCustom.click();
+    expect(showHover).toHaveBeenCalledTimes(2);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Returning false falls back to onSelect
+    showHover.mockReturnValue(false);
+    optMore.click();
+    expect(onSelect).toHaveBeenCalledWith('%9');
+    onSelect.mockClear();
+    delete win.AppShell;
+    optCustom.click();
+    expect(onSelect).toHaveBeenCalledWith('%9');
+
+    // Question with <=3 options still provides compact 自定义 button
+    const q2Card = createWingCard(doc, makeMockEntry(doc, '%10', 2, 'Ask2'), {
+      status: 'needs_you',
+      cardModel: {
+        paneId: '%10', index: 2, title: 'Ask2', status: 'needs_you', compact: false, serverId: 'srv-1',
+        interactiveKind: 'question',
+        interactivePrompt: JSON.stringify({ questions: [{ question: '继续？', options: [{ label: '是' }, { label: '否' }] }] }),
+        metaItems: [],
+      },
+      onSelect,
+    });
+    expect(q2Card.querySelector('.seam-wing-opt-more')).toBeNull();
+    expect(q2Card.querySelector('.seam-wing-opt-custom')?.textContent).toBe('自定义');
+
+    // 3. Wing card cache invalidates on subagent lastMessage, bg durationMs, and needs_you timestamps
+    const active = makeMockEntry(doc, '%1', 0, 'Main');
+    const bg = makeMockEntry(doc, '%2', 1, 'Agent');
+    let bgModel = {
+      paneId: '%2', index: 1, title: 'Agent', status: 'needs_you', compact: false, serverId: 'srv-1',
+      interactiveKind: 'approval',
+      interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', summary: 'pnpm test' } }),
+      subagents: [{ id: 's1', name: 'sub', status: 'working', lastMessage: 'step 1' }],
+      backgroundCommands: [{ id: 'b1', label: 'timer', durationMs: 60_000 }],
+      updatedAt: 1000,
+      stateStartedAt: 900,
+      metaItems: [],
+    };
+    renderCockpitView({
+      doc, host, activeEntry: active, bgEntries: [bg], cockpitLayout: 'right',
+      getStatus: () => bgModel.status,
+      getCardModel: () => bgModel,
+      onSelect,
+    });
+    const cardInitial = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+
+    // Updating subagents[0].lastMessage invalidates cache
+    bgModel = { ...bgModel, subagents: [{ id: 's1', name: 'sub', status: 'working', lastMessage: 'step 2' }] };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const cardAfterSubMsg = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(cardAfterSubMsg).not.toBe(cardInitial);
+
+    // Updating backgroundCommands[0].durationMs invalidates cache
+    bgModel = { ...bgModel, backgroundCommands: [{ id: 'b1', label: 'timer', durationMs: 120_000 }] };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const cardAfterBgDur = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(cardAfterBgDur).not.toBe(cardAfterSubMsg);
+
+    // Updating needs_you updatedAt/stateStartedAt invalidates cache
+    bgModel = { ...bgModel, updatedAt: 2000, stateStartedAt: 1800 };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const cardAfterTs = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(cardAfterTs).not.toBe(cardAfterBgDur);
+
+    dom.window.close();
+  });
+
+  it('brings Deck back cards and Workplane sheets to full parity with child strips, interactive actions, group pane actions, and CSS rules', async () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test' });
+    const win = dom.window;
+    const doc = win.document;
+    const host = doc.getElementById('host');
+    win.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, success: true }),
+    }));
+    const onSelect = vi.fn();
+    const onTeamAction = vi.fn();
+    const now = Date.now();
+
+    const active = makeMockEntry(doc, '%1', 0, 'Main');
+    const bgAsk = makeMockEntry(doc, '%2', 1, 'Claude');
+    const bgGroupPane1 = makeMockEntry(doc, '%3', 2, 'Api');
+    const bgGroupPane2 = makeMockEntry(doc, '%4', 3, 'Web');
+
+    const askModel = {
+      paneId: '%2', index: 1, title: 'Claude', status: 'needs_you', compact: false, serverId: 'srv-1',
+      interactiveKind: 'question',
+      actionVerb: '待回答',
+      primaryText: '发布前跑 e2e 吗？',
+      interactivePrompt: JSON.stringify({
+        questions: [{ question: '发布前跑 e2e 吗？', options: [{ label: '跑全量', recommended: true }, { label: '跳过' }] }],
+      }),
+      subagents: [{ id: 's1', name: 'e2e-check', status: 'working' }],
+      backgroundCommands: [],
+      metaItems: ['opus'],
+      updatedAt: now,
+      stateStartedAt: now - 1000,
+      spineSnippet: '发布前跑 e2e 吗？',
+    };
+
+    const paneGroupModel = buildPaneGroupCardModel({
+      groupId: 'grp-deck-pane',
+      root: { type: 'split', dir: 'row', ratios: [0.5, 0.5], children: [{ type: 'pane', paneId: '%3' }, { type: 'pane', paneId: '%4' }] },
+      cardModelsByPaneId: new Map([
+        ['%3', { index: 2, title: 'Api', status: 'working', serverId: 'srv-1', spineSnippet: 'Running' }],
+        ['%4', {
+          index: 3, title: 'Web', status: 'needs_you', serverId: 'srv-1',
+          interactiveKind: 'approval',
+          interactivePrompt: JSON.stringify({ approval: { tool: 'Bash', summary: 'npm run deploy' } }),
+          spineSnippet: 'Bash: npm run deploy',
+        }],
+      ]),
+    });
+
+    const deckWorker = {
+      id: 'dw-1',
+      name: 'deck-worker',
+      parent_pane_id: '%1',
+      pane_id: '%31',
+      server_id: 'srv-1',
+      worktree_path: '/repo/.wt/dw',
+      state: 'running',
+      unread_attention: 1,
+      agentStatus: {
+        agentType: 'codex',
+        status: 'permission',
+        interactiveKind: 'trust',
+        interactivePrompt: JSON.stringify({ folderTrust: { trustSend: '\r', escBack: false } }),
+        subagents: [{ id: 'ws1', name: 'trust-sub', status: 'working' }],
+        updatedAt: now,
+      },
+    };
+
+    // 1. Deck view parity
+    renderDeckView({
+      doc,
+      host,
+      activeEntry: active,
+      bgEntries: [bgAsk, bgGroupPane1, bgGroupPane2],
+      wingItems: [
+        { kind: 'pane', orderKey: 'pane:%2', minIndex: 1, entry: bgAsk },
+        { kind: 'group', orderKey: paneGroupModel.orderKey, minIndex: paneGroupModel.minIndex, groupModel: paneGroupModel },
+      ],
+      teamWorkers: [deckWorker],
+      pendingGates: [],
+      viewportWidth: 1000,
+      getStatus: (e) => (e.paneId === '%2' ? 'needs_you' : 'idle'),
+      getCardModel: (e) => (e.paneId === '%2' ? askModel : null),
+      onSelect,
+      onTeamAction,
+    });
+
+    const deckPane = host.querySelector('.seam-deck-back[data-pane-id="%2"]');
+    expect(deckPane.dataset.serverId).toBe('srv-1');
+    expect(deckPane.querySelector('.seam-deck-body .seam-wing-children .seam-wing-child-name')?.textContent).toBe('e2e-check');
+    const deckOpt = deckPane.querySelector('.seam-deck-body .seam-wing-opt[data-opt-index="0"]');
+    expect(deckOpt).not.toBeNull();
+    deckOpt.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(win.fetch).toHaveBeenCalledWith(
+      '/api/agent-events/interactive-reply',
+      expect.objectContaining({ method: 'POST', body: expect.stringContaining('"paneId":"%2"') }),
+    );
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Deck worker back card shows decoded trust verb/summary, child strip, and trust choices
+    const deckWorkerCard = host.querySelector('.seam-deck-back[data-worker-id="dw-1"]');
+    expect(deckWorkerCard.querySelector('.seam-deck-body .seam-wing-verb')?.textContent).toBe('信任目录');
+    expect(deckWorkerCard.querySelector('.seam-deck-body .seam-wing-children .seam-wing-child-name')?.textContent).toBe('trust-sub');
+    expect(deckWorkerCard.querySelector('.seam-deck-body .seam-wing-actions button[data-choice-send]')).not.toBeNull();
+
+    // Deck group back card supports ordinary pane waiting member with owner badge + actions
+    const deckGroupCard = host.querySelector('.seam-deck-back.is-pane-group[data-group-id="grp-deck-pane"]');
+    expect(deckGroupCard.querySelector('.seam-deck-body .seam-wing-attn-owner')?.textContent).toBe('#4 Web');
+    expect(deckGroupCard.querySelector('.seam-deck-body .seam-wing-actions button[data-decision="allow"]')).not.toBeNull();
+
+    // 2. Workplane view parity (ordinary pane sheet + team worker sheet)
+    win.fetch.mockClear();
+    const onZoomPane = vi.fn();
+    renderWorkplaneView({
+      doc,
+      host,
+      entries: [active, bgAsk],
+      activePaneId: '%1',
+      workplaneState: { panX: 0, panY: 0, zoom: 1, positions: new Map() },
+      getStatus: (e) => (e.paneId === '%2' ? 'needs_you' : 'idle'),
+      getCardModel: (e) => (e.paneId === '%2' ? askModel : null),
+      onZoomPane,
+      onZoomChange: vi.fn(),
+      onReset: vi.fn(),
+      teamWorkers: [deckWorker, {
+        id: 'dw-approve',
+        name: 'approve-worker',
+        parent_pane_id: '%1',
+        pane_id: '',
+        worktree_path: '/repo/.wt/ap',
+        state: 'running',
+        unread_attention: 1,
+        checkpoint_text: '允许执行 lint？',
+      }],
+      pendingGates: [],
+      onTeamAction,
+    });
+
+    const wpPane = host.querySelector('.seam-wp-sheet[data-pane-id="%2"]');
+    expect(wpPane.dataset.serverId).toBe('srv-1');
+    expect(wpPane.querySelector('.seam-wp-tail .seam-wing-children .seam-wing-child-name')?.textContent).toBe('e2e-check');
+    const wpOpt = wpPane.querySelector('.seam-wp-tail .seam-wing-opt[data-opt-index="0"]');
+    expect(wpOpt).not.toBeNull();
+    wpOpt.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(win.fetch).toHaveBeenCalledWith(
+      '/api/agent-events/interactive-reply',
+      expect.objectContaining({ method: 'POST', body: expect.stringContaining('"paneId":"%2"') }),
+    );
+    expect(onZoomPane).not.toHaveBeenCalled();
+
+    const wpTrustWorker = host.querySelector('.seam-wp-sheet.is-team-worker[data-worker-id="dw-1"]');
+    expect(wpTrustWorker.querySelector('.seam-wp-tail .seam-wing-verb')?.textContent).toBe('信任目录');
+    expect(wpTrustWorker.querySelector('.seam-wp-tail .seam-wing-tail-text')?.textContent).toBe('是否信任当前目录中的文件？');
+    expect(wpTrustWorker.querySelector('.seam-wp-tail .seam-wing-children .seam-wing-child-name')?.textContent).toBe('trust-sub');
+    expect(wpTrustWorker.querySelector('.seam-wp-tail .seam-wing-actions button[data-choice-send]')).not.toBeNull();
+
+    const wpApproveWorker = host.querySelector('.seam-wp-sheet.is-team-worker[data-worker-id="dw-approve"]');
+    const wpApproveBtns = [...wpApproveWorker.querySelectorAll('.seam-wp-tail .seam-wing-actions .am-btn')];
+    expect(wpApproveBtns.map((b) => b.textContent)).toEqual(['允许', '拒绝']);
+    wpApproveBtns[1].click();
+    expect(onTeamAction).toHaveBeenCalledWith('approve', { worker: expect.objectContaining({ id: 'dw-approve' }), allow: false });
+
+    // 3. CSS contracts for compact spacing, line-clamp, light/glass button hover specificity, deck expansion & workplane scroll
+    const css = readFileSync(new URL('../../plugins/workbench/client/css/workbench.css', import.meta.url), 'utf8');
+    expect(css).toContain('.seam-wing-card.is-compact:has(.seam-wing-actions, .seam-wing-children) { gap: 5px; }');
+    expect(css).toContain('max-height: 2.9em;');
+    // Compact +N / 自定义 button rule must have higher specificity and follow base .am-btn so its dimensions/color take effect
+    const baseBtnIdx = css.indexOf(':where(.seam-wing-actions, .seam-group-member-row) .am-btn {');
+    const optMoreIdx = css.indexOf('.seam-wing-actions .seam-wing-opt-more,');
+    expect(baseBtnIdx).toBeGreaterThan(-1);
+    expect(optMoreIdx).toBeGreaterThan(baseBtnIdx);
+    // Light & glass themes preserve primary/deny hover contrast and exclude .is-primary/.is-deny from generic hover overrides
+    expect(css).toContain('html[data-color-scheme="light"] .seam-wing-children');
+    expect(css).not.toMatch(/html\[data-color-scheme="light"\]\s+\.seam-wing-opt\s*\{/);
+    expect(css).toContain('html[data-color-scheme="light"] .seam-wing-opt.is-recommended');
+    expect(css).toContain('html[data-color-scheme="light"] .seam-wing-actions .am-btn:not(.is-primary):not(.is-deny):hover:not(:disabled)');
+    expect(css).toMatch(/html\[data-color-scheme="light"\]\s+\.seam-wing-actions\s+\.am-btn\.is-primary:hover:not\(:disabled\)\s*\{[^}]*--ui-on-accent/);
+    expect(css).toMatch(/html\[data-color-scheme="light"\]\s+\.seam-wing-actions\s+\.am-btn\.is-deny:hover:not\(:disabled\)\s*\{[^}]*--agent-failed/);
+    expect(css).toContain('html[data-backdrop-active] .seam-wing-children');
+    expect(css).toContain('html[data-backdrop-active] .seam-wing-actions .am-btn');
+    expect(css).toContain('html[data-backdrop-active] .seam-wing-opt.is-recommended');
+    expect(css).toContain('html[data-backdrop-active] .seam-wing-actions .am-btn:not(.is-primary):not(.is-deny):hover:not(:disabled)');
+    expect(css).toMatch(/html\[data-backdrop-active\]\s+\.seam-wing-actions\s+\.am-btn\.is-primary:hover:not\(:disabled\)\s*\{[^}]*--ui-on-accent/);
+    expect(css).toMatch(/html\[data-backdrop-active\]\s+\.seam-wing-actions\s+\.am-btn\.is-deny:hover:not\(:disabled\)\s*\{[^}]*--agent-failed/);
+    expect(css).toContain('html[data-backdrop-active][data-color-scheme="light"] .seam-wing-actions .am-btn:not(.is-primary):not(.is-deny):hover:not(:disabled)');
+    expect(css).toMatch(/html\[data-backdrop-active\]\[data-color-scheme="light"\]\s+\.seam-wing-actions\s+\.am-btn\.is-primary:hover:not\(:disabled\)\s*\{[^}]*--ui-on-accent/);
+    expect(css).toMatch(/html\[data-backdrop-active\]\[data-color-scheme="light"\]\s+\.seam-wing-actions\s+\.am-btn\.is-deny:hover:not\(:disabled\)\s*\{[^}]*--agent-failed/);
+    expect(css).toContain('.seam-deck-back:has(.seam-wing-actions, .seam-wing-children):hover');
+    expect(css).toContain('max-height: min(300px, 58vh);');
+    expect(css).toMatch(/\.seam-deck-body\s*\{[^}]*overflow-y:\s*auto/);
+    expect(css).toMatch(/\.seam-wp-tail\s*\{[^}]*overflow-y:\s*auto/);
+
+    dom.window.close();
   });
 });

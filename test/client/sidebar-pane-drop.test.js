@@ -660,15 +660,19 @@ describe('sidebar cross-window pane drag-and-drop', () => {
     expect(WORKSPACE_CSS).toContain('body.is-dragging-pane .ms-app .tree-row-actions');
     // Confirm the pseudo-element adds no helper copy or badges.
     expect(WORKSPACE_CSS).toMatch(/\.tree-session-row\.is-pane-drop-target::after\s*\{[^}]*content:\s*''/);
-    expect(WORKSPACE_CSS).toContain('.ms-app .tree-window-toggle[aria-expanded="true"] .tree-win-chev');
-    expect(WORKSPACE_CSS).toContain('.ms-app .tree-pane-list');
-    expect(WORKSPACE_CSS).toContain('.ms-app .tree-pane-row.active');
-    expect(WORKSPACE_CSS).toContain('.ms-app .tree-window-row.is-pane-drop-target + .tree-pane-list');
-    expect(WORKSPACE_CSS).toContain('html[data-backdrop-active] .ms-app .tree-pane-row.active');
-    expect(WORKSPACE_CSS).toContain('html[data-backdrop-active][data-color-scheme="light"] .ms-app .tree-pane-row.active');
+    // Live Strip drag/entry/child/hover styles stay intact; obsolete window-tree pane-list/window-children styles are removed.
+    expect(WORKSPACE_CSS).toContain('.sb-live-item.is-dragging-source');
+    expect(WORKSPACE_CSS).toContain('.sb-live-entry');
+    expect(WORKSPACE_CSS).toContain('.tree-agent-children.is-live-children');
+    expect(WORKSPACE_CSS).toContain('.sb-live-item.is-monitoring .sb-live-cue');
+    expect(WORKSPACE_CSS).toContain('.agent-hover-card');
+    expect(WORKSPACE_CSS).not.toContain('.tree-window-row.has-agent-children');
+    expect(WORKSPACE_CSS).not.toContain('.tree-agent-children.is-window-children');
+    expect(WORKSPACE_CSS).not.toContain('.ms-app .tree-window-toggle');
+    expect(WORKSPACE_CSS).not.toContain('.ms-app .tree-pane-list');
   });
 
-  it('shows expand toggle only for multi-pane windows, renders all panes with controlled density, and toggles without navigating', () => {
+  it('keeps sidebar tree at clean window granularity across all stageModes while surfacing agent details in Live Strip', () => {
     const now = Date.now() - 120_000;
     harness = createHarness({
       withAgents: true,
@@ -685,7 +689,7 @@ describe('sidebar cross-window pane drag-and-drop', () => {
               name: 'workspace',
               panes: [
                 { id: '%1', index: 0, label: '前端代理', command: 'claude', title: '⠹ Fixing UI', active: true },
-                { id: '%2', index: 1, command: 'zsh', title: 'zsh', active: false },
+                { id: '%2', index: 1, command: 'codex', title: 'codex', active: false },
                 { id: '%3', index: 2, command: 'node', title: 'dev-server', active: false },
               ],
             },
@@ -699,7 +703,7 @@ describe('sidebar cross-window pane drag-and-drop', () => {
         },
       ],
     });
-    const { win, doc, openWorkbenchAction } = harness;
+    const { win, doc, Store, AppShell, setStageMode } = harness;
     win.AgentStatus.setSnapshot('local', {
       panes: {
         '%1': {
@@ -709,232 +713,66 @@ describe('sidebar cross-window pane drag-and-drop', () => {
           agentType: 'claude',
           appKind: 'claude',
           shortModel: 'opus-4.6',
-          prompt: 'Should not leak prompt summary into sidebar row',
-          subagentCount: 3,
+          prompt: 'Should appear in Live Strip, not window row',
+          subagents: [{ id: 'sub-1', name: 'ui-review', status: 'working', prompt: '检查布局' }],
+          backgroundCommands: ['25m timer'],
           unread: true,
           updatedAt: now,
+        },
+        '%2': {
+          paneId: '%2',
+          status: 'working',
+          agentType: 'codex',
+          appKind: 'codex',
+          prompt: '跑单测',
+          updatedAt: now + 5000,
         },
       },
       windows: {},
       sessions: {},
     });
-    win.AppShell.render();
+    AppShell.render();
 
-    // Single-pane window has zero extra toggle controls.
-    const singleRow = doc.querySelector('.tree-window-row[data-window="@1"]');
-    expect(singleRow.classList.contains('has-panes')).toBe(false);
-    expect(singleRow.querySelector('.tree-window-toggle')).toBeNull();
+    // Compatibility helpers remain intact even though window tree stays window-granular.
+    expect(typeof Store.isWindowExpanded).toBe('function');
+    expect(typeof AppShell._renderPaneRows).toBe('function');
+    expect(typeof AppShell._renderAgentRows).toBe('function');
 
-    // Multi-pane window starts collapsed in cockpit mode.
-    const multiRow = doc.querySelector('.tree-window-row[data-window="@0"]');
-    const toggleBtn = multiRow.querySelector('.tree-window-toggle[data-window-toggle="@0"]');
-    expect(multiRow.classList.contains('has-panes')).toBe(true);
-    expect(toggleBtn).toBeTruthy();
-    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(doc.querySelector('.tree-pane-list')).toBeNull();
-
-    // Clicking toggle expands all panes without triggering window navigation.
-    const beforeHash = win.location.hash;
-    toggleBtn.click();
-    expect(openWorkbenchAction).not.toHaveBeenCalled();
-    expect(win.location.hash).toBe(beforeHash);
-
-    const paneList = doc.querySelector('.tree-pane-list[data-window="@0"]');
-    expect(paneList).toBeTruthy();
-    const paneRows = [...paneList.querySelectorAll('.tree-pane-row')];
-    expect(paneRows).toHaveLength(3);
-
-    // Focused pane highlighted; custom label, status icon, app icon, subagent ×3, cue & relative time rendered.
-    expect(paneRows[0].classList.contains('active')).toBe(true);
-    expect(paneRows[0].getAttribute('aria-current')).toBe('true');
-    expect(paneRows[0].classList.contains('is-question')).toBe(true);
-    expect(paneRows[0].querySelector('.agent-state-ico.is-question')).toBeTruthy();
-    expect(paneRows[0].querySelector('.agent-app-icon.is-kind-claude')).toBeTruthy();
-    expect(paneRows[0].querySelector('.agent-row-title')?.textContent).toBe('前端代理');
-    expect(paneRows[0].querySelector('.agent-row-subagents')?.textContent).toBe('×3');
-    expect(paneRows[0].querySelector('.tree-pane-cue')?.textContent).toBe('待回答');
-    expect(paneRows[0].querySelector('.agent-row-time[data-ts]')?.textContent).toBeTruthy();
-    // Strict density: no model name and no prompt summary leaked into pane row.
-    expect(paneRows[0].querySelector('.agent-row-model')).toBeNull();
-    expect(paneRows[0].textContent).not.toContain('opus-4.6');
-    expect(paneRows[0].textContent).not.toContain('Should not leak prompt summary');
-
-    // Non-agent panes (ordinary terminal + node server) are also shown cleanly.
-    expect(paneRows[1].classList.contains('active')).toBe(false);
-    expect(paneRows[1].querySelector('.agent-row-title')?.textContent).toBe('zsh');
-    expect(paneRows[2].querySelector('.agent-row-title')?.textContent).toBe('dev-server');
-
-    // Clicking a pane row targets that exact window + pane with data-locate="1".
-    paneRows[2].click();
-    expect(openWorkbenchAction).toHaveBeenCalledTimes(1);
-    const callArg = openWorkbenchAction.mock.calls[0][0];
-    expect(callArg.node.dataset.window).toBe('@0');
-    expect(callArg.node.dataset.pane).toBe('%3');
-    expect(callArg.node.dataset.locate).toBe('1');
-  });
-
-  it('links multi-pane expansion with all 5 stageModes and respects manual expand/collapse overrides', () => {
-    harness = createHarness({
-      stageMode: 'cockpit',
-      sessions: [
-        {
-          id: '$0',
-          name: 'main',
-          windows: [
-            { id: '@0', index: 0, name: 'active-multi', panes: [{ id: '%1', active: true }, { id: '%2', active: false }] },
-            { id: '@1', index: 1, name: 'other-multi', panes: [{ id: '%3', active: true }, { id: '%4', active: false }] },
-          ],
-        },
-      ],
-    });
-    const { doc, Store, setStageMode } = harness;
-
-    // cockpit / deck / ribbon: all multi-pane windows collapsed by default.
-    for (const mode of ['cockpit', 'deck', 'ribbon']) {
+    // Across every stageMode (including tile / workplane and manual Store override), sidebar never renders pane rows or window-level child strips.
+    Store.setWindowExpanded('local', '@0', true);
+    for (const mode of ['cockpit', 'deck', 'ribbon', 'tile', 'workplane']) {
       setStageMode(mode);
+      expect(doc.querySelector('.tree-window-toggle')).toBeNull();
       expect(doc.querySelector('.tree-pane-list')).toBeNull();
+      expect(doc.querySelector('.tree-pane-row')).toBeNull();
+      expect(doc.querySelector('.tree-window-row .tree-agent-children')).toBeNull();
+      expect(doc.querySelector('.is-window-children')).toBeNull();
     }
 
-    // tile / workplane: auto-expands ONLY the active multi-pane window.
-    setStageMode('tile');
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeTruthy();
-    expect(doc.querySelector('.tree-pane-list[data-window="@1"]')).toBeNull();
+    // Window row retains clean window-level elements: app icon, window name, active dot, aggregated status pills, perf slot, and menu button.
+    const multiRow = doc.querySelector('.tree-window-row[data-window="@0"]');
+    expect(multiRow).toBeTruthy();
+    expect(multiRow.getAttribute('data-sidebar-entity')).toBe('window');
+    expect(multiRow.classList.contains('has-panes')).toBe(false);
+    expect(multiRow.classList.contains('is-expanded')).toBe(false);
+    expect(multiRow.classList.contains('has-agent-children')).toBe(false);
+    expect(multiRow.querySelector('.sb-icon-slot .agent-app-icon')).toBeTruthy();
+    expect(multiRow.querySelector('.tree-item-name')?.textContent).toBe('workspace');
+    expect(multiRow.querySelector('.sb-active-dot')).toBeTruthy();
+    expect(multiRow.querySelector('.sb-win-pills .sb-win-pill.is-question')?.textContent).toContain('1');
+    expect(multiRow.querySelector('.sb-win-pills .sb-win-pill.is-working')?.textContent).toContain('1');
+    expect(multiRow.querySelector('.sb-win-pill.is-perf[data-perf-win="@0"]')).toBeTruthy();
+    expect(multiRow.querySelector('.tree-menu-button')).toBeTruthy();
 
-    setStageMode('workplane');
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeTruthy();
-    expect(doc.querySelector('.tree-pane-list[data-window="@1"]')).toBeNull();
-
-    // Switching back to cockpit/deck/ribbon auto-collapses an unpinned active window.
-    setStageMode('cockpit');
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeNull();
-
-    // Manual collapse in tile is remembered across tile and workplane.
-    setStageMode('tile');
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeTruthy();
-    doc.querySelector('.tree-window-toggle[data-window-toggle="@0"]').click();
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeNull();
-    setStageMode('workplane');
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeNull();
-
-    // Manually expanding in cockpit pins it open across mode switches.
-    setStageMode('cockpit');
-    doc.querySelector('.tree-window-toggle[data-window-toggle="@1"]').click();
-    expect(doc.querySelector('.tree-pane-list[data-window="@1"]')).toBeTruthy();
-    setStageMode('deck');
-    expect(doc.querySelector('.tree-pane-list[data-window="@1"]')).toBeTruthy();
-
-    // Removing server clears manual overrides cleanly.
-    Store.removeServer('local');
-    expect(Store.getWindowExpandOverride('local', '@0')).toBeNull();
-    expect(Store.getWindowExpandOverride('local', '@1')).toBeNull();
+    // Agent details & subagent/timer child rows live exclusively inside Live Strip (.sb-live-entry).
+    const liveEntry = doc.querySelector('.sb-live-strip .sb-live-entry[data-server-id="local"][data-session="$0"][data-window="@0"][data-pane="%1"]');
+    expect(liveEntry).toBeTruthy();
+    expect(liveEntry.querySelector('.sb-live-item[data-pane="%1"]')).toBeTruthy();
+    expect(liveEntry.querySelector('.tree-agent-children.is-live-children')?.textContent).toContain('ui-review');
+    expect(liveEntry.querySelector('.tree-agent-children.is-live-children')?.textContent).toContain('25m timer');
   });
 
-  it('falls back to DOM [data-stage-mode] when Workbench.getStageMode is unavailable', () => {
-    harness = createHarness({ stageMode: null });
-    const { win, doc } = harness;
-    win.Workbench = { movePanesToTarget: harness.movePanesToTarget };
-    win.AppShell.render();
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeNull();
-
-    const stageHost = doc.createElement('div');
-    stageHost.setAttribute('data-stage-mode', 'tile');
-    doc.getElementById('ms-view').appendChild(stageHost);
-    win.AppShell.render();
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeTruthy();
-
-    stageHost.setAttribute('data-stage-mode', 'ribbon');
-    win.AppShell.render();
-    expect(doc.querySelector('.tree-pane-list[data-window="@0"]')).toBeNull();
-  });
-
-  it('supports direct dragging from sidebar pane rows onto another window or its expanded pane list, and rejects own window', () => {
-    harness = createHarness({
-      stageMode: 'tile',
-      sessions: [
-        {
-          id: '$0',
-          name: 'main',
-          windows: [
-            { id: '@0', index: 0, name: 'editor', panes: [{ id: '%1', active: true, command: 'vim' }, { id: '%2', active: false, command: 'zsh' }] },
-            { id: '@1', index: 1, name: 'logs', panes: [{ id: '%3', active: true, command: 'tail' }, { id: '%4', active: false, command: 'node' }] },
-          ],
-        },
-      ],
-    });
-    const { win, doc, Store, movePanesToTarget } = harness;
-
-    // Expand target window @1 too so we can test dropping onto its expanded pane list / pane row.
-    Store.setWindowExpanded('local', '@1', true);
-
-    const srcPaneRow = doc.querySelector('.tree-pane-row[data-pane="%1"]');
-    expect(srcPaneRow.getAttribute('draggable')).toBe('true');
-
-    const startEv = makeDragEvent(win, 'dragstart', { types: [] });
-    srcPaneRow.dispatchEvent(startEv);
-
-    expect(doc.body.classList.contains('is-dragging-pane')).toBe(true);
-    expect(srcPaneRow.classList.contains('is-dragging-source')).toBe(true);
-    expect(win.__anymuxPaneDrag).toEqual({
-      kind: 'stage-pane',
-      serverId: 'local',
-      sessionId: '$0',
-      windowId: '@0',
-      paneId: '%1',
-      paneIds: ['%1'],
-      groupId: null,
-      stageGroup: null,
-      sourcePaneCount: 2,
-    });
-    expect(startEv.dataTransfer.getData('text/plain')).toBe('stage-pane:%1');
-    expect(JSON.parse(startEv.dataTransfer.getData(STAGE_PANE_MIME))).toEqual(win.__anymuxPaneDrag);
-
-    // Dragging onto source window row or sibling pane in own window @0 must be rejected.
-    const ownWinRow = doc.querySelector('.tree-window-row[data-window="@0"]');
-    const ownSiblingPane = doc.querySelector('.tree-pane-row[data-pane="%2"]');
-    const overOwnWin = makeDragEvent(win, 'dragover');
-    ownWinRow.dispatchEvent(overOwnWin);
-    expect(overOwnWin.defaultPrevented).toBe(false);
-    expect(ownWinRow.classList.contains('is-pane-drop-target')).toBe(false);
-
-    const overOwnSibling = makeDragEvent(win, 'dragover');
-    ownSiblingPane.dispatchEvent(overOwnSibling);
-    expect(overOwnSibling.defaultPrevented).toBe(false);
-    expect(ownWinRow.classList.contains('is-pane-drop-target')).toBe(false);
-
-    // Dragging onto target window @1's expanded pane list (blank area or child pane row) highlights @1's window row.
-    const targetWinRow = doc.querySelector('.tree-window-row[data-window="@1"]');
-    const targetPaneList = doc.querySelector('.tree-pane-list[data-window="@1"]');
-    const targetChildPane = doc.querySelector('.tree-pane-row[data-pane="%4"]');
-
-    const overList = makeDragEvent(win, 'dragover');
-    targetPaneList.dispatchEvent(overList);
-    expect(overList.defaultPrevented).toBe(true);
-    expect(overList.dataTransfer.dropEffect).toBe('move');
-    expect(targetWinRow.classList.contains('is-pane-drop-target')).toBe(true);
-
-    // Moving from @1 window row into @1 pane list preserves highlight without flicker.
-    targetWinRow.dispatchEvent(makeDragEvent(win, 'dragleave', { relatedTarget: targetChildPane }));
-    expect(targetWinRow.classList.contains('is-pane-drop-target')).toBe(true);
-
-    const dropChild = makeDragEvent(win, 'drop');
-    targetChildPane.dispatchEvent(dropChild);
-    expect(dropChild.defaultPrevented).toBe(true);
-    expect(targetWinRow.classList.contains('is-pane-drop-target')).toBe(false);
-    expect(doc.body.classList.contains('is-dragging-pane')).toBe(false);
-    expect(win.__anymuxPaneDrag).toBeNull();
-    expect(movePanesToTarget).toHaveBeenCalledWith({
-      serverId: 'local',
-      sourceWindowId: '@0',
-      paneId: '%1',
-      paneIds: ['%1'],
-      targetWindowId: '@1',
-      stageGroup: null,
-      groupId: null,
-      targetLabel: 'logs',
-    });
-  });
-
-  it('supports direct dragging from Live Strip (.sb-live-item) on tmux and disables draggable on non-tmux providers', () => {
+  it('supports direct dragging from Live Strip (.sb-live-item inside .sb-live-entry) onto window/session rows on tmux and disables draggable on non-tmux providers', () => {
     vi.useFakeTimers();
     const now = Date.now() - 60_000;
     harness = createHarness({
@@ -965,6 +803,7 @@ describe('sidebar cross-window pane drag-and-drop', () => {
           status: 'working',
           agentType: 'claude',
           appKind: 'claude',
+          subagents: [{ id: 's1', name: 'builder', status: 'working', prompt: 'npm run build' }],
           updatedAt: now,
         },
       },
@@ -973,7 +812,10 @@ describe('sidebar cross-window pane drag-and-drop', () => {
     });
     win.AppShell.render();
 
-    const liveItem = doc.querySelector('.sb-live-item[data-pane="%4"]');
+    const liveEntry = doc.querySelector('.sb-live-entry[data-server-id="local"][data-session="$1"][data-window="@2"][data-pane="%4"]');
+    expect(liveEntry).toBeTruthy();
+    expect(liveEntry.querySelector('.tree-agent-children.is-live-children')).toBeTruthy();
+    const liveItem = liveEntry.querySelector('.sb-live-item[data-pane="%4"]');
     expect(liveItem).toBeTruthy();
     expect(liveItem.getAttribute('draggable')).toBe('true');
 
@@ -1028,6 +870,27 @@ describe('sidebar cross-window pane drag-and-drop', () => {
     expect(doc.body.classList.contains('is-dragging-pane')).toBe(false);
     expect(win.__anymuxPaneDrag).toBeNull();
 
+    // Dropping Live Strip item onto target session row $0 also succeeds.
+    movePanesToTarget.mockClear();
+    const freshLiveItemForSess = doc.querySelector('.sb-live-item[data-pane="%4"]');
+    freshLiveItemForSess.dispatchEvent(makeDragEvent(win, 'dragstart', { types: [] }));
+    const targetSessRow = doc.querySelector('.tree-session-row[data-session="$0"]');
+    const overSess = makeDragEvent(win, 'dragover');
+    targetSessRow.dispatchEvent(overSess);
+    expect(overSess.defaultPrevented).toBe(true);
+    expect(targetSessRow.classList.contains('is-pane-drop-target')).toBe(true);
+    targetSessRow.dispatchEvent(makeDragEvent(win, 'drop'));
+    expect(movePanesToTarget).toHaveBeenCalledWith({
+      serverId: 'local',
+      sourceWindowId: '@2',
+      paneId: '%4',
+      paneIds: ['%4'],
+      targetSessionId: '$0',
+      stageGroup: null,
+      groupId: null,
+      targetLabel: 'main',
+    });
+
     // Verify dragend cleanup when cancelled without dropping (re-query after tree re-render).
     const freshLiveItem = doc.querySelector('.sb-live-item[data-pane="%4"]');
     freshLiveItem.dispatchEvent(makeDragEvent(win, 'dragstart', { types: [] }));
@@ -1036,7 +899,7 @@ describe('sidebar cross-window pane drag-and-drop', () => {
     expect(doc.body.classList.contains('is-dragging-pane')).toBe(false);
     expect(win.__anymuxPaneDrag).toBeNull();
 
-    // Non-tmux provider must NOT mark pane rows or Live Strip items draggable.
+    // Non-tmux provider must NOT mark Live Strip items draggable (and window tree never renders pane rows).
     win.Store.setWorkspace('local', {
       provider: 'pty',
       actions: {},
@@ -1058,7 +921,7 @@ describe('sidebar cross-window pane drag-and-drop', () => {
       sessions: {},
     });
     win.AppShell.render();
-    expect(doc.querySelector('.tree-pane-row[data-pane="%1"]')?.getAttribute('draggable')).toBeNull();
+    expect(doc.querySelector('.tree-pane-row')).toBeNull();
     expect(doc.querySelector('.sb-live-item')?.getAttribute('draggable')).toBeNull();
   });
 
