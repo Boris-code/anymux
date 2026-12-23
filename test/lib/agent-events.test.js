@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import http from 'node:http';
-import { AgentEventService, PERSIST_DEBOUNCE_MS, agentEventDedupeKey, extractTmuxServerPid, normalizeAgentEvent } from '../../lib/agent-events.js';
+import { AgentEventService, PERSIST_DEBOUNCE_MS, agentEventDedupeKey, createAgentEventService, extractTmuxServerPid, normalizeAgentEvent } from '../../lib/agent-events.js';
 import { createAgentEventsRouter } from '../../lib/api/agent-events.js';
 import { apply as applyAgentEventsPlugin, createTmuxEventValidator, pruneSessionPaneMap } from '../../plugins/agent-events/index.js';
 
@@ -1732,5 +1732,393 @@ describe('agent events API', () => {
     const freshRestore = service.ingest({ agent: 'claude', event: 'ElicitationResult', paneId: '%98' });
     expect(freshRestore.event.state).toBe('agent_running');
     expect(service.getPaneState('%98')).toMatchObject({ status: 'working', state: 'agent_running', interactiveKind: '' });
+  });
+
+  it('resolves Antigravity child name/role/task from brain metadata, tracks live toolDetail, and clears stale toolDetail on tool switch', () => {
+    const brainDir = mkdtempSync(join(tmpdir(), 'anymux-ag-meta-'));
+    const rootUuid = '1796007f-0445-4ef3-8c34-bcf28d92cc38';
+    const childUuid = 'dfec22e6-1866-44d6-b39e-a76cc8ec5297';
+    try {
+      const sysGen = join(brainDir, rootUuid, '.system_generated');
+      mkdirSync(join(sysGen, 'subagents'), { recursive: true });
+      mkdirSync(join(sysGen, 'swarm'), { recursive: true });
+      writeFileSync(join(sysGen, 'subagents', `${childUuid}.json`), JSON.stringify({
+        conversationId: childUuid,
+        subagentDescriptor: { typeName: 'worker', role: 'Swarm Worker (layout-fixer)' },
+      }), 'utf8');
+      writeFileSync(join(sysGen, 'swarm', 'members.json'), JSON.stringify({
+        members: { 'layout-fixer': { conversation_id: childUuid, role: 'worker' } },
+      }), 'utf8');
+      writeFileSync(join(sysGen, 'swarm', 'plan.json'), JSON.stringify({
+        tasks: { 'layout-fixer': 'Fix sidebar alignment and spacing' },
+      }), 'utf8');
+
+      let now = 9_000_000;
+      const service = createAgentEventService({ antigravityBrainDir: brainDir, now: () => now });
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%40',
+        conversationId: rootUuid,
+        lastUserInput: 'Fix layout',
+      });
+
+      // Child PreToolUse(edit_file) resolves name/role/task from disk and formats toolDetail
+      now += 1_000;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%40',
+        conversationId: childUuid,
+        parentConversationId: rootUuid,
+        toolCall: { name: 'edit_file', args: { Path: '/repo/plugins/ui/workbench.css' } },
+      });
+      expect(service.getPaneState('%40').subagents[0]).toMatchObject({
+        id: childUuid,
+        name: 'layout-fixer',
+        role: 'worker',
+        task: 'Fix sidebar alignment and spacing',
+        toolName: 'edit_file',
+        toolDetail: '编辑 workbench.css',
+      });
+
+      // Child PreInvocation without toolName keeps existing toolDetail
+      now += 1_000;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%40',
+        conversationId: childUuid,
+        parentConversationId: rootUuid,
+      });
+      expect(service.getPaneState('%40').subagents[0]).toMatchObject({
+        name: 'layout-fixer',
+        toolName: 'edit_file',
+        toolDetail: '编辑 workbench.css',
+      });
+
+      // Switching to run_command with toolSummary replaces toolDetail
+      now += 1_000;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%40',
+        conversationId: childUuid,
+        parentConversationId: rootUuid,
+        toolCall: { name: 'run_command', args: { toolSummary: '构建并验证 UI', CommandLine: 'pnpm build' } },
+      });
+      expect(service.getPaneState('%40').subagents[0]).toMatchObject({
+        toolName: 'run_command',
+        toolDetail: '构建并验证 UI',
+      });
+
+      // Switching to a tool with empty toolDetail clears the stale toolDetail immediately
+      now += 1_000;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%40',
+        conversationId: childUuid,
+        parentConversationId: rootUuid,
+        toolCall: { name: 'read_board', args: {} },
+      });
+      const afterSwitch = service.getPaneState('%40').subagents[0];
+      expect(afterSwitch.toolName).toBe('read_board');
+      expect(afterSwitch.toolDetail).toBeUndefined();
+    } finally {
+      rmSync(brainDir, { recursive: true, force: true });
+    }
+  });
+
+  it('registers spawnedSubagent metadata from PostToolUse without disk reads, backfills existing children, and records task/toolDetail on SubagentStart', () => {
+    const emptyBrainDir = mkdtempSync(join(tmpdir(), 'anymux-ag-empty-brain-'));
+    const rootUuid = '11111111-2222-3333-4444-555555555555';
+    const child1Uuid = 'aaaaaaaa-1111-2222-3333-444444444444';
+    const child2Uuid = 'bbbbbbbb-1111-2222-3333-444444444444';
+    try {
+      let now = 9_500_000;
+      const service = new AgentEventService({ antigravityBrainDir: emptyBrainDir, now: () => now });
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%41',
+        conversationId: rootUuid,
+        lastUserInput: 'Coordinate workers',
+      });
+
+      // Case 1: Parent PostToolUse(swarm add) arrives BEFORE child hook -> child immediately gets name/role/task
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PostToolUse',
+        paneId: '%41',
+        conversationId: rootUuid,
+        toolCall: {
+          name: 'swarm',
+          args: { action: 'add', name: 'subagent-display', brief: 'Upgrade Live Strip subagent rows' },
+        },
+        tool_response: { conversation_id: child1Uuid },
+      });
+      now += 500;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%41',
+        conversationId: child1Uuid,
+        parentConversationId: rootUuid,
+        toolCall: { name: 'read_file', args: { Path: '/repo/plugins/workbench/client/stage-view.js' } },
+      });
+      expect(service.getPaneState('%41').subagents.find((s) => s.id === child1Uuid)).toMatchObject({
+        id: child1Uuid,
+        name: 'subagent-display',
+        role: 'worker',
+        task: 'Upgrade Live Strip subagent rows',
+        toolName: 'read_file',
+        toolDetail: '读取 stage-view.js',
+      });
+
+      // Case 2: Child hook arrives BEFORE parent PostToolUse(invoke_subagent) -> parent PostToolUse backfills live subagent
+      now += 500;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%41',
+        conversationId: child2Uuid,
+        parentConversationId: rootUuid,
+        toolCall: { name: 'grep_search', args: { Query: 'formatChildRows' } },
+      });
+      expect(service.getPaneState('%41').subagents.find((s) => s.id === child2Uuid)).toMatchObject({
+        id: child2Uuid,
+        toolDetail: '检索 formatChildRows',
+      });
+      expect(service.getPaneState('%41').subagents.find((s) => s.id === child2Uuid).name).toBeUndefined();
+
+      now += 500;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PostToolUse',
+        paneId: '%41',
+        conversationId: rootUuid,
+        toolCall: {
+          name: 'invoke_subagent',
+          args: { Role: 'Code Auditor', Prompt: 'Check persistence compatibility' },
+        },
+        toolResponse: { conversationId: child2Uuid },
+      });
+      expect(service.getPaneState('%41').subagents.find((s) => s.id === child2Uuid)).toMatchObject({
+        id: child2Uuid,
+        name: 'Code Auditor',
+        role: 'Code Auditor',
+        task: 'Check persistence compatibility',
+        toolDetail: '检索 formatChildRows',
+      });
+
+      // Case 3: SubagentStart records task and toolDetail directly
+      service.ingest({
+        agent: 'claude',
+        event: 'SubagentStart',
+        paneId: '%42',
+        agent_id: 'sub-claude-1',
+        agent_name: 'tester',
+        task: 'Run regression suite',
+        tool_name: 'Bash',
+        tool_input: { description: 'Unit test execution' },
+      });
+      expect(service.getPaneState('%42').subagents[0]).toMatchObject({
+        id: 'sub-claude-1',
+        name: 'tester',
+        task: 'Run regression suite',
+        toolName: 'Bash',
+        toolDetail: 'Unit test execution',
+      });
+
+      // Case 4: Error PostToolUse payloads (raw.error, toolCall.isError, tool_response.isError / JSON string) must NOT register metadata
+      const errChild1 = 'cccccccc-1111-2222-3333-444444444444';
+      const errChild2 = 'dddddddd-1111-2222-3333-444444444444';
+      const errChild3 = 'eeeeeeee-1111-2222-3333-444444444444';
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PostToolUse',
+        paneId: '%41',
+        conversationId: rootUuid,
+        error: 'quota exceeded',
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'err-worker-1', brief: 'Fail 1' } },
+        tool_response: { conversation_id: errChild1 },
+      });
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PostToolUse',
+        paneId: '%41',
+        conversationId: rootUuid,
+        toolCall: { name: 'swarm', isError: true, args: { action: 'add', name: 'err-worker-2', brief: 'Fail 2' } },
+        tool_response: { conversation_id: errChild2 },
+      });
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PostToolUse',
+        paneId: '%41',
+        conversationId: rootUuid,
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'err-worker-3', brief: 'Fail 3' } },
+        tool_response: JSON.stringify({ is_error: true, conversation_id: errChild3 }),
+      });
+      expect(service._paneStates.get('%41').subagentMetaById.has(errChild1)).toBe(false);
+      expect(service._paneStates.get('%41').subagentMetaById.has(errChild2)).toBe(false);
+      expect(service._paneStates.get('%41').subagentMetaById.has(errChild3)).toBe(false);
+
+      // Case 5: subagentMetaById is bounded to 64 entries per pane
+      for (let i = 0; i < 70; i += 1) {
+        service.ingest({
+          agent: 'antigravity',
+          event: 'PostToolUse',
+          paneId: '%41',
+          conversationId: rootUuid,
+          toolCall: { name: 'swarm', args: { action: 'add', name: `worker-${i}`, brief: `Task ${i}` } },
+          tool_response: { conversation_id: `child-cap-${i}` },
+        });
+      }
+      expect(service._paneStates.get('%41').subagentMetaById.size).toBe(64);
+    } finally {
+      rmSync(emptyBrainDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists subagent name/role/label/task/toolName/toolDetail and restores legacy 3-tuple format with Antigravity metadata backfill', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anymux-subagent-persist-'));
+    const brainDir = join(dir, 'brain');
+    const filePath = join(dir, 'agent-states.json');
+    const rootUuid = '1796007f-0445-4ef3-8c34-bcf28d92cc38';
+    const childUuid = 'dfec22e6-1866-44d6-b39e-a76cc8ec5297';
+    try {
+      const sysGen = join(brainDir, rootUuid, '.system_generated');
+      mkdirSync(join(sysGen, 'swarm'), { recursive: true });
+      writeFileSync(join(sysGen, 'swarm', 'members.json'), JSON.stringify({
+        members: { 'layout-fixer': { conversation_id: childUuid, role: 'worker' } },
+      }), 'utf8');
+      writeFileSync(join(sysGen, 'swarm', 'plan.json'), JSON.stringify({
+        tasks: { 'layout-fixer': 'Align stage card borders' },
+      }), 'utf8');
+
+      const now = 1_750_000_000_000;
+      const svc1 = new AgentEventService({ now: () => now, filePath, persistDebounceMs: 0, antigravityBrainDir: brainDir });
+      svc1.ingest({
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%60',
+        conversationId: rootUuid,
+        lastUserInput: 'Fix stage cards',
+      });
+      svc1.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%60',
+        conversationId: childUuid,
+        parentConversationId: rootUuid,
+        subagentLabel: 'CSS pass',
+        toolCall: { name: 'edit_file', args: { Path: '/repo/stage.css' } },
+      });
+      expect(svc1.flush()).toBe(true);
+
+      // Reload rich format with an empty brainDir -> all fields restored directly from agent-states.json
+      const emptyBrain = join(dir, 'empty-brain');
+      const svc2 = new AgentEventService({ now: () => now + 2_000, filePath, antigravityBrainDir: emptyBrain });
+      expect(svc2.getPaneState('%60').subagents[0]).toMatchObject({
+        id: childUuid,
+        name: 'layout-fixer',
+        role: 'worker',
+        label: 'CSS pass',
+        task: 'Align stage card borders',
+        toolName: 'edit_file',
+        toolDetail: '编辑 stage.css',
+      });
+
+      // Legacy 3-tuple format [id, state, agentType] restores and backfills Antigravity metadata when mainConversationId exists
+      writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        savedAt: now + 3_000,
+        panes: {
+          '%61': {
+            paneId: '%61',
+            agentType: 'antigravity',
+            source: 'antigravity',
+            origin: 'hook',
+            state: 'agent_running',
+            status: 'working',
+            mainStatus: 'working',
+            event: 'PreToolUse',
+            mainConversationId: rootUuid,
+            subagents: [[childUuid, 'working', 'antigravity']],
+            updatedAt: now + 3_000,
+          },
+        },
+      }), 'utf8');
+
+      const svc3 = new AgentEventService({ now: () => now + 4_000, filePath, antigravityBrainDir: brainDir });
+      expect(svc3.getPaneState('%61')).toMatchObject({
+        status: 'working',
+        subagentCount: 1,
+      });
+      expect(svc3.getPaneState('%61').subagents[0]).toMatchObject({
+        id: childUuid,
+        state: 'working',
+        agentType: 'antigravity',
+        name: 'layout-fixer',
+        role: 'worker',
+        task: 'Align stage card borders',
+      });
+
+      // Legacy 3-tuple record when mainConversationId is absent falls back to UUID sessionId for metadata enrichment
+      writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        savedAt: now + 5_000,
+        panes: {
+          '%62': {
+            paneId: '%62',
+            agentType: 'antigravity',
+            source: 'antigravity',
+            origin: 'hook',
+            state: 'agent_running',
+            status: 'working',
+            mainStatus: 'working',
+            event: 'PreToolUse',
+            sessionId: rootUuid,
+            subagents: [[childUuid, 'working', 'antigravity']],
+            updatedAt: now + 5_000,
+          },
+        },
+      }), 'utf8');
+
+      const svc4 = new AgentEventService({ now: () => now + 6_000, filePath, antigravityBrainDir: brainDir });
+      expect(svc4.getPaneState('%62')).toMatchObject({
+        status: 'working',
+        subagentCount: 1,
+      });
+      expect(svc4.getPaneState('%62').subagents[0]).toMatchObject({
+        id: childUuid,
+        state: 'working',
+        agentType: 'antigravity',
+        name: 'layout-fixer',
+        role: 'worker',
+        task: 'Align stage card borders',
+      });
+
+      // Live sidechain PreToolUse resolves metadata via knownMainConversationId even when prevPane.mainConversationId is unset
+      svc4.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%62',
+        conversationId: childUuid,
+        knownMainConversationId: rootUuid,
+        toolCall: { name: 'edit_file', args: { Path: '/repo/workbench.css' } },
+      });
+      expect(svc4.getPaneState('%62').subagents[0]).toMatchObject({
+        id: childUuid,
+        name: 'layout-fixer',
+        role: 'worker',
+        task: 'Align stage card borders',
+        toolName: 'edit_file',
+        toolDetail: '编辑 workbench.css',
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -110,26 +110,165 @@ function parseStageTimerMs(text) {
   return Math.round(num * 1000);
 }
 
+const STAGE_OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STAGE_OPAQUE_HEX_RE = /^(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,15}|[0-9a-f]{16,40})$/i;
+const STAGE_OPAQUE_SYNTHETIC_ID_RE = /^(?:sub-\d+-\d+|(?:sub|subagent|agent|task|worker|call|toolu)[-_](?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,15}|[0-9a-f]{16,40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+-\d+))$/i;
+const STAGE_SWARM_WORKER_WRAPPER_RE = /^swarm\s+worker\s*[(\uFF08]\s*(.+?)\s*[)\uFF09]$/i;
+const STAGE_GENERIC_SUBAGENT_ROLE_RE = /^(?:worker|subagent|swarm\s+worker)$/i;
+const STAGE_SUBAGENT_TOOL_VERBS = {
+  edit: '编辑',
+  edit_file: '编辑',
+  replace_file_content: '编辑',
+  multi_replace_file_content: '编辑',
+  write: '写入',
+  write_file: '写入',
+  write_to_file: '写入',
+  bash: '执行',
+  run_command: '执行',
+  terminal: '执行',
+  read: '读取',
+  read_file: '读取',
+  view_file: '读取',
+  search: '检索',
+  grep: '检索',
+  grep_search: '检索',
+  rg: '检索',
+  find: '检索',
+  find_by_name: '检索',
+  glob: '检索',
+  search_web: '检索',
+  run_workflow: '工作流',
+  swarm: '协调团队',
+  post_message: '汇报',
+  send_message: '汇报',
+  invoke_subagent: '派发子任务',
+};
+const STAGE_AGENT_DISPLAY_LABELS = {
+  claude: 'Claude',
+  'claude-code': 'Claude',
+  codex: 'Codex',
+  'codex-cli': 'Codex',
+  antigravity: 'Antigravity',
+  agy: 'Antigravity',
+  gemini: 'Gemini',
+  opencode: 'OpenCode',
+  cursor: 'Cursor',
+  qoder: 'Qoder CLI',
+  aider: 'Aider',
+  kimi: 'Kimi',
+  'qwen-code': 'Qwen Code',
+  qwen: 'Qwen Code',
+};
+
+function isOpaqueStageSubagentId(text) {
+  if (typeof text !== 'string') return false;
+  const s = text.trim();
+  if (!s) return false;
+  return STAGE_OPAQUE_UUID_RE.test(s) || STAGE_OPAQUE_HEX_RE.test(s) || STAGE_OPAQUE_SYNTHETIC_ID_RE.test(s);
+}
+
+function cleanStageSubagentName(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (!s) return '';
+  const wrapped = s.match(STAGE_SWARM_WORKER_WRAPPER_RE);
+  if (wrapped) s = wrapped[1].trim();
+  if (!s || isOpaqueStageSubagentId(s)) return '';
+  return s;
+}
+
+function formatStageSubagentToolVerb(toolName) {
+  if (typeof toolName !== 'string') return '';
+  const clean = toolName.trim();
+  if (!clean) return '';
+  const norm = clean.toLowerCase().replace(/[\s-]+/g, '_');
+  if (STAGE_SUBAGENT_TOOL_VERBS[norm]) return STAGE_SUBAGENT_TOOL_VERBS[norm];
+  if (norm.startsWith('browser_') || norm === 'browser') return '浏览器';
+  return clean;
+}
+
+function normalizeStageAgentKey(raw) {
+  if (typeof raw !== 'string') return '';
+  const norm = raw.trim().toLowerCase().replace(/[_\s]+/g, '-');
+  if (norm === 'agy' || norm === 'antigravity-cli') return 'antigravity';
+  if (norm === 'claude-code' || norm === 'claudecode') return 'claude';
+  if (norm === 'codex-cli' || norm === 'openai-codex') return 'codex';
+  if (norm === 'gemini-cli') return 'gemini';
+  return norm;
+}
+
 function resolveStageChildRows(win, model, maxRows = 2) {
   if (!model || typeof model !== 'object') return { rows: [], overflow: 0, total: 0 };
   if (typeof win?.AgentIcons?.formatChildRows === 'function') {
     return win.AgentIcons.formatChildRows(model, { maxRows });
   }
   const now = Date.now();
+  const parentAgentNorm = normalizeStageAgentKey(model.agentType || '');
   const rows = [];
+  const unnamedRows = [];
   for (const sub of (Array.isArray(model.subagents) ? model.subagents : [])) {
     if (!sub) continue;
     if (typeof sub === 'string') {
-      if (sub.trim()) rows.push({ kind: 'subagent', status: 'working', name: sub.trim(), detail: '', timeText: '', expiresAt: 0 });
+      const trimmed = sub.trim();
+      if (!trimmed) continue;
+      const cleanName = cleanStageSubagentName(trimmed);
+      const strRow = { kind: 'subagent', status: 'working', name: cleanName, detail: '', timeText: '', expiresAt: 0 };
+      if (!cleanName) unnamedRows.push(strRow);
+      rows.push(strRow);
       continue;
     }
-    const rawSt = String(sub.status || sub.state || 'working').toLowerCase();
-    if (rawSt === 'done' || rawSt === 'idle' || rawSt === 'ended') continue;
-    const name = String(sub.name || sub.label || sub.role || sub.agentType || sub.id || '子任务').trim();
-    const detail = String(sub.prompt || sub.lastMessage || sub.toolName || '').trim().split(/\r?\n/)[0] || '';
+    if (typeof sub !== 'object') continue;
+    const rawSt = String(sub.status || sub.state || 'working').trim().toLowerCase();
+    if (rawSt === 'done' || rawSt === 'idle' || rawSt === 'ended' || rawSt === 'stopped' || rawSt === 'completed' || rawSt === 'agent_stopped') continue;
+    const subStatus = normalizeStageStatus(rawSt);
+    let name = cleanStageSubagentName(sub.name);
+    if (!name) {
+      const cleanedRole = cleanStageSubagentName(sub.role);
+      if (cleanedRole && !STAGE_GENERIC_SUBAGENT_ROLE_RE.test(cleanedRole)) {
+        name = cleanedRole;
+      }
+    }
+    if (!name && typeof sub.label === 'string') {
+      const rawLabel = sub.label.trim();
+      if (rawLabel && !rawLabel.includes('\n') && !rawLabel.includes('\r')) {
+        const cleanedLabel = cleanStageSubagentName(rawLabel);
+        if (cleanedLabel && cleanedLabel.length <= 24) {
+          name = cleanedLabel;
+        }
+      }
+    }
+    if (!name && typeof sub.agentType === 'string') {
+      const rawSubAgent = sub.agentType.trim();
+      const subAgentNorm = normalizeStageAgentKey(rawSubAgent);
+      if (rawSubAgent && !isOpaqueStageSubagentId(rawSubAgent) && !STAGE_GENERIC_SUBAGENT_ROLE_RE.test(rawSubAgent) && subAgentNorm !== parentAgentNorm) {
+        name = STAGE_AGENT_DISPLAY_LABELS[subAgentNorm] || rawSubAgent;
+      }
+    }
+    let detail = '';
+    const detailCandidates = [sub.toolDetail, sub.prompt, sub.lastMessage, sub.task, sub.label];
+    for (const cand of detailCandidates) {
+      if (typeof cand !== 'string') continue;
+      const firstLine = cand.trim().split(/\r?\n/)[0]?.trim() || '';
+      if (firstLine && !isOpaqueStageSubagentId(firstLine) && (!name || (firstLine !== name && cleanStageSubagentName(firstLine) !== name))) {
+        detail = firstLine;
+        break;
+      }
+    }
+    if (!detail) {
+      const toolVerb = formatStageSubagentToolVerb(sub.toolName);
+      if (toolVerb && toolVerb !== name) detail = toolVerb;
+    }
+    if (!detail) {
+      if (subStatus === 'needs_you') detail = '需确认';
+      else if (subStatus === 'failed') detail = '异常';
+      else if (subStatus === 'monitoring') detail = '监控中';
+      else if (subStatus === 'unconfirmed') detail = '待确认';
+    }
     const started = Number(sub.startedAt || 0) || 0;
-    const timeText = started > 0 && now > started + 1000 ? formatStageDurationCompact(now - started, 'floor') : '';
-    rows.push({ kind: 'subagent', status: normalizeStageStatus(rawSt), name, detail: detail === name ? '' : detail, timeText, expiresAt: 0 });
+    const timeText = started > 0 && now >= started + 1000 ? formatStageDurationCompact(now - started, 'floor') : '';
+    const subRow = { kind: 'subagent', status: subStatus, name, detail, timeText, expiresAt: 0 };
+    if (!name) unnamedRows.push(subRow);
+    rows.push(subRow);
   }
   const anchorFallback = Number(model.stateStartedAt || model.startedAt || model.updatedAt || 0) || 0;
   for (const bg of (Array.isArray(model.backgroundCommands) ? model.backgroundCommands : [])) {
@@ -154,6 +293,27 @@ function resolveStageChildRows(win, model, maxRows = 2) {
       detail = '后台运行';
     }
     rows.push({ kind: isTimer ? 'timer' : 'command', status: 'monitoring', name: label, detail, timeText, expiresAt });
+  }
+  const childRank = { needs_you: 0, permission: 0, failed: 1, working: 2, monitoring: 3, unconfirmed: 4 };
+  rows.sort((a, b) => {
+    const ra = childRank[a.status] ?? 5;
+    const rb = childRank[b.status] ?? 5;
+    if (ra !== rb) return ra - rb;
+    if (a.kind !== b.kind) {
+      if (a.kind === 'subagent') return -1;
+      if (b.kind === 'subagent') return 1;
+    }
+    return 0;
+  });
+  if (unnamedRows.length > 0) {
+    let unnamedIdx = 0;
+    for (const item of rows) {
+      if (item.kind === 'subagent' && !item.name) {
+        unnamedIdx += 1;
+        item.name = unnamedRows.length > 1 ? `子代理 ${unnamedIdx}` : '子代理';
+        if (item.detail === item.name) item.detail = '';
+      }
+    }
   }
   return {
     rows: rows.slice(0, maxRows),
@@ -2140,6 +2300,7 @@ function resolveWorkerVisualMeta(win, worker, matchedGate, status) {
     metaModel: {
       paneId: worker?.pane_id || '',
       serverId: String(worker?.server_id || ''),
+      agentType: String(info.agentType || worker?.agent_type || '').trim(),
       metaItems,
       contextPct,
       contextLevel,
@@ -2763,7 +2924,20 @@ function buildWingCardSignature(entry, { model, status, isActive, enableDrag, ha
   const subSig = Array.isArray(model.subagents)
     ? model.subagents.map((s) => (typeof s === 'string'
       ? s
-      : [s?.id || '', s?.name || s?.label || '', s?.status || s?.state || '', s?.prompt || '', s?.lastMessage || '', s?.toolName || '', s?.startedAt || 0]))
+      : [
+        s?.id || s?.agentId || '',
+        s?.name || '',
+        s?.role || '',
+        s?.label || '',
+        s?.agentType || '',
+        s?.status || s?.state || '',
+        s?.toolDetail || '',
+        s?.prompt || '',
+        s?.lastMessage || '',
+        s?.task || '',
+        s?.toolName || '',
+        s?.startedAt || 0,
+      ]))
     : [];
   const bgSig = Array.isArray(model.backgroundCommands)
     ? model.backgroundCommands.map((b) => (typeof b === 'string'
@@ -2776,6 +2950,7 @@ function buildWingCardSignature(entry, { model, status, isActive, enableDrag, ha
   return JSON.stringify([
     entry.paneId || '',
     model.serverId || '',
+    model.agentType || '',
     normStatus || '',
     model.interactiveKind || '',
     model.interactivePrompt || '',

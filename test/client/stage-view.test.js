@@ -6269,4 +6269,166 @@ describe('Stage cards full parity (team wing, group dedup & children, compact, h
 
     dom.window.close();
   });
+
+  it('aligns stage child-row fallback without AgentIcons (hiding opaque IDs, stripping Swarm Worker, preferring toolDetail/task, numbering unnamed) and invalidates wing cache on subagent metadata updates', () => {
+    const dom = new JSDOM('<div id="host"></div>', { url: 'https://panel.test' });
+    const doc = dom.window.document;
+    const host = doc.getElementById('host');
+    const onSelect = vi.fn();
+
+    // 1. Single UUID-only subagent + run_command -> never exposes dfec22e6, falls back to 子代理 · 执行
+    const uuidCard = createWingCard(doc, makeMockEntry(doc, '%11', 0, 'Agy'), {
+      status: 'working',
+      cardModel: {
+        paneId: '%11', index: 0, title: 'Agy', status: 'working', agentType: 'antigravity', serverId: 'local',
+        subagents: [
+          { id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', agentType: 'antigravity', status: 'working', toolName: 'run_command' },
+        ],
+        backgroundCommands: [],
+        metaItems: [],
+      },
+      onSelect,
+    });
+    expect(uuidCard.querySelector('.seam-wing-child-name')?.textContent).toBe('子代理');
+    expect(uuidCard.querySelector('.seam-wing-child-detail')?.textContent).toBe('· 执行');
+    expect(uuidCard.textContent).not.toContain('dfec22e6');
+
+    // 2. Named + toolDetail and Swarm Worker role + task
+    const namedCard = createWingCard(doc, makeMockEntry(doc, '%12', 1, 'Agy'), {
+      status: 'working',
+      cardModel: {
+        paneId: '%12', index: 1, title: 'Agy', status: 'working', agentType: 'antigravity', serverId: 'local',
+        subagents: [
+          { id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', name: 'layout-fixer', status: 'working', toolName: 'edit_file', toolDetail: '编辑 workbench.css' },
+          { id: 'aa11bb22-1866-44d6-b39e-a76cc8ec5297', role: 'Swarm Worker (ui-verifier)', status: 'working', task: 'Verify UI fixes', toolName: 'run_command' },
+        ],
+        backgroundCommands: [],
+        metaItems: [],
+      },
+      onSelect,
+    });
+    const namedRows = [...namedCard.querySelectorAll('.seam-wing-children .seam-wing-child')];
+    expect(namedRows).toHaveLength(2);
+    expect(namedRows[0].querySelector('.seam-wing-child-name')?.textContent).toBe('layout-fixer');
+    expect(namedRows[0].querySelector('.seam-wing-child-detail')?.textContent).toBe('· 编辑 workbench.css');
+    expect(namedRows[1].querySelector('.seam-wing-child-name')?.textContent).toBe('ui-verifier');
+    expect(namedRows[1].querySelector('.seam-wing-child-detail')?.textContent).toBe('· Verify UI fixes');
+
+    // 2b. Legitimate English hex-letter words, numbers, and prefixed names are preserved (not mistaken for opaque IDs)
+    const nonOpaqueCard = createWingCard(doc, makeMockEntry(doc, '%14', 3, 'Agy'), {
+      status: 'working',
+      cardModel: {
+        paneId: '%14', index: 3, title: 'Agy', status: 'working', agentType: 'antigravity', serverId: 'local',
+        subagents: [
+          { id: 's1', name: 'facade', status: 'working', task: 'decade' },
+          { id: 's2', name: 'worker-facade', status: 'working', task: '123456' },
+        ],
+        backgroundCommands: [],
+        metaItems: [],
+      },
+      onSelect,
+    });
+    const nonOpaqueRows = [...nonOpaqueCard.querySelectorAll('.seam-wing-children .seam-wing-child')];
+    expect(nonOpaqueRows.map((r) => [
+      r.querySelector('.seam-wing-child-name')?.textContent,
+      r.querySelector('.seam-wing-child-detail')?.textContent,
+    ])).toEqual([
+      ['facade', '· decade'],
+      ['worker-facade', '· 123456'],
+    ]);
+
+    // 3. Multiple unnamed subagents -> 子代理 1 / 子代理 2 (no hex IDs)
+    const unnamedMultiCard = createWingCard(doc, makeMockEntry(doc, '%13', 2, 'Agy'), {
+      status: 'working',
+      cardModel: {
+        paneId: '%13', index: 2, title: 'Agy', status: 'working', agentType: 'antigravity', serverId: 'local',
+        subagents: [
+          { id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', status: 'working', toolName: 'view_file' },
+          { id: 'sub-1700000000000-2', status: 'working', toolName: 'replace_file_content' },
+        ],
+        backgroundCommands: [],
+        metaItems: [],
+      },
+      onSelect,
+    });
+    const multiRows = [...unnamedMultiCard.querySelectorAll('.seam-wing-children .seam-wing-child')];
+    expect(multiRows.map((r) => [
+      r.querySelector('.seam-wing-child-name')?.textContent,
+      r.querySelector('.seam-wing-child-detail')?.textContent,
+    ])).toEqual([
+      ['子代理 1', '· 读取'],
+      ['子代理 2', '· 编辑'],
+    ]);
+    expect(unnamedMultiCard.textContent).not.toMatch(/dfec22e6|sub-1700000000000/);
+
+    // 4. buildWingCardSignature invalidates cockpit cache on subagent name / role / toolDetail / task updates
+    const active = makeMockEntry(doc, '%1', 0, 'Main');
+    const bg = makeMockEntry(doc, '%2', 1, 'Agent');
+    let bgModel = {
+      paneId: '%2', index: 1, title: 'Agent', status: 'working', compact: false, serverId: 'local', agentType: 'antigravity',
+      subagents: [{ id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', status: 'working', toolName: 'view_file', toolDetail: '读取 foo.js' }],
+      backgroundCommands: [],
+      metaItems: [],
+    };
+    renderCockpitView({
+      doc, host, activeEntry: active, bgEntries: [bg], cockpitLayout: 'right',
+      getStatus: () => bgModel.status,
+      getCardModel: () => bgModel,
+      onSelect,
+    });
+    const card0 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(card0.querySelector('.seam-wing-child-name')?.textContent).toBe('子代理');
+    expect(card0.querySelector('.seam-wing-child-detail')?.textContent).toBe('· 读取 foo.js');
+
+    // Updating toolDetail invalidates cache and refreshes displayed action
+    bgModel = {
+      ...bgModel,
+      subagents: [{ id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', status: 'working', toolName: 'edit_file', toolDetail: '编辑 bar.css' }],
+    };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const card1 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(card1).not.toBe(card0);
+    expect(card1.querySelector('.seam-wing-child-detail')?.textContent).toBe('· 编辑 bar.css');
+
+    // Updating role invalidates cache and refreshes displayed name
+    bgModel = {
+      ...bgModel,
+      subagents: [{ id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', role: 'Swarm Worker (ui-verifier)', status: 'working', toolDetail: '编辑 bar.css' }],
+    };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const card2 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(card2).not.toBe(card1);
+    expect(card2.querySelector('.seam-wing-child-name')?.textContent).toBe('ui-verifier');
+
+    // Updating name invalidates cache and refreshes displayed name
+    bgModel = {
+      ...bgModel,
+      subagents: [{ id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', name: 'layout-fixer', role: 'Swarm Worker (ui-verifier)', status: 'working', toolDetail: '编辑 bar.css' }],
+    };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const card3 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(card3).not.toBe(card2);
+    expect(card3.querySelector('.seam-wing-child-name')?.textContent).toBe('layout-fixer');
+
+    // Updating task invalidates cache when toolDetail is absent
+    bgModel = {
+      ...bgModel,
+      subagents: [{ id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', name: 'layout-fixer', status: 'working', task: '检查窄屏布局' }],
+    };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const card4 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(card4).not.toBe(card3);
+    expect(card4.querySelector('.seam-wing-child-detail')?.textContent).toBe('· 检查窄屏布局');
+
+    bgModel = {
+      ...bgModel,
+      subagents: [{ id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', name: 'layout-fixer', status: 'working', task: '修复卡片边距' }],
+    };
+    refreshWingContainer(host, { bgEntries: [bg] });
+    const card5 = host.querySelector('.seam-wing-card[data-pane-id="%2"]');
+    expect(card5).not.toBe(card4);
+    expect(card5.querySelector('.seam-wing-child-detail')?.textContent).toBe('· 修复卡片边距');
+
+    dom.window.close();
+  });
 });

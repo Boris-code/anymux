@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
+import { createAgentEventService } from '../../lib/agent-events.js';
+import { fusePaneAgentStatus } from '../../lib/agent-status.js';
 import { buildPaneCardModel, buildPaneGroupCardModel } from '../../plugins/workbench/client/stage-card-model.js';
 import { createWingCard, renderCockpitView } from '../../plugins/workbench/client/stage-view.js';
 
@@ -155,6 +159,288 @@ describe('Shared interactive prompt parser & child-row formatter', () => {
     expect(formatted.rows[0]).toMatchObject({ name: 'verifier', status: 'permission', kind: 'subagent' });
     expect(formatted.rows[1]).toMatchObject({ name: 'ui-review', detail: '排查窄屏截断', timeText: '2m', kind: 'subagent' });
     expect(formatted.rows[2]).toMatchObject({ name: '25m timer', kind: 'timer', timeText: '剩余 14m' });
+  });
+
+  it('never leaks opaque UUID/hex subagent IDs, strips Swarm Worker wrappers, formats toolDetail/task/verbs, and numbers multiple unnamed subagents', () => {
+    const w = bootUiDom({ withNotifications: false, extraHtml: '<div id="stage-host"></div>' });
+    const icons = w.AgentIcons;
+    const now = 1_700_000_000_000;
+
+    // 1. Opaque ID detection & name cleanup helpers
+    expect(icons.isOpaqueSubagentId('dfec22e6-1866-44d6-b39e-a76cc8ec5297')).toBe(true);
+    expect(icons.isOpaqueSubagentId('dfec22e6')).toBe(true);
+    expect(icons.isOpaqueSubagentId('a1b2c3')).toBe(true);
+    expect(icons.isOpaqueSubagentId('deadbeefdeadbeef')).toBe(true);
+    expect(icons.isOpaqueSubagentId('sub-1700000000000-1')).toBe(true);
+    expect(icons.isOpaqueSubagentId('worker-dfec22e6')).toBe(true);
+    expect(icons.isOpaqueSubagentId('layout-fixer')).toBe(false);
+    expect(icons.isOpaqueSubagentId('sub-a')).toBe(false);
+    // Legitimate hex-letter English words, plain numbers, and prefixed names must NOT be misclassified as opaque IDs
+    for (const validName of ['cafe', 'dead', 'feed', 'facade', 'decade', 'beaded', 'deface', '123456', '20261223', 'worker-facade', 'agent-decade', 'task-123456']) {
+      expect(icons.isOpaqueSubagentId(validName)).toBe(false);
+      expect(icons.cleanSubagentName(validName)).toBe(validName);
+    }
+    expect(icons.cleanSubagentName('Swarm Worker (layout-fixer)')).toBe('layout-fixer');
+    expect(icons.cleanSubagentName('Swarm Worker (facade)')).toBe('facade');
+    expect(icons.cleanSubagentName('Swarm Worker (dfec22e6)')).toBe('');
+    expect(icons.cleanSubagentName('dfec22e6-1866-44d6-b39e-a76cc8ec5297')).toBe('');
+
+    // 2. Extended tool verb mappings
+    expect(icons.formatSubagentToolVerb('view_file')).toBe('读取');
+    expect(icons.formatSubagentToolVerb('replace_file_content')).toBe('编辑');
+    expect(icons.formatSubagentToolVerb('multi_replace_file_content')).toBe('编辑');
+    expect(icons.formatSubagentToolVerb('grep_search')).toBe('检索');
+    expect(icons.formatSubagentToolVerb('find_by_name')).toBe('检索');
+    expect(icons.formatSubagentToolVerb('search_web')).toBe('检索');
+    expect(icons.formatSubagentToolVerb('run_workflow')).toBe('工作流');
+    expect(icons.formatSubagentToolVerb('swarm')).toBe('协调团队');
+    expect(icons.formatSubagentToolVerb('post_message')).toBe('汇报');
+    expect(icons.formatSubagentToolVerb('send_message')).toBe('汇报');
+    expect(icons.formatSubagentToolVerb('invoke_subagent')).toBe('派发子任务');
+    expect(icons.formatSubagentToolVerb('browser_navigate')).toBe('浏览器');
+
+    // 3. Single UUID-only subagent with run_command -> never exposes dfec22e6, falls back to 子代理 · 执行
+    const uuidOnly = icons.formatChildRows({
+      agentType: 'antigravity',
+      subagents: [
+        { id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', agentType: 'antigravity', status: 'working', toolName: 'run_command', startedAt: now - 45_000 },
+      ],
+    }, { now, maxRows: 5 });
+    expect(uuidOnly.rows).toHaveLength(1);
+    expect(uuidOnly.rows[0]).toMatchObject({ name: '子代理', detail: '执行', timeText: '45s' });
+    expect(uuidOnly.rows[0].name).not.toContain('dfec22e6');
+
+    // 4. Named + toolDetail, Swarm Worker role + task, short label, cross-agentType, generic role ignored, long label moves to detail
+    const rich = icons.formatChildRows({
+      agentType: 'antigravity',
+      subagents: [
+        { id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', name: 'layout-fixer', status: 'working', toolName: 'edit_file', toolDetail: '编辑 workbench.css', startedAt: now - 15_000 },
+        { id: '99aa11bb-1866-44d6-b39e-a76cc8ec5297', role: 'Swarm Worker (ui-verifier)', status: 'working', task: 'Verify UI fixes', toolName: 'run_command' },
+        { id: 'sub-1700000000000-3', role: 'worker', agentType: 'codex', status: 'working', toolName: 'view_file' },
+        { id: 'sub-1700000000000-4', label: 'lint-check', status: 'working', toolName: 'grep_search' },
+        { id: 'sub-1700000000000-5', role: 'subagent', label: '检查整个侧边栏实时子代理任务在窄屏下的截断和溢出表现', status: 'working' },
+      ],
+    }, { now, maxRows: 10 });
+    expect(rich.rows.map((r) => [r.name, r.detail])).toEqual([
+      ['layout-fixer', '编辑 workbench.css'],
+      ['ui-verifier', 'Verify UI fixes'],
+      ['Codex', '读取'],
+      ['lint-check', '检索'],
+      ['子代理', '检查整个侧边栏实时子代理任务在窄屏下的截断和溢出表现'],
+    ]);
+
+    // 5. Multiple unnamed subagents (UUID, hex, synthetic ID, string opaque ID) -> 子代理 1 / 子代理 2 / 子代理 3
+    const multiUnnamed = icons.formatChildRows({
+      agentType: 'antigravity',
+      subagents: [
+        { id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', status: 'working', label: 'dfec22e6', toolName: 'run_command' },
+        { id: '1234abcd', name: '1234abcd', status: 'working', toolName: 'replace_file_content' },
+        'sub-1700000000000-9',
+      ],
+    }, { now, maxRows: 5 });
+    expect(multiUnnamed.rows.map((r) => [r.name, r.detail])).toEqual([
+      ['子代理 1', '执行'],
+      ['子代理 2', '编辑'],
+      ['子代理 3', ''],
+    ]);
+    expect(multiUnnamed.rows.map((r) => r.name).join(' ')).not.toMatch(/dfec22e6|1234abcd|sub-1700000000000/);
+
+    // 6. End-to-end UI rendering consistency across Live Strip + Stage wing card
+    w.Store.setWorkspace('local', {
+      provider: 'tmux',
+      instanceId: '11:22',
+      actions: {},
+      sessions: [{
+        id: '$1',
+        name: 'work',
+        windows: [{ id: '@1', index: 0, name: 'dev', panes: [{ id: '%6', index: 0, command: 'agy', active: true }] }],
+      }],
+    });
+    const paneInfo = {
+      paneId: '%6',
+      agentType: 'antigravity',
+      appKind: 'antigravity',
+      status: 'working',
+      subagents: [
+        { id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297', status: 'working', toolName: 'run_command' },
+        { id: 'aa11bb22-1866-44d6-b39e-a76cc8ec5297', name: 'layout-fixer', status: 'working', toolDetail: '编辑 workbench.css' },
+        { id: 'cc33dd44-1866-44d6-b39e-a76cc8ec5297', role: 'Swarm Worker (ui-verifier)', status: 'working', task: 'Verify UI fixes' },
+      ],
+      updatedAt: now,
+    };
+    w.AgentStatus.setSnapshot('local', {
+      hasAgents: true,
+      serverInstance: '11:22',
+      updatedAt: now,
+      panes: { '%6': paneInfo },
+      windows: { '@1': { windowId: '@1', status: 'working', appKind: 'antigravity', agentCount: 1 } },
+      sessions: { '$1': { sessionId: '$1', status: 'working', agentCount: 1 } },
+    });
+
+    const tree = w.document.getElementById('tree');
+    tree.innerHTML = w.AppShell._renderTree('local', { name: 'terminal', params: { serverId: 'local', sessionId: '$1', windowId: '@1' } });
+    const liveChildren = [...tree.querySelectorAll('.sb-live-entry[data-pane="%6"] .tree-agent-child:not(.is-overflow)')];
+    expect(liveChildren).toHaveLength(3);
+    expect(liveChildren[0].querySelector('.agent-child-name')?.textContent).toBe('子代理');
+    expect(liveChildren[0].querySelector('.agent-child-detail')?.textContent).toBe('执行');
+    expect(liveChildren[1].querySelector('.agent-child-name')?.textContent).toBe('layout-fixer');
+    expect(liveChildren[1].querySelector('.agent-child-detail')?.textContent).toBe('编辑 workbench.css');
+    expect(liveChildren[2].querySelector('.agent-child-name')?.textContent).toBe('ui-verifier');
+    expect(liveChildren[2].querySelector('.agent-child-detail')?.textContent).toBe('Verify UI fixes');
+    expect(tree.textContent).not.toContain('dfec22e6');
+
+    const cardModel = buildPaneCardModel({ paneId: '%6', meta: { index: 0, command: 'agy', cwd: '/repo' } }, {
+      global: w,
+      serverId: 'local',
+      agentInfo: paneInfo,
+      now,
+    });
+    const wingCard = createWingCard(w.document, { paneId: '%6', meta: { index: 0, command: 'agy' } }, { cardModel });
+    const wingRows = [...wingCard.querySelectorAll('.seam-wing-children .seam-wing-child')];
+    expect(wingRows).toHaveLength(2);
+    expect(wingRows[0].querySelector('.seam-wing-child-name')?.textContent).toBe('子代理');
+    expect(wingRows[0].querySelector('.seam-wing-child-detail')?.textContent).toBe('· 执行');
+    expect(wingRows[1].querySelector('.seam-wing-child-name')?.textContent).toBe('layout-fixer');
+    expect(wingRows[1].querySelector('.seam-wing-child-detail')?.textContent).toBe('· 编辑 workbench.css');
+    expect(wingCard.textContent).not.toContain('dfec22e6');
+  });
+
+  it('connects backend metadata resolution and fusion end-to-end: prefers live toolDetail over plan task, falls back to task on empty toolDetail, and never leaks opaque IDs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anymux-e2e-subagent-'));
+    const brainDir = join(dir, 'brain');
+    const stateFile = join(dir, 'agent-states.json');
+    const rootUuid = '1796007f-0445-4ef3-8c34-bcf28d92cc38';
+    const childUuid = 'dfec22e6-1866-44d6-b39e-a76cc8ec5297';
+    try {
+      const sysGen = join(brainDir, rootUuid, '.system_generated');
+      mkdirSync(join(sysGen, 'subagents'), { recursive: true });
+      mkdirSync(join(sysGen, 'swarm'), { recursive: true });
+      writeFileSync(join(sysGen, 'subagents', `${childUuid}.json`), JSON.stringify({
+        conversationId: childUuid,
+        subagentDescriptor: { typeName: 'worker', role: 'Swarm Worker (layout-fixer)' },
+      }), 'utf8');
+      writeFileSync(join(sysGen, 'swarm', 'members.json'), JSON.stringify({
+        members: { 'layout-fixer': { conversation_id: childUuid, role: 'worker' } },
+      }), 'utf8');
+      writeFileSync(join(sysGen, 'swarm', 'plan.json'), JSON.stringify({
+        tasks: { 'layout-fixer': '修复侧边栏与驾驶舱对齐' },
+      }), 'utf8');
+
+      let now = 1_760_000_000_000;
+      const service = createAgentEventService({ antigravityBrainDir: brainDir, now: () => now });
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreInvocation',
+        paneId: '%88',
+        conversationId: rootUuid,
+        lastUserInput: '优化界面',
+      });
+      now += 1_000;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%88',
+        conversationId: childUuid,
+        parentConversationId: rootUuid,
+        toolCall: { name: 'edit_file', args: { Path: '/repo/plugins/ui/workbench.css' } },
+      });
+
+      const fusedEdit = fusePaneAgentStatus({
+        pane: { id: '%88', command: 'agy', title: 'agy', path: '/repo', windowId: '@8' },
+        processMatch: { agentType: 'antigravity', pid: 880, command: 'agy' },
+        hookState: service.getPaneState('%88'),
+        now: now + 5_000,
+      });
+
+      const w = bootUiDom({ withNotifications: false });
+      const editRows = w.AgentIcons.formatChildRows(fusedEdit, { now: now + 5_000, maxRows: 5 });
+      expect(editRows.rows).toHaveLength(1);
+      expect(editRows.rows[0]).toMatchObject({
+        name: 'layout-fixer',
+        detail: '编辑 workbench.css',
+        timeText: '5s',
+      });
+      const editHtml = w.AppShell._renderAgentChildrenHtml(fusedEdit, { now: now + 5_000, maxRows: 5 });
+      expect(editHtml).toContain('layout-fixer');
+      expect(editHtml).toContain('编辑 workbench.css');
+      expect(editHtml).not.toContain('dfec22e6');
+
+      // Switch to a tool with no toolDetail -> backend clears stale toolDetail, UI falls back to plan.json task
+      now += 10_000;
+      service.ingest({
+        agent: 'antigravity',
+        event: 'PreToolUse',
+        paneId: '%88',
+        conversationId: childUuid,
+        parentConversationId: rootUuid,
+        toolCall: { name: 'read_board', args: {} },
+      });
+      const fusedFallback = fusePaneAgentStatus({
+        pane: { id: '%88', command: 'agy', title: 'agy', path: '/repo', windowId: '@8' },
+        processMatch: { agentType: 'antigravity', pid: 880, command: 'agy' },
+        hookState: service.getPaneState('%88'),
+        now: now + 5_000,
+      });
+      const fallbackRows = w.AgentIcons.formatChildRows(fusedFallback, { now: now + 5_000, maxRows: 5 });
+      expect(fallbackRows.rows).toHaveLength(1);
+      expect(fallbackRows.rows[0]).toMatchObject({
+        name: 'layout-fixer',
+        detail: '修复侧边栏与驾驶舱对齐',
+      });
+      const fallbackHtml = w.AppShell._renderAgentChildrenHtml(fusedFallback, { now: now + 5_000, maxRows: 5 });
+      expect(fallbackHtml).toContain('layout-fixer');
+      expect(fallbackHtml).toContain('修复侧边栏与驾驶舱对齐');
+      expect(fallbackHtml).not.toContain('dfec22e6');
+
+      // Legacy 3-tuple persisted state with only sessionId (no mainConversationId) enriches and renders cleanly
+      writeFileSync(stateFile, JSON.stringify({
+        version: 1,
+        savedAt: now,
+        panes: {
+          '%89': {
+            paneId: '%89',
+            agentType: 'antigravity',
+            source: 'antigravity',
+            origin: 'hook',
+            state: 'agent_running',
+            status: 'working',
+            mainStatus: 'working',
+            event: 'PreToolUse',
+            sessionId: rootUuid,
+            subagents: [[childUuid, 'working', 'antigravity']],
+            updatedAt: now,
+          },
+        },
+      }), 'utf8');
+      const restoredSvc = createAgentEventService({
+        antigravityBrainDir: brainDir,
+        filePath: stateFile,
+        now: () => now + 2_000,
+      });
+      const fusedRestored = fusePaneAgentStatus({
+        pane: { id: '%89', command: 'agy', title: 'agy', path: '/repo', windowId: '@8' },
+        processMatch: { agentType: 'antigravity', pid: 881, command: 'agy' },
+        hookState: restoredSvc.getPaneState('%89'),
+        now: now + 2_000,
+      });
+      const restoredRows = w.AgentIcons.formatChildRows(fusedRestored, { now: now + 2_000, maxRows: 5 });
+      expect(restoredRows.rows[0]).toMatchObject({
+        name: 'layout-fixer',
+        detail: '修复侧边栏与驾驶舱对齐',
+      });
+      const restoredCardModel = buildPaneCardModel({ paneId: '%89', meta: { index: 0, command: 'agy', cwd: '/repo' } }, {
+        global: w,
+        serverId: 'local',
+        agentInfo: fusedRestored,
+        now: now + 2_000,
+      });
+      const restoredWingCard = createWingCard(w.document, { paneId: '%89', meta: { index: 0, command: 'agy' } }, { cardModel: restoredCardModel });
+      expect(restoredWingCard.querySelector('.seam-wing-child-name')?.textContent).toBe('layout-fixer');
+      expect(restoredWingCard.querySelector('.seam-wing-child-detail')?.textContent).toBe('· 修复侧边栏与驾驶舱对齐');
+      expect(restoredWingCard.textContent).not.toContain('dfec22e6');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

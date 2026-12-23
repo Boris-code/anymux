@@ -578,18 +578,71 @@
     return Math.round(num * 1000);
   }
 
+  var OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  var OPAQUE_HEX_RE = /^(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,15}|[0-9a-f]{16,40})$/i;
+  var OPAQUE_SYNTHETIC_ID_RE = /^(?:sub-\d+-\d+|(?:sub|subagent|agent|task|worker|call|toolu)[-_](?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,15}|[0-9a-f]{16,40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+-\d+))$/i;
+  var SWARM_WORKER_WRAPPER_RE = /^swarm\s+worker\s*[(\uFF08]\s*(.+?)\s*[)\uFF09]$/i;
+  var GENERIC_SUBAGENT_ROLE_RE = /^(?:worker|subagent|swarm\s+worker)$/i;
+
+  function isOpaqueSubagentId(text) {
+    if (typeof text !== 'string') return false;
+    var s = text.trim();
+    if (!s) return false;
+    return OPAQUE_UUID_RE.test(s) || OPAQUE_HEX_RE.test(s) || OPAQUE_SYNTHETIC_ID_RE.test(s);
+  }
+
+  function cleanSubagentName(raw) {
+    if (typeof raw !== 'string') return '';
+    var s = raw.trim();
+    if (!s) return '';
+    var wrapped = s.match(SWARM_WORKER_WRAPPER_RE);
+    if (wrapped) s = wrapped[1].trim();
+    if (!s || isOpaqueSubagentId(s)) return '';
+    return s;
+  }
+
   function formatSubagentToolVerb(toolName) {
     if (!toolName || typeof toolName !== 'string') return '';
     var clean = toolName.trim();
     if (!clean) return '';
     var norm = clean.toLowerCase().replace(/[\s-]+/g, '_');
     var map = {
-      edit: '编辑', edit_file: '编辑', write: '写入', write_file: '写入',
-      bash: '执行', run_command: '执行', terminal: '执行',
-      read: '读取', read_file: '读取',
-      search: '检索', grep: '检索', rg: '检索', find: '检索', glob: '检索',
+      edit: '编辑',
+      edit_file: '编辑',
+      replace_file_content: '编辑',
+      multi_replace_file_content: '编辑',
+      write: '写入',
+      write_file: '写入',
+      write_to_file: '写入',
+      bash: '执行',
+      run_command: '执行',
+      terminal: '执行',
+      read: '读取',
+      read_file: '读取',
+      view_file: '读取',
+      search: '检索',
+      grep: '检索',
+      grep_search: '检索',
+      rg: '检索',
+      find: '检索',
+      find_by_name: '检索',
+      glob: '检索',
+      search_web: '检索',
+      run_workflow: '工作流',
+      swarm: '协调团队',
+      post_message: '汇报',
+      send_message: '汇报',
+      invoke_subagent: '派发子任务',
     };
-    return map[norm] || clean;
+    if (map[norm]) return map[norm];
+    if (norm.indexOf('browser_') === 0 || norm === 'browser') return '浏览器';
+    return clean;
+  }
+
+  function firstSanitizedLine(raw, status) {
+    var cleaned = sanitizePreviewText(raw || '', status);
+    if (!cleaned) return '';
+    return cleaned.split(/\r?\n/)[0].trim();
   }
 
   function normalizeChildStatus(raw) {
@@ -609,7 +662,11 @@
     var maxRows = Number.isInteger(opts.maxRows) && opts.maxRows > 0 ? opts.maxRows : 3;
     if (!info || typeof info !== 'object') return { rows: [], overflow: 0, total: 0 };
 
+    var parentAgentRaw = info.agentType || (isAgentKind(normalizeAgentType(info.appKind)) ? info.appKind : '');
+    var parentAgentNorm = normalizeAgentType(parentAgentRaw) || String(parentAgentRaw || '').trim().toLowerCase();
+
     var collected = [];
+    var unnamedRows = [];
     var subagents = Array.isArray(info.subagents) ? info.subagents : [];
     for (var i = 0; i < subagents.length; i += 1) {
       var sub = subagents[i];
@@ -617,46 +674,84 @@
       if (typeof sub === 'string') {
         var subStr = sub.trim();
         if (!subStr) continue;
-        collected.push({
+        var cleanStrName = cleanSubagentName(subStr);
+        var strRow = {
           id: 'sub:' + i,
           kind: 'subagent',
           status: 'working',
-          name: subStr,
+          name: cleanStrName,
           detail: '',
           timeText: '',
           startedAt: 0,
           updatedAt: 0,
           expiresAt: 0,
-        });
+        };
+        if (!cleanStrName) unnamedRows.push(strRow);
+        collected.push(strRow);
         continue;
       }
       if (typeof sub !== 'object') continue;
       var subStatus = normalizeChildStatus(sub.status || sub.state);
       if (subStatus === 'done') continue;
       var rawId = String(sub.id || sub.agentId || ('sub-' + (i + 1)));
-      var shortId = rawId.length > 10 ? rawId.slice(0, 8) : rawId;
-      var name = String(sub.name || sub.label || sub.role || '').trim();
-      if (!name && sub.agentType) name = labelOf(normalizeAgentType(sub.agentType) || sub.agentType);
-      if (!name) name = shortId || ('子任务 ' + (i + 1));
+      var name = cleanSubagentName(sub.name);
+      if (!name) {
+        var cleanedRole = cleanSubagentName(sub.role);
+        if (cleanedRole && !GENERIC_SUBAGENT_ROLE_RE.test(cleanedRole)) {
+          name = cleanedRole;
+        }
+      }
+      if (!name && typeof sub.label === 'string') {
+        var rawLabel = sub.label.trim();
+        if (rawLabel && rawLabel.indexOf('\n') < 0 && rawLabel.indexOf('\r') < 0) {
+          var cleanedLabel = cleanSubagentName(rawLabel);
+          if (cleanedLabel && cleanedLabel.length <= 24) {
+            name = cleanedLabel;
+          }
+        }
+      }
+      if (!name && typeof sub.agentType === 'string') {
+        var rawSubAgent = sub.agentType.trim();
+        var subAgentNorm = normalizeAgentType(rawSubAgent) || rawSubAgent.toLowerCase();
+        if (rawSubAgent && !isOpaqueSubagentId(rawSubAgent) && !GENERIC_SUBAGENT_ROLE_RE.test(rawSubAgent) && subAgentNorm !== parentAgentNorm) {
+          name = labelOf(normalizeAgentType(rawSubAgent) || rawSubAgent);
+        }
+      }
       var subStartedAt = Number(sub.startedAt || 0) || 0;
       var subUpdatedAt = Number(sub.updatedAt || 0) || 0;
-      var promptClean = sanitizePreviewText(sub.prompt || sub.lastMessage || '', subStatus);
-      var firstPromptLine = promptClean ? promptClean.split(/\r?\n/)[0].trim() : '';
-      var toolVerb = formatSubagentToolVerb(sub.toolName);
-      var detail = firstPromptLine || toolVerb;
+      var detail = '';
+      var toolDetailLine = firstSanitizedLine(sub.toolDetail, subStatus);
+      if (toolDetailLine && !isOpaqueSubagentId(toolDetailLine) && (!name || (toolDetailLine !== name && cleanSubagentName(toolDetailLine) !== name))) {
+        detail = toolDetailLine;
+      }
+      if (!detail) {
+        var textCandidates = [sub.prompt, sub.lastMessage, sub.task, sub.label];
+        for (var c = 0; c < textCandidates.length; c += 1) {
+          var candLine = firstSanitizedLine(textCandidates[c], subStatus);
+          if (candLine && !isOpaqueSubagentId(candLine) && (!name || (candLine !== name && cleanSubagentName(candLine) !== name))) {
+            detail = candLine;
+            break;
+          }
+        }
+      }
+      if (!detail) {
+        var toolVerb = formatSubagentToolVerb(sub.toolName);
+        if (toolVerb && toolVerb !== name) {
+          detail = toolVerb;
+        }
+      }
       if (!detail) {
         if (subStatus === 'permission') detail = '需确认';
         else if (subStatus === 'failed') detail = '异常';
         else if (subStatus === 'monitoring') detail = '监控中';
         else if (subStatus === 'unconfirmed') detail = '待确认';
       }
-      if (detail === name) detail = '';
       var timeText = '';
       if (subStartedAt > 0 && now >= subStartedAt) {
         var elapsed = now - subStartedAt;
         if (elapsed >= 1000) timeText = formatDurationCompact(elapsed, 'floor');
       }
-      collected.push({
+      var subRow = {
         id: rawId,
         kind: 'subagent',
         status: subStatus,
@@ -666,7 +761,9 @@
         startedAt: subStartedAt,
         updatedAt: subUpdatedAt,
         expiresAt: 0,
-      });
+      };
+      if (!name) unnamedRows.push(subRow);
+      collected.push(subRow);
     }
 
     var bgCommands = Array.isArray(info.backgroundCommands) ? info.backgroundCommands : [];
@@ -745,6 +842,18 @@
       }
       return 0;
     });
+
+    if (unnamedRows.length > 0) {
+      var unnamedIdx = 0;
+      for (var u = 0; u < collected.length; u += 1) {
+        var item = collected[u];
+        if (item.kind === 'subagent' && !item.name) {
+          unnamedIdx += 1;
+          item.name = unnamedRows.length > 1 ? ('子代理 ' + unnamedIdx) : '子代理';
+          if (item.detail === item.name) item.detail = '';
+        }
+      }
+    }
 
     var total = collected.length;
     var visible = collected.slice(0, maxRows);
@@ -1990,6 +2099,9 @@
     isSafeMenuKey: isSafeMenuKey,
     sanitizePreviewText: sanitizePreviewText,
     formatDurationCompact: formatDurationCompact,
+    isOpaqueSubagentId: isOpaqueSubagentId,
+    cleanSubagentName: cleanSubagentName,
+    formatSubagentToolVerb: formatSubagentToolVerb,
     formatChildRows: formatChildRows,
     parseInteractivePrompt: parseInteractivePrompt,
     mountInteractivePrompt: mountInteractivePrompt,

@@ -2203,5 +2203,100 @@ describe('StatusMonitor', () => {
         h.cleanup();
       }
     });
+
+    it('broadcasts agent-status snapshots when a subagent updates toolDetail under the same toolName or backfills task', async () => {
+      const nowRef = { now: 1_700_000_500_000 };
+      vi.setSystemTime(nowRef.now);
+      const h = makeMonitorHarness({ nowRef });
+      const rootUuid = '1796007f-0445-4ef3-8c34-bcf28d92cc38';
+      const childUuid = 'dfec22e6-1866-44d6-b39e-a76cc8ec5297';
+      try {
+        h.setTopology({
+          panes: new Map([
+            ['$1', [{ windowIndex: 0, paneId: '%5', command: 'agy', title: 'agy', path: '/repo', pid: 500 }]],
+          ]),
+        });
+        h.agentEvents.ingest({
+          agent: 'antigravity',
+          event: 'PreInvocation',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+          conversationId: rootUuid,
+          lastUserInput: 'Fix layout',
+        });
+        h.agentEvents.ingest({
+          agent: 'antigravity',
+          event: 'PreToolUse',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+          conversationId: childUuid,
+          parentConversationId: rootUuid,
+          toolCall: { name: 'edit_file', args: { Path: '/repo/a.css' } },
+        });
+        await h.m.poll();
+
+        const agentStatusMsgs = () => h.ws.send.mock.calls
+          .map(([raw]) => JSON.parse(raw))
+          .filter((msg) => msg.type === 'agent-status');
+        expect(agentStatusMsgs().at(-1)?.data?.panes?.['%5']?.subagents?.[0]).toMatchObject({
+          id: childUuid,
+          toolName: 'edit_file',
+          toolDetail: '编辑 a.css',
+        });
+
+        // Same toolName ('edit_file'), different toolDetail ('编辑 workbench.css') -> MUST trigger a fresh WS broadcast
+        h.ws.send.mockClear();
+        nowRef.now += 1_000;
+        vi.setSystemTime(nowRef.now);
+        h.agentEvents.ingest({
+          agent: 'antigravity',
+          event: 'PreToolUse',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+          conversationId: childUuid,
+          parentConversationId: rootUuid,
+          toolCall: { name: 'edit_file', args: { Path: '/repo/workbench.css' } },
+        });
+        await h.m.poll();
+        const afterDetailChange = agentStatusMsgs();
+        expect(afterDetailChange).toHaveLength(1);
+        expect(afterDetailChange[0].data.panes['%5'].subagents[0]).toMatchObject({
+          id: childUuid,
+          toolName: 'edit_file',
+          toolDetail: '编辑 workbench.css',
+        });
+
+        // Backfilling task via PostToolUse(swarm add) without changing toolName/toolDetail -> MUST trigger a fresh WS broadcast
+        h.ws.send.mockClear();
+        nowRef.now += 1_000;
+        vi.setSystemTime(nowRef.now);
+        h.agentEvents.ingest({
+          agent: 'antigravity',
+          event: 'PostToolUse',
+          paneId: '%5',
+          tmuxServerPid: '500',
+          serverInstance: '500:1700000000',
+          conversationId: rootUuid,
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'layout-fixer', brief: 'Align stage card borders' } },
+          tool_response: { conversation_id: childUuid },
+        });
+        await h.m.poll();
+        const afterTaskBackfill = agentStatusMsgs();
+        expect(afterTaskBackfill).toHaveLength(1);
+        expect(afterTaskBackfill[0].data.panes['%5'].subagents[0]).toMatchObject({
+          id: childUuid,
+          name: 'layout-fixer',
+          role: 'worker',
+          task: 'Align stage card borders',
+          toolName: 'edit_file',
+          toolDetail: '编辑 workbench.css',
+        });
+      } finally {
+        h.cleanup();
+      }
+    });
   });
 });

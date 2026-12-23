@@ -1199,5 +1199,46 @@ describe('agent-status core detection and fusion', () => {
       subagents: [{ id: 'w1', state: 'working', status: 'working', name: 'reviewer', startedAt: now - 500 }],
       stateStartedAt: now - 200,
     });
+
+    // 9. Rich subagent metadata (name/role/label/task/toolName/toolDetail/startedAt/updatedAt) passes through fusion intact
+    const richSubagent = {
+      id: 'dfec22e6-1866-44d6-b39e-a76cc8ec5297',
+      state: 'working',
+      status: 'working',
+      agentType: 'antigravity',
+      name: 'layout-fixer',
+      role: 'worker',
+      label: 'CSS pass',
+      task: 'Align stage card borders',
+      toolName: 'edit_file',
+      toolDetail: '编辑 workbench.css',
+      startedAt: now - 5_000,
+      updatedAt: now - 500,
+    };
+    const fusedRich = fusePaneAgentStatus({
+      pane: { id: '%63', command: 'agy', title: 'agy', path: '/repo', windowId: '@6' },
+      processMatch: { agentType: 'antigravity', pid: 603, command: 'agy' },
+      hookState: {
+        origin: 'hook',
+        status: 'working',
+        agentType: 'antigravity',
+        subagentCount: 1,
+        subagents: [richSubagent],
+        updatedAt: now,
+      },
+      now,
+    });
+    expect(fusedRich.subagents).toEqual([richSubagent]);
+    expect(fusedRich.subagents[0]).not.toBe(richSubagent);
+
+    // Fallback to prevStatus.subagents preserves all rich fields when hookState omits subagents list
+    const fusedFallback = fusePaneAgentStatus({
+      pane: { id: '%63', command: 'agy', title: '', path: '/repo', windowId: '@6' },
+      processMatch: { agentType: 'antigravity', pid: 603, command: 'agy' },
+      prevStatus: fusedRich,
+      now: now + 1_000,
+    });
+    expect(fusedFallback.subagents).toEqual([richSubagent]);
+    expect(fusedFallback.subagents[0]).not.toBe(fusedRich.subagents[0]);
   });
 });
