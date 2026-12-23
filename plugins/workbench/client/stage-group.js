@@ -236,7 +236,7 @@ export function stageGroupTopologyKey(root) {
   return JSON.stringify(encode(root));
 }
 
-export function computeDropZone(rect, clientX, clientY, { railHeight = 30, edgeRatio = 0.2 } = {}) {
+export function computeDropZone(rect, clientX, clientY, { railHeight = 30, edgeRatio = 0.2, sideRatio = edgeRatio } = {}) {
   if (!rect || ![rect.left, rect.top, rect.width, rect.height, clientX, clientY].every(Number.isFinite)) return null;
   const { left, top, width, height } = rect;
   if (width <= 0 || height <= 0) return null;
@@ -245,13 +245,13 @@ export function computeDropZone(rect, clientX, clientY, { railHeight = 30, edgeR
   if (x < 0 || x > width || y < 0 || y < railHeight || y > height) return null;
   const bodyHeight = Math.max(1, height - railHeight);
   const edges = [
-    ['left', x / width], ['right', (width - x) / width],
-    ['top', (y - railHeight) / bodyHeight], ['bottom', (height - y) / bodyHeight],
+    ['left', x / width, sideRatio], ['right', (width - x) / width, sideRatio],
+    ['top', (y - railHeight) / bodyHeight, edgeRatio], ['bottom', (height - y) / bodyHeight, edgeRatio],
   ];
   let zone = 'center';
-  let closest = edgeRatio;
-  for (const [side, distance] of edges) {
-    if (distance < closest || (distance === closest && zone === 'center')) {
+  let closest = Infinity;
+  for (const [side, distance, limit] of edges) {
+    if (distance <= limit && distance < closest) {
       zone = side;
       closest = distance;
     }
